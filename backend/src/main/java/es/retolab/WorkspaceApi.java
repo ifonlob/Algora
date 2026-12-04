@@ -1,0 +1,222 @@
+package es.retolab;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.Size;
+import java.io.IOException;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.*;
+
+@RestController
+@RequestMapping("/api/v1")
+class WorkspaceApi {
+    record RunnerStatus(boolean available, CodeRunner.Profile profile, Map<Language, CodeRunner.Profile> profiles, String message) {}
+    record Services(RunnerStatus runner, AIProvider.Info ai) {}
+    record DeleteData(@Size(max = 12) String confirmation) {}
+    private final Catalog catalog;
+    private final Practice practice;
+    private final Importer importer;
+    private final Runs runs;
+    private final Learning learning;
+    private final Tutor tutor;
+    private final Backup backup;
+    private final CodeRunner runner;
+
+    WorkspaceApi(Catalog catalog, Practice practice, Importer importer, Runs runs, Learning learning, Tutor tutor,
+                 Backup backup, CodeRunner runner) {
+        this.catalog = catalog;
+        this.practice = practice;
+        this.importer = importer;
+        this.runs = runs;
+        this.learning = learning;
+        this.tutor = tutor;
+        this.backup = backup;
+        this.runner = runner;
+    }
+
+    @GetMapping("/workspace")
+    Learning.Workspace workspace() { return learning.workspace(); }
+
+    @PutMapping("/workspace/preferences")
+    Learning.Workspace preferences(@RequestHeader(Api.WORKSPACE) UUID workspace,
+                                   @Valid @RequestBody Learning.Preferences input) {
+        return learning.preferences(workspace, input);
+    }
+
+    @GetMapping("/services")
+    Services services() {
+        RunnerStatus status;
+        try {
+            var profiles = runner.profiles();
+            status = new RunnerStatus(!profiles.isEmpty(), profiles.get(Language.JAVA), profiles,
+                    profiles.isEmpty() ? "No hay compiladores disponibles." : null);
+        } catch (IOException e) {
+            status = new RunnerStatus(false, null, Map.of(), "Ejecutor no disponible. El borrador puede seguir guardándose.");
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            status = new RunnerStatus(false, null, Map.of(), "No se pudo consultar el ejecutor.");
+        }
+        return new Services(status, tutor.info());
+    }
+
+    @GetMapping("/catalog")
+    Catalog.Page list(@RequestParam(defaultValue = "") String q, @RequestParam(required = false) Integer volume,
+                      @RequestParam(required = false) String concept, @RequestParam(required = false) Integer level,
+                      @RequestParam(required = false) Practice.Work work, @RequestParam(defaultValue = "false") boolean favorite,
+                      @RequestParam(defaultValue = "false") boolean due, @RequestParam(defaultValue = "false") boolean review,
+                      @RequestParam(defaultValue = "0") int page) {
+        if (q.length() > 150 || (concept != null && concept.length() > Catalog.MAX_CONCEPT_LENGTH)) {
+            throw Api.invalid("La búsqueda es demasiado larga.");
+        }
+        return catalog.list(new Catalog.Query(q, volume, concept, level, work, favorite, due, review, page));
+    }
+
+    @GetMapping("/catalog/coverage")
+    Catalog.Coverage coverage() { return catalog.coverage(); }
+
+    @GetMapping("/problems/{id}")
+    Catalog.Detail detail(@PathVariable int id) { return catalog.detail(id); }
+
+    @PostMapping("/personal-problems")
+    @ResponseStatus(HttpStatus.CREATED)
+    Catalog.Detail personalProblem(@RequestHeader(Api.WORKSPACE) UUID workspace, @Valid @RequestBody Practice.PersonalProblem request) {
+        return catalog.detail(practice.personalProblem(workspace, request));
+    }
+
+    @GetMapping("/imports/latest")
+    Importer.Job latestImport() { return importer.latest(); }
+
+    @PostMapping("/imports")
+    @ResponseStatus(HttpStatus.ACCEPTED)
+    Importer.Job importContent(@RequestHeader(Api.WORKSPACE) UUID workspace, @Valid @RequestBody Importer.Request request) {
+        return importer.enqueue(workspace, request);
+    }
+
+    @GetMapping("/problems/{id}/draft")
+    Practice.Draft draft(@PathVariable int id, @RequestParam(defaultValue = "JAVA") Language language) {
+        practice.requireProblem(id);
+        return practice.draft(id, language);
+    }
+
+    @PutMapping("/problems/{id}/draft")
+    Practice.Draft save(@PathVariable int id, @RequestHeader(Api.WORKSPACE) UUID workspace,
+                        @Valid @RequestBody Practice.SaveDraft request) { return practice.save(id, workspace, request); }
+
+    @PutMapping("/problems/{id}/study")
+    Practice.Study study(@PathVariable int id, @RequestHeader(Api.WORKSPACE) UUID workspace,
+                         @Valid @RequestBody Practice.Study request) { return practice.updateStudy(id, workspace, request); }
+
+    @GetMapping("/problems/{id}/revisions")
+    List<Practice.Revision> revisions(@PathVariable int id, @RequestParam(defaultValue = "0") int page) {
+        return practice.revisions(id, page(page));
+    }
+
+    @GetMapping("/problems/{id}/revisions/{revisionId}")
+    Practice.Revision revision(@PathVariable int id, @PathVariable UUID revisionId) { return practice.revision(id, revisionId); }
+
+    @PostMapping("/problems/{id}/revisions")
+    @ResponseStatus(HttpStatus.CREATED)
+    Practice.Revision milestone(@PathVariable int id, @RequestHeader(Api.WORKSPACE) UUID workspace,
+                                @Valid @RequestBody Practice.Milestone request) {
+        return practice.milestone(id, workspace, request);
+    }
+
+    @PostMapping("/problems/{id}/restorations")
+    @ResponseStatus(HttpStatus.CREATED)
+    Practice.Restored restore(@PathVariable int id, @RequestHeader(Api.WORKSPACE) UUID workspace,
+                              @Valid @RequestBody Practice.Restore request) { return practice.restore(id, workspace, request); }
+
+    @GetMapping("/problems/{id}/tests")
+    List<Practice.Case> tests(@PathVariable int id, @RequestParam(defaultValue = "0") int page) {
+        return practice.tests(id, page(page));
+    }
+
+    @PostMapping("/problems/{id}/tests")
+    @ResponseStatus(HttpStatus.CREATED)
+    Practice.Case newTest(@PathVariable int id, @RequestHeader(Api.WORKSPACE) UUID workspace,
+                          @Valid @RequestBody Practice.NewCase request) { return practice.addTest(id, workspace, request); }
+
+    @GetMapping("/problems/{id}/official")
+    List<Practice.Official> official(@PathVariable int id, @RequestParam(defaultValue = "0") int page) {
+        return practice.official(id, page(page));
+    }
+
+    @PostMapping("/problems/{id}/official")
+    @ResponseStatus(HttpStatus.CREATED)
+    Practice.Official declare(@PathVariable int id, @RequestHeader(Api.WORKSPACE) UUID workspace,
+                              @Valid @RequestBody Practice.Declare request) { return practice.declare(id, workspace, request); }
+
+    @GetMapping("/problems/{id}/runs")
+    List<Runs.Run> runs(@PathVariable int id, @RequestParam(defaultValue = "0") int page) {
+        return runs.history(id, page(page));
+    }
+
+    @PostMapping("/problems/{id}/runs")
+    @ResponseStatus(HttpStatus.ACCEPTED)
+    Runs.Run start(@PathVariable int id, @RequestHeader(Api.WORKSPACE) UUID workspace,
+                   @Valid @RequestBody Runs.Start request) { return runs.start(id, workspace, request); }
+
+    @GetMapping("/runs/{id}")
+    Runs.Detail run(@PathVariable UUID id) { return runs.detail(id); }
+
+    @DeleteMapping("/runs/{id}")
+    Runs.Run cancel(@PathVariable UUID id, @RequestHeader(Api.WORKSPACE) UUID workspace) { return runs.cancel(id, workspace); }
+
+    @GetMapping("/dashboard")
+    Learning.Dashboard dashboard() { return learning.dashboard(); }
+
+    @GetMapping("/sessions")
+    List<Learning.Session> sessions(@RequestParam(defaultValue = "0") int page) { return learning.sessions(page(page)); }
+
+    @PostMapping("/sessions")
+    @ResponseStatus(HttpStatus.CREATED)
+    Learning.Session startSession(@RequestHeader(Api.WORKSPACE) UUID workspace, @Valid @RequestBody Learning.StartSession request) {
+        return learning.startSession(workspace, request);
+    }
+
+    @PutMapping("/sessions/{id}")
+    Learning.Session endSession(@PathVariable UUID id, @RequestHeader(Api.WORKSPACE) UUID workspace,
+                                @Valid @RequestBody Learning.EndSession request) {
+        return learning.endSession(id, workspace, request);
+    }
+
+    @GetMapping("/problems/{id}/tutor")
+    List<Tutor.Review> tutorHistory(@PathVariable int id, @RequestParam(defaultValue = "0") int page) {
+        return tutor.history(id, page(page));
+    }
+
+    @PostMapping("/problems/{id}/tutor")
+    @ResponseStatus(HttpStatus.ACCEPTED)
+    Tutor.Review ask(@PathVariable int id, @RequestHeader(Api.WORKSPACE) UUID workspace,
+                     @Valid @RequestBody Tutor.Ask request) { return tutor.ask(id, workspace, request); }
+
+    @GetMapping("/tutor/{id}")
+    Tutor.Review review(@PathVariable UUID id) { return tutor.get(id); }
+
+    @DeleteMapping("/tutor/{id}")
+    Tutor.Review cancelTutor(@PathVariable UUID id, @RequestHeader(Api.WORKSPACE) UUID workspace) { return tutor.cancel(id, workspace); }
+
+    @GetMapping("/backup")
+    ResponseEntity<JsonNode> export() {
+        return ResponseEntity.ok().header("Content-Disposition", "attachment; filename=\"algora-copia-v2.json\"").body(backup.export());
+    }
+
+    @PostMapping("/backup")
+    Learning.Workspace restoreBackup(@RequestHeader(Api.WORKSPACE) UUID workspace, @RequestBody JsonNode data) {
+        return backup.restore(workspace, data);
+    }
+
+    @PostMapping("/personal-data/deletion")
+    Learning.Workspace deleteData(@RequestHeader(Api.WORKSPACE) UUID workspace, @Valid @RequestBody DeleteData input) {
+        return backup.delete(workspace, input.confirmation());
+    }
+
+    private static int page(int page) {
+        if (page < 0 || page > 40000) throw Api.invalid("La página no es válida.");
+        return page;
+    }
+}

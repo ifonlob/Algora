@@ -1,0 +1,216 @@
+export type Scheme = 'GENERIC' | 'COUNT' | 'SENTINEL' | 'EOF' | 'SINGLE';
+export type Language = 'JAVA' | 'C' | 'CPP';
+export type Work = 'NEW' | 'ACTIVE' | 'PARKED' | 'REVIEW';
+export type Origin = 'PUBLIC' | 'PERSONAL' | 'VALIDATED' | 'PROPOSED';
+export type Verdict = 'AC' | 'WA' | 'PE' | 'CE' | 'RTE' | 'TLE' | 'MLE' | 'RF' | 'OTRO';
+
+export interface Classification {
+  level: number;
+  concepts: string[];
+  prerequisites: string[];
+  reason: string;
+  confidence: 'BAJA' | 'MEDIA' | 'ALTA';
+  summary?: string;
+  input?: string;
+  output?: string;
+}
+
+export interface Problem {
+  id: number;
+  title: string;
+  volume: number;
+  url: string;
+  state: 'DISCOVERED' | 'IMPORTED' | 'SAMPLES';
+  starter: boolean;
+  hasSample: boolean;
+  concepts: string[];
+  classification: Classification | null;
+  classificationSource: string | null;
+  provisional: boolean;
+  needsReview: boolean;
+  scheme: Scheme;
+  favorite: boolean;
+  work: Work;
+  reviewDue: boolean;
+  stats: { ac?: number; totalSubs?: number; dacu?: number; totalUsers?: number; observedAt: string } | null;
+}
+
+export interface Coverage {
+  discovered: number;
+  imported: number;
+  withSamples: number;
+  indexed: number;
+  withConcepts: number;
+  classified: number;
+  reviewed: number;
+  volumes: number[];
+  concepts: string[];
+  levels: number[];
+}
+
+export interface CatalogPage { items: Problem[]; page: number; more: boolean }
+export interface ImportJob {
+  id: string;
+  mode: 'STARTER' | 'CATALOG' | 'PROBLEM' | 'VOLUME';
+  target: number | null;
+  state: 'QUEUED' | 'RUNNING' | 'DONE' | 'PARTIAL' | 'FAILED';
+  processed: number;
+  errors: string[];
+}
+export interface Draft { version: string | null; code: string | null; updatedAt: string | null; language: Language }
+export interface Study {
+  version: string | null;
+  work: Work;
+  favorite: boolean;
+  notes: string;
+  personalLevel: number | null;
+  reviewAt: string | null;
+  inputScheme: Scheme | null;
+  classification: Classification | null;
+  privateStatement: string;
+}
+export interface TestCase {
+  id: string;
+  origin: Origin;
+  name: string;
+  stdin: string;
+  expected: string | null;
+  sourceVersion: string | null;
+  validation: string | null;
+  validatedFor: string | null;
+  createdAt: string;
+}
+export interface ProblemDetail {
+  problem: Problem;
+  source: { author?: string; title: string; limits: string; sampleUrl?: string; sampleHash?: string; categories?: string[] } | null;
+  reading: { summary: string; input: string; output: string } | null;
+  topicSource: { categories: { id: number; name: string }[]; observedAt: string; ruleVersion: string } | null;
+  sourceVersion: string | null;
+  checkedAt: string | null;
+  drafts: Record<Language, Draft>;
+  study: Study;
+  tests: TestCase[];
+}
+export interface Revision {
+  id: string;
+  code: string | null;
+  name: string;
+  kind: 'MANUAL' | 'RUN' | 'RESTORE' | 'TUTOR';
+  restoredFrom: string | null;
+  createdAt: string;
+  language: Language;
+}
+export interface Official {
+  id: string;
+  revisionId: string;
+  verdict: Verdict;
+  date: string;
+  reference: string;
+  provenance: 'DECLARADO';
+}
+export interface RunnerProfile {
+  engine: string;
+  compiler: string;
+  file: string;
+  memoryMib: number;
+  compileSeconds: number;
+  wallSeconds: number;
+  outputBytes: number;
+  tasks: number;
+  cpu: string;
+}
+export interface Services {
+  runner: { available: boolean; profiles: Partial<Record<Language, RunnerProfile>>; message: string | null };
+  ai: { configured: boolean; provider: string; model: string; destination: string | null; local: boolean };
+}
+export type RunState = 'QUEUED' | 'COMPILING' | 'RUNNING' | 'DONE' | 'FAILED' | 'CANCELING' | 'CANCELED';
+export type Outcome = 'MATCH' | 'DIFFERENT' | 'OBSERVED' | 'COMPILE_ERROR' | 'RUNTIME_ERROR' | 'TIME_LIMIT'
+  | 'MEMORY_LIMIT' | 'OUTPUT_LIMIT' | 'SERVICE_ERROR' | 'INVALID_OUTPUT';
+export interface Run {
+  id: string;
+  problemId: number;
+  revisionId: string;
+  sourceVersion: string | null;
+  state: RunState;
+  comparator: string;
+  profile: RunnerProfile | null;
+  failure: string | null;
+  createdAt: string;
+  finishedAt: string | null;
+  language: Language;
+}
+export interface Difference {
+  line: number;
+  column: number;
+  expectedLine: string;
+  actualLine: string;
+  expectedChar: string | null;
+  actualChar: string | null;
+}
+export interface Attempt {
+  test: TestCase;
+  attemptId: string;
+  result: {
+    outcome: Outcome;
+    engine: { stdout: string; stderr: string; phase: string; wallMs?: number; peakKiB?: number; exitCode?: number };
+    difference: Difference | null;
+  } | null;
+}
+export interface RunDetail { run: Run; cases: Attempt[] }
+export interface Preferences {
+  goal: string;
+  minutes: number;
+  concepts: string[];
+  intervals: number[];
+  allowAi: boolean;
+  dismissed: string[];
+}
+export interface Workspace { generation: string; preferences: Preferences; skills: string[] }
+export interface Session {
+  id: string;
+  problemId: number;
+  goal: string;
+  minutes: number;
+  review: boolean;
+  reflection: string | null;
+  autonomous: boolean | null;
+  startedAt: string;
+  finishedAt: string | null;
+  revisionId: string | null;
+}
+export interface Evidence { runId: string; problemId: number; revisionId: string; at: string }
+export interface Skill { name: string; level: string; practiced: number[]; autonomous: number[]; reviewed: number[] }
+export interface Observation {
+  category: string;
+  label: string;
+  frequency: number;
+  confidence: string;
+  attempts: Evidence[];
+}
+export interface Challenge { id: number; title: string }
+export interface Suggestion { kind: string; problemId: number | null; title: string | null; reason: string; evidence: Evidence[] }
+export interface Dashboard {
+  resume: Challenge | null;
+  reviews: Challenge[];
+  suggestions: Suggestion[];
+  skills: Skill[];
+  observations: Observation[];
+  active: Session | null;
+  week: { executions: number; hints: number; reflections: number; reviews: number; corrections: number };
+}
+export type TutorAction = 'HINT' | 'ERROR' | 'REVIEW' | 'EDGE' | 'COMPARE' | 'NEXT' | 'SOLUTION';
+export interface TutorReview {
+  id: string;
+  problemId: number;
+  revisionId: string;
+  runId: string | null;
+  action: TutorAction;
+  level: number;
+  provider: string;
+  model: string;
+  promptVersion: string;
+  state: 'QUEUED' | 'RUNNING' | 'DONE' | 'FAILED' | 'CANCELED';
+  answer: { observation: string; hypothesis: string; nextStep: string; proposedCode: string | null } | null;
+  failure: string | null;
+  createdAt: string;
+}

@@ -1,0 +1,396 @@
+"""Adaptador privado de Bubblewrap. Ningún ajuste de la caja llega por HTTP."""
+
+import hmac
+import json
+import os
+import re
+import selectors
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import uuid
+from dataclasses import dataclass, field
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+SOURCE_LIMIT = 65536
+OUTPUT_LIMIT = 65536
+COMPILE_SECONDS = 8
+RUN_SECONDS = 2.5
+MEMORY_MIB = 384
+TASK_LIMIT = 48
+WORKER_JOBS = 1
+UUID_PATH = re.compile(r"/jobs/([0-9a-f-]{36})")
+SCRIPT = Path(__file__).with_name("sandbox.sh").resolve()
+TRIPLET = "x86_64-linux-gnu"
+SOURCES = {"JAVA": "solution.java", "C": "solution.c", "CPP": "solution.cpp"}
+NATIVE = {"C": ("gcc", "c17"), "CPP": ("g++", "c++11")}
+PROBES = {
+    "JAVA": b'public class solution { public static void main(String[] args) { '
+            b'System.out.println(new java.util.Scanner(System.in).nextInt() + 1); } }',
+    "C": b'#include <stdio.h>\n#include <math.h>\n'
+         b'int main(void) { double n; if (scanf("%lf", &n) != 1) return 1; printf("%.0f\\n", sqrt(n)); }',
+    "CPP": b'#include <iostream>\n#include <vector>\n'
+           b'int main() { std::vector<int> n(1); if (!(std::cin >> n[0])) return 1; std::cout << n[0] + 1 << "\\n"; }',
+}
+
+
+@dataclass
+class Job:
+    state: str = "COMPILING"
+    cancel: threading.Event = field(default_factory=threading.Event)
+    result: dict | None = None
+    finished: float | None = None
+    thread: threading.Thread | None = None
+
+
+class Sandbox:
+    def __init__(self):
+        self.jdk = Path(os.environ.get("RETOLAB_SANDBOX_JDK", "/usr/lib/jvm/java-17-openjdk-amd64")).resolve()
+        self.config = Path("/etc/java-17-openjdk")
+        self.lib = Path("/usr/lib") / TRIPLET
+        self.runtime = Path(os.environ["XDG_RUNTIME_DIR"]) / "retolab-runner"
+        self.runtime.mkdir(mode=0o700, exist_ok=True)
+        if self.runtime.is_symlink() or self.runtime.stat().st_mode & 0o077:
+            raise RuntimeError("El directorio temporal del ejecutor debe ser privado.")
+        if os.geteuid() == 0 or not Path("/sys/fs/cgroup/cgroup.controllers").is_file():
+            raise RuntimeError("El ejecutor requiere un usuario sin privilegios y cgroups v2.")
+        if not all(shutil.which(x) for x in ("systemd-run", "systemctl", "bwrap")):
+            raise RuntimeError("Falta Bubblewrap o systemd.")
+        self.profiles = {}
+        self.mounts = {}
+
+    def profile(self, language, compiler):
+        return {
+            "engine": "Bubblewrap + systemd (local)",
+            "compiler": compiler,
+            "file": SOURCES[language],
+            "memoryMib": MEMORY_MIB,
+            "compileSeconds": COMPILE_SECONDS,
+            "wallSeconds": RUN_SECONDS,
+            "outputBytes": OUTPUT_LIMIT,
+            "tasks": TASK_LIMIT,
+            "cpu": "1 CPU, cuota de cgroup",
+        }
+
+    def tools(self, language):
+        if language == "JAVA":
+            release = re.search(r'^JAVA_VERSION="(17\.[^"]+)"$', (self.jdk / "release").read_text(), re.MULTILINE)
+            if not release:
+                raise ValueError("Configura un OpenJDK 17 para las soluciones.")
+            return f"OpenJDK {release[1]} · javac --release 7", [
+                "--ro-bind", str(self.jdk), "/jdk",
+                "--ro-bind-try", str(self.config), str(self.config),
+            ]
+
+        driver, standard = NATIVE[language]
+        binary = f"/usr/bin/{driver}"
+        version = subprocess.check_output([binary, "-dumpfullversion"], text=True, timeout=2).strip()
+        if not re.fullmatch(r"[0-9]+(?:\.[0-9]+)*", version):
+            raise ValueError("Versión de GCC no reconocida.")
+        major = version.split(".")[0]
+        mounts = ["--setenv", "PATH", "/usr/bin:/bin"]
+        for path in (binary, "/usr/bin/as", "/usr/bin/ld", "/usr/include", str(self.lib),
+                     f"/usr/lib/gcc/{TRIPLET}/{major}"):
+            mounts.extend(("--ro-bind", path, path))
+        # Debian y Ubuntu pueden instalar los programas internos separados de las bibliotecas de GCC.
+        programs = f"/usr/libexec/gcc/{TRIPLET}/{major}"
+        mounts.extend(("--ro-bind-try", programs, programs))
+        library = " -lm" if language == "C" else ""
+        return f"{driver} {version} · -std={standard} -O2{library}", mounts
+
+    def verify(self):
+        for language, code in PROBES.items():
+            try:
+                compiler, self.mounts[language] = self.tools(language)
+                probe = self.run(uuid.uuid4(), Job(), language, code, b"36\n" if language == "C" else b"5\n")
+                if probe["outcome"] != "OK" or probe["stdout"] != "6\n":
+                    raise ValueError(f"{probe['outcome']}: {probe['stderr']}")
+                self.profiles[language] = self.profile(language, compiler)
+            except (OSError, ValueError, subprocess.SubprocessError) as error:
+                print(f"Perfil {language} no disponible: {error}", file=sys.stderr, flush=True)
+
+    def command(self, work, unit, language):
+        return [
+            "systemd-run", "--user", "--quiet", "--wait", "--pipe", "--collect",
+            "--service-type=exec", "--unit=" + unit,
+            "-p", "WorkingDirectory=/", "-p", "NoNewPrivileges=yes",
+            "-p", f"MemoryMax={MEMORY_MIB}M", "-p", "MemorySwapMax=0",
+            "-p", "OOMPolicy=kill", "-p", f"TasksMax={TASK_LIMIT}",
+            "-p", "CPUQuota=100%", "-p", "RuntimeMaxSec=13s", "-p", "TimeoutStopSec=1s",
+            "-p", "KillMode=control-group", "-p", "LimitCORE=0", "-p", "LimitFSIZE=4M",
+            "/usr/bin/bwrap", "--unshare-user", "--unshare-all", "--disable-userns",
+            "--assert-userns-disabled", "--cap-drop", "ALL", "--new-session", "--die-with-parent",
+            "--clearenv", "--setenv", "LANG", "C.UTF-8", "--setenv", "HOME", "/tmp",
+            "--ro-bind", str(self.lib), f"/lib/{TRIPLET}",
+            "--ro-bind", "/lib64", "/lib64",
+            *self.mounts[language],
+            "--ro-bind", "/usr/bin/dash", "/bin/sh",
+            "--ro-bind", "/usr/bin/cat", "/bin/cat",
+            "--ro-bind", str(SCRIPT), "/sandbox.sh",
+            "--ro-bind", str(work), "/inputs",
+            "--proc", "/proc", "--dev", "/dev",
+            "--size", "16777216", "--tmpfs", "/tmp",
+            "--size", "16777216", "--tmpfs", "/work",
+            "--remount-ro", "/", "--chdir", "/work",
+            "--", "/bin/sh", "/sandbox.sh", language,
+        ]
+
+    @staticmethod
+    def stop(unit, process):
+        try:
+            subprocess.run(
+                ["systemctl", "--user", "stop", unit], capture_output=True, timeout=3, check=False,
+            )
+        finally:
+            if process.poll() is None:
+                process.kill()
+            process.wait(timeout=2)
+
+    @staticmethod
+    def accounting(unit):
+        group = subprocess.run(
+            ["systemctl", "--user", "show", unit, "-p", "ControlGroup", "--value"],
+            capture_output=True, text=True, timeout=1, check=False,
+        ).stdout.strip()
+        return Path("/sys/fs/cgroup" + group) if group.startswith("/") else None
+
+    def run(self, identifier, job, language, code, stdin):
+        unit = f"retolab-job-{identifier}.service"
+        with tempfile.TemporaryDirectory(prefix="job-", dir=self.runtime) as temporary:
+            work = Path(temporary)
+            (work / SOURCES[language]).write_bytes(code)
+            (work / "stdin").write_bytes(stdin)
+            with subprocess.Popen(self.command(work, unit, language), stdin=subprocess.DEVNULL,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
+                try:
+                    return self.capture(unit, process, job)
+                finally:
+                    if process.poll() is None:
+                        self.stop(unit, process)
+
+    def capture(self, unit, process, job):
+        started = time.monotonic()
+        deadline = started + COMPILE_SECONDS
+        run_started = None
+        result = None
+        stage = None
+        peak = None
+        oom_killed = False
+        group = None
+        group_checked = False
+        stdout, stderr = bytearray(), bytearray()
+        with selectors.DefaultSelector() as selector:
+            selector.register(process.stdout, selectors.EVENT_READ, stdout)
+            selector.register(process.stderr, selectors.EVENT_READ, stderr)
+            while not result and (selector.get_map() or process.poll() is None):
+                now = time.monotonic()
+                if job.cancel.is_set():
+                    result = "CANCELED"
+                    break
+                if now >= deadline:
+                    result = "TIME_LIMIT"
+                    break
+                if not group_checked and now - started > .10:
+                    group_checked = True
+                    group = self.accounting(unit)
+                if group:
+                    try:
+                        peak = int((group / "memory.peak").read_text()) // 1024
+                        oom_killed = bool(re.search(r"^oom_kill [1-9]", (group / "memory.events").read_text(), re.M))
+                    except (OSError, ValueError):
+                        pass
+                for key, _ in selector.select(.05):
+                    data = os.read(key.fd, 8192)
+                    if not data:
+                        selector.unregister(key.fileobj)
+                        continue
+                    remaining = OUTPUT_LIMIT - len(stdout) - len(stderr)
+                    key.data.extend(data[:remaining])
+                    if key.data is stdout and stage is None and b"\n" in stdout:
+                        control, _, output = stdout.partition(b"\n")
+                        stdout[:] = output
+                        stage = bytes(control)
+                        if stage == b"RUNNING":
+                            run_started = time.monotonic()
+                            deadline = run_started + RUN_SECONDS
+                            job.state = "RUNNING"
+                    if len(data) > remaining:
+                        result = "OUTPUT_LIMIT"
+                        break
+        if result:
+            self.stop(unit, process)
+        exit_code = process.wait(timeout=2)
+        phase = "RUNNING" if run_started is not None else "COMPILING"
+        if result is None:
+            if stage == b"COMPILATION_ERROR":
+                result = "COMPILE_ERROR"
+            elif oom_killed:
+                result = "MEMORY_LIMIT"
+            elif stage != b"RUNNING":
+                result = "SERVICE_ERROR"
+            else:
+                result = "OK" if exit_code == 0 else "RUNTIME_ERROR"
+        try:
+            text = bytes(stdout).decode("utf-8", errors="strict")
+        except UnicodeDecodeError:
+            text = bytes(stdout).decode("utf-8", errors="replace")
+            if result == "OK":
+                result = "INVALID_OUTPUT"
+        if "\0" in text:
+            text = text.replace("\0", "␀")
+            if result == "OK":
+                result = "INVALID_OUTPUT"
+        return {
+            "outcome": result, "phase": phase, "stdout": text,
+            "stderr": bytes(stderr).decode("utf-8", errors="replace").replace("\0", "␀"),
+            "exitCode": exit_code if result not in ("TIME_LIMIT", "OUTPUT_LIMIT", "CANCELED") else None,
+            "wallMs": round((time.monotonic() - (run_started or started)) * 1000),
+            "peakKiB": peak,
+        }
+
+
+class Runner:
+    def __init__(self, sandbox):
+        self.sandbox = sandbox
+        self.jobs = {}
+        self.lock = threading.Lock()
+
+    def start(self, identifier, language, code, stdin):
+        with self.lock:
+            now = time.monotonic()
+            self.jobs = {k: v for k, v in self.jobs.items() if not v.finished or now - v.finished < 300}
+            existing = self.jobs.get(identifier)
+            if existing is not None:
+                return existing
+            if sum(job.finished is None for job in self.jobs.values()) >= WORKER_JOBS or len(self.jobs) >= 300:
+                return None
+            job = Job()
+            self.jobs[identifier] = job
+            job.thread = threading.Thread(target=self.work, args=(identifier, job, language, code, stdin), daemon=True)
+            job.thread.start()
+            return job
+
+    def work(self, identifier, job, language, code, stdin):
+        try:
+            result = self.sandbox.run(identifier, job, language, code, stdin)
+        except (OSError, subprocess.SubprocessError):
+            result = {"outcome": "SERVICE_ERROR", "phase": job.state, "stdout": "",
+                      "stderr": "El entorno aislado no pudo completar el trabajo."}
+        with self.lock:
+            job.result = result
+            job.state = "DONE"
+            job.finished = time.monotonic()
+
+    def stop(self):
+        with self.lock:
+            active = [job for job in self.jobs.values() if job.finished is None]
+            for job in active:
+                job.cancel.set()
+        for job in active:
+            if job.thread:
+                job.thread.join(timeout=8)
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "AlgoraRunner"
+
+    def setup(self):
+        self.request.settimeout(4)
+        super().setup()
+
+    def log_message(self, *_):
+        pass
+
+    def reply(self, status, body):
+        raw = json.dumps(body).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(raw)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def dispatch(self, method):
+        auth = self.headers.get("Authorization", "").encode()
+        if not hmac.compare_digest(auth, self.server.authorization):
+            return self.reply(403, {})
+        runner = self.server.runner
+        if method == "GET" and self.path == "/profiles":
+            return self.reply(200, runner.sandbox.profiles)
+        match = UUID_PATH.fullmatch(self.path)
+        if not match:
+            return self.reply(404, {})
+        try:
+            identifier = str(uuid.UUID(match[1]))
+        except ValueError:
+            return self.reply(400, {})
+        if method == "POST":
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if not 0 < length <= 800000:
+                    return self.reply(413, {})
+                body = json.loads(self.rfile.read(length))
+                code, stdin = body["code"].encode("utf-8"), body["stdin"].encode("utf-8")
+                language = body["language"]
+                if (set(body) != {"language", "code", "stdin"} or language not in SOURCES
+                        or max(len(code), len(stdin)) > SOURCE_LIMIT):
+                    return self.reply(400, {})
+            except (ValueError, KeyError, TypeError, AttributeError):
+                return self.reply(400, {})
+            if language not in runner.sandbox.profiles:
+                return self.reply(503, {})
+            job = runner.start(identifier, language, code, stdin)
+            return self.reply(202 if job else 429, {})
+        with runner.lock:
+            job = runner.jobs.get(identifier)
+            if not job:
+                return self.reply(404, {})
+            if method == "DELETE":
+                job.cancel.set()
+            response = {"state": job.state, "result": job.result}
+        self.reply(200, response)
+
+    def do_GET(self):
+        self.dispatch("GET")
+
+    def do_POST(self):
+        self.dispatch("POST")
+
+    def do_DELETE(self):
+        self.dispatch("DELETE")
+
+
+def main():
+    sandbox = Sandbox()
+    sandbox.verify()
+    if "--check" in sys.argv:
+        print(json.dumps(sandbox.profiles, ensure_ascii=False))
+        return 0 if sandbox.profiles.keys() == SOURCES.keys() else 1
+    if not sandbox.profiles:
+        raise SystemExit("No se pudo iniciar ningún compilador en el entorno aislado.")
+    token = os.environ.get("RETOLAB_RUNNER_TOKEN", "")
+    if len(token) < 32:
+        raise SystemExit("Configura un RETOLAB_RUNNER_TOKEN aleatorio de al menos 32 caracteres.")
+    port = int(os.environ.get("RETOLAB_RUNNER_PORT", "8742"))
+
+    def terminate(*_):
+        raise KeyboardInterrupt()
+
+    with ThreadingHTTPServer(("127.0.0.1", port), Handler) as server:
+        server.authorization = ("Bearer " + token).encode()
+        server.runner = Runner(sandbox)
+        signal.signal(signal.SIGTERM, terminate)
+        print(f"Ejecutor privado disponible en 127.0.0.1:{port}.", flush=True)
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            server.runner.stop()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

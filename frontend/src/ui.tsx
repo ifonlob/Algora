@@ -1,0 +1,86 @@
+import { AlertCircle, ArrowRight, BookOpen, Check, ChevronLeft, ChevronRight, ExternalLink, RotateCw } from 'lucide-react';
+import type { PropsWithChildren, ReactNode } from 'react';
+import { diffLines } from 'diff';
+import type { Origin, Outcome, RunState, Scheme, Work } from './types';
+
+export const levels = ['Sin clasificar', 'Iniciación', 'Básico', 'Intermedio', 'Intermedio alto', 'Avanzado'];
+export const workName: Record<Work, string> = {
+  NEW: 'Sin empezar', ACTIVE: 'En curso', PARKED: 'Aparcado', REVIEW: 'Pendiente de repaso',
+};
+export const schemeName: Record<Scheme, string> = {
+  GENERIC: 'Genérica', COUNT: 'Número de casos', SENTINEL: 'Centinela', EOF: 'Fin de entrada (EOF)', SINGLE: 'Caso único',
+};
+export const originName: Record<Origin, string> = {
+  PUBLIC: 'Muestra pública', PERSONAL: 'Personal', VALIDATED: 'Adicional validada', PROPOSED: 'Propuesta pendiente',
+};
+export const runName: Record<RunState, string> = {
+  QUEUED: 'En cola', COMPILING: 'Compilando', RUNNING: 'Ejecutando', DONE: 'Finalizada', FAILED: 'Fallo del servicio',
+  CANCELING: 'Cancelando', CANCELED: 'Cancelada',
+};
+export const outcomeName: Record<Outcome, string> = {
+  MATCH: 'Coincide con la salida esperada', DIFFERENT: 'Salida diferente', OBSERVED: 'Observada · sin corrección',
+  COMPILE_ERROR: 'Error de compilación', RUNTIME_ERROR: 'Error de ejecución', TIME_LIMIT: 'Límite de tiempo',
+  MEMORY_LIMIT: 'Límite de memoria', OUTPUT_LIMIT: 'Límite de salida', SERVICE_ERROR: 'Fallo del ejecutor',
+  INVALID_OUTPUT: 'Salida de texto no válida',
+};
+
+export function timestamp(date: string) {
+  return new Intl.DateTimeFormat('es-ES', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(date));
+}
+
+export function dateInput() {
+  const now = new Date();
+  const local = new Date(now.getTime() - now.getTimezoneOffset() * 60000);
+  return local.toISOString().slice(0, 10);
+}
+
+export function Notice({ children, error = false }: PropsWithChildren<{ error?: boolean }>) {
+  return <div className={`notice ${error ? 'notice-error' : ''}`} role={error ? 'alert' : 'status'}>
+    {error ? <AlertCircle size={17} /> : <BookOpen size={17} />}
+    <div>{children}</div>
+  </div>;
+}
+
+export function LoadState({ error, retry, text = 'Cargando…' }: { error?: string; retry?: () => void; text?: string }) {
+  if (error) return <Notice error>{error} {retry && <button className="button text-button" onClick={retry}><RotateCw size={15} /> Reintentar</button>}</Notice>;
+  return <div className="loading" role="status"><span className="pulse" />{text}</div>;
+}
+
+export function Chip({ children, tone = 'neutral' }: PropsWithChildren<{ tone?: 'neutral' | 'ok' | 'warn' | 'danger' | 'blue' }>) {
+  return <span className={`chip ${tone}`}>{tone === 'ok' && <Check size={13} />}{children}</span>;
+}
+
+export function External({ url, children }: PropsWithChildren<{ url: string }>) {
+  return <a className="inline-link" href={url} target="_blank" rel="noreferrer">{children}<ExternalLink size={14} /></a>;
+}
+
+export function Title({ title, children, action }: PropsWithChildren<{ title: string; action?: ReactNode }>) {
+  return <header className="page-title"><div><h1>{title}</h1>{children && <p>{children}</p>}</div>{action}</header>;
+}
+
+export function Empty({ title, children, action }: PropsWithChildren<{ title: string; action?: ReactNode }>) {
+  return <div className="empty"><BookOpen size={24} /><div><h3>{title}</h3>{children && <p>{children}</p>}{action}</div></div>;
+}
+
+export function Pagination({ page, more, onChange }: { page: number; more: boolean; onChange: (page: number) => void }) {
+  if (page === 0 && !more) return null;
+  return <nav className="pagination" aria-label="Paginación">
+    <button className="button" disabled={page === 0} onClick={() => onChange(page - 1)}><ChevronLeft size={16}/> Anterior</button>
+    <span>Página {page + 1}</span>
+    <button className="button" disabled={!more} onClick={() => onChange(page + 1)}>Siguiente <ChevronRight size={16}/></button>
+  </nav>;
+}
+
+export function CodeDiff({ before, after }: { before: string; after: string }) {
+  const diff = diffLines(before, after, { timeout: 160 });
+  if (!diff) return <Notice>Hay demasiados cambios para calcular el diff de forma interactiva.</Notice>;
+  if (before === after) return <p className="muted">El contenido es idéntico.</p>;
+  return <pre className="code-diff" aria-label="Diferencias de código">{diff.map((part, i) => <span key={i}
+    className={part.added ? 'added' : part.removed ? 'removed' : ''}>
+    {part.value.replace(/^(?!$)/gm, part.added ? '+ ' : part.removed ? '− ' : '  ')}
+  </span>)}</pre>;
+}
+
+export function ProblemLink({ id, children }: PropsWithChildren<{ id: number }>) {
+  return <a className="inline-link" href={`#/reto/${id}`}>{children ?? `Reto #${id}`} <ArrowRight size={15} /></a>;
+}

@@ -5,10 +5,11 @@ export class ApiError extends Error {
 }
 
 export async function api<T>(path: string, options: {
-  method?: string; data?: unknown; generation?: string; signal?: AbortSignal;
+  method?: string; data?: unknown; generation?: string; preferencesVersion?: string; signal?: AbortSignal;
 } = {}): Promise<T> {
   const headers: Record<string, string> = { 'X-RetoLab': '1' };
   if (options.generation) headers['X-RetoLab-Workspace'] = options.generation;
+  if (options.preferencesVersion) headers['X-RetoLab-Preferences-Version'] = options.preferencesVersion;
   if (options.data !== undefined) headers['Content-Type'] = 'application/json';
   const response = await fetch(`/api/v1${path}`, {
     method: options.method ?? 'GET',

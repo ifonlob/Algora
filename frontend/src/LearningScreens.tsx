@@ -16,6 +16,7 @@ export function Progress({ workspace, onWorkspace }: SettingsProps) {
   async function dismiss(category: string) {
     try {
       const updated = await api<Workspace>('/workspace/preferences', { method: 'PUT', generation: workspace.generation,
+        preferencesVersion: workspace.preferencesVersion,
         data: { ...workspace.preferences, dismissed: [...new Set([...workspace.preferences.dismissed, category])] } });
       onWorkspace(updated);
       data.reload();
@@ -84,7 +85,7 @@ export function Plan({ workspace, onWorkspace }: SettingsProps) {
     <div className="two-col">
       <section className="panel settings-panel">
         <div className="section-heading"><span className="section-icon"><Target size={19}/></span><h2>Objetivo y tiempo</h2></div>
-        <PreferenceForm workspace={workspace} onWorkspace={onWorkspace}/>
+        <PreferenceForm key={workspace.generation} workspace={workspace} onWorkspace={onWorkspace}/>
       </section>
       <section className="panel settings-panel">
         <div className="section-heading"><span className="section-icon"><CalendarDays size={19}/></span><h2>Sesión de práctica</h2></div>
@@ -161,6 +162,7 @@ export function SessionFinish({ session, workspace, solution, onFinish }: {
 
 function PreferenceForm({ workspace, onWorkspace }: SettingsProps) {
   const prefs = workspace.preferences;
+  const [version, setVersion] = useState(workspace.preferencesVersion);
   const [values, setValues] = useState<Preferences>(prefs);
   const [intervals, setIntervals] = useState(prefs.intervals.join(', '));
   const [status, setStatus] = useState<{ text: string; error: boolean }>();
@@ -171,7 +173,8 @@ function PreferenceForm({ workspace, onWorkspace }: SettingsProps) {
       const next = await api<Workspace>('/workspace/preferences', { method: 'PUT', generation: workspace.generation, data: {
         ...workspace.preferences, goal: values.goal, concepts: values.concepts, minutes: values.minutes,
         intervals: intervals.split(',').map(value => Number(value.trim())),
-      } });
+      }, preferencesVersion: version });
+      setVersion(next.preferencesVersion);
       onWorkspace(next);
       setStatus({ text: 'Plan guardado.', error: false });
     } catch (issue) { setStatus({ text: message(issue), error: true }); }
@@ -197,19 +200,21 @@ function PreferenceForm({ workspace, onWorkspace }: SettingsProps) {
 export function Settings({ workspace, services, display, onDisplay, onWorkspace }: SettingsProps & {
   services?: Services; display: Display; onDisplay: (display: Display) => void;
 }) {
+  const [aiStatus, setAiStatus] = useState<{ text: string; error: boolean }>();
   const [status, setStatus] = useState<{ text: string; error: boolean }>();
   const [pending, setPending] = useState(false);
   const [file, setFile] = useState<File>();
   const [confirmation, setConfirmation] = useState('');
 
   async function updateAi(allowAi: boolean) {
-    setPending(true);
+    setPending(true); setAiStatus(undefined);
     try {
       const updated = await api<Workspace>('/workspace/preferences', { method: 'PUT', generation: workspace.generation,
+        preferencesVersion: workspace.preferencesVersion,
         data: { ...workspace.preferences, allowAi } });
       onWorkspace(updated);
-      setStatus({ text: 'Preferencia de IA guardada.', error: false });
-    } catch (issue) { setStatus({ text: message(issue), error: true }); }
+      setAiStatus({ text: 'Preferencia de IA guardada.', error: false });
+    } catch (issue) { setAiStatus({ text: message(issue), error: true }); }
     finally { setPending(false); }
   }
   async function transfer(operation: 'restore' | 'delete') {
@@ -272,6 +277,7 @@ export function Settings({ workspace, services, display, onDisplay, onWorkspace 
         onChange={e => void updateAi(e.target.checked)}/> Permitir solicitudes al proveedor después de confirmarlas</label>
       <p className="muted">{services?.ai.local ? 'El proveedor configurado recibe los datos por loopback. Su conservación depende de su configuración.' :
         'Para OpenAI, se solicita store=false. Los registros de prevención de abuso pueden conservar contenido hasta 30 días por defecto.'}</p>
+      {aiStatus && <Notice error={aiStatus.error}>{aiStatus.text}</Notice>}
     </section>
     <section className="panel settings-panel">
       <div className="section-heading"><span className="section-icon"><LockKeyhole size={19}/></span><h2>Copias y datos personales</h2></div>

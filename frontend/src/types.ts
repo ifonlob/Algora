@@ -165,7 +165,7 @@ export interface Preferences {
   allowAi: boolean;
   dismissed: string[];
 }
-export interface Workspace { generation: string; preferences: Preferences; skills: string[] }
+export interface Workspace { generation: string; preferencesVersion: string; preferences: Preferences; skills: string[] }
 export interface Session {
   id: string;
   problemId: number;

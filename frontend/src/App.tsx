@@ -1,0 +1,132 @@
+import { Component, lazy, Suspense, useEffect, useState, useSyncExternalStore } from 'react';
+import type { PropsWithChildren } from 'react';
+import { BookOpen, CalendarDays, ChartNoAxesColumn, CodeXml, House, LockKeyhole, Moon, Settings2, Sun } from 'lucide-react';
+import { download, stored, useRemote, writeStored } from './api';
+import { CatalogScreen, Home } from './CatalogScreen';
+import { Plan, Progress, Settings } from './LearningScreens';
+import { browserDrafts } from './draft';
+import { languages } from './languages';
+import type { Services, Workspace } from './types';
+import { LoadState, timestamp } from './ui';
+
+const Practice = lazy(() => import('./PracticeScreen'));
+const navigation = [
+  { path: '/', name: 'Inicio', icon: House },
+  { path: '/catalogo', name: 'Catálogo', icon: BookOpen },
+  { path: '/progreso', name: 'Progreso', icon: ChartNoAxesColumn },
+  { path: '/plan', name: 'Plan de práctica', icon: CalendarDays },
+  { path: '/ajustes', name: 'Ajustes', icon: Settings2 },
+] as const;
+
+export interface Display {
+  theme: 'light' | 'dark';
+  font: number;
+  blind: boolean;
+}
+
+function subscribe(change: () => void) {
+  window.addEventListener('hashchange', change);
+  return () => window.removeEventListener('hashchange', change);
+}
+
+function route() { return window.location.hash.slice(1) || '/'; }
+
+class ViewBoundary extends Component<PropsWithChildren, { failed: boolean }> {
+  state = { failed: false };
+  static getDerivedStateFromError() { return { failed: true }; }
+  render() {
+    if (!this.state.failed) return this.props.children;
+    return <><LoadState error="No se pudo cargar esta vista." retry={() => window.location.reload()}/><RecoverOffline/></>;
+  }
+}
+
+export function App() {
+  const [location, query = ''] = useSyncExternalStore(subscribe, route).split('?');
+  const [display, setDisplay] = useState<Display>(() => stored('retolab:display:v1', {
+    theme: window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light',
+    font: 14, blind: false,
+  }));
+  const workspaceRequest = useRemote<Workspace>('/workspace');
+  const services = useRemote<Services>('/services');
+  const [workspaceOverride, setWorkspace] = useState<Workspace>();
+  const workspace = workspaceOverride ?? workspaceRequest.value;
+  const problem = /^\/reto\/(\d+)$/.exec(location);
+  const section = problem ? '/catalogo' : location;
+  const sectionName = problem ? 'Espacio de práctica' : navigation.find(item => item.path === section)?.name ?? 'Algora';
+  const params = new URLSearchParams(query);
+  const topic = params.get('tema') || null;
+  const catalogHref = topic ? `#/catalogo?tema=${encodeURIComponent(topic)}` : '#/catalogo';
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = display.theme;
+    writeStored('retolab:display:v1', display);
+  }, [display]);
+  useEffect(() => {
+    document.title = `${sectionName} · Algora`;
+    window.scrollTo(0, 0);
+  }, [location, sectionName]);
+
+  return <div className={`app ${problem ? 'app-practice' : ''}`}>
+    <a className="skip" href="#contenido" onClick={event => {
+      event.preventDefault();
+      document.getElementById('contenido')?.focus();
+    }}>Saltar al contenido</a>
+    <aside className="sidebar">
+      <a className="brand" href="#/" aria-label="Algora, inicio">
+        <span className="brand-mark"><CodeXml size={22} strokeWidth={2.2} /></span>
+        <span>Algora<small>CUADERNO DE PRÁCTICA</small></span>
+      </a>
+      <nav className="main-nav" aria-label="Navegación principal">
+        {navigation.map(({ path, name, icon: Icon }) => <a key={path}
+          href={problem && path === '/catalogo' ? catalogHref : `#${path}`} aria-current={section === path ? 'page' : undefined}>
+          <Icon size={19} strokeWidth={1.8} /><span>{name}</span>
+        </a>)}
+      </nav>
+      <div className="private"><LockKeyhole size={17} /><div><strong>Espacio privado</strong><small>Solo en este equipo</small></div></div>
+    </aside>
+    <div className="app-content">
+      <div className="topbar">
+        <span>{sectionName}</span>
+        <div className="top-actions">
+          <button className="environment" onClick={services.reload} title="Volver a consultar el estado del ejecutor">
+            <span className={`dot ${services.value?.runner.available ? 'online' : ''}`} />
+            {services.loading ? 'Comprobando ejecutor…' : services.value?.runner.available ? 'Ejecutor disponible' : 'Ejecutor no disponible'}
+          </button>
+          <button className="icon-button" aria-label={display.theme === 'light' ? 'Cambiar a tema oscuro' : 'Cambiar a tema claro'}
+            onClick={() => setDisplay(d => ({ ...d, theme: d.theme === 'light' ? 'dark' : 'light' }))}>
+            {display.theme === 'light' ? <Moon size={18} /> : <Sun size={18} />}
+          </button>
+        </div>
+      </div>
+      <main id="contenido" tabIndex={-1} className={problem ? 'practice-main' : 'main'}>
+        {!workspace ? <><LoadState error={workspaceRequest.error} retry={workspaceRequest.reload} text="Abriendo tu cuaderno…"/>
+          {workspaceRequest.error && <RecoverOffline/>}</> :
+          <ViewBoundary key={location}><Suspense fallback={<LoadState text="Abriendo el editor…"/>}>
+            {problem && <Practice key={`${workspace.generation}:${problem[1]}:${params.get('repaso') ?? ''}`}
+              id={Number(problem[1])} workspace={workspace} services={services.value} display={display}
+              review={params.has('repaso')} initialRun={params.get('ejecucion')} catalogHref={catalogHref} />}
+            {location === '/' && <Home />}
+            {location === '/catalogo' && <CatalogScreen key={topic} blind={display.blind} initialConcept={topic} />}
+            {location === '/progreso' && <Progress workspace={workspace} onWorkspace={setWorkspace} />}
+            {location === '/plan' && <Plan workspace={workspace} onWorkspace={setWorkspace} />}
+            {location === '/ajustes' && <Settings workspace={workspace} services={services.value} display={display}
+              onDisplay={setDisplay} onWorkspace={setWorkspace} />}
+            {!problem && !navigation.some(item => item.path === location) &&
+              <LoadState error="No existe esta página. Puedes volver al inicio desde el menú."/>}
+          </Suspense></ViewBoundary>}
+      </main>
+    </div>
+  </div>;
+}
+
+function RecoverOffline() {
+  const drafts = browserDrafts();
+  if (!drafts.length) return null;
+  return <section className="panel settings-panel"><h2>Respaldo de este navegador</h2>
+    <p>Puedes descargar los cambios pendientes mientras se recupera la conexión.</p>
+    <ul className="records">{drafts.map(item => <li key={item.key}>
+      <div><strong>Reto #{item.problem} · {languages[item.language].label}{item.review ? ' · Repaso' : ''}</strong><p>{timestamp(new Date(item.at).toISOString())}</p></div>
+      <button className="button" onClick={() => download(`reto-${item.problem}-${languages[item.language].file}`, item.code)}>Descargar código</button>
+    </li>)}</ul>
+  </section>;
+}

@@ -264,10 +264,13 @@ function Workbench({ detail, refresh, importJob, pollImport, id, workspace, serv
     {review && <Notice>Repaso: el borrador anterior está oculto. Los cambios de este repaso se guardan en este navegador; las ejecuciones y los hitos quedan en tu historial. <a href={`#/reto/${id}`}>Recuperar borrador anterior</a>.</Notice>}
     {session && <div className="session-bar">
       <span>{session.review ? 'Repaso abierto' : 'Sesión abierta'} · {session.minutes} min{session.goal && ` · ${session.goal}`}</span>
-      <SessionFinish session={session} workspace={workspace} solution={() => ({ code: draft.value.current, language })} onFinish={() => {
-        dashboard.reload();
-        void api<ProblemDetail>(base).then(next => { setStudy(next.study); refresh(); }, issue => setError(message(issue)));
-      }}/>
+      {session.review === review ? <SessionFinish key={session.id} session={session} workspace={workspace}
+        solution={() => ({ code: draft.value.current, language })} onFinish={() => {
+          dashboard.reload();
+          void api<ProblemDetail>(base).then(next => { setStudy(next.study); refresh(); }, issue => setError(message(issue)));
+        }}/> : <a className="inline-link" href={`#/reto/${id}${session.review ? '?repaso=1' : ''}`}>
+        {session.review ? 'Volver al editor del repaso' : 'Volver al editor de la sesión'}
+      </a>}
     </div>}
     <div className="mobile-tabs" role="tablist" aria-label="Panel del espacio de práctica">
       {([['read', 'Enunciado', BookOpen], ['code', 'Editor', CodeXml], ['results', 'Resultados', Terminal]] as const).map(([pane, label, Icon]) =>

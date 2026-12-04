@@ -107,6 +107,9 @@ class Learning {
             Session current = db.one("SELECT * FROM practice_session WHERE id=? FOR UPDATE", this::sessionRow, id);
             if (current == null) throw Api.missing("No existe la sesión.");
             if (current.finishedAt() != null) return current;
+            if (current.review() && (input.code() == null || input.language() == null)) {
+                throw Api.invalid("Cierra el repaso desde su editor para registrar el código y el lenguaje que practicaste.");
+            }
             Language language = Language.orJava(input.language());
             String code = input.code();
             if (code == null) {

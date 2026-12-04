@@ -91,8 +91,11 @@ export function Plan({ workspace, onWorkspace }: SettingsProps) {
         {active ? <>
           <p><strong>Sesión abierta: #{active.problemId}</strong> · {active.minutes} min{active.review ? ' · Repaso' : ''}</p>
           {active.goal && <p>{active.goal}</p>}
-          <a className="button primary" href={`#/reto/${active.problemId}${active.review ? '?repaso=1' : ''}`}>Volver al reto <ArrowRight size={17}/></a>
-          <SessionFinish session={active} workspace={workspace} onFinish={() => { dashboard.reload(); sessions.reload(); }}/>
+          <a className="button primary" href={`#/reto/${active.problemId}${active.review ? '?repaso=1' : ''}`}>
+            {active.review ? 'Volver al editor del repaso' : 'Volver al reto'} <ArrowRight size={17}/>
+          </a>
+          {active.review ? <p className="muted">Cierra el repaso desde su editor para registrar el código que practicaste.</p> :
+            <SessionFinish key={active.id} session={active} workspace={workspace} onFinish={() => { dashboard.reload(); sessions.reload(); }}/>}
         </> : <form className="stack" onSubmit={event => { event.preventDefault(); void start(); }}>
           <p>Reserva {workspace.preferences.minutes} minutos. Puedes elegir cualquier reto de tu catálogo.</p>
           <label>ID del reto<input type="number" min={100} max={999999} required value={problemId} placeholder="595" onChange={e => setProblemId(e.target.value)}/></label>

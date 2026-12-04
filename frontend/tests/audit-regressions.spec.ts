@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import type { Workspace } from '../src/types';
 
 test('conserva los cambios de Notas al consultar el enunciado y el historial', async ({ page }) => {
   await page.goto('/#/reto/116');
@@ -18,4 +19,55 @@ test('conserva los cambios de Notas al consultar el enunciado y el historial', a
   await page.reload();
   await notesButton.click();
   await expect(notes).toHaveValue(text);
+});
+
+test('cierra el repaso con el código y lenguaje de su editor', async ({ page }) => {
+  const problem = 217;
+  const workspace: Workspace = await (await page.request.get('/api/v1/workspace')).json();
+  const headers = { 'X-RetoLab': '1', 'X-RetoLab-Workspace': workspace.generation };
+  const draftPath = `/api/v1/problems/${problem}/draft?language=C`;
+  const { version } = await (await page.request.get(draftPath)).json();
+  const ordinary = await page.request.put(draftPath, {
+    headers, data: { version, code: 'int main(void) { return 0; }', language: 'C' },
+  });
+  expect(ordinary.ok()).toBe(true);
+
+  await page.goto('/#/plan');
+  await page.getByRole('spinbutton', { name: 'ID del reto' }).fill(String(problem));
+  await page.getByRole('checkbox', { name: /Empezar como repaso/ }).check();
+  const started = page.waitForResponse(response => response.url().endsWith('/api/v1/sessions')
+    && response.request().method() === 'POST' && response.status() === 201);
+  await page.getByRole('button', { name: 'Iniciar sesión' }).click();
+  const { id } = await (await started).json();
+  await expect(page).toHaveURL(new RegExp(`/reto/${problem}\\?repaso=1$`));
+  await page.getByRole('combobox', { name: 'Lenguaje' }).selectOption('CPP');
+  const code = 'int main() { return 0; } // código del repaso';
+  const editor = page.getByRole('textbox', { name: 'Código C++', exact: true });
+  await editor.press('Control+End');
+  await editor.press('Control+Shift+Home');
+  await page.keyboard.insertText(code);
+
+  const finishPath = `/api/v1/sessions/${id}`;
+  const withoutCode = await page.request.put(finishPath, {
+    headers, data: { reflection: '', autonomous: false, scheduleReview: false },
+  });
+  expect(withoutCode.status()).toBe(400);
+
+  await page.goto('/#/plan');
+  await expect(page.getByRole('link', { name: 'Volver al editor del repaso' })).toBeVisible();
+  await expect(page.getByText('Terminar sesión y reflexionar')).toHaveCount(0);
+  await page.goto(`/#/reto/${problem}`);
+  await expect(page.getByRole('link', { name: 'Volver al editor del repaso' })).toBeVisible();
+  await expect(page.getByText('Terminar sesión y reflexionar')).toHaveCount(0);
+  await page.getByRole('link', { name: 'Volver al editor del repaso' }).click();
+  await expect(editor).toContainText(code);
+  await page.getByText('Terminar sesión y reflexionar').click();
+  await page.getByRole('checkbox', { name: 'Programar el próximo repaso' }).uncheck();
+  const finished = page.waitForResponse(response => response.url().endsWith(finishPath)
+    && response.request().method() === 'PUT' && response.ok());
+  await page.getByRole('button', { name: 'Cerrar sesión' }).click();
+  const { revisionId } = await (await finished).json();
+  const revision = await page.request.get(`/api/v1/problems/${problem}/revisions/${revisionId}`);
+  expect(revision.ok()).toBe(true);
+  expect(await revision.json()).toMatchObject({ language: 'CPP', code });
 });

@@ -143,6 +143,15 @@ incluyen `code`, `detail` y `diagnosticId`; `409` indica desactualización,
 | `/dashboard`, `/sessions`, `/workspace/preferences` | Evidencias, sesiones y preferencias. |
 | `/backup`, `/personal-data/deletion` | Exportar, restaurar una copia íntegra y borrar datos con confirmación. |
 
+El `GET /workspace` devuelve `preferencesVersion`. Cada `PUT /workspace/preferences`
+envía ese valor en `X-RetoLab-Preferences-Version`, además de la generación del
+cuaderno. La versión cambia al guardar; si falta se recibe `428` y, si ya no está
+vigente, `409 preferencias_en_conflicto`. Así, una pestaña abierta no puede
+deshacer un cambio guardado en otra, incluida una revocación del permiso de IA.
+Al cerrar una sesión de repaso mediante `PUT /sessions/{id}`, hay que enviar el
+código y el lenguaje del editor de repaso. En una sesión ordinaria sigue siendo
+posible cerrar usando el borrador guardado.
+
 La API acepta `JAVA`, `C` y `CPP`, con `JAVA` por defecto al guardar código
 sin indicar lenguaje. La ficha incluye `drafts` por lenguaje y conserva `draft`
 para los clientes de Java. Los borradores anteriores se migran a Java.

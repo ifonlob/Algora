@@ -92,3 +92,31 @@ test('rechaza un plan obsoleto y conserva el cambio de la otra pestaña', async 
   const saved = await (await second.request.get('/api/v1/workspace')).json();
   expect(saved.preferences).toMatchObject({ goal, minutes: 44 });
 });
+
+test('una escritura obsoleta no vuelve a autorizar al proveedor de IA', async ({ request }) => {
+  const path = '/api/v1/workspace/preferences';
+  const workspace: Workspace = await (await request.get('/api/v1/workspace')).json();
+  const headers = { 'X-RetoLab': '1', 'X-RetoLab-Workspace': workspace.generation };
+  const versionHeader = 'X-RetoLab-Preferences-Version';
+  const unversioned = await request.put(path, { headers, data: workspace.preferences });
+  expect(unversioned.status()).toBe(428);
+
+  const enabled = await request.put(path, {
+    headers: { ...headers, [versionHeader]: workspace.preferencesVersion },
+    data: { ...workspace.preferences, allowAi: true },
+  });
+  expect(enabled.ok()).toBe(true);
+  const previous: Workspace = await enabled.json();
+  const fromSameVersion = { ...headers, [versionHeader]: previous.preferencesVersion };
+  const revoked = await request.put(path, {
+    headers: fromSameVersion, data: { ...previous.preferences, allowAi: false },
+  });
+  expect(revoked.ok()).toBe(true);
+  const stale = await request.put(path, {
+    headers: fromSameVersion, data: { ...previous.preferences, goal: 'Cambio desde otra pestaña' },
+  });
+  expect(stale.status()).toBe(409);
+  expect(await stale.json()).toMatchObject({ code: 'preferencias_en_conflicto' });
+  const saved = await (await request.get('/api/v1/workspace')).json();
+  expect(saved.preferences).toMatchObject({ allowAi: false, goal: workspace.preferences.goal });
+});

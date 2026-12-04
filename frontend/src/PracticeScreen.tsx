@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { Activity, lazy, Suspense, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { ArrowDownToLine, ArrowLeft, BookOpen, Braces, CodeXml, Copy, ExternalLink, GitBranch, NotebookPen,
   Play, Save, Star, Terminal } from 'lucide-react';
@@ -285,7 +285,9 @@ function Workbench({ detail, refresh, importJob, pollImport, id, workspace, serv
         <div className="reading-body">
           {reading === 'statement' && <Statement detail={detail} study={study} selected={selected} blind={display.blind}
             importing={importing} onImport={() => void loadSource()} />}
-          {reading === 'notes' && <Notebook study={study} onSave={saveStudy} detail={detail} blind={display.blind}/>}
+          <Activity mode={reading === 'notes' ? 'visible' : 'hidden'}>
+            <Notebook study={study} onSave={saveStudy} detail={detail} blind={display.blind} savingStudy={savingStudy}/>
+          </Activity>
           {reading === 'history' && <History id={id} workspace={workspace} language={language} onRestore={restore} onRun={showRun}
             draftCode={language => drafts[language].code} reviewMode={review} onOfficial={recentOfficial.reload}
             canRestore={language => !restoring && !applying && !['pending', 'saving', 'changed'].includes(drafts[language].state)}/>}

@@ -9,42 +9,49 @@ import type {
 import { Chip, CodeDiff, Empty, LoadState, Notice, Pagination, dateInput, levels, originName, outcomeName,
   runName, schemeName, timestamp, workName } from './ui';
 
-export function Notebook({ study, onSave, detail, blind }: {
-  study: Study; onSave: (study: Study) => Promise<void>; detail: ProblemDetail; blind: boolean;
+export function Notebook({ study, onSave, detail, blind, savingStudy }: {
+  study: Study; onSave: (study: Study) => Promise<void>; detail: ProblemDetail; blind: boolean; savingStudy: boolean;
 }) {
-  const [values, setValues] = useState(study);
-  const [classification, setClassification] = useState<Classification | null>(study.classification);
+  const [edits, setEdits] = useState<Partial<Study>>({});
+  const values = { ...study, ...edits };
+  const classification = values.classification;
   const [status, setStatus] = useState<{ error: boolean; text: string }>();
-  const [pending, setPending] = useState(false);
+  const pendingText = Object.keys(edits).length ? 'Cambios sin guardar.' : status?.text;
+  function edit(change: Partial<Study>) {
+    setEdits(previous => ({ ...previous, ...change }));
+    setStatus(undefined);
+  }
+  function setClassification(next: Classification | null) { edit({ classification: next }); }
   async function submit() {
-    setPending(true); setStatus(undefined);
+    if (savingStudy) return;
+    setStatus(undefined);
     try {
-      await onSave({ ...values, favorite: study.favorite, classification: blind ? study.classification : classification, version: study.version });
+      await onSave({ ...values, classification: blind ? study.classification : classification });
+      setEdits(current => current === edits ? {} : current);
       setStatus({ error: false, text: 'Ficha personal guardada.' });
     } catch (issue) { setStatus({ error: true, text: message(issue) }); }
-    finally { setPending(false); }
   }
   return <form className="stack notebook" onSubmit={e => { e.preventDefault(); void submit(); }}>
     <h2>Mis notas y estado</h2>
     <div className="form-grid">
-      <label>Trabajo<select value={values.work} onChange={e => setValues({ ...values, work: e.target.value as Study['work'] })}>
+      <label>Trabajo<select value={values.work} onChange={e => edit({ work: e.target.value as Study['work'] })}>
         {Object.entries(workName).map(([v, name]) => <option value={v} key={v}>{name}</option>)}
       </select></label>
-      <label>Fecha de repaso<input type="date" value={values.reviewAt ?? ''} onChange={e => setValues({ ...values, reviewAt: e.target.value || null })}/></label>
+      <label>Fecha de repaso<input type="date" value={values.reviewAt ?? ''} onChange={e => edit({ reviewAt: e.target.value || null })}/></label>
     </div>
     <label>Notas, razonamiento y errores<textarea rows={5} maxLength={12000} value={values.notes}
-      placeholder="Anota lo que comprobaste y qué probarías después." onChange={e => setValues({ ...values, notes: e.target.value })}/></label>
-    <label>Dificultad para mí<select value={values.personalLevel ?? ''} onChange={e => setValues({
-      ...values, personalLevel: e.target.value ? Number(e.target.value) : null,
+      placeholder="Anota lo que comprobaste y qué probarías después." onChange={e => edit({ notes: e.target.value })}/></label>
+    <label>Dificultad para mí<select value={values.personalLevel ?? ''} onChange={e => edit({
+      personalLevel: e.target.value ? Number(e.target.value) : null,
     })}><option value="">Sin valoración personal</option>{levels.slice(1).map((level, index) => <option value={index + 1} key={level}>{level}</option>)}</select></label>
-    <label>Esquema de entrada personal<select value={values.inputScheme ?? ''} onChange={e => setValues({
-      ...values, inputScheme: (e.target.value || null) as Scheme | null,
+    <label>Esquema de entrada personal<select value={values.inputScheme ?? ''} onChange={e => edit({
+      inputScheme: (e.target.value || null) as Scheme | null,
     })}><option value="">Usar sugerencia del catálogo</option>
       {Object.entries(schemeName).map(([v, name]) => <option value={v} key={v}>{name}</option>)}</select></label>
     <details><summary>Importar enunciado personal</summary>
       <p className="muted">Pega texto que puedas conservar para tu práctica. Puedes incluir entrada, salida y restricciones. Se guarda como texto.</p>
       <label>Enunciado privado<textarea rows={5} maxLength={24000} value={values.privateStatement}
-        onChange={e => setValues({ ...values, privateStatement: e.target.value })}/></label>
+        onChange={e => edit({ privateStatement: e.target.value })}/></label>
     </details>
     {!blind && <details><summary>Revisar clasificación didáctica</summary>
       <p className="muted">Los cambios se registran como revisión personal. El nivel general se conserva separado de tu valoración.</p>
@@ -66,8 +73,9 @@ export function Notebook({ study, onSave, detail, blind }: {
           reason: source?.reason ?? '', confidence: source?.confidence ?? 'BAJA' });
       }}>Definir clasificación</button>}
     </details>}
-    <button className="button primary" disabled={pending}>Guardar ficha personal</button>
-    {status && <Notice error={status.error}>{status.text}</Notice>}
+    <button className="button primary" disabled={savingStudy}>Guardar ficha personal</button>
+    {status?.error ? <Notice error>{status.text}</Notice> :
+      pendingText && <p className="muted" role="status">{pendingText}</p>}
   </form>;
 }
 

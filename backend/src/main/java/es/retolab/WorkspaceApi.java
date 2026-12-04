@@ -43,8 +43,12 @@ class WorkspaceApi {
 
     @PutMapping("/workspace/preferences")
     Learning.Workspace preferences(@RequestHeader(Api.WORKSPACE) UUID workspace,
+                                   @RequestHeader(value = Api.PREFERENCES_VERSION, required = false) UUID version,
                                    @Valid @RequestBody Learning.Preferences input) {
-        return learning.preferences(workspace, input);
+        if (version == null) {
+            throw new Api(428, "falta_version_preferencias", "Recarga la página para obtener la versión de las preferencias.");
+        }
+        return learning.preferences(workspace, version, input);
     }
 
     @GetMapping("/services")

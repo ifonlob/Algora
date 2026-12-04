@@ -65,14 +65,21 @@ class Learning {
         });
     }
 
-    Workspace preferences(UUID generation, Preferences input) {
+    Workspace preferences(UUID generation, UUID version, Preferences input) {
         Db.checkedText(input.goal(), 1000, "El objetivo");
         if (!SKILLS.containsAll(input.concepts()) || !input.dismissed().stream().allMatch(
                 s -> Set.of("compilacion", "ejecucion", "formato", "limites").contains(s))) {
             throw Api.invalid("Revisa los conceptos o las observaciones.");
         }
         return db.replace(generation, () -> {
-            db.sql.update("UPDATE workspace SET settings=?::jsonb,preferences_version=gen_random_uuid()", db.encode(input));
+            int updated = db.sql.update("""
+                    UPDATE workspace SET settings=?::jsonb,preferences_version=gen_random_uuid()
+                    WHERE preferences_version=?
+                    """, db.encode(input), version);
+            if (updated == 0) {
+                throw new Api(409, "preferencias_en_conflicto",
+                        "Las preferencias cambiaron en otra pestaña. Recarga para ver los valores guardados antes de volver a guardar.");
+            }
             if (!input.allowAi()) {
                 db.sql.update("UPDATE tutoring SET state='CANCELED' WHERE provider<>'local' AND state IN ('QUEUED','RUNNING')");
             }

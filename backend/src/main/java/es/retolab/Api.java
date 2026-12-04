@@ -26,6 +26,7 @@ import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 final class Api extends RuntimeException {
     static final String WORKSPACE = "X-RetoLab-Workspace";
+    static final String PREFERENCES_VERSION = "X-RetoLab-Preferences-Version";
     final int status;
     final String code;
 

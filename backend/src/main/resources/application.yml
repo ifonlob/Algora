@@ -1,0 +1,32 @@
+server:
+  address: 127.0.0.1
+  port: ${RETOLAB_API_PORT:8741}
+  shutdown: graceful
+  error:
+    include-message: never
+    include-stacktrace: never
+spring:
+  threads:
+    virtual:
+      enabled: true
+  datasource:
+    url: ${RETOLAB_JDBC_URL:jdbc:postgresql://127.0.0.1:${RETOLAB_DB_PORT:55432}/retolab}
+    username: ${RETOLAB_DB_USER:retolab}
+    password: ${RETOLAB_DB_PASSWORD:solo-desarrollo-local}
+    hikari:
+      maximum-pool-size: 8
+  jdbc:
+    template:
+      query-timeout: 15
+  jackson:
+    deserialization:
+      fail-on-unknown-properties: true
+  lifecycle:
+    timeout-per-shutdown-phase: 15s
+retolab:
+  runner-url: http://127.0.0.1:${RETOLAB_RUNNER_PORT:8742}
+  runner-token: ${RETOLAB_RUNNER_TOKEN:}
+  ai-url: ${RETOLAB_AI_URL:https://api.openai.com/v1}
+  ai-key: ${RETOLAB_AI_KEY:}
+  ai-model: ${RETOLAB_AI_MODEL:}
+  load-samples: ${RETOLAB_LOAD_SAMPLES:true}

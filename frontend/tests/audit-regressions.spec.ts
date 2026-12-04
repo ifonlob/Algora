@@ -71,3 +71,24 @@ test('cierra el repaso con el código y lenguaje de su editor', async ({ page })
   expect(revision.ok()).toBe(true);
   expect(await revision.json()).toMatchObject({ language: 'CPP', code });
 });
+
+test('rechaza un plan obsoleto y conserva el cambio de la otra pestaña', async ({ page, context }) => {
+  const second = await context.newPage();
+  await Promise.all([page.goto('/#/plan'), second.goto('/#/plan')]);
+  const goal = `Objetivo guardado ${Date.now()}`;
+  await page.getByRole('textbox', { name: 'Objetivo' }).fill(goal);
+  const minutes = second.getByRole('spinbutton', { name: 'Minutos por sesión' });
+  await minutes.fill('43');
+  await page.getByRole('button', { name: 'Guardar plan' }).click();
+  await expect(page.getByText('Plan guardado.')).toBeVisible();
+  await second.getByRole('button', { name: 'Guardar plan' }).click();
+  await expect(second.getByText(/Las preferencias cambiaron en otra pestaña/)).toBeVisible();
+  await expect(minutes).toHaveValue('43');
+  await second.reload();
+  await expect(second.getByRole('textbox', { name: 'Objetivo' })).toHaveValue(goal);
+  await minutes.fill('44');
+  await second.getByRole('button', { name: 'Guardar plan' }).click();
+  await expect(second.getByText('Plan guardado.')).toBeVisible();
+  const saved = await (await second.request.get('/api/v1/workspace')).json();
+  expect(saved.preferences).toMatchObject({ goal, minutes: 44 });
+});

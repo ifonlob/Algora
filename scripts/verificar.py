@@ -15,10 +15,12 @@ class API:
         self.base = base.rstrip("/") + "/api/v1"
         self.generation = self.call("/workspace")["generation"]
 
-    def call(self, path, data=None, method=None, status=200):
+    def call(self, path, data=None, method=None, status=200, preferences_version=None):
         headers = {"X-RetoLab": "1", "Content-Type": "application/json"}
         if hasattr(self, "generation"):
             headers["X-RetoLab-Workspace"] = self.generation
+        if preferences_version is not None:
+            headers["X-RetoLab-Preferences-Version"] = preferences_version
         request = urllib.request.Request(
             self.base + path, headers=headers,
             data=None if data is None else json.dumps(data).encode(), method=method,
@@ -70,7 +72,8 @@ def outcome(detail):
 
 
 def test_ai(api, matched, with_ai):
-    prefs = api.call("/workspace")["preferences"]
+    workspace = api.call("/workspace")
+    prefs = workspace["preferences"]
     assert not prefs["allowAi"]
     request = {
         "action": "HINT", "level": 1, "instructions": "Mantén mi bucle",
@@ -86,7 +89,8 @@ def test_ai(api, matched, with_ai):
         return
     provider = api.call("/services")["ai"]
     assert provider["configured"] and provider["local"], "La prueba usa exclusivamente un proveedor local."
-    api.call("/workspace/preferences", {**prefs, "allowAi": True}, "PUT")
+    api.call("/workspace/preferences", {**prefs, "allowAi": True}, "PUT",
+             preferences_version=workspace["preferencesVersion"])
     try:
         queued = api.call("/problems/595/tutor", {
             **request, "action": "REVIEW", "level": 3, "send": True,
@@ -99,7 +103,9 @@ def test_ai(api, matched, with_ai):
         assert result["revisionId"] == request["revisionId"] and result["promptVersion"] == "algora-es-2"
         print("IA real por loopback, modelo listado y revisión correcta: OK", flush=True)
     finally:
-        api.call("/workspace/preferences", prefs, "PUT")
+        workspace = api.call("/workspace")
+        api.call("/workspace/preferences", {**workspace["preferences"], "allowAi": False}, "PUT",
+                 preferences_version=workspace["preferencesVersion"])
 
 
 def api_flow(api, with_ai):

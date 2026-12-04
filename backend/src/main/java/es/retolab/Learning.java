@@ -29,7 +29,7 @@ class Learning {
         }
     }
 
-    record Workspace(UUID generation, Preferences preferences, List<String> skills) {}
+    record Workspace(UUID generation, UUID preferencesVersion, Preferences preferences, List<String> skills) {}
     record StartSession(@Min(100) @Max(999999) int problemId, @NotNull @Size(max = 250) String goal,
                         @Min(5) @Max(180) int minutes, boolean review) {}
     record EndSession(@NotNull @Size(max = 4000) String reflection, boolean autonomous, boolean scheduleReview,
@@ -57,10 +57,11 @@ class Learning {
     }
 
     Workspace workspace() {
-        return db.one("SELECT generation,settings FROM workspace", (row, n) -> {
+        return db.one("SELECT generation,preferences_version,settings FROM workspace", (row, n) -> {
             JsonNode settings = db.node(row, "settings");
             Preferences prefs = settings.isEmpty() ? Preferences.defaults() : db.json.convertValue(settings, Preferences.class);
-            return new Workspace(row.getObject("generation", UUID.class), prefs, SKILLS);
+            return new Workspace(row.getObject("generation", UUID.class),
+                    row.getObject("preferences_version", UUID.class), prefs, SKILLS);
         });
     }
 
@@ -71,7 +72,7 @@ class Learning {
             throw Api.invalid("Revisa los conceptos o las observaciones.");
         }
         return db.replace(generation, () -> {
-            db.sql.update("UPDATE workspace SET settings=?::jsonb", db.encode(input));
+            db.sql.update("UPDATE workspace SET settings=?::jsonb,preferences_version=gen_random_uuid()", db.encode(input));
             if (!input.allowAi()) {
                 db.sql.update("UPDATE tutoring SET state='CANCELED' WHERE provider<>'local' AND state IN ('QUEUED','RUNNING')");
             }

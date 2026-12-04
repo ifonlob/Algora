@@ -1,0 +1,134 @@
+{
+  "382": {
+    "hash": "5513768379af306aeba939ae86d4510f49ee2b6440140a511b18a106a3734c73",
+    "readOn": "2026-12-03",
+    "estimate": {
+      "level": 3,
+      "concepts": ["Intervalos", "Ordenación", "Recorridos"],
+      "prerequisites": ["Arrays", "Bucles"],
+      "reason": "Hay que detectar huecos en la cobertura de las antenas. El orden de los centros no garantiza el orden de los extremos de los intervalos.",
+      "confidence": "MEDIA"
+    }
+  },
+  "503": {
+    "hash": "29bb50d7add3f523704045377a363bfb3976f181e8eb94ac514cb184a43a7c0f",
+    "readOn": "2026-12-03",
+    "estimate": {
+      "level": 2,
+      "concepts": ["Aritmética", "Bucles", "Arrays"],
+      "prerequisites": ["Enteros", "Bucles simples"],
+      "reason": "Los dados tienen pocas caras: se pueden contar las sumas de todas las parejas. Hay que presentar en orden todas las sumas empatadas.",
+      "confidence": "MEDIA"
+    }
+  },
+  "527": {
+    "hash": "59e1ff5ebd6ea46635b0a9225c967e1874f75f2782827ba9f330259a8e5a465c",
+    "readOn": "2026-12-03",
+    "estimate": {
+      "level": 3,
+      "concepts": ["Aritmética", "Cadenas", "Divisibilidad"],
+      "prerequisites": ["Recorrer una cadena", "Resto de una división"],
+      "reason": "Los casos pueden tener hasta 100 dígitos en cualquier orden. Hay que combinar condiciones de divisibilidad para elegir el menor número de dígitos que falta.",
+      "confidence": "MEDIA"
+    }
+  },
+  "613": {
+    "hash": "dfa248c5ee297f06181aee835d996df1fe455e3e5403e30e8c25de593ebfb941",
+    "readOn": "2026-12-03",
+    "estimate": {
+      "level": 3,
+      "concepts": ["Aritmética", "Bucles", "Divisibilidad"],
+      "prerequisites": ["Bucles simples", "Resto de una división"],
+      "reason": "La longitud buscada puede acercarse al millón. Hay que seguir los restos sin construir el número completo.",
+      "confidence": "MEDIA"
+    }
+  },
+  "684": {
+    "hash": "0a42f7a64ef27dfd8c18629229866f335be7c256d798fabaf4b6c9b900e9e2bd",
+    "readOn": "2026-12-03",
+    "estimate": {
+      "level": 4,
+      "concepts": ["Geometría", "Aritmética", "Ordenación"],
+      "prerequisites": ["Sucesiones", "Coordenadas"],
+      "reason": "La numeración llega a mil millones. Hay que localizar el anillo y distinguir esquinas y lados para identificar los vecinos sin construir el panal entero.",
+      "confidence": "MEDIA"
+    }
+  },
+  "737": {
+    "hash": "228260a976ac380729afd66ec586668d72b56b2ac53cfa68cbdab38a1b8c6766",
+    "readOn": "2026-12-03",
+    "estimate": {
+      "level": 3,
+      "concepts": ["Arrays", "Sumas prefijas", "Tipos y desbordamientos"],
+      "prerequisites": ["Bucles", "Acumuladores"],
+      "reason": "La muralla puede tener medio millón de secciones. Conviene preparar sumas de tramos para responder a muchas consultas y usar un tipo que admita sus totales.",
+      "confidence": "MEDIA"
+    }
+  },
+  "755": {
+    "hash": "2701d0495401b7a5a3523098fcf4ab0f5d02fa9f941091c7e0991209e4efd373",
+    "readOn": "2026-12-03",
+    "estimate": {
+      "level": 3,
+      "concepts": ["Aritmética", "Divisibilidad", "Tipos y desbordamientos"],
+      "prerequisites": ["Máximo común divisor", "Enteros de 64 bits"],
+      "reason": "Hay que relacionar el lado de una parcela con ambas dimensiones y realizar el recuento sin desbordar un entero de 32 bits.",
+      "confidence": "MEDIA"
+    }
+  },
+  "776": {
+    "hash": "ca5339f49a077838bbde135edea58f10ee2cd85ef1d16f098c406b8ea28a57ea",
+    "readOn": "2026-12-03",
+    "estimate": {
+      "level": 3,
+      "concepts": ["Intervalos", "Recorridos", "Dos punteros"],
+      "prerequisites": ["Bucles", "Arrays"],
+      "reason": "La entrada ordena los pasajes y los golpes de platillo. Los límites exigen aprovechar ese orden para comprobar solapamientos sin volver a recorrer todos los pasajes para cada golpe.",
+      "confidence": "MEDIA"
+    }
+  },
+  "777": {
+    "hash": "cc9bc79123107a21e4d53e799311a874ec088833defbe3cc1a59fd1fa2e2a552",
+    "readOn": "2026-12-03",
+    "estimate": {
+      "level": 3,
+      "concepts": ["Aritmética", "Divisibilidad"],
+      "prerequisites": ["Fracciones", "Máximo común divisor"],
+      "reason": "El primer reencuentro en la salida puede ocurrir antes de terminar. Hay que trabajar con la proporción entre las velocidades y contar los cruces anteriores a ese instante.",
+      "confidence": "MEDIA"
+    }
+  },
+  "797": {
+    "hash": "fdd3f37acbcaa09be5185c366c50d9eb8e6b87c8de5fe7b220b56a1adf451c95",
+    "readOn": "2026-12-03",
+    "estimate": {
+      "level": 4,
+      "concepts": ["Algoritmos voraces", "Recorridos", "Cadenas"],
+      "prerequisites": ["Conteo de frecuencias", "Condicionales"],
+      "reason": "Hay que separar los casos imposibles y razonar qué cambios pueden resolverse juntos con un intercambio para minimizar las operaciones.",
+      "confidence": "MEDIA"
+    }
+  },
+  "800": {
+    "hash": "cd541493a3754a94c5d38bd0e454af0b3be81e6fbb767db3c84f1c1740b4e9ac",
+    "readOn": "2026-12-03",
+    "estimate": {
+      "level": 3,
+      "concepts": ["Aritmética", "Divisibilidad", "Tipos y desbordamientos"],
+      "prerequisites": ["Divisores", "Enteros de 64 bits"],
+      "reason": "Simular los cambios no es viable hasta 10¹⁸. Hay que razonar sobre la paridad de los divisores y cuidar la precisión de las operaciones.",
+      "confidence": "MEDIA"
+    }
+  },
+  "848": {
+    "hash": "f267063c3c477c4cfcb77683a9085aa728a374073b140a9ef17ab0ac869aa5df",
+    "readOn": "2026-12-03",
+    "estimate": {
+      "level": 5,
+      "concepts": ["Grafos", "Programación dinámica", "Aritmética"],
+      "prerequisites": ["Grafos dirigidos", "Orden topológico", "Aritmética modular"],
+      "reason": "Las secuencias forman un grafo sin ciclos. Se cuentan caminos hacia dos tipos de final, reutilizando resultados y aplicando el módulo indicado.",
+      "confidence": "MEDIA"
+    }
+  }
+}

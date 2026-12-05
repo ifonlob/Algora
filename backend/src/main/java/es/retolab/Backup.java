@@ -37,7 +37,8 @@ class Backup {
             ObjectNode rows = backup.putObject("tables");
             for (String table : TABLES) {
                 String source = table.equals("problem") ? "(SELECT " + PROBLEM_COLUMNS + " FROM problem)" : table;
-                String json = db.sql.queryForObject("SELECT COALESCE(jsonb_agg(to_jsonb(row)), '[]')::text FROM " + source + " row",
+                String row = table.equals("tutoring") ? "to_jsonb(row) - 'provider_version'" : "to_jsonb(row)";
+                String json = db.sql.queryForObject("SELECT COALESCE(jsonb_agg(" + row + "), '[]')::text FROM " + source + " row",
                         String.class);
                 rows.set(table, db.parse(json));
             }
@@ -65,6 +66,9 @@ class Backup {
                         throw Api.invalid("La copia contiene un lenguaje de solución no reconocido.");
                     }
                 }
+            }
+            if (table.equals("tutoring")) {
+                for (JsonNode row : contents) ((ObjectNode) row).remove("provider_version");
             }
         }
         Learning.Preferences preferences;

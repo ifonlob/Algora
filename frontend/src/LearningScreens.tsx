@@ -1,6 +1,7 @@
 import { useState } from 'react';
+import type { FormEvent } from 'react';
 import { ArrowRight, CalendarDays, Download, LockKeyhole, Play, RotateCcw, Target, Upload } from 'lucide-react';
-import { api, message, useRemote } from './api';
+import { api, ApiError, message, useRemote } from './api';
 import { ImportCenter } from './CatalogScreen';
 import { languageIds, languages } from './languages';
 import type { Display } from './App';
@@ -197,14 +198,13 @@ function PreferenceForm({ workspace, onWorkspace }: SettingsProps) {
   </form>;
 }
 
-export function Settings({ workspace, services, display, onDisplay, onWorkspace }: SettingsProps & {
-  services?: Services; display: Display; onDisplay: (display: Display) => void;
+function TutorSettings({ workspace, onWorkspace, ai, reloadServices, loading }: SettingsProps & {
+  ai?: Services['ai']; reloadServices: () => void; loading: boolean;
 }) {
+  const [source, setSource] = useState<'NVIDIA' | 'SERVER'>('NVIDIA');
   const [aiStatus, setAiStatus] = useState<{ text: string; error: boolean }>();
-  const [status, setStatus] = useState<{ text: string; error: boolean }>();
   const [pending, setPending] = useState(false);
-  const [file, setFile] = useState<File>();
-  const [confirmation, setConfirmation] = useState('');
+  const destination = source === 'NVIDIA' ? 'https://integrate.api.nvidia.com/v1' : ai?.serverDestination;
 
   async function updateAi(allowAi: boolean) {
     setPending(true); setAiStatus(undefined);
@@ -217,6 +217,74 @@ export function Settings({ workspace, services, display, onDisplay, onWorkspace 
     } catch (issue) { setAiStatus({ text: message(issue), error: true }); }
     finally { setPending(false); }
   }
+
+  async function changeProvider(values?: FormData) {
+    if (!ai) return;
+    setPending(true); setAiStatus(undefined);
+    try {
+      if (values) {
+        await api<Services['ai']>('/tutor/provider', { method: 'PUT', generation: workspace.generation,
+          data: { source, version: ai.version, model: values.get('model'), apiKey: values.get('apiKey') } });
+      } else {
+        await api<Services['ai']>(`/tutor/provider?version=${encodeURIComponent(ai.version)}`,
+          { method: 'DELETE', generation: workspace.generation });
+      }
+      reloadServices();
+      setAiStatus({ text: values ? 'Proveedor temporal guardado.' : 'Proveedor temporal retirado.', error: false });
+    } catch (issue) {
+      if (issue instanceof ApiError && issue.code === 'proveedor_cambiado') reloadServices();
+      setAiStatus({ text: message(issue), error: true });
+    } finally { setPending(false); }
+  }
+
+  function submitProvider(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const values = new FormData(form);
+    form.reset();
+    void changeProvider(values);
+  }
+
+  return <section className="panel settings-panel" aria-labelledby="tutor-settings">
+    <h2 id="tutor-settings">Tutor y privacidad</h2>
+    <p>Las dos primeras ayudas se generan localmente. Los niveles avanzados pueden enviar el código y, si adjuntas una ejecución, partes de las pruebas y diagnósticos al proveedor indicado.</p>
+    <p className="wrap-anywhere">{ai?.configured ? <>Configurado: <strong>{ai.destination}</strong> · {ai.model}
+      {ai.temporary ? ' (temporal)' : ' (servidor)'}.</> : 'No hay proveedor activo.'}</p>
+    <form className="stack" onSubmit={submitProvider} autoComplete="off">
+      <p className="muted">La configuración temporal se conserva hasta que la quites o reinicies Algora. Guardar la clave no inicia consultas.</p>
+      <div className="form-grid">
+        <label>Proveedor<select value={source} disabled={pending} onChange={e => setSource(e.target.value === 'SERVER' ? 'SERVER' : 'NVIDIA')}>
+          <option value="NVIDIA">NVIDIA API Catalog</option>
+          <option value="SERVER" disabled={!ai?.serverDestination}>Proveedor configurado en el servidor</option>
+        </select></label>
+        <label>Identificador del modelo<input name="model" required maxLength={200} disabled={pending} spellCheck={false}/></label>
+      </div>
+      <label>Clave API<input name="apiKey" type="password" autoComplete="off" required maxLength={2048} disabled={pending}/></label>
+      {destination && <p className="muted wrap-anywhere">Destino de la clave: <code>{destination}</code></p>}
+      <div className="actions wrap">
+        <button className="button primary" disabled={!ai || !destination || pending || loading}>Guardar proveedor temporal</button>
+        {ai?.temporary && <button className="button" type="button" disabled={pending || loading}
+          onClick={() => void changeProvider()}>Quitar proveedor temporal</button>}
+        {!ai && !loading && <button className="button" type="button" onClick={reloadServices}>Volver a consultar la configuración</button>}
+      </div>
+    </form>
+    <label className="check"><input type="checkbox" disabled={pending || loading || (!ai?.configured && !workspace.preferences.allowAi)}
+      checked={workspace.preferences.allowAi} onChange={e => void updateAi(e.target.checked)}/>
+      Permitir solicitudes al proveedor después de confirmarlas</label>
+    <p className="muted">La conservación de los datos enviados depende del proveedor. Cada consulta exige tu confirmación.</p>
+    {aiStatus && <Notice error={aiStatus.error}>{aiStatus.text}</Notice>}
+  </section>;
+}
+
+export function Settings({ workspace, services, display, onDisplay, onWorkspace, reloadServices, servicesLoading }: SettingsProps & {
+  services?: Services; display: Display; onDisplay: (display: Display) => void;
+  reloadServices: () => void; servicesLoading: boolean;
+}) {
+  const [status, setStatus] = useState<{ text: string; error: boolean }>();
+  const [pending, setPending] = useState(false);
+  const [file, setFile] = useState<File>();
+  const [confirmation, setConfirmation] = useState('');
+
   async function transfer(operation: 'restore' | 'delete') {
     setPending(true); setStatus(undefined);
     try {
@@ -268,17 +336,8 @@ export function Settings({ workspace, services, display, onDisplay, onWorkspace 
       </section>
     </div>
     <ImportCenter workspace={workspace}/>
-    <section className="panel settings-panel">
-      <h2>Tutor y privacidad</h2>
-      <p>Las dos primeras ayudas se generan localmente. Los niveles avanzados pueden enviar el código y, si adjuntas una ejecución, partes de las pruebas y diagnósticos al proveedor indicado.</p>
-      <p>{services?.ai.configured ? <>Configurado: <strong>{services.ai.destination}</strong> · {services.ai.model}.</> :
-        'Configura un proveedor y un modelo disponibles en el servidor para activar las consultas avanzadas.'}</p>
-      <label className="check"><input type="checkbox" disabled={pending || !services?.ai.configured} checked={workspace.preferences.allowAi}
-        onChange={e => void updateAi(e.target.checked)}/> Permitir solicitudes al proveedor después de confirmarlas</label>
-      <p className="muted">{services?.ai.local ? 'El proveedor configurado recibe los datos por loopback. Su conservación depende de su configuración.' :
-        'Para OpenAI, se solicita store=false. Los registros de prevención de abuso pueden conservar contenido hasta 30 días por defecto.'}</p>
-      {aiStatus && <Notice error={aiStatus.error}>{aiStatus.text}</Notice>}
-    </section>
+    <TutorSettings workspace={workspace} onWorkspace={onWorkspace} ai={services?.ai}
+      reloadServices={reloadServices} loading={servicesLoading}/>
     <section className="panel settings-panel">
       <div className="section-heading"><span className="section-icon"><LockKeyhole size={19}/></span><h2>Copias y datos personales</h2></div>
       <p>La copia contiene código, pruebas, revisiones y progreso con sus relaciones. Guárdala de forma privada.</p>

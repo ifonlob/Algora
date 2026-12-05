@@ -234,6 +234,8 @@ Mostrar a qué revisión se refiere el análisis, distinguir hechos de hipótesi
 
 Usar bloques de código legibles, fórmulas accesibles y explicaciones progresivas. Las sugerencias de modificación deben ser revisables y voluntarias. La disponibilidad del tutor, el proveedor y el envío de código deben ser transparentes. No presentar afirmaciones de la IA como mediciones objetivas del progreso.
 
+En Ajustes → Tutor y privacidad, mostrar destino y duración antes de guardar una clave en un campo enmascarado. Distinguir el proveedor temporal del de arranque, separar el guardado del permiso de envío y mostrar el resultado de cada acción. En el cuaderno, un cambio de proveedor requiere confirmar el nuevo destino.
+
 ## 17. Progreso y aprendizaje
 
 Priorizar respuestas accionables: qué he practicado, qué evidencia tengo de dominio, qué debo reforzar y qué reto conviene hacer después.

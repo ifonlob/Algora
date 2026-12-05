@@ -25,9 +25,10 @@ class WorkspaceApi {
     private final Tutor tutor;
     private final Backup backup;
     private final CodeRunner runner;
+    private final ChatProvider chatProvider;
 
     WorkspaceApi(Catalog catalog, Practice practice, Importer importer, Runs runs, Learning learning, Tutor tutor,
-                 Backup backup, CodeRunner runner) {
+                 Backup backup, CodeRunner runner, ChatProvider chatProvider) {
         this.catalog = catalog;
         this.practice = practice;
         this.importer = importer;
@@ -36,6 +37,7 @@ class WorkspaceApi {
         this.tutor = tutor;
         this.backup = backup;
         this.runner = runner;
+        this.chatProvider = chatProvider;
     }
 
     @GetMapping("/workspace")
@@ -200,6 +202,17 @@ class WorkspaceApi {
 
     @GetMapping("/tutor/{id}")
     Tutor.Review review(@PathVariable UUID id) { return tutor.get(id); }
+
+    @PutMapping("/tutor/provider")
+    AIProvider.Info configureTutor(@RequestHeader(Api.WORKSPACE) UUID workspace,
+                                   @Valid @RequestBody ChatProvider.Change input) {
+        return chatProvider.configure(workspace, input);
+    }
+
+    @DeleteMapping("/tutor/provider")
+    AIProvider.Info removeTutor(@RequestHeader(Api.WORKSPACE) UUID workspace, @RequestParam UUID version) {
+        return chatProvider.remove(workspace, version);
+    }
 
     @DeleteMapping("/tutor/{id}")
     Tutor.Review cancelTutor(@PathVariable UUID id, @RequestHeader(Api.WORKSPACE) UUID workspace) { return tutor.cancel(id, workspace); }

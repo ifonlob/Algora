@@ -1,5 +1,7 @@
 # Verificación de Algora
 
+> Este registro conserva resultados históricos y nuevas campañas con su alcance explícito. No atribuir resultados anteriores a otra revisión sin repetir las comprobaciones pertinentes.
+
 ## Evidencia del flujo CI/CD (5 de diciembre de 2026)
 
 Base `e4974b0`, rama `ci/github-actions-workflow`, Linux x86-64. `scripts/task check`: Maven verify (7 pruebas JUnit), instalación desde el lockfile, TypeScript, Vite y sintaxis del runner. `bash scripts/tests/task.sh`: Git real en un repositorio temporal con espacios, remoto bare y API gh simulada; creación, reutilización, preservación de cambios, rechazo de destinos no autorizados y límite de intentos. Los siete comandos aparecen en el registro local `/api/command` de OpenCode 2.4.5 consultado con la ubicación del worktree.
@@ -12,9 +14,19 @@ El estado remoto se consulta para el HEAD concreto del PR (`scripts/task ci`): l
 
 **Sonda local ampliada:** se leyó `memory.max=402653184` y `pids.max=48` en dos cgroups propios. Tanto la cancelación HTTP como `SIGTERM` retiraron los dos procesos de prueba, la unidad, el cgroup y el temporal. Un servicio nuevo rechazó el identificador anterior y completó una muestra nueva. No se provocó agotamiento de recursos ni cierre abrupto.
 
-## Reproducir
+## 1. Propósito y relación documental
 
-Compilación y pruebas de importación y comparación:
+Este registro conserva procedimientos reproducibles, resultados y límites de la evidencia. [SPEC.md](../SPEC.md) define requisitos; [ARCHITECTURE.md](../ARCHITECTURE.md) e [arquitectura.md](arquitectura.md) definen invariantes y contratos; [DESIGN.md](../DESIGN.md) define el comportamiento visual; [ROADMAP.md](../ROADMAP.md) organiza las tareas; [AGENTS.md](../AGENTS.md) gobierna el proceso. Los resultados históricos ayudan a priorizar M0 y M1, pero no cierran automáticamente sus tareas.
+
+Distinguir tres ejes al registrar una evidencia:
+
+- **Vigencia:** histórica documentada o verificación actual sobre la revisión y el estado del árbol indicados.
+- **Método:** inspección estática, comprobación manual, prueba con dobles o integración real; si una prueba combina servicios reales y respuestas interceptadas, identificar cada uno.
+- **Resultado:** superada, fallida, pendiente o bloqueada. Pendiente significa que no se ha ejecutado; bloqueada identifica qué lo impidió. Un build correcto acredita su propio alcance, no la integración.
+
+## 2. Reproducir
+
+Compilación y pruebas de importación y comparación (desde la raíz):
 
 ```bash
 (cd backend && ./mvnw test)
@@ -22,10 +34,7 @@ Compilación y pruebas de importación y comparación:
 python3 runner/server.py --check
 ```
 
-La comprobación integral usa una **base desechable y sin trabajo personal**.
-El script se niega a iniciar la prueba de borrado y restauración si ya hay
-datos personales. Usa un nombre de base nuevo si ya existe el del ejemplo.
-Primero detén otras instancias del frontend de este proyecto.
+La comprobación integral usa una **base desechable y sin trabajo personal**. El script comprueba varias tablas personales pero omite el plan de preferencias: usa siempre una base nueva. Primero detén otras instancias del frontend de este proyecto o sirve un build separado. Comprueba los puertos, credenciales y destino de la base antes de ejecutar; no uses la base personal ni borres volúmenes de Compose para preparar pruebas.
 
 ```bash
 docker compose up -d --wait db
@@ -36,42 +45,30 @@ RETOLAB_WEB_PORT=5174 RETOLAB_API_PORT=8744 RETOLAB_RUNNER_PORT=8745 \
 ./scripts/dev
 ```
 
-En otra terminal, ajusta los puertos y las credenciales si no usas los valores
-locales del ejemplo:
+En otra terminal, ajusta los puertos y las credenciales si no usas los valores locales del ejemplo:
 
 ```bash
 python3 scripts/verificar.py --url http://127.0.0.1:8744 --base-desechable
 ```
 
-Para navegador, levanta la aplicación sobre otra base de pruebas sin veredictos
-declarados. En **Ajustes → Importación desde ¡Acepta el reto!**, ejecuta
-**Actualizar todos los volúmenes y conceptos** y espera a que termine antes de
-probar el catálogo. Playwright debe disponer de Chromium (`npx playwright
-install chromium` desde `frontend/` si aún no está instalado).
+Para navegador, levanta la aplicación sobre otra base de pruebas sin veredictos declarados. En **Ajustes → Importación desde ¡Acepta el reto!**, ejecuta **Actualizar todos los volúmenes y conceptos** y espera a que termine antes de probar el catálogo. Playwright debe disponer de Chromium (`npx playwright install chromium` desde `frontend/` si aún no está instalado).
 
 ```bash
 cd frontend
 RETOLAB_E2E_URL=http://127.0.0.1:5174 npm run test:e2e
 ```
 
-Para verificar la caída del ejecutor, arranca el JAR
-`backend/target/retolab-0.1.0.jar` con la base desechable y el puerto de API
-configurados, sin proceso de ejecución ni `RETOLAB_RUNNER_TOKEN`. Usa
-`scripts/verificar.py` con `--solo-fallo-ejecutor`.
+Para verificar la caída del ejecutor, arranca el JAR `backend/target/retolab-0.1.0.jar` con la base desechable y el puerto de API configurados, sin proceso de ejecución ni `RETOLAB_RUNNER_TOKEN`. Usa `scripts/verificar.py` con `--solo-fallo-ejecutor`. Confirma la existencia y versión del JAR antes de usarlo; los comandos y nombres proceden del registro original.
 
 ### Proveedor IA usado en la prueba
 
-Se usó `llama.cpp` **b12949** en CPU, con el modelo
-[Qwen2.5-0.5B-Instruct-GGUF](https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF)
-de la revisión `9217f5db79a29953eb74d5343926648285ec7e67`, cuantización `Q4_K_M`
-(491 MB). El SHA-256 del archivo fue
-`74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db`.
-La API publicada por este motor documenta
-[`/v1/models` y `/v1/chat/completions`](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md).
-Tras descargar y comprobar el archivo `qwen2.5-0.5b-instruct-q4_k_m.gguf`, se puede
-usar así en x86-64:
+Se usó `llama.cpp` **b12949** en CPU, con el modelo [Qwen2.5-0.5B-Instruct-GGUF](https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF) de la revisión `9217f5db79a29953eb74d5343926648285ec7e67`, cuantización `Q4_K_M` (491 MB). El SHA-256 del archivo fue `74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db`. La API publicada por este motor documenta [`/v1/models` y `/v1/chat/completions`](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md).
+
+Tras descargar y comprobar el archivo `qwen2.5-0.5b-instruct-q4_k_m.gguf`, se puede usar así en x86-64:
 
 ```bash
+sha256sum qwen2.5-0.5b-instruct-q4_k_m.gguf
+# Comparar manualmente con el SHA-256 anterior antes de continuar.
 docker create --rm --name retolab-ia-local \
   -p 127.0.0.1:8746:8080 --cpus=4 --memory=3g \
   ghcr.io/ggml-org/llama.cpp@sha256:f3bf4308f17e330921de2d9e7777c07617ed645dfbe59e7f5cca79523e0cd214 \
@@ -82,56 +79,198 @@ docker start retolab-ia-local
 curl -fsS http://127.0.0.1:8746/v1/models
 ```
 
-Reinicia la instancia de prueba con `RETOLAB_AI_URL=http://127.0.0.1:8746/v1`
-y `RETOLAB_AI_MODEL=retolab-verificacion`. Para incluir el proveedor en la prueba
-integral, añade `--con-ia-local` y usa una base desechable limpia. Esta prueba
-comprueba el intercambio, el modelo y la revisión registrados, y la ausencia
-de propuesta de código en nivel 3. El modelo pequeño sirve para verificar
-la conexión; su calidad didáctica no se da por certificada. No se conectó a
-OpenAI ni a otro proveedor de pago. `docker stop retolab-ia-local` termina
-la instancia de prueba.
+Reinicia la instancia de prueba con `RETOLAB_AI_URL=http://127.0.0.1:8746/v1` y `RETOLAB_AI_MODEL=retolab-verificacion`. Para incluir el proveedor en la prueba integral, añade `--con-ia-local` y usa una base desechable limpia. Esta prueba comprueba el intercambio, el modelo y la revisión registrados, y la ausencia de propuesta de código en nivel 3. El modelo pequeño sirve para verificar la conexión; su calidad didáctica no se da por certificada. No se conectó a OpenAI ni a otro proveedor de pago. `docker stop retolab-ia-local` termina la instancia de prueba. No sustituir silenciosamente el modelo, imagen o proveedor si no están disponibles.
 
-## Evidencia obtenida
+## 3. Evidencia histórica obtenida
 
-| Escenario | Comprobación |
+| ID | Escenario | Comprobación documentada |
+|---|---|---|
+| E-01 | Abrir ID real, ver muestras, ejecutar | API, navegador y Java real. #595 (contador), #116 (único), #149 (EOF), #217 (centinela). |
+| E-02 | Reabrir sin perder trabajo | PostgreSQL real tras detener y arrancar Spring; borrador, sesión, repaso y veredicto conservados. |
+| E-03 | Restaurar revisión | Contenido exacto y UUID nuevo; se conserva `restored_from`. |
+| E-04 | Editar mientras se ejecuta | Bucle real en estado `RUNNING`; cambio de borrador, resultado asociado al código anterior; conflicto de guardado comprobado. |
+| E-05 | Diagnósticos | `javac`, excepción en ejecución, diferencia de salida y fallo real con ejecutor ausente. |
+| E-06 | Tiempo, salida y aislamiento | Bucle detenido por tiempo y cancelación explícita, salida limitada, sin interfaces de red externas ni secretos del ejecutor en el proceso. Sin unidades ni directorios temporales sobrantes al terminar estas pruebas. |
+| E-07 | Formato de salida | Espacio extra, salto final ausente, CRLF y Unicode. Cada entrada se procesó independientemente. |
+| E-08 | Importación idempotente | Dos importaciones de #595 con mismo ID de prueba y borrador conservado; descubrimiento real de 8 volúmenes y 749 títulos. |
+| E-09 | Filtrado de catálogo | Los 749 retos devueltos por la API se encontraron combinando ID, volumen, uno de sus conceptos y su nivel. Diez tienen nivel revisado y 739 provisional. |
+| E-10 | Aceptación oficial | Las pruebas superadas no crearon un registro oficial. La declaración de prueba siguió asociada a la revisión original. |
+| E-11 | Primera pista | Pista local de nivel 1 sin propuesta de código; IA avanzada sin consentimiento desactivada. |
+| E-12 | Recomendación y progreso | Tres motivos visibles; evidencia derivada de una ejecución real sobre un reto revisado. |
+| E-13 | Copias | Exportación, rechazo de restauración sobre trabajo existente, borrado explícito y restauración relacional JSON. `pg_dump` y `pg_restore` en otra base conservaron 16 revisiones, un veredicto declarado y una sesión de prueba. |
+| E-14 | Tutor local | Intercambio real con llama.cpp, registro de modelo y revisión, sin propuesta de código en nivel 3. |
+
+Las pruebas unitarias usan ZIP sintéticos para entradas incompletas y comparación. La prueba de caída de autosave del navegador intercepta solo el PUT del borrador; la recuperación y el guardado posterior usan PostgreSQL real. Los demás resultados integrales originales se obtuvieron sin dobles del ejecutor ni del catálogo.
+
+### 3.1 Catálogo y responsive
+
+Resultado tras la corrección del catálogo: **7 pruebas JUnit y 7 pruebas Playwright superadas**. En el navegador se comprobó la búsqueda por ID con `#` y por título, la combinación y limpieza de filtros, la recuperación al regresar del editor y dos retos fuera de la selección inicial (#212 y #776). A 390 px se comprobó la paginación y la búsqueda combinada sin desbordamiento.
+
+### 3.2 Incorporación de C y C++
+
+La comprobación del ejecutor compiló y ejecutó programas en Java, C17 y C++11. Las **8 pruebas de Playwright** pasaron sobre PostgreSQL real. El recorrido nuevo resolvió la muestra pública de #595 en C y C++, comprobó un diagnóstico de G++, la descarga de `solution.cpp` y la recuperación de los tres borradores al cambiar de lenguaje y recargar. Las diez plantillas nativas se compilaron y ejecutaron dentro de la caja. En una base desechable se comprobó la restauración de copias v1 y v2, y que restaurar una revisión de C conserva los borradores de Java y C++.
+
+### 3.3 Repasos y clasificación
+
+Con PostgreSQL se comprobó que «Para repasar» encuentra tanto fechas futuras como retos pendientes sin fecha. Al importar #776, su huella coincidió y se conservó la estimación. Con una huella distinta simulada en la base desechable, el reto volvió a «Sin clasificar» y dejó de aparecer en los filtros de su estimación anterior.
+
+Los recuentos anteriores corresponden a momentos distintos: no sumarlos ni inferir una cifra actual de JUnit. No se dispone aquí de hashes de commit, salidas completas de los comandos ni duración de esas ejecuciones.
+
+## 4. Matriz de trazabilidad y regresión
+
+| Evidencia | Requisito | Invariante | Tarea relacionada | Pendiente de revalidar |
+|---|---|---|---|---|
+| E-01, E-05, E-06 | F-010 | INV-12 | R-101–103 | Perfiles, aislamiento, límites y limpieza en host actual. |
+| E-02, E-03, E-04 | F-006–007 | INV-01–03, 08–09 | R-104–106 | Guardados fuera de orden, pestañas, cambios de idioma y reinicios. |
+| E-07 | F-008–009 | INV-03, 05 | R-110 | Comparación exacta, ausencia de salida esperada y truncamiento. |
+| E-08, E-09 | F-002–003 | INV-06–07 | R-202–206 | Importación parcial, cambio de huella, filtros y cobertura. |
+| E-10 | F-011 | INV-04, 15 | R-110 | Independencia del resultado oficial y local. |
+| E-11, E-14 | F-012 | INV-10–11 | R-109, R-401–405 | Consentimiento, revocación, cancelación, respuesta inválida, diff obsoleto. |
+| E-12 | F-013–015 | INV-06, 13 | M5 | Umbrales de 60/30 días, deduplicación, autonomía y repaso. |
+| E-13 | F-017 | INV-09, 14 | R-107 | Versiones 1/2, rollback, pestañas antiguas y ausencia de secretos. |
+
+## 5. Plan de verificación pendiente
+
+Los casos siguientes son objetivos propuestos para M0/M1, no resultados nuevos. Inspeccionar primero los tests existentes y reutilizarlos si cubren los criterios. Priorizar pérdida de datos, exposición de secretos y ejecución insegura.
+
+| ID | Caso | Criterio de aceptación | Nivel recomendado |
+|---|---|---|---|
+| V-01 | Runner no disponible o aislamiento incompleto | No existe fallback de ejecución sin aislamiento; el editor conserva trabajo. | Integración real |
+| V-02 | Cancelación, plazo, descendientes y reinicio | No quedan trabajos activos ni archivos temporales atribuibles al trabajo cancelado; diagnóstico fiel. | Runner real aislado |
+| V-03 | Límites y perfiles | Probes reales de Java, C y C++; perfiles no válidos no se anuncian; distinguir memoria de error JVM. | Runner real |
+| V-04 | Edición y cambio de lenguaje durante ejecución | Resultado asociado a instantánea y lenguaje originales. | API + E2E |
+| V-05 | Guardado concurrente y respuestas tardías | Conflicto visible, sin pérdida ni sobrescritura silenciosa. | PostgreSQL + E2E |
+| V-06 | Recuperación offline y recarga | Respaldo recuperable y guardado posterior con versión correcta. | E2E con fallo de red controlado |
+| V-07 | Restauración fallida o incompatible | Transacción sin datos parciales; rechazar relaciones inválidas. | PostgreSQL desechable |
+| V-08 | Cuaderno restaurado y pestaña antigua | Rechazo de mutaciones con generación anterior; consentimiento desactivado. | API + E2E |
+| V-09 | Revocación de consentimiento | Una pestaña con preferencias antiguas no revierte la revocación; no hay envío remoto sin autorización. | API + proveedor controlado |
+| V-10 | Tutor inválido, timeout, 429 y cancelación | Mensaje recuperable, práctica disponible y sin cambio de proveedor no consentido. | Contratos + integración |
+| V-11 | Aplicación de diff obsoleto | Rechazar si código o lenguaje cambió; no sobrescribir. | E2E |
+| V-12 | Fuente parcial, ZIP inválido y cambio de huella | Conserva datos válidos y revisiones; invalida clasificación derivada cuando corresponde. | Unitaria + integración |
+| V-13 | Comparador y prueba sin salida esperada | No declara corrección sin referencia; espacios y saltos se preservan según política. | Unitaria |
+| V-14 | Evidencias de aprendizaje | Dos retos distintos revisados, reflexión y autonomía; repaso posterior para consolidación; fallos de infraestructura excluidos. | Unitaria + PostgreSQL |
+| V-15 | Ventanas temporales y observaciones | Casos en límites de 60 y 30 días; observaciones con revisiones distintas y referencias. | Unitaria + integración |
+| V-16 | UI y accesibilidad | Ambos temas, teclado, foco, paneles ajustables, lectura, estados, viewport móvil sin pérdida de acciones. | Playwright + revisión visual |
+| V-17 | Frontera local y configuración | Verificar enlaces loopback, acceso al runner, protección de secretos y validación de entradas. | Auditoría + integración local |
+
+Para el tutor, preparar además un corpus pedagógico autorizado de Java, C y C++ con respuestas esperadas por nivel de ayuda, errores frecuentes, casos límite y complejidad. Evaluar exactitud, graduación y respeto del enfoque del estudiante antes de elegir otro modelo. La conexión con llama.cpp no acredita estos criterios. BKT, FSRS, Visual Lab y despliegue remoto requieren pruebas propias solo cuando se autorice su implementación.
+
+## Estrategia de pruebas
+
+Selecciona el nivel más pequeño que observe el requisito y añade integración cuando la garantía dependa de la frontera. Ejecuta las suites pertinentes en el árbol final y distingue fallos de la línea base de regresiones. No atenúes aserciones, cambies el contrato para aprobar una prueba ni atribuyas un resultado simulado a servicios reales.
+
+| Nivel | Herramientas, alcance y evidencia esperada |
 |---|---|
-| Abrir un ID real, ver muestras, ejecutar | API, navegador y Java real. #595 (contador), #116 (único), #149 (EOF), #217 (centinela). |
-| Reabrir sin perder trabajo | PostgreSQL real tras detener y arrancar Spring; borrador, sesión, repaso y veredicto conservados. |
-| Restaurar revisión | Contenido exacto y UUID nuevo; se conserva `restored_from`. |
-| Editar mientras se ejecuta | Bucle real en estado `RUNNING`; cambio de borrador, resultado asociado al código anterior; conflicto de guardado comprobado. |
-| Diagnósticos | `javac`, excepción en ejecución, diferencia de salida y fallo real con ejecutor ausente. |
-| Tiempo, salida y aislamiento | Bucle detenido por tiempo y por cancelación explícita, salida limitada, sin interfaces de red externas ni secretos del ejecutor en el proceso. Sin unidades ni directorios temporales sobrantes al terminar estas pruebas. |
-| Formato de salida | Casos para espacio extra, salto final ausente, CRLF y caracteres Unicode. Cada entrada se procesó independientemente. |
-| Importación idempotente | Dos importaciones de la ficha #595 con mismo ID de prueba y borrador conservado; descubrimiento real de 8 volúmenes y 749 títulos. |
-| Filtrado de todo el catálogo | Los 749 retos devueltos por la API se encontraron combinando ID, volumen, uno de sus conceptos y su nivel. Diez tienen nivel revisado y 739 provisional. |
-| Aceptación oficial | Las pruebas superadas no crearon un registro oficial. La declaración de prueba siguió asociada a la revisión original. |
-| Primera pista | Pista local de nivel 1 sin propuesta de código; IA avanzada sin consentimiento desactivada. |
-| Recomendación y progreso | Tres motivos visibles; evidencia derivada de una ejecución real sobre un reto revisado. |
-| Copias de seguridad | Exportación, rechazo de restauración sobre trabajo existente, borrado explícito y restauración relacional JSON. `pg_dump` y `pg_restore` en otra base conservaron 16 revisiones, un veredicto declarado y una sesión de prueba. |
+| Documentación e inspección | Enlaces, IDs, estados, diff, comandos y contratos frente a manifiestos/código. No acredita ejecución. |
+| Unitaria y regresión | Maven Wrapper con JUnit/Spring Test para Java; usa el caso de comportamiento más pequeño. El frontend tiene `build` (TypeScript y Vite) y Playwright, sin runner unitario TS declarado; ejecuta el build para tipos y prueba el recorrido con la infraestructura existente cuando sea la menor frontera observable. Sin suite Python dedicada en el árbol: considera la biblioteca estándar para funciones puras de Python 3.10+ y usa los probes/scripts existentes para integrar. |
+| Contrato | API local, `CodeRunner`, `AIProvider`: validar DTO, estados, errores y recuperación. Dobles controlados permiten respuestas tardías o inválidas, cancelación, timeout y cuota; acreditan solo el comportamiento bajo ese estímulo. |
+| PostgreSQL real | Instancia desechable de PostgreSQL 17 con Flyway y API real: claves, bloqueos, rollback, v1/v2, generación, preferencias y reinicios. Hacer carreras reproducibles con dos conexiones o pestañas y barreras/condiciones de estado; comprobar ambas respuestas y el estado persistido. No usar la base personal ni sustituir PostgreSQL por un motor con semántica distinta. |
+| Runner real y seguridad | `python3 runner/server.py --check` acredita los perfiles que compila y ejecuta en el host, no el aislamiento completo. Para cambios de `CodeRunner`, Python, Bubblewrap, systemd o cgroups usa programas sintéticos y observa estados, límites, terminación de descendientes, limpieza de temporales/unidades, reinicio y fallo cerrado. Documenta capacidades del host, perfiles, síntomas y huecos; añade revisión defensiva del diff si cambia la frontera. |
+| E2E y visual | Playwright con Chromium y `RETOLAB_E2E_URL` de la instancia desechable. Mantén un worker mientras comparta espacio; dos pestañas dentro de un escenario no requieren paralelizar la suite. Controla el orden por eventos y respuestas, guarda trazas acotadas y distingue flujos interceptados. Para cambios visuales usa la [lista de aceptación de diseño](../DESIGN.md#26-verificación-visual-y-definition-of-done), capturas comparables y revisión manual. |
+| Tutor | Pruebas deterministas del contexto y contrato, evaluación pedagógica de prompts y, si está dentro del alcance, integración con el proveedor autorizado. El resultado de un nivel no acredita los otros. |
 
-Las pruebas unitarias usan ZIP sintéticos para entradas incompletas y
-comparación. La prueba de caída de autosave del navegador intercepta
-solo el PUT del borrador; la recuperación y el guardado posterior usan
-PostgreSQL real. Los demás resultados integrales se obtuvieron sin dobles del
-ejecutor ni del catálogo.
+Si el árbol incluye un workflow de CI, comprobar sus trabajos y comandos antes de decidir qué evidencia aporta. Maven `verify`, compilación del frontend y sintaxis Python en CI no sustituyen PostgreSQL, Chromium ni sandbox reales; tampoco se da por ejecutado un workflow por el hecho de encontrar su YAML.
 
-Resultado tras la corrección del catálogo: **7 pruebas JUnit y 7 pruebas
-Playwright superadas**. En el navegador se comprobó la búsqueda por ID con
-`#` y por título, la combinación y limpieza de filtros, la recuperación al
-regresar del editor y dos retos fuera de la selección inicial (#212 y #776).
-A 390 px se comprobó la paginación y la búsqueda combinada sin desbordamiento.
+Para TDD usa la secuencia de [AGENTS.md §7.4](../AGENTS.md#74-depuración-sistemática-y-tdd). Registra el fallo esperado y observado antes de editar, el mismo caso después y las regresiones pertinentes. Para R-107 la unidad de confianza es la transacción con PostgreSQL real; para R-105/R-106, la coordinación de cliente y servidor; para R-503, fechas y filas de evidencia controladas. Da preferencia a fixtures explícitas o un reloj controlado en reglas temporales. Si un RED previo no es viable, registra el motivo y el escenario que queda por demostrar.
 
-Para la incorporación de C y C++, la comprobación del ejecutor compiló y
-ejecutó programas en Java, C17 y C++11. Las 8 pruebas de Playwright pasaron
-sobre PostgreSQL real. El recorrido nuevo resolvió la muestra pública de #595
-en C y C++, comprobó un diagnóstico de G++, la descarga de `solution.cpp`
-y la recuperación de los tres borradores al cambiar de lenguaje y recargar.
-Las diez plantillas nativas se compilaron y ejecutaron dentro de la caja.
-En una base desechable se comprobó la restauración de copias v1 y v2, y que
-restaurar una revisión de C conserva los borradores de Java y C++.
+### Pruebas basadas en propiedades
 
-Con PostgreSQL se comprobó que «Para repasar» encuentra tanto fechas futuras
-como retos pendientes sin fecha. Al importar #776, su huella coincidió y
-se conservó la estimación. Con una huella distinta simulada en la base
-desechable, el reto volvió a «Sin clasificar» y dejó de aparecer en los filtros
-de su estimación anterior.
+Parte del contrato y de una entrada legal generable. Elige un oráculo independiente, una relación entre ejecuciones o un invariante observable; evita copiar la implementación, generadores que solo produzcan casos triviales o filtros que descarten casi todas las entradas. Incluye límites deliberados y al menos un ejemplo de regresión explícito. Conserva semilla, versión, contraejemplo mínimo, condiciones y pasos de reproducción; si un caso contradice la hipótesis, revisa el dominio y la propiedad antes de tocar el producto.
+
+| Área | Propiedades candidatas y frontera |
+|---|---|
+| Comparación, F-009 y R-110 | Oráculo de equivalencia CRLF/LF según `lf-exacto-v1`; generar espacios significativos, líneas vacías, saltos finales, CR aislado y Unicode válido incluidos puntos de código suplementarios. Verificar posición y carácter de la primera diferencia. La idempotencia no es universal: la sustitución en una pasada lleva `\r\r\n` a `\r\n`, y otra pasada a `\n`. Exígela solo en un dominio sin CR aislado (o que no pueda producir CRLF nuevo), conservando el caso explícito fuera de ese dominio. |
+| Persistencia, INV-01/02/08/09 | Secuencias acotadas de guardar, cambiar lenguaje, revisar y restaurar preservan relaciones y revisiones anteriores; restaurar crea una revisión nueva del lenguaje correcto; escrituras con versión o generación obsoletas no mutan datos confirmados. Probar concurrencia y transacciones en PostgreSQL. |
+| Copias, F-017 e INV-14 | Exportar/restaurar v2 conserva relaciones y código/lenguaje; v1 recupera Java. Comparar proyecciones semánticas dejando fuera metadatos variables y la desactivación deliberada del permiso remoto. Referencias rotas o destino no vacío rechazan sin sustituir preferencias, filas ni generación; verifica rollback, ausencia de secretos y el caso de plan exclusivo de R-107 con una fixture explícita. |
+| Catálogo, F-002/F-003 e INV-06/07 | Mismo lote válido repetido conserva identidades, datos personales y procedencia aplicable; una captura parcial no borra información válida. Un cambio de huella invalida la estimación provisional ligada a la anterior sin sustituir una clasificación revisada. Generar entradas sintéticas y comprobar en PostgreSQL las escrituras relevantes; la fuente real se comprueba por separado cuando proceda. |
+| Aprendizaje, F-013–015 e INV-06/13 | Generar eventos en orden y permutados, casos alrededor de 60/30 días y revisiones duplicadas. Actividad no acredita dominio; excluir fallos de infraestructura y evidencia no elegible; un repaso anterior nunca consolida. Un repaso posterior solo cuenta con las demás condiciones cumplidas. Las recomendaciones referencian retos existentes al calcularlas. Usar un orden temporal definido y comparar reglas contra un oráculo o ejemplos independientes. |
+| Evolución M5/M6 | Si se autoriza: BKT dentro de `[0, 1]` con parámetros válidos y tratamiento explícito de denominadores; grafo sin ciclos; intervalos de repaso válidos con reloj controlado; recomendaciones estables para la misma entrada, reglas y desempate. Son propuestas de pruebas para experimentos, no aceptación de capacidades actuales. |
+
+No hay jqwik, fast-check ni Hypothesis declarados en la infraestructura inspeccionada. Empezar por JUnit parametrizado, fixtures de PostgreSQL, casos Playwright o generadores pequeños y reproducibles según el módulo. **jqwik** sería el candidato para Java sobre JUnit Platform (comparador y reglas puras); **fast-check** para funciones y transiciones TypeScript si se justifica dónde ejecutar esas pruebas; **Hypothesis** para funciones puras del runner si se aprueba un entorno Python de pruebas. Valorar antes compatibilidad, licencia, mantenimiento, reducción de casos, reproducción y coste de ejecución. No instalar una librería por un único caso ni usar generación masiva para reemplazar los escenarios reales de PostgreSQL o del sandbox.
+
+### Evaluación del tutor
+
+Para R-402–407 y F-012, versiona corpus, instrucciones, esquema y rúbrica. Usa materiales sintéticos o autorizados en Java, C y C++; cubre pista sin spoiler, niveles 3–5, restricciones como «sin sort», conservación del planteamiento, error de entrada/compilación/ejecución, complejidad y casos límite. Añade entradas con texto no confiable tratado como datos, falta de evidencia, salida inválida o truncada, timeout, cuota, cancelación, revocación y sugerencia obsoleta. Comprueba con un adaptador controlado qué sale del sistema y que el consentimiento no se confunde con activar el proveedor. No uses notas, secretos o soluciones privadas como fixtures por defecto.
+
+1. **Transporte y recuperación:** disponibilidad del modelo y manejo de errores/cancelación; registrar servicio real o doble, tiempos y coste/consumo observado cuando exista.
+2. **Contrato y privacidad:** validar estructura, campos, límites, aplicación solo por acción explícita y contexto autorizado. Una respuesta mal formada o tardía no modifica la revisión, inventa un resultado de ejecución ni crea evidencia de habilidad.
+3. **Calidad pedagógica:** puntuar por caso corrección técnica, claridad, relevancia, nivel de ayuda, respeto de restricciones, continuidad del enfoque, ausencia de solución prematura, complejidad justificada, referencias a hechos y reconocimiento de incertidumbre. Revisar con una persona o referencia contrastada; no usar la autoevaluación del mismo modelo como única evidencia.
+
+Para una comparación autorizada, mantener corpus y rúbrica fijos, identificar versión de modelo, prompt, parámetros y contexto, y cambiar una variable cada vez. Registrar fallos por criterio y ejemplos anonimizados; repetir los casos sensibles a variabilidad y no declarar determinismo ni un umbral general por defecto. Un intercambio HTTP correcto o una salida JSON válida no certifica el tutor ni autoriza otro destino de inferencia.
+
+## 6. Registro de nuevas verificaciones
+
+Añadir una entrada por campaña relevante sin sobrescribir la evidencia histórica. Plantilla:
+
+```markdown
+### Campaña YYYY-MM-DD — objetivo
+- Commit y rama:
+- Estado del árbol y cambios locales:
+- Entorno (SO, CPU, versiones, perfiles, navegador):
+- Base desechable / datos sintéticos:
+- Requisitos, invariantes y tareas:
+- Skill o skills utilizadas:
+- Comandos exactos:
+- Resultado y código de salida:
+- Tests superados / fallidos / omitidos:
+- Vigencia, método y resultado (real / dobles / estático / manual; pendiente o bloqueado si aplica):
+- Regresiones detectadas y comparación con línea base:
+- Evidencia reproducible (rutas, logs sin secretos, capturas):
+- Limitaciones y pruebas pendientes:
+- Decisión sobre cierre del roadmap:
+```
+
+No introducir credenciales ni código personal en registros. Si hay pruebas bloqueadas, describir la causa y el alcance que sí se verificó. Si un hallazgo contradice la documentación, registrarlo y corregir los documentos afectados junto con el cambio autorizado. No reducir aserciones o excluir tests para obtener un resultado verde.
+
+### Auditoría M0 del 5 de diciembre de 2026
+
+Árbol de trabajo `feat/auditoria-general`, base `e4974b0`, con cambios previos de documentación, marca, `App.tsx` y CSS. Linux x86-64 6.17.0-41, JDK de servicio 25.0.3, Spring Boot 3.5.16, PostgreSQL 17.12, Python 3.13.7, Bubblewrap 0.11.0, Node 24.21.0, npm 11.19.0. Maven Wrapper, npm con lockfile y Flyway V1–V5. Sin script de lint ni workflow de GitHub Actions en el árbol inspeccionado.
+
+| Comando / criterio | Resultado observado |
+|---|---|
+| `(cd backend && ./mvnw test)` | 7/7 unitarias: comparación (3), importación con archivos sintéticos (2) y categorías (2). |
+| `npm --prefix frontend run build` | Tipos y build correctos. Bundle principal 82,65 kB gzip; chunk del editor 129,27 kB gzip. No son mediciones de latencia. |
+| `python3 runner/server.py --check` | Compilación y ejecución reales de Java 17.0.19 `--release 7`, GCC/G++ 15.2.0 (C17/C++11). |
+| `curl -fsS http://127.0.0.1:8741/api/v1/catalog/coverage` | Instancia existente: 22 títulos, 22 fichas importadas, 22 con muestra actual, 10 revisadas, 0 con índice temático cargado. En volúmenes 1–6, fichas con muestra: 5, 6, 7, 1, 1, 2; revisadas de la selección inicial: 4, 2, 1, 0, 1, 2 (agregación de `problem`, fuente vigente y pruebas). Sin consulta al sitio remoto. |
+| `RETOLAB_E2E_URL=http://127.0.0.1:5174 npm --prefix frontend run test:e2e -- --grep-invert 'fuera de la selección\|sin categoría oficial' --output=/tmp/opencode/algora-m0-pw-1653` | 10/10 seleccionadas de 12 (28,3 s), incluidas las cuatro de `audit-regressions.spec.ts`. Dos requieren #212 y #776, ausentes de la selección. Chromium, API, PostgreSQL y runner reales; el caso offline intercepta el PUT y recupera contra PostgreSQL. |
+| Playwright, claro y oscuro, 360/768/1024/1440/1920 × 900 | Inicio, Catálogo, Plan, Progreso, Ajustes y reto #116: `scrollWidth` no supera el viewport. Capturas del reto en `/tmp/opencode/algora-m0-visual-1653/` (locales, temporales); inspección móvil oscura y escritorio claro. La suite también ejercitó flechas y foco a 390 px. Sin certificación de contraste, zoom ni lector de pantalla. |
+| `python3 scripts/verificar.py --url http://127.0.0.1:8744 --base-desechable --solo-fallo-ejecutor` | Con el runner de prueba detenido, trabajo `FAILED`, sin resultado de muestra y con el código exacto de la revisión. |
+
+Para navegador y copias se creó una base nueva con `docker compose exec -T db createdb -U retolab algora_m0_20261205_1653`. Se usaron `RETOLAB_LOAD_SAMPLES=false`, API 8744 y runner 8745. `scripts/dev` llegó al backend pero Vite rechazó un segundo servidor de desarrollo sobre el mismo proyecto. Desde `frontend/` se sirvió el build con `RETOLAB_API_PORT=8744 node node_modules/vite/bin/vite.js preview --host 127.0.0.1 --port 5174 --strictPort`. Solo se trasladaron fuentes públicas vigentes y muestras `PUBLIC` de la selección inicial. El plan, borradores y notas de prueba fueron sintéticos. Se retiraron los procesos y la base de esta campaña.
+
+#### Matriz requisito–evidencia del corte
+
+| Requisitos | Contrastado con el código y las pruebas actuales | Aceptación aún abierta |
+|---|---|---|
+| F-001/002 | `App`, `CatalogScreen`, `Catalog`: navegación, filtros combinados, regreso con filtros y cobertura local. | Catálogo ampliado; modo sin pistas y navegación degradada completos. |
+| F-003 | `Importer`: conserva muestra anterior si desaparece el enlace al ZIP; unitarias de archivo incompleto. | E2E-05 con origen real, fallo parcial e idempotencia. |
+| F-004/005 | `CodeEditor`, `languages`, `practica.spec.ts`: cambio de lenguaje, tres ejecuciones, recuperación y descarga C++. | Cuatro esquemas por lenguaje; teclado completo. |
+| F-006/007 | `draft.ts`, `Practice`: recarga tras PUT fallido, persistencia por lenguaje y notas; V4 fija la clave `(problem_id, language)`. | Dos pestañas sobre el **mismo borrador**, acuse retrasado y restauración concurrente. El conflicto de plan probado no es prueba de conflicto de código. |
+| F-008/009/010 | `Runs.start/work/evaluate`, `Comparison` y runner: pruebas identificadas, `lf-exacto-v1`, diferencias Unicode y de espacio, diagnóstico G++, éxito en tres perfiles y fallo de servicio. | Resultados parciales, cancelación, límites y limpieza con descendientes. El perfil se obtiene al desencolar, después de la transacción inicial. |
+| F-011 | `official_result` referencia revisión y problema; superar #595 no creó un veredicto oficial. | Repetir AC manual de A seguido de fallo de B (E2E-04). |
+| F-012/016 | `Tutor`, `AIProvider`, `PracticePanels`, `workspace.preferences_version`: pista sin IA; revocación y rechazo del cambio obsoleto. | Cancelación, cuota, respuesta inválida, consentimiento por destino y diff obsoleto de extremo a extremo. Sin proveedor de inferencia en esta campaña. |
+| F-013/014/015 | `Learning`: cierre del repaso con el código y lenguaje de su editor comprobado. Reglas de 60/30 días y clasificación revisada en código. | **F-014 falla por inspección:** `evidenceSessions` descarta las fechas al seleccionar IDs distintos y `skill` cruza conjuntos. Un repaso anterior puede contar para consolidación. Falta fixture cronológica E2E-08. Ventanas, descartes y calidad de sugerencias pendientes. |
+| F-017 | `Backup`, `Db.replace`: pruebas reales de formato 2, adaptación v1, rechazo con borradores, rollback por FK, permiso desactivado y generación antigua. | **Falla el rechazo si solo existe un plan personal**, como se detalla a continuación. |
+
+#### R-107: pérdida de un plan en la restauración
+
+Secuencia reproducida en PostgreSQL desechable, con las cabeceras de escritura de `docs/arquitectura.md`:
+
+1. En un espacio recién inicializado, exportar `GET /backup` y leer generación y versión de preferencias con `GET /workspace`.
+2. Guardar un objetivo no vacío mediante `PUT /workspace/preferences`. Volver a leerlo para verificar la confirmación. No crear sesiones, notas ni borradores.
+3. Enviar la copia inicial a `POST /backup`. **Esperado:** `409`, mismo objetivo y generación. **Observado:** restauración aceptada, nueva generación y objetivo vacío. `Backup.restore` comprueba filas personales y pruebas no públicas; el objetivo solo reside en `workspace.settings`. `scripts/verificar.py:api_flow` tampoco detecta este destino.
+4. Con la generación anterior, un PUT de borrador fue rechazado con `409 espacio_cambiado`. En destino vacío, una copia con borrador referenciando un problema inexistente produjo `409`; generación y filas originales del catálogo se conservaron.
+5. Tras los recorridos de navegador se rechazó restaurar sobre borradores existentes. En destino vaciado explícitamente, v2 recuperó los códigos y lenguajes de 5 borradores y 6 revisiones. Un fixture v1 derivado, sin columnas de lenguaje y con un único borrador por reto, recuperó 2 borradores y 6 revisiones como Java. Ambos conservaron el objetivo de la copia y forzaron `allowAi=false`. El fixture v1 no es un archivo personal histórico.
+
+**Aceptación del siguiente incremento:** comprobar las preferencias personales del destino dentro de la transacción exclusiva existente, antes de sustituirlo. Alinear la precondición del verificador, probar preferencias por defecto frente a plan personalizado y conservar el rechazo sin mutación. Repetir los cinco escenarios anteriores y una escritura concurrente de preferencias. No requiere migración ni cambio de formato.
+
+**Invariantes:** INV-14 falla en la condición de destino vacío; INV-09 sí rechazó el cliente antiguo. INV-01/02/03/04/08/15 tienen evidencia de implementación e histórica, con cobertura actual parcial de separación de lenguajes y revisiones. INV-05/06/07/13 tienen controles localizados pero faltan pruebas actuales integrales de elegibilidad, importación y fallos. INV-10/11 requieren pruebas con proveedor y respuestas tardías; INV-12 tiene probes reales y fallo cerrado ante servicio ausente, no certificación del host.
+
+**Herramientas y revisión:** skill `opencode` para contrastar el descubrimiento real. Sin `.opencode/skills/` ni comando Impeccable en el proyecto; ninguna de las nueve skills del protocolo fue ofrecida por la sesión. Se revisaron sus áreas con fuentes, pruebas y herramientas locales. `report` no corresponde a una incidencia de Algora. Roles anunciados: `explore` y `general`; `general` revisó los criterios de restauración de forma conceptual, sin archivos, código ni datos.
+
+### Integración documental de skills del 5 de diciembre de 2026
+
+- **Revisión:** `feat/auditoria-general`, base `e4974b0`, árbol con modificaciones previas y archivos locales sin seguimiento. Entorno Linux x86-64 6.17.0-41, OpenCode 2.4.5. Alcance de proceso: R-Q06, reproducibilidad y mantenibilidad (NF-007/NF-009); los requisitos e invariantes del producto no cambiaron.
+- **Comprobaciones:** `opencode --version`, `opencode debug paths`, `opencode debug config`, `opencode debug agents`, `find .opencode/skills .agents/skills -name SKILL.md` y consulta del [listado nativo por ubicación](skills.md#instalación-recuperación-y-comprobación). Se inspeccionaron los `SKILL.md` mediante la herramienta `skill`: las 23 del proyecto cargaron desde la ruta esperada; `opencode` y `report` también cargaron. `browser` quedó registrado sin permiso de carga. Para planificación y cierre se aplicaron `writing-plans` y `verification-before-completion`, adaptadas al alcance documental.
+- **Verificación actual:** `python3 /tmp/opencode/algora-docs-before.DlN94n/check.py` y `git diff --check`. Se comprobaron destinos y anclas locales, IDs, coincidencia de la matriz con la API y los manifiestos, 14 huellas de las skills adicionales y SHA-256 de las guías web. Se compararon requisitos, invariantes, filas del roadmap, reglas de seguridad, resultados históricos y diff funcional/índice con la copia inicial. La comprobación y copia se guardaron en un directorio temporal local; los pasos de descubrimiento y reproducción quedan en [docs/skills.md](skills.md).
+- **Inspección y límites:** código, manifiestos, configuración y CI se revisaron sin ejecutar Algora, restauraciones, pruebas del runner, navegador E2E, llamadas de inferencia ni instalación. No se verificaron los hashes de directorio del instalador original ni se ejecutó el comando de Impeccable. No se detectaron regresiones documentales en las comprobaciones realizadas; se conservan los hallazgos funcionales previos, en particular R-107 y R-503. No se cambia el estado de ninguna tarea funcional.

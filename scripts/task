@@ -2,6 +2,8 @@
 # Flujo local exclusivo del repositorio Algora.
 set -euo pipefail
 repo=ifonlob/Algora
+export GH_HOST=github.com
+script_dir=$(cd "$(dirname "$0")" && pwd)
 fail() { printf 'Error: %s\n' "$*" >&2; exit 1; }
 usage() {
     cat <<'HELP'
@@ -92,6 +94,12 @@ pr|ci|review|ready|attempt)
         [[ -z $(git status --porcelain) ]] || fail 'Quedan cambios locales: revisa y guarda solo los de la tarea.'
         git fetch --no-tags origin
         [[ $(git rev-list --count origin/develop..HEAD) -gt 0 ]] || fail 'No hay commits propios.'
+        # Un secreto añadido y retirado antes de HEAD también viajaría con la rama.
+        python3 "$script_dir/ci/publication.py"
+        revisions=$(git rev-list origin/develop..HEAD)
+        while IFS= read -r revision; do
+            python3 "$script_dir/ci/publication.py" "$revision"
+        done <<< "$revisions"
         other=$(gh pr list --repo "$repo" --state open --head "$branch" \
             --json number,baseRefName,headRepositoryOwner --jq '.[] | select(.headRepositoryOwner.login=="ifonlob" and .baseRefName!="develop") | .number')
         [[ -z $other ]] || fail 'La rama ya tiene un PR a otra base; revisa su alcance.'

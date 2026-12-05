@@ -80,6 +80,13 @@ meta "$head" "[$gate]"
 test ! -e "$tmp/ready"
 "$cli" ready
 test -e "$tmp/ready"
+printf 'sintético\n' > .env
+git add -- .env
+git commit -qm 'test: configuración privada sintética'
+git rm -q .env
+git commit -qm 'test: retirar configuración'
+reject "$cli" pr título "$project/documento"
+test "$(git rev-parse origin/fix/prueba)" = "$head"
 ALGORA_CI_MAX_ATTEMPTS=1 "$cli" attempt
 reject env ALGORA_CI_MAX_ATTEMPTS=1 "$cli" attempt
 echo 'Git real desechable y API gh simulada: OK'

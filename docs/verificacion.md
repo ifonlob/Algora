@@ -8,6 +8,10 @@ La integración se prueba con PostgreSQL 17 vacío y red de solo loopback. `pyth
 
 El estado remoto se consulta para el HEAD concreto del PR (`scripts/task ci`): la validación local, `actionlint`, ShellCheck y el registro de los comandos no sustituyen ese resultado. Para repetir las comprobaciones y diagnosticar omisiones o cancelaciones del **CI Gate**, consulta [la guía de desarrollo](development-workflow.md).
 
+**Primera ejecución publicada, PR #2, `38447fb`:** [Algora CI](https://github.com/ifonlob/Algora/actions/runs/47545896754) pasó sus seis jobs, con 7 pruebas JUnit y 9 de navegador sin reintentos. La VM tenía bus systemd de usuario y controladores `memory` y `pids`; no tenía `bwrap` instalado y el usuario no pudo crear los namespaces de la sonda. No acredita ejecución de soluciones. La [preparación de distribución](https://github.com/ifonlob/Algora/actions/runs/47545896822) produjo un artefacto descargable: se verificaron el SHA del tar y sus 27 sumas internas. Dos compilaciones locales independientes de esa revisión y versión produjeron archivos idénticos.
+
+**Sonda local ampliada:** se leyó `memory.max=402653184` y `pids.max=48` en dos cgroups propios. Tanto la cancelación HTTP como `SIGTERM` retiraron los dos procesos de prueba, la unidad, el cgroup y el temporal. Un servicio nuevo rechazó el identificador anterior y completó una muestra nueva. No se provocó agotamiento de recursos ni cierre abrupto.
+
 ## Reproducir
 
 Compilación y pruebas de importación y comparación:

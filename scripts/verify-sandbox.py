@@ -1,15 +1,150 @@
 """Comprobación real con entradas sintéticas y los límites de producción."""
 
+import http.client
+import json
 import os
+import secrets
+import select
+import socket
 import subprocess
 import sys
 import tempfile
-import threading
+import time
 import uuid
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "runner"))
-from server import Job, Sandbox  # noqa: E402
+RUNNER = Path(__file__).resolve().parents[1] / "runner"
+sys.path.insert(0, str(RUNNER))
+from server import Job, MEMORY_MIB, Sandbox, TASK_LIMIT  # noqa: E402
+
+
+def wait_for(read, seconds, description):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        value = read()
+        if value:
+            return value
+        time.sleep(0.025)
+    raise RuntimeError(f"No se confirmó: {description}.")
+
+
+@contextmanager
+def service(directory, port, token):
+    env = {key: os.environ[key] for key in ("PATH", "DBUS_SESSION_BUS_ADDRESS", "RETOLAB_SANDBOX_JDK")
+           if key in os.environ}
+    env.update(XDG_RUNTIME_DIR=directory, RETOLAB_RUNNER_PORT=str(port), RETOLAB_RUNNER_TOKEN=token)
+    with subprocess.Popen([sys.executable, "-B", str(RUNNER / "server.py")], env=env,
+                          stdout=subprocess.PIPE, text=True) as process:
+        try:
+            # El anuncio se emite después de bind(). Si el puerto ya se ocupó,
+            # el proceso sale y nunca enviamos una petición a ese otro servicio.
+            if not select.select([process.stdout], [], [], 55)[0] or (
+                process.stdout.readline().strip() != f"Ejecutor privado disponible en 127.0.0.1:{port}."
+            ):
+                raise RuntimeError("La instancia efímera no confirmó su propio puerto.")
+            yield
+        finally:
+            if process.poll() is None:
+                process.terminate()
+            try:
+                process.wait(timeout=12)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                raise
+        if process.returncode:
+            raise RuntimeError(f"El servicio no terminó limpiamente: {process.returncode}")
+
+
+def observe_job(identifier, runtime, stack):
+    unit = f"retolab-job-{identifier}.service"
+    group = wait_for(lambda: Sandbox.accounting(unit), 5, "cgroup del trabajo propio")
+    if group.name != unit or not group.resolve().is_relative_to("/sys/fs/cgroup"):
+        raise RuntimeError("Ruta de cgroup inesperada.")
+    if (group / "memory.max").read_text().strip() != str(MEMORY_MIB * 1024**2):
+        raise RuntimeError("memory.max no coincide con el perfil.")
+    if (group / "pids.max").read_text().strip() != str(TASK_LIMIT):
+        raise RuntimeError("pids.max no coincide con el perfil.")
+
+    def samples():
+        result = []
+        for pid in (group / "cgroup.procs").read_text().split():
+            try:
+                if Path(f"/proc/{pid}/comm").read_text().strip() == "solution":
+                    result.append(int(pid))
+            except FileNotFoundError:
+                continue  # El compilador puede terminar durante la lectura.
+        return result if len(result) == 2 else None
+
+    pids = wait_for(samples, 5, "proceso de muestra y su único hijo")
+    exited = select.poll()
+    for pid in pids:
+        fd = os.pidfd_open(pid)
+        stack.callback(os.close, fd)
+        exited.register(fd, select.POLLIN)
+    temporary, = runtime.glob("job-*")
+    if not (temporary / "solution.c").is_file():
+        raise RuntimeError("No se encontró el temporal activo de la muestra.")
+
+    def verify_retired():
+        # Los pidfd identifican procesos concretos incluso si se reutiliza el PID.
+        wait_for(lambda: len(exited.poll(0)) == 2 and not group.exists() and not temporary.exists(),
+                 5, "retirada de los dos procesos, el cgroup y el temporal")
+        state = subprocess.run(["systemctl", "--user", "is-active", unit], capture_output=True,
+                               text=True, timeout=3, check=False)
+        if state.stdout.strip() not in {"inactive", "unknown"}:
+            raise RuntimeError(f"No se confirmó la retirada de la unidad: {state.stdout} {state.stderr}")
+
+    return verify_retired
+
+
+def verify_restart(directory):
+    with socket.socket() as reservation:
+        reservation.bind(("127.0.0.1", 0))
+        port = reservation.getsockname()[1]
+    token = secrets.token_hex(32)
+    runtime = Path(directory) / "retolab-runner"
+
+    def call(method, identifier, status, code=None):
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+        try:
+            data = None if code is None else json.dumps({"language": "C", "code": code, "stdin": ""})
+            conn.request(method, f"/jobs/{identifier}", data, {"Authorization": f"Bearer {token}"})
+            response = conn.getresponse()
+            if response.status != status:
+                raise RuntimeError(f"{method} de trabajo propio: HTTP {response.status}, esperado {status}.")
+            return json.load(response)
+        finally:
+            conn.close()
+
+    # Dos procesos dormidos y acotados, sin presión de memoria ni de tareas.
+    sample = "#include <unistd.h>\nint main(void){if(fork()<0)return 1; sleep(4); return 0;}"
+    with ExitStack() as stack:
+        with service(directory, port, token):
+            canceled = uuid.uuid4()
+            call("POST", canceled, 202, sample)
+            verify_retired = observe_job(canceled, runtime, stack)
+            call("DELETE", canceled, 200)
+            result = wait_for(lambda: call("GET", canceled, 200)["result"], 5, "cancelación por HTTP")
+            if result["outcome"] != "CANCELED":
+                raise RuntimeError(f"Cancelación: observado {result['outcome']}")
+            verify_retired()
+
+            interrupted = uuid.uuid4()
+            call("POST", interrupted, 202, sample)
+            verify_retired = observe_job(interrupted, runtime, stack)
+        verify_retired()
+    with service(directory, port, token):
+        call("GET", interrupted, 404)
+        fresh = uuid.uuid4()
+        call("POST", fresh, 202, '#include <stdio.h>\nint main(void){puts("nuevo");}')
+        result = wait_for(lambda: call("GET", fresh, 200)["result"], 12, "muestra tras el reinicio")
+        if result["outcome"] != "OK" or result["stdout"] != "nuevo\n":
+            raise RuntimeError("La instancia reiniciada no completó la muestra.")
+    if any(runtime.iterdir()):
+        raise RuntimeError("Quedan temporales tras reiniciar la instancia efímera.")
+    print(f"memory.max={MEMORY_MIB * 1024**2}, pids.max={TASK_LIMIT}; "
+          "cancelación, descendientes, temporales y reinicio del servicio: OK")
 
 
 def verify(sandbox):
@@ -42,32 +177,16 @@ int main(void) {
     cases = {
         "COMPILE_ERROR": "esto no es C",
         "RUNTIME_ERROR": "int main(void){return 1;}",
-        "TIME_LIMIT": "int main(void){for(;;){} }",
+        "TIME_LIMIT": "#include <unistd.h>\nint main(void){sleep(4);}",
         "OUTPUT_LIMIT": '#include <stdio.h>\nint main(void){for(;;)puts("prueba");}',
-        "CANCELED": "#include <unistd.h>\nint main(void){if(fork()<0)return 1; for(;;)pause();}",
     }
     for expected, code in cases.items():
-        job = Job()
-        cancel = threading.Timer(1, job.cancel.set)
-        if expected == "CANCELED":
-            cancel.start()
-        try:
-            identifier = uuid.uuid4()
-            result = sandbox.run(identifier, job, "C", code.encode(), b"")
-        finally:
-            cancel.cancel()
+        result = sandbox.run(uuid.uuid4(), Job(), "C", code.encode(), b"")
         if result["outcome"] != expected:
             raise RuntimeError(f"{expected}: observado {result['outcome']}")
-        if expected == "CANCELED":
-            state = subprocess.run(
-                ["systemctl", "--user", "is-active", f"retolab-job-{identifier}.service"],
-                capture_output=True, text=True, timeout=3, check=False,
-            )
-            if state.stdout.strip() not in {"inactive", "unknown"}:
-                raise RuntimeError(f"No se confirmó la retirada de la unidad: {state.stdout} {state.stderr}")
     if any(sandbox.runtime.iterdir()):
         raise RuntimeError("Quedan temporales de las muestras.")
-    print("Java, C, C++, diagnósticos, tiempo, salida, cancelación y temporales: OK")
+    print("Java, C, C++, diagnósticos, tiempo, salida y temporales: OK")
 
 
 if __name__ == "__main__":
@@ -78,3 +197,4 @@ if __name__ == "__main__":
         sandbox = Sandbox()
         os.environ["XDG_RUNTIME_DIR"] = runtime
         verify(sandbox)
+        verify_restart(directory)

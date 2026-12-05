@@ -53,8 +53,10 @@ arranque. Para una prueba independiente fija también `COMPOSE_PROJECT_NAME`
 a un nombre nuevo y elige puertos libres en `RETOLAB_DB_PORT`,
 `RETOLAB_API_PORT` y `RETOLAB_RUNNER_PORT`. De lo contrario Compose reutiliza
 el proyecto `retolab` y su base si existen. Con `RETOLAB_LOAD_SAMPLES=false`
-se posponen las descargas de muestras. El tutor remoto es opcional; conserva
-las claves fuera del paquete.
+se posponen las descargas de muestras. El tutor remoto es opcional: puedes
+añadir una clave temporal en **Ajustes → Tutor y privacidad**, o preparar
+`RETOLAB_AI_URL`, `RETOLAB_AI_MODEL` y `RETOLAB_AI_KEY` en el `.env` local antes
+de arrancar. Conserva las claves fuera del paquete.
 
 ```bash
 ./scripts/start-release.sh

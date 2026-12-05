@@ -1,6 +1,6 @@
 import { Component, lazy, Suspense, useEffect, useState, useSyncExternalStore } from 'react';
 import type { PropsWithChildren } from 'react';
-import { BookOpen, CalendarDays, ChartNoAxesColumn, CodeXml, House, LockKeyhole, Moon, Settings2, Sun } from 'lucide-react';
+import { BookOpen, CalendarDays, ChartNoAxesColumn, House, LockKeyhole, Moon, Settings2, Sun } from 'lucide-react';
 import { download, stored, useRemote, writeStored } from './api';
 import { CatalogScreen, Home } from './CatalogScreen';
 import { Plan, Progress, Settings } from './LearningScreens';
@@ -73,7 +73,7 @@ export function App() {
     }}>Saltar al contenido</a>
     <aside className="sidebar">
       <a className="brand" href="#/" aria-label="Algora, inicio">
-        <span className="brand-mark"><CodeXml size={22} strokeWidth={2.2} /></span>
+        <span className="brand-mark" aria-hidden="true" />
         <span>Algora<small>CUADERNO DE PRÁCTICA</small></span>
       </a>
       <nav className="main-nav" aria-label="Navegación principal">

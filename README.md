@@ -79,7 +79,7 @@ autorización y aislamiento para usuarios no confiables.
    **Plan de práctica** permite iniciar una sesión y programar un repaso.
    Los repasos ocultan inicialmente el borrador anterior.
 
-El comparador de RetoLab normaliza CRLF a LF y conserva el resto del texto. No
+El comparador de Algora normaliza CRLF a LF y conserva el resto del texto. No
 simula tolerancias ni comprobadores especiales. Que la salida de una muestra
 coincida no concede una aceptación oficial. Si envías al juez, registra el
 veredicto, su fecha y su referencia en la revisión que enviaste.
@@ -99,13 +99,15 @@ el ID exacto devuelto por la instancia. Usa `RETOLAB_AI_KEY` para la clave del
 servidor si se requiere, y reinicia Algora.
 
 En **Ajustes → Tutor y privacidad**, habilita la opción y confirma cada envío.
-La revisión, un extracto del enunciado o ficha, las preferencias y, si adjuntas
-una ejecución, hasta dos entradas y extractos de sus diagnósticos llegan al
-proveedor configurado. No se envían automáticamente las notas del cuaderno.
+La revisión, el extracto de ficha o del enunciado personal guardado para el
+reto, las preferencias de la consulta y el objetivo del plan llegan al proveedor
+configurado. Si adjuntas una ejecución, también se incluyen hasta dos entradas
+y extractos de sus diagnósticos. No se envían automáticamente las notas del
+cuaderno.
 Para OpenAI se solicita `store=false`; la
 [política del proveedor](https://developers.openai.com/api/docs/guides/your-data)
 describe la retención de registros de prevención de abuso. Otros servidores
-tienen sus propias reglas de retención. RetoLab aplica una consulta activa, un
+tienen sus propias reglas de retención. Algora aplica una consulta activa, un
 máximo de 12 avanzadas por 24 h y límites por respuesta; el coste externo
 depende del modelo y plan elegidos. El modelo de la prueba de integración fue
 local, sin consumo de una API de pago.
@@ -120,6 +122,10 @@ personales, vuelve a desactivar el envío de código al tutor y avisa a las
 pestañas antiguas al intentar guardar. Las copias anteriores de RetoLab
 (formato 1) se pueden restaurar; sus borradores y revisiones se conservan
 como Java. El límite de importación es 32 MiB.
+
+**Limitación comprobada:** si solo has guardado un plan en Ajustes o Plan de
+práctica, la restauración puede considerar vacío el cuaderno y sustituir ese
+plan. Exporta el cuaderno de destino antes de restaurar si quieres conservarlo.
 
 Para una copia completa de PostgreSQL, también puedes usar:
 
@@ -136,8 +142,32 @@ detén la aplicación e inicia con
 (ajusta el puerto si lo cambiaste). Conserva la configuración y las copias fuera
 del directorio servido.
 
+## OpenCode y skills de desarrollo
+
+OpenCode, sus skills, sus instaladores y las herramientas auxiliares de
+revisión son opcionales para desarrollar con agentes. Algora no los necesita
+para arrancar, guardar o ejecutar soluciones; sus dependencias de ejecución
+están en [Instalación y arranque](#instalación-y-arranque).
+
+Desde la raíz, `opencode --version` y, si existen ambos directorios,
+`find .opencode/skills .agents/skills -name SKILL.md` comprueban versión y
+copias en disco. OpenCode V2 reconoce ambos árboles; para conocer el ID y
+la ruta **efectivos** usa el listado por ubicación y prueba a cargar la
+skill por ID. Los archivos ignorados o sin seguimiento no se copian al
+clonar o crear un worktree a partir del commit.
+
+Para reinstalar las 14 skills adicionales, conserva `skills-lock.json`
+y usa el instalador fijado con `--frozen-lockfile`, previa revisión en
+una ubicación de preparación autorizada. Las nueve originales se
+recuperan desde su copia local revisada y `.opencode/retolab-skills.lock.json`.
+Consulta [los pasos exactos y sus límites](docs/skills.md#instalación-recuperación-y-comprobación)
+antes de instalar o actualizar. La instalación de skills no instala compiladores,
+navegadores ni servicios de IA.
+
 ## Más información
 
+- [Protocolo de ingeniería y selección de skills](AGENTS.md).
+- [Inventario, procedencia y compatibilidad de skills](docs/skills.md).
 - [Arquitectura, fuentes y decisiones](docs/arquitectura.md).
 - [Pruebas reproducibles y alcance comprobado](docs/verificacion.md).
 - [Estado de las entregas](PRODUCT.md).

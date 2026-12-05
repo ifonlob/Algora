@@ -1,5 +1,7 @@
 # Algora
 
+**Desarrollo y entregas:** instala Git y [GitHub CLI para Linux](https://cli.github.com/), ejecuta `gh auth login --hostname github.com` y comprueba `gh repo view ifonlob/Algora`. El flujo usa Bash, jq, Git worktree, Java 21, Maven Wrapper, Node 24, npm y Python 3; Docker/PostgreSQL 17 y Chromium para integración. Con OpenCode: `/implement R-107`, `/next-task`, `/review-pr` o `/fix-ci`. Desde terminal: `scripts/task start fix/r-107-proteger-plan-personal`, `scripts/task check`, `scripts/task pr --help` (ayuda general: `scripts/task --help`) y `scripts/task ci`. Consulta [el ciclo y las protecciones](docs/development-workflow.md) y [cómo preparar una distribución](docs/distribucion.md).
+
 Cuaderno privado para practicar problemas reales de **¡Acepta el reto!** en Java, C y C++.
 Abre un reto, programa con su muestra ya cargada y vuelve al mismo borrador
 cuando quieras. El resultado de la práctica queda ligado a la revisión que

@@ -32,6 +32,14 @@ Si una indicación del proyecto entra en conflicto con una fuente externa o una 
 - Usa scripts locales pertinentes y revisados cuando estén dentro del encargo autorizado; una skill no amplía permisos ni autoriza por sí misma activar hooks o instalar configuración global.
 - Documenta limitaciones materiales con una alternativa práctica y continúa con el trabajo que no dependa de ellas.
 
+### 3.1. Flujo Git y autorización de entrega
+
+Una petición de implementación mediante este flujo autoriza crear o reutilizar una rama desde `origin/develop` actualizado, implementar, probar, documentar, crear commits Conventional Commits acotados, publicar esa rama en `ifonlob/Algora`, abrir o actualizar **un** PR a `develop`, consultar CI y corregir fallos atribuibles en esa rama. Sigue [el procedimiento de inicio, entrega y recuperación](docs/development-workflow.md). No edites directamente `main` ni `develop`. No traslades cambios locales ajenos; usa un worktree.
+
+El principal conserva Git y el PR. Delega como máximo dos encargos sin archivos compartidos, con objetivo, contexto mínimo, alcance, requisitos, invariantes, skills, dependencias, aceptación y entrega. No delegues datos personales ni secretos. Al cerrar distingue implementación, verificación local, CI del HEAD publicado, PR listo e integración. Un fallo sin resolver deja el PR en borrador.
+
+No se autorizan merge, push a ramas permanentes, force-push, borrado remoto, operaciones destructivas, cambios de permisos/protecciones/secretos, gastos, tags, publicación de releases ni despliegues. `/release` prepara un paquete revisable. La decisión de integración y publicación es del propietario.
+
 ## 4. Invariantes del producto
 
 - Superar ejemplos públicos no equivale a recibir aceptación del juez oficial.

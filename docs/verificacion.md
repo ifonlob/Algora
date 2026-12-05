@@ -1,5 +1,13 @@
 # Verificación de Algora
 
+## Evidencia del flujo CI/CD (5 de diciembre de 2026)
+
+Base `e4974b0`, rama `ci/github-actions-workflow`, Linux x86-64. `scripts/task check`: Maven verify (7 pruebas JUnit), instalación desde el lockfile, TypeScript, Vite y sintaxis del runner. `bash scripts/tests/task.sh`: Git real en un repositorio temporal con espacios, remoto bare y API gh simulada; creación, reutilización, preservación de cambios, rechazo de destinos no autorizados y límite de intentos. Los siete comandos aparecen en el registro local `/api/command` de OpenCode 2.4.5 consultado con la ubicación del worktree.
+
+La integración se prueba con PostgreSQL 17 vacío y red de solo loopback. `python3 scripts/verify-sandbox.py` compiló y ejecutó las tres muestras reales y comprobó diagnósticos, tiempo, volumen de salida, namespace de red distinto, montaje de entradas de solo lectura, entorno sintético sin herencia, cancelación y retirada de la unidad. Esto no exhausta las garantías de memoria, procesos o reinicio; una prueba estática no acredita ninguna de ellas.
+
+El estado remoto se consulta para el HEAD concreto del PR (`scripts/task ci`): la validación local, `actionlint`, ShellCheck y el registro de los comandos no sustituyen ese resultado. Para repetir las comprobaciones y diagnosticar omisiones o cancelaciones del **CI Gate**, consulta [la guía de desarrollo](development-workflow.md).
+
 ## Reproducir
 
 Compilación y pruebas de importación y comparación:

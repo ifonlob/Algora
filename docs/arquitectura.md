@@ -2,6 +2,8 @@
 
 ## Componentes
 
+La construcción y distribución mantienen separados el JDK 21 del backend y el JDK 17 del runner. El [paquete local](distribucion.md) sirve el frontend compilado desde Spring en loopback y conserva PostgreSQL y el servicio de ejecución separados. CI usa credenciales y red desechables; no necesita una base personal ni proveedor de IA. La prueba estática y la [sonda del sandbox real](development-workflow.md) tienen criterios de aceptación distintos.
+
 - `frontend/`: React 19, TypeScript y Vite 8. CodeMirror 6 carga el resaltado
   al abrir un editor de Java, C o C++. El navegador usa la API local del mismo origen por proxy
   de Vite. El editor tiene historial de deshacer propio y búsqueda textual.

@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Antes de cualquier petición, comprueba el namespace creado para esta prueba.
+if [[ $(ip -o link show | awk -F': ' '{print $2}') != lo ]]; then
+  echo 'Se requiere una red aislada con solo loopback.' >&2
+  exit 1
+fi
+export PGHOST=127.0.0.1 PGPORT=5432 PGDATABASE=algora_ci PGUSER=algora_ci PGPASSWORD=ci-only
+for ((i=0; i<60; i++)); do
+  if pg_isready -q; then break; fi
+  sleep 1
+done
+[[ $(psql -XAtc "SELECT current_setting('server_version_num')::int / 10000") == 17 ]]
+[[ $(psql -XAtc "SELECT count(*) FROM information_schema.tables WHERE table_schema='public'") == 0 ]]
+
+export RETOLAB_JDBC_URL="jdbc:postgresql://$PGHOST:$PGPORT/$PGDATABASE"
+export RETOLAB_DB_USER=$PGUSER RETOLAB_DB_PASSWORD=$PGPASSWORD RETOLAB_LOAD_SAMPLES=false
+export RETOLAB_API_PORT=8741 RETOLAB_WEB_PORT=5173 RETOLAB_E2E_URL=http://127.0.0.1:5173
+export RETOLAB_AI_URL=http://127.0.0.1:1 RETOLAB_AI_KEY='' RETOLAB_AI_MODEL='' RETOLAB_RUNNER_TOKEN=''
+java -jar backend/target/retolab-*.jar &
+backend=$!
+cd frontend
+./node_modules/.bin/vite preview --host 127.0.0.1 --port "$RETOLAB_WEB_PORT" --strictPort &
+web=$!
+trap 'kill "$web" "$backend" 2>/dev/null || true; wait || true' EXIT
+
+# La ficha local solo existe una vez aplicadas las migraciones y la semilla.
+for ((i=0; i<60; i++)); do
+  kill -0 "$web" "$backend"
+  if curl -fsS "http://127.0.0.1:$RETOLAB_API_PORT/api/v1/problems/116" >/dev/null 2>&1; then break; fi
+  sleep 1
+done
+curl -fsS "$RETOLAB_E2E_URL/api/v1/problems/116" | jq -e '.problem.id == 116'
+generation=$(psql -XAt -v ON_ERROR_STOP=1 -c 'SELECT generation FROM workspace')
+ALGORA_CI_FRESH_GENERATION="$generation" python3 ../scripts/ci/persistence.py
+psql -X -v ON_ERROR_STOP=1 -f ../scripts/ci/catalog-fixture.sql
+./node_modules/.bin/playwright test tests/audit-regressions.spec.ts tests/catalogo.spec.ts tests/ci-tutor.spec.ts \
+  --forbid-only --retries=0

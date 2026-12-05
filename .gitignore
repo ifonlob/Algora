@@ -1,7 +1,16 @@
 .env
 .env.*
 !.env.example
-.opencode/
+.opencode/*
+!.opencode/commands/
+.opencode/commands/*
+!.opencode/commands/start-task.md
+!.opencode/commands/finish-task.md
+!.opencode/commands/next-task.md
+!.opencode/commands/implement.md
+!.opencode/commands/review-pr.md
+!.opencode/commands/fix-ci.md
+!.opencode/commands/release.md
 opencode.json
 .retolab/
 .retolab-setup-backups/

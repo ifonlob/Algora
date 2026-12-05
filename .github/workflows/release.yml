@@ -1,0 +1,57 @@
+name: Preparar distribución
+on:
+  pull_request:
+    branches: [develop, main]
+    paths:
+      - '.github/workflows/release.yml'
+      - 'scripts/*-release.sh'
+      - 'docs/distribucion.md'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Versión SemVer (por ejemplo, 1.2.0-rc.1)
+        required: true
+        type: string
+  push:
+    tags: ['v[0-9]*']
+
+permissions:
+  contents: read
+concurrency:
+  group: distribucion-${{ github.ref }}-${{ inputs.version || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  paquete:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Compilar y verificar
+        env:
+          VERSION: ${{ inputs.version || (github.event_name == 'pull_request' && format('0.0.0-ci.{0}', github.run_number)) || github.ref_name }}
+        run: |
+          scripts/prepare-release.sh "$VERSION" "$RUNNER_TEMP/entrega"
+          cd "$RUNNER_TEMP/entrega"
+          sha256sum -c SHA256SUMS
+          mkdir "$RUNNER_TEMP/prueba"
+          tar -xzf algora-*.tar.gz -C "$RUNNER_TEMP/prueba"
+          cd "$RUNNER_TEMP"/prueba/algora-*
+          sha256sum -c SHA256SUMS
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: algora-distribucion
+          path: ${{ runner.temp }}/entrega/
+          if-no-files-found: error
+          retention-days: 7

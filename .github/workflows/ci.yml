@@ -1,0 +1,161 @@
+name: Algora CI
+
+on:
+  pull_request:
+    branches: [main, develop]
+  push:
+    branches: [main, develop]
+  merge_group:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    name: Backend CI
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+          cache-dependency-path: backend/pom.xml
+      - name: Compilar y ejecutar pruebas Maven
+        working-directory: backend
+        run: ./mvnw --batch-mode --no-transfer-progress -DfailIfNoTests=true verify
+
+  frontend:
+    name: Frontend CI
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Comprobar tipos y compilar Vite
+        working-directory: frontend
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+      - name: Auditar dependencias de producción (alta o crítica)
+        working-directory: frontend
+        run: npm audit --package-lock-only --omit=dev --audit-level=high
+
+  repository:
+    name: Documentación y seguridad
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Revisar enlaces y detectar material privado versionado
+        run: python3 scripts/ci/publication.py
+      - name: Comprobar scripts de CI y distribución
+        run: shellcheck --severity=warning scripts/task scripts/ci/*.sh scripts/tests/*.sh scripts/*-release.sh
+      - name: Verificar el flujo local con Git desechable y gh simulado
+        env:
+          GIT_CONFIG_GLOBAL: /dev/null
+          GIT_CONFIG_NOSYSTEM: '1'
+        run: bash scripts/tests/task.sh
+
+  runner-static:
+    name: Runner Static CI
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Comprobar sintaxis sin ejecutar soluciones
+        run: |
+          python3 -m py_compile runner/server.py
+          dash -n runner/sandbox.sh
+      - name: Inventariar capacidades de la VM (no certifica aislamiento)
+        run: |
+          {
+            echo '### Prerrequisitos observados en la VM'
+            for tool in bwrap systemd-run gcc g++; do
+              if command -v "$tool" >/dev/null; then echo "- $tool: presente"; else echo "- $tool: ausente"; fi
+            done
+            if systemctl --user show-environment >/dev/null 2>&1; then echo '- Bus de usuario: accesible'; else echo '- Bus de usuario: no accesible'; fi
+            if unshare --user --map-root-user --net true; then echo '- Namespaces: disponibles'; else echo '- Namespaces: no disponibles para este usuario'; fi
+            if test -r /sys/fs/cgroup/cgroup.controllers; then cat /sys/fs/cgroup/cgroup.controllers; fi
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+  integration:
+    name: PostgreSQL 17 y Playwright
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+          cache-dependency-path: backend/pom.xml
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Preparar aplicación y navegador antes de aislar la red
+        run: |
+          (cd backend && ./mvnw --batch-mode --no-transfer-progress -DskipTests package)
+          cd frontend
+          npm ci --no-audit --no-fund
+          npm run build
+          ./node_modules/.bin/playwright install --with-deps chromium
+      - name: Probar contra una base nueva sin acceso a la red externa
+        id: browser
+        run: |
+          db=$(docker run -d --network none --tmpfs /var/lib/postgresql/data \
+            -e POSTGRES_DB=algora_ci -e POSTGRES_USER=algora_ci -e POSTGRES_PASSWORD=ci-only \
+            postgres:17-bookworm@sha256:1eff563f6c868b9b433566e9f3cf6e5c79fbd3b95bf70ec7277d376cdbfc50d7)
+          trap 'docker rm -fv "$db" >/dev/null' EXIT
+          pid=$(docker inspect --format '{{.State.Pid}}' "$db")
+          sudo nsenter --net="/proc/$pid/ns/net" -- \
+            setpriv --reuid="$(id -u)" --regid="$(id -g)" --clear-groups --no-new-privs \
+            env -i HOME="$HOME" PATH="$PATH" CI=true bash scripts/ci/browser.sh
+      - name: Conservar solo capturas de la prueba sintética fallida
+        if: ${{ failure() && steps.browser.outcome == 'failure' }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: e2e-sintetico-${{ github.run_attempt }}
+          path: frontend/test-results/*/test-failed-*.png
+          retention-days: 2
+          if-no-files-found: ignore
+
+  ci-result:
+    name: CI Gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    if: ${{ always() }}
+    needs: [backend, frontend, runner-static, integration, repository]
+    steps:
+      - name: Exigir éxito de todas las comprobaciones
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<<"$RESULTS"
+          jq -e 'has("backend") and has("frontend") and has("runner-static") and has("integration")
+                 and has("repository") and all(.[]; .result == "success")' <<<"$RESULTS"

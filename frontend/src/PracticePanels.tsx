@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Bot, Check, Clock3, FlaskConical, GitCompare, Plus, RotateCcw, Square, Terminal } from 'lucide-react';
-import { api, message, useRemote } from './api';
+import { api, ApiError, message, useRemote } from './api';
 import { languages } from './languages';
 import type {
   Attempt, Classification, Language, Official, Origin, ProblemDetail, Revision, Run, RunDetail, Scheme, Services, Study,
@@ -301,15 +301,15 @@ const tutorActions: Record<TutorAction, string> = {
 };
 const help = ['Pregunta breve', 'Caso pequeño', 'Concepto o enfoque', 'Pseudocódigo o cambio localizado', 'Solución completa'];
 
-export function TutorPanel({ id, workspace, services, language, code, run, onApply, reviewMode, editorBusy }: {
+export function TutorPanel({ id, workspace, services, language, code, run, onApply, reviewMode, editorBusy, reloadServices }: {
   id: number; workspace: Workspace; services?: Services; language: Language; code: string; run?: Run;
-  onApply: (code: string) => void; reviewMode: boolean; editorBusy: boolean;
+  onApply: (code: string) => void; reviewMode: boolean; editorBusy: boolean; reloadServices: () => void;
 }) {
   const [opened, setOpened] = useState(false);
   const [action, setAction] = useState<TutorAction>('HINT');
   const [level, setLevel] = useState(1);
   const [instructions, setInstructions] = useState('');
-  const [consent, setConsent] = useState(false);
+  const [confirmedProvider, setConfirmedProvider] = useState<string>();
   const [reveal, setReveal] = useState(false);
   const [attach, setAttach] = useState(false);
   const [reviewId, setReviewId] = useState<string>();
@@ -323,6 +323,7 @@ export function TutorPanel({ id, workspace, services, language, code, run, onApp
   const queued = response.value?.state === 'QUEUED' || response.value?.state === 'RUNNING';
   const remote = level >= 3 && action !== 'NEXT';
   const canSend = !!services?.ai.configured && workspace.preferences.allowAi;
+  const consent = !!confirmedProvider && confirmedProvider === services?.ai.version;
   const ready = !pending && !queued && (!remote || (canSend && consent)) && (level < 5 || reveal);
 
   useEffect(() => {
@@ -335,12 +336,15 @@ export function TutorPanel({ id, workspace, services, language, code, run, onApp
     setPending(true); setError('');
     try {
       const reply = await api<TutorReview>(`/problems/${id}/tutor`, { method: 'POST', generation: workspace.generation,
-        data: { action, level, instructions, send: remote && consent, revealSolution: reveal, code: attach && run ? null : code,
+        data: { action, level, instructions, send: remote && consent, providerVersion: remote ? confirmedProvider : undefined,
+          revealSolution: reveal, code: attach && run ? null : code,
           language: attach && run ? run.language : language,
           revisionId: attach && run ? run.revisionId : null, runId: attach && run ? run.id : null } });
-      setReviewId(reply.id); setConsent(false); setReveal(false); history.reload();
-    } catch (issue) { setError(message(issue)); }
-    finally { setPending(false); }
+      setReviewId(reply.id); history.reload();
+    } catch (issue) {
+      if (issue instanceof ApiError && (issue.code === 'proveedor_cambiado' || issue.code === 'ia_desactivada')) reloadServices();
+      setError(message(issue));
+    } finally { setPending(false); setConfirmedProvider(undefined); setReveal(false); }
   }
 
   return <details className="tutor" onToggle={e => setOpened(e.currentTarget.open)}>
@@ -351,21 +355,22 @@ export function TutorPanel({ id, workspace, services, language, code, run, onApp
           <label>Acción<select value={action} onChange={e => {
             const next = e.target.value as TutorAction;
             setAction(next); setLevel(next === 'SOLUTION' ? 5 : next === 'NEXT' ? 1 : Math.min(level, 4));
-            setConsent(false); setReveal(false);
+            setConfirmedProvider(undefined); setReveal(false);
           }}>{Object.entries(tutorActions).map(([key, text]) => <option value={key} key={key}>{text}</option>)}</select></label>
           <label>Nivel de ayuda<select value={level} onChange={e => {
             const next = Number(e.target.value);
             setLevel(next);
             if (next === 5) setAction('SOLUTION');
             else if (action === 'SOLUTION' || action === 'NEXT') setAction('HINT');
-            setConsent(false); setReveal(false);
+            setConfirmedProvider(undefined); setReveal(false);
           }}>{help.map((value, i) => <option key={value} value={i + 1}>{i + 1} · {value}</option>)}</select></label>
         </div>
         <label>Preferencias para esta consulta<input value={instructions} maxLength={1500} placeholder="Por ejemplo, sin sort; mantén mi bucle"
           onChange={e => setInstructions(e.target.value)}/></label>
         {run && <label className="check"><input type="checkbox" checked={attach} onChange={e => setAttach(e.target.checked)}/> Analizar la revisión ejecutada {run.revisionId.slice(0, 8)} ({languages[run.language].label}) con sus diagnósticos</label>}
         {remote && (!canSend ? <Notice>Para este nivel configura y habilita el proveedor en <a href="#/ajustes">Ajustes</a>. Las pistas iniciales funcionan sin IA.</Notice> :
-          <label className="check"><input type="checkbox" checked={consent} onChange={e => setConsent(e.target.checked)}/>
+          <label className="check"><input type="checkbox" checked={consent}
+            onChange={e => setConfirmedProvider(e.target.checked ? services?.ai.version : undefined)}/>
             Confirmo enviar código y contexto acotado a {services?.ai.destination} para esta consulta.</label>)}
         {level === 5 && <label className="check"><input type="checkbox" checked={reveal} onChange={e => setReveal(e.target.checked)}/> Quiero ver la solución completa</label>}
         <div className="actions wrap"><button className="button primary" disabled={!ready}>{pending ? 'Solicitando…' : tutorActions[action]}</button>

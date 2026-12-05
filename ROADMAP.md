@@ -240,7 +240,7 @@ Roles: UI/UX, frontend, QA. Skills: `impeccable`, `web-design-guidelines`, `verc
 
 | ID | Tarea | Prioridad / esfuerzo | Dependencias | Estado inicial |
 |---|---|---|---|---|
-| R-401 | Inventariar contrato `AIProvider`, integración local y salida estructurada reales. | P1 / S | M0, R-109 | POR VERIFICAR |
+| R-401 | Inventariar contrato `AIProvider`, integración local y salida estructurada reales. [Configuración de claves en Ajustes](docs/verificacion.md#identificación-de-proveedor-y-claves-del-tutor); queda pendiente la prueba con credenciales de NVIDIA. | P1 / S | M0, R-109 | EN CURSO |
 | R-402 | Crear corpus de evaluación de tutor con retos y código autorizados de Java, C y C++. | P1 / M | R-401, R-201 | PENDIENTE |
 | R-403 | Auditar niveles de ayuda, exactitud, complejidad y conservación del planteamiento. | P1 / M | R-402 | PENDIENTE |
 | R-404 | Refinar instrucciones versionadas y validación de salida; evitar revelar solución prematuramente. | P1 / M | R-403 | PENDIENTE |

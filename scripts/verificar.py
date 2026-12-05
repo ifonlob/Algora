@@ -94,6 +94,7 @@ def test_ai(api, matched, with_ai):
     try:
         queued = api.call("/problems/595/tutor", {
             **request, "action": "REVIEW", "level": 3, "send": True,
+            "providerVersion": provider["version"],
             "instructions": "Mantén el bucle y explica en español cómo se procesa un caso.",
         }, status=202)
         result = wait(lambda: api.call(f"/tutor/{queued['id']}"),

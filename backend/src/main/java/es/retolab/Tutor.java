@@ -1,5 +1,6 @@
 package es.retolab;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.databind.JsonNode;
 import jakarta.validation.constraints.*;
 import java.io.IOException;
@@ -20,10 +21,10 @@ class Tutor {
     enum Action { HINT, ERROR, REVIEW, EDGE, COMPARE, NEXT, SOLUTION }
     record Ask(@NotNull Action action, @Min(1) @Max(5) int level, @NotNull @Size(max = 1500) String instructions,
                @Size(max = 65536) String code, UUID revisionId, UUID runId, boolean send, boolean revealSolution,
-               Language language) {}
+               Language language, UUID providerVersion) {}
     record Review(UUID id, int problemId, UUID revisionId, String sourceVersion, UUID runId, Action action,
                   int level, String instructions, String provider, String model, String promptVersion, String state,
-                  JsonNode answer, String failure, OffsetDateTime createdAt) {}
+                  JsonNode answer, String failure, OffsetDateTime createdAt, @JsonIgnore UUID providerVersion) {}
 
     private final Db db;
     private final Practice practice;
@@ -60,10 +61,14 @@ class Tutor {
         return db.write(generation, () -> {
             Catalog.Detail detail = catalog.detail(problem);
             boolean local = input.level() < 3 || input.action() == Action.NEXT;
-            if (!local && (!provider.info().configured() || !learning.workspace().preferences().allowAi() || !input.send())) {
+            lockQueue(db);
+            AIProvider.Info connection = provider.info();
+            if (!local && (!connection.configured() || !learning.workspace().preferences().allowAi() || !input.send())) {
                 throw new Api(503, "ia_desactivada", "Elige una pista local o activa y confirma el envío al proveedor en Ajustes.");
             }
-            db.sql.queryForObject("SELECT pg_advisory_xact_lock(854003) IS NULL", Boolean.class);
+            if (!local && !connection.version().equals(input.providerVersion())) {
+                throw new Api(409, "proveedor_cambiado", "El proveedor del tutor cambió. Revisa el destino y confirma de nuevo.");
+            }
             Integer count = db.sql.queryForObject("""
                     SELECT count(*) FROM tutoring WHERE created_at>now()-interval '1 day' AND (provider<>'local')=?
                     """, Integer.class, !local);
@@ -93,13 +98,17 @@ class Tutor {
             AIProvider.Answer answer = local ? localAnswer(detail, input) : null;
             return db.one("""
                     INSERT INTO tutoring(problem_id,revision_id,source_version,run_id,action,level,instructions,
-                                         provider,model,prompt_version,state,answer)
-                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?::jsonb) RETURNING *
+                                         provider,model,prompt_version,state,answer,provider_version)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?::jsonb,?) RETURNING *
                     """, this::row, problem, revision, detail.sourceVersion(), input.runId(), input.action().name(),
-                    input.level(), input.instructions(), local ? "local" : provider.info().provider(),
-                    local ? "guía por reglas" : provider.info().model(), PROMPT, local ? "DONE" : "QUEUED",
-                    answer == null ? null : db.encode(answer));
+                    input.level(), input.instructions(), local ? "local" : connection.provider(),
+                    local ? "guía por reglas" : connection.model(), PROMPT, local ? "DONE" : "QUEUED",
+                    answer == null ? null : db.encode(answer), local ? null : connection.version());
         });
+    }
+
+    static void lockQueue(Db db) {
+        db.sql.queryForObject("SELECT pg_advisory_xact_lock(854003) IS NULL", Boolean.class);
     }
 
     private AIProvider.Answer localAnswer(Catalog.Detail detail, Ask input) {
@@ -211,7 +220,8 @@ class Tutor {
             if (review.level() >= 4 && code.length() > 7000) {
                 instructions += " El código está recortado: no redactes un archivo de reemplazo, pon proposedCode a null.";
             }
-            AIProvider.Answer answer = provider.explain(instructions, evidence, review.level() >= 4 && code.length() <= 7000,
+            AIProvider.Answer answer = provider.explain(review.providerVersion(), instructions, evidence,
+                    review.level() >= 4 && code.length() <= 7000,
                     () -> !get(review.id()).state().equals("RUNNING") || !learning.workspace().preferences().allowAi());
             db.sql.update("UPDATE tutoring SET answer=?::jsonb,state='DONE' WHERE id=? AND state='RUNNING'",
                     db.encode(answer), review.id());
@@ -221,9 +231,10 @@ class Tutor {
             Thread.currentThread().interrupt();
         } catch (IOException | RuntimeException e) {
             db.sql.update("""
-                    UPDATE tutoring SET state='FAILED',failure='No se recibió una respuesta utilizable. Comprueba el modelo, la cuota o prueba una pista local.'
+                    UPDATE tutoring SET state='FAILED',failure=?
                     WHERE id=? AND state='RUNNING'
-                    """, review.id());
+                    """, e instanceof AIProvider.Failure ? e.getMessage()
+                    : "No se recibió una respuesta utilizable. Comprueba que el modelo admite JSON estructurado o prueba una pista local.", review.id());
         }
     }
 
@@ -237,6 +248,6 @@ class Tutor {
                 r.getString("source_version"), r.getObject("run_id", UUID.class), Action.valueOf(r.getString("action")),
                 r.getInt("level"), r.getString("instructions"), r.getString("provider"), r.getString("model"),
                 r.getString("prompt_version"), r.getString("state"), db.node(r, "answer"), r.getString("failure"),
-                r.getObject("created_at", OffsetDateTime.class));
+                r.getObject("created_at", OffsetDateTime.class), r.getObject("provider_version", UUID.class));
     }
 }

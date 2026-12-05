@@ -121,7 +121,10 @@ export interface RunnerProfile {
 }
 export interface Services {
   runner: { available: boolean; profiles: Partial<Record<Language, RunnerProfile>>; message: string | null };
-  ai: { configured: boolean; provider: string; model: string; destination: string | null; local: boolean };
+  ai: {
+    configured: boolean; provider: string; model: string; destination: string | null; local: boolean;
+    version: string; temporary: boolean; serverDestination: string | null;
+  };
 }
 export type RunState = 'QUEUED' | 'COMPILING' | 'RUNNING' | 'DONE' | 'FAILED' | 'CANCELING' | 'CANCELED';
 export type Outcome = 'MATCH' | 'DIFFERENT' | 'OBSERVED' | 'COMPILE_ERROR' | 'RUNTIME_ERROR' | 'TIME_LIMIT'

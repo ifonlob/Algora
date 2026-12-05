@@ -1,11 +1,15 @@
 # Algora
 
-**Desarrollo y entregas:** instala Git y [GitHub CLI para Linux](https://cli.github.com/), ejecuta `gh auth login --hostname github.com` y comprueba `gh repo view ifonlob/Algora`. El flujo usa Bash, jq, Git worktree, Java 21, Maven Wrapper, Node 24, npm y Python 3; Docker/PostgreSQL 17 y Chromium para integración. Con OpenCode: `/implement R-107`, `/next-task`, `/review-pr` o `/fix-ci`. Desde terminal: `scripts/task start fix/r-107-proteger-plan-personal`, `scripts/task check`, `scripts/task pr --help` (ayuda general: `scripts/task --help`) y `scripts/task ci`. Consulta [el ciclo y las protecciones](docs/development-workflow.md) y [cómo preparar una distribución](docs/distribucion.md).
-
 Cuaderno privado para practicar problemas reales de **¡Acepta el reto!** en Java, C y C++.
 Abre un reto, programa con su muestra ya cargada y vuelve al mismo borrador
 cuando quieras. El resultado de la práctica queda ligado a la revisión que
 ejecutaste.
+
+[Arranque desde fuentes](#instalación-y-arranque) ·
+[Despliegue local con paquete](#despliegue-local-con-el-paquete-compilado) ·
+[Funciones](#mapa-de-funciones) ·
+[Configurar el tutor](#tutor-opcional) ·
+[Copias y recuperación](#respaldo-y-restauración)
 
 ## Instalación y arranque
 
@@ -19,7 +23,9 @@ Configuración local comprobada en Linux x86-64 (Ubuntu 25.10):
   x86-64. El proceso de ejecución arranca como usuario normal.
 
 ```bash
-cp .env.example .env
+git clone --branch develop https://github.com/ifonlob/Algora.git
+cd Algora
+test -f .env || install -m 600 .env.example .env
 python3 runner/server.py --check
 ./scripts/dev
 ```
@@ -45,6 +51,40 @@ están ligados a `127.0.0.1`; el modo local presupone que confías en los demás
 procesos del equipo. El ejecutor trabaja sin socket Docker dentro de la caja.
 Para una instalación remota se necesita una entrega aparte de autenticación,
 autorización y aislamiento para usuarios no confiables.
+
+## Despliegue local con el paquete compilado
+
+Para usar Algora sin Vite, Node ni Maven durante el arranque, prepara el
+paquete desde un checkout limpio de la versión elegida:
+
+```bash
+./scripts/prepare-release.sh 1.2.0-rc.1 "$PWD/entrega-rc1"
+cd entrega-rc1
+sha256sum -c SHA256SUMS
+tar -xzf algora-1.2.0-rc.1.tar.gz
+cd algora-1.2.0-rc.1
+sha256sum -c SHA256SUMS
+install -m 600 .env.example .env
+```
+
+La versión es un ejemplo y el directorio de salida debe ser nuevo. Si ya tienes
+un paquete preparado, empieza por verificar `SHA256SUMS`. Edita `.env` antes
+del primer arranque: elige una contraseña de PostgreSQL y, si convive con otra
+instalación, fija un `COMPOSE_PROJECT_NAME` distinto y puertos de base, API y
+ejecutor exclusivos. Para arrancar solo necesitas Java 21+, Python, Docker
+con Compose y, para ejecutar soluciones, los componentes del sandbox indicados
+arriba.
+
+```bash
+./scripts/start-release.sh
+```
+
+Abre **http://127.0.0.1:8741**, o el `RETOLAB_API_PORT` que hayas elegido.
+`Ctrl+C` detiene Algora; `docker compose stop db` pausa PostgreSQL conservando
+su volumen. Antes de actualizar, exporta una copia privada y conserva `.env`
+por separado. Consulta la [guía de distribución](docs/distribucion.md) para
+verificar el paquete, aislar instalaciones y recuperar una actualización.
+El despliegue actual es local y monousuario.
 
 ## Flujo diario
 
@@ -76,8 +116,21 @@ autorización y aislamiento para usuarios no confiables.
    con su extensión; el enlace al juez abre el formulario oficial para
    enviar por tu cuenta.
 6. Despliega **Tutor de práctica** y elige cuánto quieres saber.
-   **Plan de práctica** permite iniciar una sesión y programar un repaso.
-   Los repasos ocultan inicialmente el borrador anterior.
+    **Plan de práctica** permite iniciar una sesión y programar un repaso.
+    Los repasos ocultan inicialmente el borrador anterior.
+
+### Mapa de funciones
+
+| Dónde | Qué puedes hacer |
+|---|---|
+| **Inicio** | Retomar el último reto, abrir repasos pendientes y consultar recomendaciones razonadas y actividad semanal. |
+| **Catálogo** | Buscar por ID o título y combinar volumen, concepto, dificultad y estado de trabajo. Filtrar favoritos o retos para repasar. El listado de un reto y sus muestras importadas son cosas distintas. |
+| **Ajustes → Importación** | Completar la selección inicial, actualizar el índice de volúmenes y conceptos, importar una ficha o un volumen, revisar incidencias y crear una ficha personal sin descargar contenido. |
+| **Cuaderno** | Leer la ficha o abrir el enunciado original; elegir Java, C o C++; editar con resaltado, plantillas y guardado por lenguaje. En **Notas**, marcar favoritos, cambiar el estado, registrar observaciones, guardar un enunciado personal autorizado o revisar la clasificación didáctica. |
+| **Resultados e historial** | Ejecutar muestras y pruebas personales, cancelar una ejecución activa, inspeccionar diagnósticos y diferencias, y consultar el perfil aplicado. Una prueba sin salida esperada solo muestra lo que produjo el programa. Guarda revisiones, compáralas, restaura una como revisión nueva o descarga el código. Registra el veredicto oficial manualmente con fecha y referencia. |
+| **Plan de práctica** | Fijar objetivo, conceptos, tiempo e intervalos; iniciar una sesión, reflexionar al terminar, declarar autonomía y programar un repaso. Consultar rutas por tema y sesiones recientes. |
+| **Progreso** | Consultar la actividad, las habilidades con evidencia y las observaciones recurrentes. Las recomendaciones y el seguimiento funcionan por reglas sin IA; la falta de evidencia no equivale a un fallo. |
+| **Ajustes** | Cambiar tema, tamaño del editor y modo sin pistas; revisar compiladores, configurar el tutor y exportar, restaurar o borrar datos personales. |
 
 El comparador de Algora normaliza CRLF a LF y conserva el resto del texto. No
 simula tolerancias ni comprobadores especiales. Que la salida de una muestra
@@ -90,27 +143,67 @@ distintos.
 
 ## Tutor opcional
 
-Las pistas iniciales y la orientación basada en el plan funcionan sin IA.
-Para el nivel de concepto, pseudocódigo y solución explícita, configura un
-proveedor compatible con `GET /v1/models` y `POST /v1/chat/completions`, con
-soporte de salida JSON estructurada. `RETOLAB_AI_URL` puede ser una URL HTTPS
-terminada en `/v1` o un servicio HTTP en loopback. `RETOLAB_AI_MODEL` debe ser
-el ID exacto devuelto por la instancia. Usa `RETOLAB_AI_KEY` para la clave del
-servidor si se requiere, y reinicia Algora.
+Abre **Tutor de práctica** en un reto. Puedes pedir una pista, explicar un
+error, revisar el enfoque, buscar un caso límite o comparar alternativas.
+Los niveles **1 (pregunta breve)** y **2 (caso pequeño)**, y la recomendación de
+qué practicar después, funcionan sin IA. Los niveles **3 (concepto)**,
+**4 (pseudocódigo o cambio localizado)** y **5 (solución completa)** usan el
+proveedor. El nivel 5 exige una confirmación adicional. Las consultas quedan
+asociadas a la revisión analizada y se pueden cancelar mientras están activas.
+Revisa el diff antes de aplicar una propuesta: el editor debe conservar el
+mismo código y lenguaje de la revisión.
 
-En **Ajustes → Tutor y privacidad**, habilita la opción y confirma cada envío.
+### Añadir una clave desde Ajustes
+
+1. Obtén tu clave en [NVIDIA API Catalog](https://build.nvidia.com/) y copia
+   el identificador de un modelo de Chat Completions que admita salida JSON
+   estructurada. Usa el ID exacto de su ejemplo de API, no el nombre visible.
+2. En **Ajustes → Tutor y privacidad**, selecciona **NVIDIA API Catalog**.
+   Introduce el ID y tu clave; pulsa **Guardar proveedor temporal**.
+   Para usar una clave del proveedor de la instalación, selecciona
+   **Proveedor configurado en el servidor**. La dirección se muestra antes
+   de guardar y se controla mediante `RETOLAB_AI_URL`.
+3. Activa **Permitir solicitudes al proveedor después de confirmarlas**.
+   Abre un reto de prueba, elige nivel 3, comprueba el destino mostrado y
+   confirma el envío. El guardado de la clave no comprueba el modelo ni
+   envía consultas; esa comprobación ocurre al usar el tutor.
+
+La clave introducida en pantalla se guarda en memoria del backend, no en el
+navegador ni en las copias. **Quitar proveedor temporal** recupera la
+configuración de arranque; reiniciar el backend tiene el mismo efecto. El
+cambio de proveedor, clave o modelo invalida los consentimientos anteriores.
+Si el proveedor rechaza la consulta, revisa la clave, el ID, la cuota y la
+compatibilidad del modelo con `response_format: json_schema`.
+
+### Configuración persistente en `.env`
+
+Desde el directorio de instalación, edita el `.env` local:
+
+```dotenv
+RETOLAB_AI_URL=https://integrate.api.nvidia.com/v1
+RETOLAB_AI_MODEL='identificador-exacto-del-modelo'
+RETOLAB_AI_KEY='tu-clave-api'
+```
+
+Reinicia con `./scripts/dev` o `./scripts/start-release.sh`, según tu instalación.
+Para otro proveedor, cambia la URL y el ID. Se admite una base HTTPS con
+ruta `/v1` (por ejemplo, `https://api.openai.com/v1`) o HTTP en `localhost` o
+`127.0.0.1` para un proveedor local. El servicio debe implementar
+`GET /v1/models` y `POST /v1/chat/completions` con salida JSON estructurada.
+Los proveedores remotos necesitan una clave; los locales pueden funcionar sin
+ella. No uses `.env.example` para guardar credenciales. Para desactivar la
+configuración de arranque, deja vacío `RETOLAB_AI_MODEL` y reinicia.
+
+### Qué datos se envían
+
+Algora pide confirmación en cada consulta avanzada y muestra el destino.
 La revisión, el extracto de ficha o del enunciado personal guardado para el
 reto, las preferencias de la consulta y el objetivo del plan llegan al proveedor
 configurado. Si adjuntas una ejecución, también se incluyen hasta dos entradas
 y extractos de sus diagnósticos. No se envían automáticamente las notas del
 cuaderno.
-Para OpenAI se solicita `store=false`; la
-[política del proveedor](https://developers.openai.com/api/docs/guides/your-data)
-describe la retención de registros de prevención de abuso. Otros servidores
-tienen sus propias reglas de retención. Algora aplica una consulta activa, un
-máximo de 12 avanzadas por 24 h y límites por respuesta; el coste externo
-depende del modelo y plan elegidos. El modelo de la prueba de integración fue
-local, sin consumo de una API de pago.
+La cuota, coste y retención del servicio externo dependen del proveedor y del
+modelo. Algora admite una consulta avanzada activa y hasta 12 en 24 horas.
 
 ## Respaldo y restauración
 
@@ -143,6 +236,14 @@ detén la aplicación e inicia con
 del directorio servido.
 
 ## OpenCode y skills de desarrollo
+
+Para contribuir necesitas Git y [GitHub CLI para Linux](https://cli.github.com/).
+Autentícate con `gh auth login --hostname github.com` y comprueba
+`gh repo view ifonlob/Algora`. El flujo usa Bash, jq, Git worktree, Java 21,
+Maven Wrapper, Node 24, npm y Python 3; Docker/PostgreSQL 17 y Chromium para
+integración. Usa `scripts/task --help`, `scripts/task check` y `scripts/task ci`.
+Consulta [el ciclo y las protecciones](docs/development-workflow.md) para crear
+ramas, comprobar cambios y preparar un PR.
 
 OpenCode, sus skills, sus instaladores y las herramientas auxiliares de
 revisión son opcionales para desarrollar con agentes. Algora no los necesita

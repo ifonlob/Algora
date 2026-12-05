@@ -166,6 +166,7 @@ incluyen `code`, `detail` y `diagnosticId`; `409` indica desactualización,
 | `/problems/{id}/revisions`, `/restorations`, `/tests`, `/official` del problema | Los hitos aceptan `language`; restaurar actualiza el borrador del lenguaje de la revisión. Las pruebas se comparten y los envíos se vinculan a una revisión. |
 | `/problems/{id}/runs`, `/runs/{uuid}` | Encolar, consultar y cancelar. El POST incluye `id` UUID idempotente, `code`, `language` y `tests` (lista vacía: batería pública actual). |
 | `/problems/{id}/tutor`, `/tutor/{uuid}`, `/services` | Solicitar y leer consulta, cancelar, conocer configuración de servicios. El modelo se verifica al usarlo. |
+| `PUT /tutor/provider`, `DELETE /tutor/provider?version=…` | Sustituir o retirar la configuración temporal del tutor. Devuelven solo metadatos de `services.ai`. |
 | `/dashboard`, `/sessions`, `/workspace/preferences` | Evidencias, sesiones y preferencias. |
 | `/backup`, `/personal-data/deletion` | Exportar, restaurar una copia íntegra y borrar datos con confirmación. |
 
@@ -267,6 +268,10 @@ sequenceDiagram
 La restauración crea otra revisión y no sustituye borradores de otros lenguajes. El veredicto oficial es declarado manualmente, se vincula a la revisión enviada y no deriva del resultado local. El comparador documentado normaliza CRLF a LF y conserva el resto; no aplicar `trim()` universal ni tolerancias numéricas implícitas. Las entradas sin salida esperada permiten observar comportamiento, no acreditar corrección. Los casos adicionales necesitan validación independiente.
 
 ### Tutor y privacidad
+
+`GET /services` informa del destino completo, el modelo, la versión opaca (`ai.version`), si hay un proveedor temporal (`ai.temporary`) y el destino del servidor permitido (`ai.serverDestination`). En una consulta avanzada enviar `send: true` y `providerVersion` igual a la versión que se mostró al usuario. Una versión obsoleta devuelve `409 proveedor_cambiado`; si la configuración cambia tras la aceptación, el trabajo no se redirige. Las pistas locales siguen sin depender de la versión.
+
+`PUT /tutor/provider` recibe `{version, source, model, apiKey}`. `source` solo acepta `NVIDIA` o `SERVER`; no acepta URLs del navegador. `DELETE /tutor/provider?version=…` restablece los valores de arranque con una versión nueva. Ambas operaciones requieren las cabeceras locales y de generación vigentes; las versiones antiguas se rechazan con `409` y los datos inválidos con `400`. Guardar no contacta con el proveedor. La clave solo existe en el proceso del backend y viaja al endpoint autorizado como encabezado `Authorization`, nunca en el contexto. Las respuestas HTTP y copias no contienen la clave; la columna nullable `tutoring.provider_version` es interna y se omite de las copias.
 
 Según la descripción funcional del producto, `AIProvider` admite proveedores compatibles con `/v1/models` y `/v1/chat/completions` y salida estructurada. Las primeras pistas y recomendaciones funcionan sin IA. La ayuda avanzada requiere proveedor disponible; la solución completa requiere confirmación adicional. Cada consulta remota exige consentimiento explícito y destino visible, incluso si el proveedor está configurado. No enviar notas automáticamente. Acotar el código, extracto del enunciado, preferencias y diagnósticos; si se adjunta una ejecución, limitar a dos entradas y extractos. Registrar modelo y revisión analizada, permitir cancelar y aplicar diffs solo con coincidencia del código y lenguaje y acción explícita. Los detalles de implementación, timeouts y formato de salida deben contrastarse con el adaptador real antes de cambiarlos.
 

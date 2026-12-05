@@ -104,13 +104,15 @@ export function App() {
           <ViewBoundary key={location}><Suspense fallback={<LoadState text="Abriendo el editor…"/>}>
             {problem && <Practice key={`${workspace.generation}:${problem[1]}:${params.get('repaso') ?? ''}`}
               id={Number(problem[1])} workspace={workspace} services={services.value} display={display}
-              review={params.has('repaso')} initialRun={params.get('ejecucion')} catalogHref={catalogHref} />}
+              review={params.has('repaso')} initialRun={params.get('ejecucion')} catalogHref={catalogHref}
+              reloadServices={services.reload} />}
             {location === '/' && <Home />}
             {location === '/catalogo' && <CatalogScreen key={topic} blind={display.blind} initialConcept={topic} />}
             {location === '/progreso' && <Progress workspace={workspace} onWorkspace={setWorkspace} />}
             {location === '/plan' && <Plan workspace={workspace} onWorkspace={setWorkspace} />}
             {location === '/ajustes' && <Settings workspace={workspace} services={services.value} display={display}
-              onDisplay={setDisplay} onWorkspace={setWorkspace} />}
+              onDisplay={setDisplay} onWorkspace={setWorkspace} reloadServices={services.reload}
+              servicesLoading={services.loading} />}
             {!problem && !navigation.some(item => item.path === location) &&
               <LoadState error="No existe esta página. Puedes volver al inicio desde el menú."/>}
           </Suspense></ViewBoundary>}

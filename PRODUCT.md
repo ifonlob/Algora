@@ -35,8 +35,7 @@ para instalación y [docs/verificacion.md](docs/verificacion.md) para cobertura.
   ni analiza sus enunciados.
 - [x] **Consolidación privada**: instalación local, respaldo, restauración,
   borrado explícito, estados de recuperación, temas y navegación por teclado.
-  Limitación conocida: restaurar sobre un espacio que solo contiene un plan
-  personal puede sustituirlo ([R-107](docs/verificacion.md#auditoría-m0-del-5-de-diciembre-de-2026)).
+  La restauración protege también un plan personal guardado como único dato.
 - [ ] **Ampliaciones**: comprobadores especiales, verificación permitida de
   envíos oficiales y acceso remoto autenticado. La verificación oficial
   depende de que exista una integración autorizada.

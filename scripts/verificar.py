@@ -111,11 +111,15 @@ def test_ai(api, matched, with_ai):
 
 def api_flow(api, with_ai):
     snapshot = api.call("/backup")
-    personal = ("draft", "revision", "study", "execution", "tutoring", "official_result", "practice_session")
-    assert all(not snapshot["tables"][key] for key in personal), (
-        "La verificación de restauración exige un espacio desechable y sin trabajo personal."
-    )
-    assert all(row["origin"] == "PUBLIC" for row in snapshot["tables"]["test_case"])
+    personal = ("draft", "revision", "study", "execution", "execution_case", "tutoring", "official_result",
+                "practice_session", "classification_change")
+    defaults = {"goal": "", "minutes": 25, "concepts": [], "intervals": [2, 7, 21],
+                "allowAi": False, "dismissed": []}
+    if (any(snapshot["tables"][key] for key in personal)
+            or any(row["origin"] != "PUBLIC" for row in snapshot["tables"]["test_case"])
+            or any(row["personal_only"] for row in snapshot["tables"]["problem"])
+            or snapshot["settings"] != defaults):
+        raise SystemExit("La verificación de restauración exige un espacio desechable y sin trabajo personal.")
     assert api.call("/services")["runner"]["available"]
     wait(lambda: api.call("/catalog/coverage"), lambda value: value["withSamples"] >= 20)
     wait(lambda: api.call("/imports/latest"), lambda current: not current or current["state"] not in ("QUEUED", "RUNNING"))

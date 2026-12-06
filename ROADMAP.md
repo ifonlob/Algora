@@ -126,7 +126,7 @@ M2, M3 y M4 pueden avanzar en paralelo después de M1 si no comparten archivos o
 | R-104 | Probar snapshot exacto de código/pruebas/perfil y resultados tardíos. | P1 / M | M0 | POR VERIFICAR |
 | R-105 | Validar autoguardado, conflictos, respuestas fuera de orden y cambio de lenguaje. | P1; P0 si pérdida / L | M0 | POR VERIFICAR |
 | R-106 | Validar restauración de revisión, respaldo local y recuperación tras caída de API. | P1 / M | R-105 | POR VERIFICAR |
-| R-107 | Impedir que la restauración sustituya un plan personal cuando sea el único dato guardado; conservar formatos 1 y 2, rollback y protección de pestañas antiguas. | P0 confirmado / M | M0 (interrupción por pérdida comprobada) | PENDIENTE |
+| R-107 | Impedir que la restauración sustituya un plan personal cuando sea el único dato guardado; conservar formatos 1 y 2, rollback y protección de pestañas antiguas. | P0 confirmado / M | M0 (interrupción por pérdida comprobada) | EN CURSO — [verificación local](docs/verificacion.md#protección-del-plan-durante-la-restauración-r-107) |
 | R-108 | Auditar loopback, CORS/CSRF según mecanismo real, secretos, XSS, URLs y SQL. | P1; P0 si fuga/exposición grave / L | M0 | POR VERIFICAR |
 | R-109 | Revisar consentimiento de tutor, contexto y aplicación de diffs obsoletos. | P1; P0 si envío sin permiso / M | M0 | POR VERIFICAR |
 | R-110 | Comprobar comparador exacto, truncamientos, errores y estados de veredicto. | P1 / M | R-104 | POR VERIFICAR |

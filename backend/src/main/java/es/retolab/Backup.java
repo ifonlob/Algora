@@ -90,7 +90,8 @@ class Backup {
                 preferences.concepts(), preferences.intervals(), false, preferences.dismissed());
         return db.replace(generation, () -> {
             requireIdle();
-            if (PERSONAL.stream().anyMatch(this::hasRows)
+            if (!Learning.Preferences.defaults().equals(learning.workspace().preferences())
+                    || PERSONAL.stream().anyMatch(this::hasRows)
                     || Boolean.TRUE.equals(db.sql.queryForObject(
                         "SELECT EXISTS(SELECT 1 FROM test_case WHERE origin<>'PUBLIC')", Boolean.class))) {
                 throw Api.conflict("La restauración requiere un espacio sin datos personales. Exporta el trabajo actual antes de vaciarlo.");

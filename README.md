@@ -217,9 +217,9 @@ pestañas antiguas al intentar guardar. Las copias anteriores de RetoLab
 (formato 1) se pueden restaurar; sus borradores y revisiones se conservan
 como Java. El límite de importación es 32 MiB.
 
-**Limitación comprobada:** si solo has guardado un plan en Ajustes o Plan de
-práctica, la restauración puede considerar vacío el cuaderno y sustituir ese
-plan. Exporta el cuaderno de destino antes de restaurar si quieres conservarlo.
+Un plan personalizado también cuenta como dato personal aunque aún no hayas
+abierto un reto. Si quieres conservarlo, exporta el cuaderno de destino antes
+de vaciarlo.
 
 Para una copia completa de PostgreSQL, también puedes usar:
 

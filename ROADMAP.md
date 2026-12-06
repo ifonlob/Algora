@@ -321,14 +321,36 @@ Roles: ai-engineer, research, backend, database, frontend, QA. Requisitos F-002,
 
 | ID | Tarea | Prioridad / esfuerzo | Dependencias |
 |---|---|---|---|
-| R-601 | Definir unidad de evidencia, independencia de oportunidades, reglas y dataset autorizado. | P2 / M | R-503, R-505 |
+| R-601 | Definir e implementar la captura trazable de oportunidades, elegibilidad versionada y reproducción cronológica. | P2 / M | R-107, R-503, R-505 |
 | R-602 | Prototipar BKT con parámetros versionados, pruebas matemáticas y cálculo en modo sombra. | P2 / L | R-601, R-502 |
 | R-603 | Comparar BKT con las reglas vigentes; estudiar calibración y representación de incertidumbre. | P2 / L | R-602 |
 | R-604 | Definir unidad y valoración de repaso; evaluar FSRS frente a intervalos configurables. | P2 / L | R-508, R-601 |
 | R-605 | Prototipar FSRS con librería evaluada, reloj controlado y fallback; sin migración automática. | P2 / L | R-604 |
 | R-606 | Evaluar análisis estático Java/C/C++ para señales de estructuras y patrones, sin ejecución adicional. | P2 / L | R-501, M1 |
 | R-607 | Decisión de incorporación, rechazo o continuidad de cada experimento. | P2 / M | R-603, R-605, R-606 |
-| R-608 | Estudiar Elo/IRT solo con datos y objetivo de calibración suficientes. | P3 / XL | R-601; decisión posterior |
+| R-608 | Evaluar Elo monousuario con dificultades ancladas y parámetros explícitos; validar su utilidad antes de activarlo. | P3 / XL | R-601, R-502 |
+| R-609 | Comparar el recomendador híbrido con las reglas vigentes y explicar cada sugerencia a partir de sus factores. | P2 / L | R-507, R-602, R-506, R-608, R-605 |
+| R-610 | Simular perfiles sintéticos y evaluar modelos con separación temporal y referencia determinista. | P2 / L | R-602, R-608, R-605, R-609 |
+| R-611 | Integrar resultados adaptativos con activación explícita, incertidumbre y accesibilidad. | P2 / L | R-509, R-603, R-609, R-610, R-607 |
+
+### Secuencia de PR del motor adaptativo
+
+Cada fila tiene una rama desde `develop` y un PR revisable. La rama se abre
+cuando sus contratos y prerrequisitos están integrados. Se conservan las puertas
+de M5 y M6; la autorización para experimentar no equivale a habilitar sus salidas
+en el plan o el progreso. Véase [política y referencias](docs/learning-engine.md).
+
+| Orden | Rama prevista | Puerta de aceptación |
+|---|---|---|
+| Previo | `fix/r-107-proteger-plan-personal`, `fix/r-503-cronologia-repasos`, R-504/R-505 | R-107 protege el destino; R-503 distingue repaso anterior y posterior; R-504/R-505 identifican qué hechos se pueden atribuir y reconstruir. |
+| 1 | `feature/r-601-evidencias-aprendizaje` | Cierre idempotente, procedencia y exclusión explicables, reconstrucción tras exportar/restaurar en PostgreSQL; sin inventar historial. |
+| 2 | `feature/r-602-bkt` | Fórmulas y rangos verificados, parámetros versionados, estado reproducible por concepto revisado, modo sombra. |
+| 3 | `feature/r-506-grafo-prerrequisitos` | Taxonomía y aristas revisadas (R-501/R-502); DAG, recorridos y orden determinista; sin bloqueo de retos. Puede avanzar independientemente de BKT cuando cumpla sus propias dependencias. |
+| 4 | `feature/r-608-elo-adaptativo` | Anclas revisadas, solo primeras oportunidades elegibles y dificultad del reto fija en el primer experimento; comparar contra una línea base. |
+| 5 | `feature/r-605-fsrs` | Unidad y valoraciones decididas en R-604; paridad con referencia versionada, reloj fijo y conservación del calendario anterior. |
+| 6 | `feature/r-609-recomendador-hibrido` | Candidatos y categorías auditables, ranking determinista, razones derivadas de datos, respaldo del recomendador vigente. |
+| 7 | `feature/r-610-evaluacion-modelos` | Reproducción sintética aislada; evaluación temporal con recuentos, línea base y resultados «no concluyente» cuando falten datos. |
+| 8 | `feature/r-611-experiencia-adaptativa` | Inicio, Progreso, Plan, Cuaderno y Ajustes consumen datos reales; sin pistas involuntarias; Playwright, accesibilidad y vuelta al plan base. |
 
 ### Condiciones de investigación
 

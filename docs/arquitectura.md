@@ -226,8 +226,12 @@ y referencias. Al restaurar una copia de versión 1, se añade Java a sus
 borradores y revisiones. El formato es una instantánea privada, no un API de intercambio ni de mezcla de
 dos espacios. Excluye la caché, los trabajos de importación y la configuración
 secreta. La restauración valida el formato y las relaciones en una transacción.
-La comprobación de destino vacío en `Backup.restore` omite el plan almacenado
-en `workspace.settings`. Véase el [caso R-107 reproducido](verificacion.md#auditoría-m0-del-5-de-diciembre-de-2026).
+`Backup.restore` considera ocupadas también las preferencias distintas de las
+predeterminadas. Las lee bajo el mismo bloqueo exclusivo de `workspace` que
+usa el guardado de preferencias. Si el guardado se confirma primero, se
+rechaza la restauración; si la restauración gana, el guardado con la
+generación anterior se rechaza. Los valores predeterminados explícitos se
+tratan igual que el estado de preferencias sin inicializar.
 
 ## Flujos y fronteras de confianza
 

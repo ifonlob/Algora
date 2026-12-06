@@ -34,7 +34,7 @@ Compilación y pruebas de importación y comparación (desde la raíz):
 python3 runner/server.py --check
 ```
 
-La comprobación integral usa una **base desechable y sin trabajo personal**. El script comprueba varias tablas personales pero omite el plan de preferencias: usa siempre una base nueva. Primero detén otras instancias del frontend de este proyecto o sirve un build separado. Comprueba los puertos, credenciales y destino de la base antes de ejecutar; no uses la base personal ni borres volúmenes de Compose para preparar pruebas.
+La comprobación integral usa una **base desechable y sin trabajo personal**. El script comprueba las tablas y las preferencias personales: usa siempre una base nueva. Primero detén otras instancias del frontend de este proyecto o sirve un build separado. Comprueba los puertos, credenciales y destino de la base antes de ejecutar; no uses la base personal ni borres volúmenes de Compose para preparar pruebas.
 
 ```bash
 docker compose up -d --wait db
@@ -282,3 +282,27 @@ Secuencia reproducida en PostgreSQL desechable, con las cabeceras de escritura d
 - **Proveedor HTTP simulado:** una consulta avanzada terminó con JSON válido; se comprobó el encabezado de autenticación y su ausencia en el contexto. Una segunda quedó esperando respuesta mientras se cambió la clave: la API marcó la consulta cancelada, no la redirigió y la copia no incluyó claves ni la versión efímera. Una prueba unitaria rechazó además una respuesta estructurada que repetía la credencial.
 - **Revisión:** la revisión independiente de privacidad señaló la posible repetición de la clave en una respuesta y la carrera entre cambio de proveedor y cierre de consulta. Se corrigieron con rechazo explícito en el adaptador y cancelación de trabajos activos bajo el mismo bloqueo usado al aceptar consultas. Se mantuvo la validación de rutas previa y se refrescan los servicios cuando una pestaña conserva una configuración retirada.
 - **Pendiente:** probar el endpoint alojado de NVIDIA con una clave autorizada y un modelo de salida estructurada; el doble HTTP no acredita esa compatibilidad, la cuota ni la calidad pedagógica. R-401 permanece **EN CURSO**.
+
+### Protección del plan durante la restauración (R-107)
+
+- 6 de diciembre de 2026, `fix/r-107-proteger-plan-personal` desde `5ebbe7a`.
+  F-013/F-017, NF-003, INV-09/14 y escenarios de API de E2E-03/09.
+- RED: contra la base del cambio, `POST /backup` devolvió `200` al tener
+  únicamente un objetivo guardado; se esperaba `409`. GREEN: se probaron
+  por separado objetivo, tiempo, conceptos, intervalos, descartes y permiso
+  de tutor; tras el `409` se conservaron valores, versión y generación.
+- Integración local: PostgreSQL 17.10 nuevo, Flyway V1–V6 y API de Spring,
+  solo datos sintéticos. Se ejecutaron los escenarios de
+  `scripts/ci/persistence.py` mediante un arnés local con puertos propios
+  y generación contrastada con SQL. Con dos peticiones en espera bajo un
+  bloqueo observado en `pg_stat_activity`, se comprobaron ambos órdenes
+  (plan primero y restauración primero). Pasaron v1 sintética, v2, rollback
+  por referencia inválida, recuperación del plan de la copia sin permiso
+  remoto y rechazo de escrituras de generaciones anteriores.
+- `scripts/task check`: 13 unitarias Maven, tipos, build y sintaxis.
+  Chromium: 10/10 en `audit-regressions.spec.ts`, `catalogo.spec.ts` y
+  `ci-tutor.spec.ts` sobre la API y PostgreSQL desechables; el proveedor
+  de las pruebas de tutor es controlado. Sin ejecución de código del
+  estudiante. La revisión independiente comprobó el bloqueo y la
+  compatibilidad. Queda fuera de este caso una ficha `personal_only` sin
+  fila `study`, combinación no creada por el alta normal de fichas.

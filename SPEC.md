@@ -263,7 +263,7 @@ Los tiempos y memoria son locales; no miden complejidad asintótica ni garantiza
 | Clasificación elegible | Retos con clasificación didáctica revisada. |
 | Evidencia de ejecución | Muestra pública o adicional validada superada durante la sesión. |
 | Aplicación autónoma | Dos retos distintos elegibles, con reflexión y autonomía declarada, además de evidencia de ejecución. |
-| Consolidación observada | Requiere lo anterior y evidencia adicional de repaso posterior de uno de esos retos. |
+| Consolidación observada | Requiere lo anterior y evidencia adicional de un repaso que empezó estrictamente después del cierre de una práctica elegible del mismo reto. Un empate o solapamiento no acredita posterioridad. |
 
 Estas etiquetas son evidencias observadas bajo criterios del producto, no certificaciones ni medidas psicométricas. Antes de alterar las reglas, comprobar la implementación y cómo asocia clasificación, sesión y lenguaje. No confundir la declaración de autonomía con verificación independiente. No inferir dominio avanzado de un concepto solo por ver una colección o un bucle en código.
 

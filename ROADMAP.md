@@ -126,7 +126,7 @@ M2, M3 y M4 pueden avanzar en paralelo después de M1 si no comparten archivos o
 | R-104 | Probar snapshot exacto de código/pruebas/perfil y resultados tardíos. | P1 / M | M0 | POR VERIFICAR |
 | R-105 | Validar autoguardado, conflictos, respuestas fuera de orden y cambio de lenguaje. | P1; P0 si pérdida / L | M0 | POR VERIFICAR |
 | R-106 | Validar restauración de revisión, respaldo local y recuperación tras caída de API. | P1 / M | R-105 | POR VERIFICAR |
-| R-107 | Impedir que la restauración sustituya un plan personal cuando sea el único dato guardado; conservar formatos 1 y 2, rollback y protección de pestañas antiguas. | P0 confirmado / M | M0 (interrupción por pérdida comprobada) | EN CURSO — [verificación local](docs/verificacion.md#protección-del-plan-durante-la-restauración-r-107) |
+| R-107 | Impedir que la restauración sustituya un plan personal cuando sea el único dato guardado; conservar formatos 1 y 2, rollback y protección de pestañas antiguas. | P0 confirmado / M | M0 (interrupción por pérdida comprobada) | HECHA — [PR #7 integrada](https://github.com/ifonlob/Algora/pull/7), [CI de `develop`](https://github.com/ifonlob/Algora/actions/runs/47668459214) y [verificación local](docs/verificacion.md#protección-del-plan-durante-la-restauración-r-107) |
 | R-108 | Auditar loopback, CORS/CSRF según mecanismo real, secretos, XSS, URLs y SQL. | P1; P0 si fuga/exposición grave / L | M0 | POR VERIFICAR |
 | R-109 | Revisar consentimiento de tutor, contexto y aplicación de diffs obsoletos. | P1; P0 si envío sin permiso / M | M0 | POR VERIFICAR |
 | R-110 | Comprobar comparador exacto, truncamientos, errores y estados de veredicto. | P1 / M | R-104 | POR VERIFICAR |
@@ -275,7 +275,7 @@ Roles: ai-engineer, backend, frontend, security y QA. Requisitos F-012, F-016, N
 |---|---|---|---|---|
 | R-501 | Definir taxonomía revisable de conceptos, dificultad, prerrequisitos y confianza. | P1 / M | R-201, R-203 | PENDIENTE |
 | R-502 | Revisar lotes de fichas y registrar justificación/procedencia; separar etiquetas provisionales. | P1 / L | R-501, R-204 | PENDIENTE |
-| R-503 | Auditar reglas de 60 días y autonomía/consolidación; deduplicación y fechas. | P1 / M | M1, M0 | POR VERIFICAR |
+| R-503 | Auditar reglas de 60 días y autonomía/consolidación; deduplicación y fechas. | P1 / M | M1, M0 | EN CURSO — [regresión cronológica](docs/verificacion.md#cronología-de-repasos-r-503); pendiente de integración |
 | R-504 | Auditar observaciones de 30 días y comparación de revisiones/pruebas compatibles. | P1 / M | R-104, R-110 | POR VERIFICAR |
 | R-505 | Hacer trazables indicadores, evidencias, clasificación y versión de reglas. | P1 / M | R-503, R-504 | POR VERIFICAR |
 | R-506 | Modelar grafo de prerrequisitos acíclico y validar relaciones, sin bloquear libre elección. | P2 / L | R-501, R-502 | PENDIENTE |
@@ -305,7 +305,7 @@ Conservar reglas vigentes y evaluar mejoras transparentes. Generar candidatos el
 
 ### Cierre M5
 
-Para R-503, partir del hallazgo estático sobre la pérdida de fechas (F-014, E2E-08). Reproducir con `systematic-debugging` y RED/GREEN en PostgreSQL desechable: evidencias elegibles, dos retos distintos y un repaso anterior que no consolida, frente a otro posterior que sí cumple la regla. Añadir límites y permutaciones con `property-based-testing` si mejoran cobertura; revisión funcional e independiente si cambia la atribución de dominio. R-503 conserva sus dependencias y estado.
+R-503 corrige la pérdida de fechas sin alterar los filtros (F-014, E2E-08). La regresión por API en PostgreSQL desechable verifica que un repaso anterior no consolida y uno posterior válido sí. R-505 requiere integrar R-503 y verificar R-504, y no queda resuelto por corregir solo la cronología.
 
 - [ ] Aumenta la clasificación revisada con justificación; la cobertura se informa con cifras reales.
 - [ ] Repetir compilaciones o sesiones no duplica evidencia; retos provisionales y fallos de infraestructura no penalizan.

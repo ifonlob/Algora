@@ -283,6 +283,31 @@ Secuencia reproducida en PostgreSQL desechable, con las cabeceras de escritura d
 - **Revisión:** la revisión independiente de privacidad señaló la posible repetición de la clave en una respuesta y la carrera entre cambio de proveedor y cierre de consulta. Se corrigieron con rechazo explícito en el adaptador y cancelación de trabajos activos bajo el mismo bloqueo usado al aceptar consultas. Se mantuvo la validación de rutas previa y se refrescan los servicios cuando una pestaña conserva una configuración retirada.
 - **Pendiente:** probar el endpoint alojado de NVIDIA con una clave autorizada y un modelo de salida estructurada; el doble HTTP no acredita esa compatibilidad, la cuota ni la calidad pedagógica. R-401 permanece **EN CURSO**.
 
+### Cronología de repasos (R-503)
+
+- 6 de diciembre de 2026, `fix/r-503-cronologia-repasos` desde `7a7bece`.
+  F-014, E2E-08 (regla del dashboard), INV-06/13. API Spring real con
+  Flyway V1–V6 y PostgreSQL 17.10 desechable. Sin datos personales ni runner.
+- RED: `scripts/ci/learning-chronology.sh` observó `Consolidación observada`
+  y un reto repasado al insertar un repaso de hace 10 días antes de las
+  prácticas de hace 5 y 4 días. Se esperaba `Aplicación autónoma` y ningún
+  reto repasado elegible.
+- GREEN: 11 escenarios por `GET /api/v1/dashboard`, incluidos empate exacto,
+  solapamiento, inserción permutada, deduplicación de repasos y prácticas,
+  evidencia fuera de la ventana, clasificación no revisada para la fuente
+  vigente y fallo de infraestructura. Se verifican nivel e IDs de soporte.
+  `scripts/task check`: 13 pruebas Maven, tipos, build y sintaxis sin fallos.
+- El escenario se añade al banco PostgreSQL de CI. No cambia el esquema ni
+  el formato de copia; no acredita trazabilidad versionada (R-505/R-601).
+- La revisión independiente no detectó cambios indebidos de elegibilidad.
+  Para evitar escrituras accidentales, solo el banco que comprueba el esquema
+  vacío en una red aislada carga el SQL en CI; el script de aserciones solo
+  lee JSON de la entrada estándar. La repetición local, sobre otra base
+  PostgreSQL 17.10 nueva, pasó 12 escenarios: se añadió el repaso posterior
+  a la práctica de otro reto, pero anterior a la de su propio reto. El caso
+  de clasificación cubre una revisión desactualizada y el de infraestructura
+  la exclusión del repaso, no una auditoría de observaciones de 30 días (R-504).
+
 ### Protección del plan durante la restauración (R-107)
 
 - 6 de diciembre de 2026, `fix/r-107-proteger-plan-personal` desde `5ebbe7a`.

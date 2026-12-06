@@ -206,9 +206,11 @@ compilación, ejecución y límites se muestran a partir de dos revisiones en
 30 días, con referencias y confianza baja. Fallos de infraestructura y
 consultas al tutor no penalizan.
 
-Limitación contrastada en M0: `Learning.evidenceSessions` devuelve IDs sin fecha
-y `skill` cruza conjuntos. La regla de consolidación exige repaso posterior,
-pero el cálculo no distingue un repaso anterior de uno posterior (F-014, R-503).
+En `Learning.evidenceSessions` se comparan fechas antes de reducir las sesiones
+a identificadores. Dentro de la ventana vigente, basta con que el último inicio
+de repaso elegible del reto sea estrictamente posterior al primer cierre de una
+práctica elegible del mismo reto. Esta consulta devuelve como máximo una fila
+por reto y no depende del orden de inserción (F-014, R-503).
 
 Las correcciones semanales cuentan retos donde una revisión reciente supera
 una prueba que falló en una revisión de contenido distinto. El plan combina

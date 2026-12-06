@@ -198,8 +198,9 @@ configuración de arranque, deja vacío `RETOLAB_AI_MODEL` y reinicia.
 
 Algora pide confirmación en cada consulta avanzada y muestra el destino.
 La revisión, el extracto de ficha o del enunciado personal guardado para el
-reto, las preferencias de la consulta y el objetivo del plan llegan al proveedor
-configurado. Si adjuntas una ejecución, también se incluyen hasta dos entradas
+reto, un extracto de una muestra pública vigente (si existe), las preferencias
+de la consulta y el objetivo del plan llegan al proveedor configurado.
+Si adjuntas una ejecución, también se incluyen hasta dos entradas
 y extractos de sus diagnósticos. No se envían automáticamente las notas del
 cuaderno.
 La cuota, coste y retención del servicio externo dependen del proveedor y del

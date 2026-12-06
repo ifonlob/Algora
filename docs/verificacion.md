@@ -303,6 +303,24 @@ Secuencia reproducida en PostgreSQL desechable, con las cabeceras de escritura d
 - **Revisión:** la revisión independiente de privacidad señaló la posible repetición de la clave en una respuesta y la carrera entre cambio de proveedor y cierre de consulta. Se corrigieron con rechazo explícito en el adaptador y cancelación de trabajos activos bajo el mismo bloqueo usado al aceptar consultas. Se mantuvo la validación de rutas previa y se refrescan los servicios cuando una pestaña conserva una configuración retirada.
 - **Pendiente:** probar el endpoint alojado de NVIDIA con una clave autorizada y un modelo de salida estructurada; el doble HTTP no acredita esa compatibilidad, la cuota ni la calidad pedagógica. R-401 permanece **EN CURSO**.
 
+### Atribución de una ejecución tardía (R-104)
+
+- 6 de diciembre de 2026, base `323c6b6`. F-007–010, INV-02/03 y tramo de
+  ejecución de E2E-04. Complementa el recorrido histórico E-04 con runner
+  real; no modifica el backend, el ejecutor ni el esquema.
+- PostgreSQL 17 desechable y API real: el doble HTTP del runner retiene la
+  respuesta hasta que se guarda un nuevo borrador Java, otro en C y una
+  versión nueva de una prueba personal. La API solo permite añadir otra
+  prueba con otro ID; no se mutan versiones históricas mediante SQL.
+- El backend recibe y registra resultados para la revisión Java original,
+  el contenido y orden originales de las dos pruebas, el comparador
+  `lf-exacto-v1` y el perfil suministrado al desencolar. Se comprueba también
+  el código que recibió el runner, la entrada de historial y que se conservan
+  ambos borradores posteriores. `scripts/ci/run_snapshot.py` se ejecuta en el
+  banco aislado de CI; no acredita compilación real ni aislamiento.
+- Maven: 13 pruebas aprobadas. Comparación de resultados parciales y
+  atribución de veredictos oficiales ante fallos locales quedan en R-110.
+
 ### Cronología de repasos (R-503)
 
 - 6 de diciembre de 2026, `fix/r-503-cronologia-repasos` desde `7a7bece`.

@@ -163,7 +163,7 @@ M2, M3 y M4 pueden avanzar en paralelo después de M1 si no comparten archivos o
 
 | ID | Tarea | Prioridad / esfuerzo | Dependencias | Estado inicial |
 |---|---|---|---|---|
-| R-201 | Verificar fuentes, permisos, estructura de volúmenes, categorías y archivos públicos. | P1 / M | M0 | PENDIENTE |
+| R-201 | Verificar fuentes, permisos, estructura de volúmenes, categorías y archivos públicos. | P1 / M | M0 | EN CURSO — [fuentes y permisos contrastados](docs/arquitectura.md#fuentes-usos-y-permisos-del-catálogo-r-201); pendiente de integración |
 | R-202 | Probar importación incremental/idempotente, fallos parciales y protección de datos personales. | P1 / M | M1, R-201 | POR VERIFICAR |
 | R-203 | Definir inventario de cobertura por ficha y volumen con fecha e incidencias. | P1 / M | R-202 | POR VERIFICAR |
 | R-204 | Ampliar muestras por lotes revisables; ejecutar pruebas de importación y correspondencia. | P1 / L | R-203 | PENDIENTE |

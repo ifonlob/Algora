@@ -1,10 +1,10 @@
 # Arquitectura y fuentes
 
-> Revisión documental: 5 de diciembre de 2026. Base: descripción y evidencia histórica facilitadas por el usuario. No supone una nueva ejecución ni una inspección del repositorio.
+> Revisión documental: 5 de diciembre de 2026 (base histórica). R-201 añade una consulta de fuentes y una inspección estática del catálogo el 6 de diciembre de 2026, sin ejecutar la aplicación.
 
 ## Relación con la documentación maestra
 
-Este documento registra la arquitectura **concreta**, fuentes, contratos y parámetros locales documentados. [ARCHITECTURE.md](../ARCHITECTURE.md) establece la arquitectura de referencia y sus invariantes; [SPEC.md](../SPEC.md) define requisitos; [ROADMAP.md](../ROADMAP.md) prioriza cambios; [DESIGN.md](../DESIGN.md) gobierna la interfaz; [AGENTS.md](../AGENTS.md) define el proceso. [verificacion.md](verificacion.md) conserva evidencia y procedimientos de prueba. Ante discrepancias, inspeccionar código, migraciones y configuración; no cambiar el comportamiento solo para reconciliar textos. Actualizar conjuntamente los documentos afectados. Las versiones y cifras siguientes son históricas, no descubrimientos nuevos.
+Este documento registra la arquitectura **concreta**, fuentes, contratos y parámetros locales documentados. [ARCHITECTURE.md](../ARCHITECTURE.md) establece la arquitectura de referencia y sus invariantes; [SPEC.md](../SPEC.md) define requisitos; [ROADMAP.md](../ROADMAP.md) prioriza cambios; [DESIGN.md](../DESIGN.md) gobierna la interfaz; [AGENTS.md](../AGENTS.md) define el proceso. [verificacion.md](verificacion.md) conserva evidencia y procedimientos de prueba. Ante discrepancias, inspeccionar código, migraciones y configuración; no cambiar el comportamiento solo para reconciliar textos. Actualizar conjuntamente los documentos afectados. Las versiones y cifras sin otra fecha o alcance explícitos son históricas.
 
 ## Componentes
 
@@ -28,41 +28,59 @@ La construcción y distribución mantienen separados el JDK 21 del backend y el 
   servicio llama a Bubblewrap y a systemd; la app HTTP no recibe permiso
   para iniciar procesos del estudiante ni usa la API de Docker.
 
-### Fuentes y catálogo, consulta de 3 de diciembre de 2026
+### Fuentes, usos y permisos del catálogo (R-201)
 
-| Origen | Qué se comprobó |
-|---|---|
-| [Volúmenes](https://aceptaelreto.com/problems/volumes.php) | Agrupaciones de cien IDs por incorporación. No son niveles. |
-| [Categorías](https://aceptaelreto.com/problems/categories.php) y [FAQ](https://aceptaelreto.com/doc/faq.php#estadisticasListados) | Varias categorías por reto; `AC/Envíos` mide envíos y `AC/Usuarios` mide usuarios que lo intentaron. |
-| [FAQ: compiladores](https://aceptaelreto.com/doc/faq.php#compiladores), [Plantillas](https://aceptaelreto.com/doc/templates.php) | El juez documenta GCC para C/C++, `-std=c++11`, OpenJDK 1.7 y GNU/Linux Intel de 32 bits. Las plantillas oficiales usan `main` en C/C++ y clase `solution` en Java. |
-| [FAQ: muestras](https://aceptaelreto.com/doc/faq.php#descargarSamples), [Primer problema](https://aceptaelreto.com/doc/firstproblem.php) | Se anima a descargar los ZIP oficiales para comprobar la entrada y salida localmente. Su formato de salida incluye el salto final salvo excepción expresa. |
-| [Pistas](https://aceptaelreto.com/doc/hints.php), [Créditos](https://aceptaelreto.com/doc/credits.php) | Pistas oficiales ligadas a ciertos envíos erróneos; créditos de autores y revisores por ficha. El tutor de Algora es independiente. |
-| [Judge0 CE](https://ce.judge0.com/), [releases](https://github.com/judge0/judge0/releases) | API de trabajos y lenguajes dependiente de la instancia. La versión CE publicada 1.13.1 documenta Linux y cgroups v1; queda fuera del arranque local comprobado en cgroups v2. |
+**Consulta del 6 de diciembre de 2026; base de código `323c6b6`.** Se hicieron
+lecturas HTTPS de páginas oficiales, scripts de los listados y una muestra
+acotada de JSON (10 s y 128 KiB por GET de la consulta dirigida, sin seguir
+redirecciones). Se inspeccionó una sola ficha, `#595`, y se comprobó el enlace
+de su ZIP con `HEAD`, sin descargarlo. No se recorrió el catálogo ni se ejecutó
+el importador. Un `200` indica acceso en esa fecha, no una licencia, un permiso
+de automatización ni una garantía de estabilidad.
 
-No apareció una API pública **documentada y con compromiso de estabilidad** de
-¡Acepta el reto! Los listados web cargan JSON mediante
-[`wsurl.js`](https://aceptaelreto.com/js/wsurl.js),
+| Fuente | Evidencia y uso en Algora | Permiso constatado y límite |
+|---|---|---|
+| [Volúmenes](https://aceptaelreto.com/problems/volumes.php), [índice JSON](https://aceptaelreto.com/ws/volume/), [listado del volumen 5](https://aceptaelreto.com/ws/volume/120/problems/) | `200`. Agrupaciones de hasta 100 IDs, no niveles. El índice separa el número visible (`name`) del identificador interno (`id`): para el volumen 5 devolvió `120`. El listado consultado tenía 100 filas de ese volumen con `num` y título, sin `nextLink`. Sirve para descubrir y navegar por ID, título y volumen (F-001–002), no para acreditar cobertura de fichas o muestras. | Lectura pública constatada. No se constató autorización general para replicar listados, redistribuir un volcado o recolectarlos masivamente. |
+| [Categorías](https://aceptaelreto.com/problems/categories.php), [raíz JSON](https://aceptaelreto.com/ws/cat/), [rama Programación](https://aceptaelreto.com/ws/cat/2/?md=1), [categorías de #595](https://aceptaelreto.com/ws/problem/595/cat) y [FAQ: estadísticas](https://aceptaelreto.com/doc/faq.php#estadisticasListados) | `200`. La raíz identificó **Programación** (`id=2`), con subcategorías y contadores directos y totales (`numOfProblems` y `numOfAllProblems`); `#595` pertenece a varias categorías. `AC/Envíos` cuenta envíos aceptados sobre envíos; `AC/Usuarios`, usuarios que lo resolvieron sobre quienes lo intentaron. Se usan metadatos temáticos y estadísticas agregadas para el catálogo, separados de las etiquetas y la dificultad didácticas (F-002). | Lectura pública; sin permiso general constatado para copiar o publicar el índice temático ni contrato estable de los JSON. No se recorrieron los listados de cada categoría. |
+| [Enunciado de #595](https://aceptaelreto.com/problem/statement.php?id=595) | `200`, con enlaces a créditos y al ejemplo. El importador analiza el HTML en memoria, guarda URL, título, límites y huella, no el HTML ni el texto íntegro. El usuario abre el original desde la ficha (F-001/F-003). | Lectura y enlace al original; no se constató permiso para reproducir enunciados, imágenes ni otros adjuntos. Si no puede reproducirse, usar el enlace, metadatos permitidos y, cuando proceda, texto propio. |
+| [FAQ: descargar ejemplos](https://aceptaelreto.com/doc/faq.php#descargarSamples), [Primer problema](https://aceptaelreto.com/doc/firstproblem.php) y [ZIP enlazado desde #595](https://aceptaelreto.com/pub/problems/v005/95/sam/sample595.zip) | Páginas `200`; el `HEAD` del ZIP devolvió `200`, tipo `application/zip`, tamaño anunciado de 328 bytes y sin cuerpo. Uso previsto: ejecutar la entrada y comparar con la salida esperada localmente (F-003); no son los casos privados del juez. | La FAQ recomienda copiar o descargar entrada y salida de ejemplo para probar en el propio ordenador. Eso no autoriza recolección masiva, redistribución, inclusión de ZIP o de sus contenidos en el repositorio o paquete, ni envío a terceros. El `HEAD` no verificó contenido, parseo ni correspondencia entrada/salida. |
+| [Créditos generales](https://aceptaelreto.com/doc/credits.php) y [créditos de #595](https://aceptaelreto.com/problem/credits.php?id=595) | `200`; la ficha distingue autoría, revisión y fuente. Para atribuir una ficha, preferir sus créditos oficiales y conservar la referencia; la selección inicial documentó también autoría a partir del comentario del ZIP. Si falta evidencia, dejar «autoría desconocida»; no inferirla de créditos generales ni confundir autor con revisor o fuente (F-003). | La atribución no acredita titularidad ni concede permiso de reproducción. La consulta no transcribe nombres ni aporta datos del cuaderno. |
+| [FAQ: compiladores](https://aceptaelreto.com/doc/faq.php#compiladores), [Plantillas](https://aceptaelreto.com/doc/templates.php) y [Pistas](https://aceptaelreto.com/doc/hints.php) | `200`. Referencias para compatibilidad (`main` en C/C++, clase `solution` en Java; la FAQ describe GCC, `-std=c++11`, OpenJDK 1.7 y GNU/Linux Intel de 32 bits) y para distinguir las pistas del juez, ligadas a ciertos envíos erróneos, del tutor de Algora. No se ejecutó ni se verificó el entorno del juez. | Usar convenciones y enlazar la documentación; no se constató una licencia para incorporar el texto de las plantillas ni las pistas oficiales. |
+| [Selección inicial](../backend/src/main/resources/catalogo-inicial.json), [estimaciones por enunciado](../backend/src/main/resources/catalogo-estimaciones-enunciado.json) y fichas personales | Distinguir atribución y metadatos del juez de los resúmenes propios, etiquetas y justificaciones de Algora. Las fichas personales o los textos añadidos a una ficha oficial tienen procedencia separada; no sustituyen el original (F-002–003). | Usar texto o pruebas personales solo si están autorizados, con origen, autoría y permiso declarados cuando corresponda. Mantener el material en el cuaderno y sus copias privadas, sin compartirlo automáticamente. Revisar cualquier derivado antes de publicar para no reproducir material ajeno sin permiso. |
+
+**Límites y decisión operativa.** En las páginas inspeccionadas no se constató
+una licencia general de redistribución ni condiciones que autoricen una captura
+automatizada amplia. El `404` de [`robots.txt`](https://aceptaelreto.com/robots.txt)
+no aclara esos permisos. No ampliar lotes reales, publicar un catálogo replicado,
+empaquetar contenido ajeno ni habilitar una integración oficial hasta constatar
+el alcance autorizado para cada uso. Si falta permiso, mantener el enlace al
+original sin contar el material afectado como disponible o comprobado. En el
+catálogo se distinguen identidad descubierta, ficha con procedencia, muestras
+comprobadas y clasificación revisada. Registrar por fuente URL, fecha, huella
+o versión cuando proceda, atribución, alcance permitido e incidencia; no
+confundir «sin muestra», «fallo de acceso o parseo» y «permiso no constatado».
+Un cambio de fuente exige volver a revisar el material derivado.
+
+**Contrato observado por inspección estática.** No se identificó una API de
+catálogo pública documentada con compromiso de estabilidad. Los listados de la
+web usan [`wsurl.js`](https://aceptaelreto.com/js/wsurl.js),
 [`problemsinfo.js`](https://aceptaelreto.com/js/problems/problemsinfo.js),
 [`updatetable.js`](https://aceptaelreto.com/js/updatetable.js) y
-[`url.js`](https://aceptaelreto.com/js/url.js). El adaptador reproduce las
-lecturas públicas de esos listados: parte de `/ws/volume/`, usa sus identificadores
-internos, sigue `nextLink` cuando aparece y comprueba el total de cada volumen.
+[`url.js`](https://aceptaelreto.com/js/url.js) (todos `200`).
+[`Importer`](../backend/src/main/java/es/retolab/Importer.java) usa IDs internos
+descubiertos, sigue `nextLink` cuando aparece y contrasta los listados con sus
+totales. Construye el enlace al original a partir del `num` descubierto. Al
+actualizar el catálogo completo, recorre la rama Programación: solo sustituye
+el índice temático si la captura cuadra con su total y sus IDs están presentes
+en los volúmenes. R-201 no verificó paginación en vivo ni la importación
+repetible o parcial (E2E-05, R-202); tampoco acredita el flujo E2E-01.
 
-Los enlaces a ficha se forman con la función pública que usa la página y el
-`num` descubierto. La autoría viene de créditos, o del comentario del ZIP en
-la selección inicial. Al actualizar todos los volúmenes se recorre también
-la rama oficial **Programación** desde `/ws/cat/` y se importan sus listados
-paginados. Se verifica el total de cada categoría y el conjunto final de
-identificadores frente a los volúmenes. Solo una captura completa sustituye
-el índice temático.
-
-En la comprobación se indexaron **749 títulos en 8 volúmenes**. La selección de
-arranque aporta **22 fichas con ZIP comprobado** en los volúmenes 1–6 y **10
-clasificaciones revisadas**. Los registros y huellas iniciales viven en
-[`catalogo-inicial.json`](../backend/src/main/resources/catalogo-inicial.json).
+En la comprobación histórica del 3 de diciembre de 2026 se indexaron
+**749 títulos en 8 volúmenes**. La selección de arranque registró **22 fichas
+con ZIP comprobado** en los volúmenes 1–6 y **10 clasificaciones revisadas**.
+La consulta de R-201 no actualiza ese recuento.
 
 La importación temática es independiente de los enunciados y las muestras:
-
 un reto descubierto ya puede aparecer en los filtros. Se conservan las
 categorías oficiales y se unifican etiquetas relacionadas para búsquedas de
 estudio, por ejemplo, «Bucles» reúne bucles simples y anidados. Las reglas
@@ -79,14 +97,12 @@ etiquetas se suman a las del catálogo. Ninguna estimación provisional se usa
 como evidencia de aprendizaje. No se infiere el nivel a partir del volumen,
 el título o las tasas de aceptación.
 
-No se encontró una licencia general de redistribución de enunciados. Algora
-conserva enlaces y metadatos públicos, algunas descripciones originales
-breves, huellas y los ZIP descargados localmente para practicar. El HTML se
-analiza en memoria para extraer texto y enlaces permitidos; no se guarda ni se
-inyecta en la interfaz. Existe importación personal de texto y pruebas como
-alternativa. Las muestras deben ser UTF-8 válido, sin bytes nulos, y se
-conservan sin recortar ni transformar CR, LF o espacios. El ZIP se lee en
-memoria sin extraer rutas al disco.
+La caché local puede conservar el ZIP; el importador lo lee en memoria sin
+extraer rutas al disco y registra el par `sample.in`/`sample.out` con la versión
+de fuente. Las muestras deben ser UTF-8 válido, sin bytes nulos, y se conservan
+sin recortar ni transformar CR, LF o espacios. La consulta de la FAQ confirma
+saltos en formato Unix en los ejemplos descargables; «Primer problema» recuerda
+incluir el salto de línea en la salida de su ejemplo.
 
 Hay un único trabajo de importación, con separación mínima entre peticiones,
 caché condicional de metadatos dinámicos y ZIP (6 h), dos intentos para errores
@@ -99,6 +115,12 @@ pruebas y clasificaciones anteriores. Tras reiniciar, una importación activa
 se reencola y omite las fichas comprobadas recientemente.
 
 ## Perfiles y frontera de ejecución
+
+[Judge0 CE](https://ce.judge0.com/) es una alternativa histórica, no una fuente
+del catálogo. Su API y lenguajes dependen de la instancia. La versión CE
+[1.13.1](https://github.com/judge0/judge0/releases), documentada con Linux y
+cgroups v1, queda fuera del arranque local comprobado en cgroups v2. No se
+volvió a verificar en R-201.
 
 En Linux x86-64 se verificaron **OpenJDK 17.0.19** (`javac --release 7`),
 **GCC 15.2** (`-std=c17 -O2 -lm`) y **G++ 15.2** (`-std=c++11 -O2`).
@@ -292,7 +314,7 @@ Por inspección, [`Tutor`](../backend/src/main/java/es/retolab/Tutor.java) guard
 | Borradores e historial | F-004–007 | INV-01, 02, 08, 09 | R-104–107, R-306 |
 | Pruebas y ejecución | F-008–010 | INV-03, 05, 12 | R-101–104, R-110–111 |
 | Veredicto oficial | F-011 | INV-04, 15 | R-110 |
-| Catálogo y fuentes | F-002–003 | INV-06, 07 | R-201–211 |
+| Catálogo y fuentes | F-001–003 | INV-06, 07 | R-201–211 |
 | Tutor | F-012 | INV-10, 11 | R-109, R-401–405 |
 | Aprendizaje | F-013–015 | INV-06, 13 | M5, M6 |
 | Copias y preferencias | F-016–017 | INV-09, 14 | R-107–108 |
@@ -306,4 +328,4 @@ Estas referencias orientan la revisión; no declaran tareas cerradas. Para cambi
 - Evaluar BKT, FSRS, grafo de conocimientos y Visual Lab según M6 y M7; no forman parte del motor vigente documentado.
 - Una integración oficial automática requiere comprobar permisos y contratos; no se presupone disponible.
 - El acceso remoto o multiusuario requiere un diseño separado de autenticación, autorización, aislamiento reforzado, límites y privacidad; no exponer el entorno actual directamente.
-- Revisar periódicamente versiones y fuentes con documentación oficial. La consulta del 3 de diciembre de 2026 no certifica disponibilidad futura.
+- Revisar periódicamente versiones, fuentes y permisos con documentación oficial. Las consultas históricas y la comprobación acotada de R-201 no certifican disponibilidad futura.

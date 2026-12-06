@@ -37,3 +37,5 @@ ALGORA_CI_FRESH_GENERATION="$generation" python3 ../scripts/ci/persistence.py
 psql -X -v ON_ERROR_STOP=1 -f ../scripts/ci/catalog-fixture.sql
 ./node_modules/.bin/playwright test tests/audit-regressions.spec.ts tests/catalogo.spec.ts tests/ci-tutor.spec.ts \
   --forbid-only --retries=0
+ALGORA_CI_FRESH_GENERATION=$(psql -XAt -v ON_ERROR_STOP=1 -c 'SELECT generation FROM workspace') \
+  bash ../scripts/ci/learning-chronology.sh

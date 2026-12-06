@@ -45,6 +45,7 @@ class Learning {
     record Dashboard(Challenge resume, List<Challenge> reviews, List<Suggestion> suggestions, List<Skill> skills,
                      List<Observation> observations, Session active, Weekly week) {}
     private record Activity(Catalog.Problem problem, List<Evidence> runs, Set<Integer> autonomous, Set<Integer> reviewed) {}
+    private record SessionEvidence(int problemId, boolean subsequentReview) {}
 
     private final Db db;
     private final Catalog catalog;
@@ -173,8 +174,12 @@ class Learning {
                     c.result->>'outcome' NOT IN ('SERVICE_ERROR','CANCELED'))
                 ORDER BY e.finished_at DESC LIMIT 300
                 """, this::evidence);
-        Set<Integer> autonomous = new HashSet<>(evidenceSessions(false));
-        Set<Integer> reviewed = new HashSet<>(evidenceSessions(true));
+        Set<Integer> autonomous = new HashSet<>();
+        Set<Integer> reviewed = new HashSet<>();
+        for (SessionEvidence evidence : evidenceSessions()) {
+            autonomous.add(evidence.problemId());
+            if (evidence.subsequentReview()) reviewed.add(evidence.problemId());
+        }
         List<Activity> activity = classified.stream().map(p -> new Activity(p,
                 recent.stream().filter(r -> r.problemId() == p.id()).toList(), autonomous, reviewed)).toList();
         List<String> skillNames = new ArrayList<>(SKILLS);
@@ -205,21 +210,26 @@ class Learning {
         return new Dashboard(resume, due, suggestions, skills, observations, activeSession(), week);
     }
 
-    private List<Integer> evidenceSessions(boolean review) {
+    private List<SessionEvidence> evidenceSessions() {
         return db.sql.query("""
-                SELECT DISTINCT s.problem_id FROM practice_session s
-                JOIN revision r ON r.id=s.revision_id
-                JOIN problem_source src ON src.problem_id=s.problem_id AND src.current
-                WHERE s.finished_at>now()-interval '60 days' AND s.review=? AND s.autonomous AND length(btrim(s.reflection))>=25
-                  AND EXISTS (
-                    SELECT 1 FROM execution e JOIN revision er ON er.id=e.revision_id
-                    WHERE e.problem_id=s.problem_id AND e.state='DONE' AND e.source_version=src.fingerprint
-                      AND er.language=r.language AND er.code=r.code AND e.finished_at BETWEEN s.started_at AND s.finished_at
-                      AND EXISTS (SELECT 1 FROM execution_case c JOIN test_case t ON t.id=c.test_id
-                                  WHERE c.execution_id=e.id AND t.origin IN ('PUBLIC','VALIDATED') AND c.result->>'outcome'='MATCH')
-                      AND NOT EXISTS (SELECT 1 FROM execution_case c WHERE c.execution_id=e.id
-                                  AND COALESCE(c.result->>'outcome','') NOT IN ('MATCH','OBSERVED')))
-                """, (r, n) -> r.getInt(1), review);
+                WITH eligible AS (
+                    SELECT s.problem_id, s.review, s.started_at, s.finished_at FROM practice_session s
+                    JOIN revision r ON r.id=s.revision_id
+                    JOIN problem_source src ON src.problem_id=s.problem_id AND src.current
+                    WHERE s.finished_at>now()-interval '60 days' AND s.autonomous AND length(btrim(s.reflection))>=25
+                      AND EXISTS (
+                        SELECT 1 FROM execution e JOIN revision er ON er.id=e.revision_id
+                        WHERE e.problem_id=s.problem_id AND e.state='DONE' AND e.source_version=src.fingerprint
+                          AND er.language=r.language AND er.code=r.code AND e.finished_at BETWEEN s.started_at AND s.finished_at
+                          AND EXISTS (SELECT 1 FROM execution_case c JOIN test_case t ON t.id=c.test_id
+                                      WHERE c.execution_id=e.id AND t.origin IN ('PUBLIC','VALIDATED') AND c.result->>'outcome'='MATCH')
+                          AND NOT EXISTS (SELECT 1 FROM execution_case c WHERE c.execution_id=e.id
+                                      AND COALESCE(c.result->>'outcome','') NOT IN ('MATCH','OBSERVED')))
+                )
+                SELECT problem_id, MAX(started_at) FILTER (WHERE review)
+                    > MIN(finished_at) FILTER (WHERE NOT review) AS subsequent_review
+                FROM eligible GROUP BY problem_id HAVING bool_or(NOT review)
+                """, (r, n) -> new SessionEvidence(r.getInt("problem_id"), r.getBoolean("subsequent_review")));
     }
 
     private Skill skill(String name, List<Activity> activity) {
@@ -228,8 +238,8 @@ class Learning {
                 .map(a -> a.problem().id()).toList();
         var autonomous = related.stream().filter(a -> a.autonomous().contains(a.problem().id()))
                 .map(a -> a.problem().id()).toList();
-        var reviewed = related.stream().filter(a -> a.reviewed().contains(a.problem().id())
-                        && autonomous.contains(a.problem().id())).map(a -> a.problem().id()).toList();
+        var reviewed = related.stream().filter(a -> a.reviewed().contains(a.problem().id()))
+                .map(a -> a.problem().id()).toList();
         String level = autonomous.size() >= 2 ? reviewed.isEmpty() ? "Aplicación autónoma" : "Consolidación observada"
                 : practiced.isEmpty() ? "Por explorar · evidencia insuficiente" : "En práctica";
         return new Skill(name, level, practiced, autonomous, reviewed);

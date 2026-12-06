@@ -14,20 +14,30 @@ from persistence import check, request
 PROFILE = {"engine": "fixture", "compiler": "Java sintético", "file": "solution.java",
            "memoryMib": 256, "compileSeconds": 5.0, "wallSeconds": 2.0,
            "outputBytes": 8192, "tasks": 32, "cpu": "fixture"}
+OTHER_PROFILE = {**PROFILE, "compiler": "Java sintético posterior", "memoryMib": 512}
 
 
 def verify(generation):
     received = {}
     release = threading.Event()
-    first_job = threading.Event()
+    profile_changed = threading.Event()
+
+    def wait_for(read, accepts, message):
+        deadline = time.monotonic() + 8
+        while True:
+            value = read()
+            if accepts(value):
+                return value
+            check(time.monotonic() < deadline, message)
+            time.sleep(0.05)
 
     class Runner(BaseHTTPRequestHandler):
         def log_message(self, *_):
             pass
 
-        def send_json(self, data):
+        def send_json(self, data, status=200):
             payload = json.dumps(data).encode()
-            self.send_response(200)
+            self.send_response(status)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(payload)))
             self.end_headers()
@@ -35,17 +45,19 @@ def verify(generation):
 
         def do_POST(self):
             received[self.path] = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-            first_job.set()
-            self.send_json({})
+            self.send_json({}, 202)
 
         def do_GET(self):
             if self.path == "/profiles":
-                self.send_json({"JAVA": PROFILE})
-            elif self.path not in received or not release.is_set():
+                self.send_json({"JAVA": OTHER_PROFILE if profile_changed.is_set() else PROFILE})
+            elif self.path not in received:
+                self.send_json({}, 404)
+            elif not release.is_set():
                 self.send_json({"state": "RUNNING", "result": None})
             else:
                 self.send_json({"state": "DONE", "result": {
-                    "outcome": "OK", "phase": "RUNNING", "stdout": received[self.path]["stdin"],
+                    "outcome": "OK", "phase": "RUNNING",
+                    "stdout": "dos\r\n" if self.path == next(iter(received)) else "uno \n",
                     "stderr": "", "exitCode": 0, "wallMs": 1, "peakKiB": 1024,
                 }})
 
@@ -61,14 +73,16 @@ def verify(generation):
             code = "public class solution { /* revisión de ejecución R-104 */ }"
             draft = request("GET", "/problems/116/draft?language=JAVA")
             original = request("PUT", "/problems/116/draft?language=JAVA", generation,
-                               {"version": draft["version"], "code": code})
+                               {"version": draft["version"], "code": "// borrador Java inicial"})
             first, second = save_case("uno\n"), save_case("dos\n")
             run = request("POST", "/problems/116/runs", generation,
                           {"id": str(uuid4()), "code": code, "language": "JAVA",
                            "tests": [second["id"], first["id"]]}, 202)
             path = f'/runs/{run["id"]}'
-            check(first_job.wait(8), "El runner controlado no recibió la primera prueba.")
-            check(request("GET", path)["run"]["finishedAt"] is None, "El trabajo terminó antes de editar.")
+            active = wait_for(lambda: request("GET", path)["run"],
+                              lambda run: run["state"] == "RUNNING" and run["finishedAt"] is None,
+                              "El trabajo no llegó al estado RUNNING antes de editar.")
+            check(active["profile"] == PROFILE, "No consta el perfil aplicado mientras se ejecuta.")
             changed = request("PUT", "/problems/116/draft?language=JAVA", generation,
                               {"version": original["version"], "code": "// borrador Java posterior"})
             draft_c = request("GET", "/problems/116/draft?language=C")
@@ -77,16 +91,12 @@ def verify(generation):
                                  "code": "int main(void) { return 0; }"})
             replacement = save_case("prueba modificada\n")
             check(replacement["id"] != first["id"], "Editar una prueba requiere un nuevo ID.")
+            profile_changed.set()
             release.set()
 
-            deadline = time.monotonic() + 10
-            while True:
-                detail = request("GET", path)
-                saved = detail["run"]
-                if saved["finishedAt"] is not None:
-                    break
-                check(time.monotonic() < deadline, "La ejecución no terminó.")
-                time.sleep(0.05)
+            detail = wait_for(lambda: request("GET", path), lambda data: data["run"]["finishedAt"] is not None,
+                              "La ejecución no terminó.")
+            saved = detail["run"]
 
             check(saved["state"] == "DONE" and saved["revisionId"] == run["revisionId"]
                   and saved["sourceVersion"] == run["sourceVersion"] and saved["language"] == "JAVA"
@@ -94,7 +104,8 @@ def verify(generation):
                   "La ejecución no conservó la atribución original y el perfil aplicado.")
             cases = detail["cases"]
             check([case["test"] for case in cases] == [second, first], "Cambió el contenido u orden de las pruebas.")
-            check([case["result"]["outcome"] for case in cases] == ["MATCH", "MATCH"], "Resultados inesperados.")
+            check([case["result"]["outcome"] for case in cases] == ["MATCH", "DIFFERENT"],
+                  "La normalización CRLF o el espacio significativo no se conservaron.")
             check(list(received) == [f'/jobs/{case["attemptId"]}' for case in cases]
                   and list(received.values()) == [{"language": "JAVA", "code": code, "stdin": sample["stdin"]}
                                                   for sample in (second, first)],

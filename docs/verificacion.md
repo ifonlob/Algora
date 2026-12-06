@@ -309,12 +309,15 @@ Secuencia reproducida en PostgreSQL desechable, con las cabeceras de escritura d
   ejecución de E2E-04. Complementa el recorrido histórico E-04 con runner
   real; no modifica el backend, el ejecutor ni el esquema.
 - PostgreSQL 17 desechable y API real: el doble HTTP del runner retiene la
-  respuesta hasta que se guarda un nuevo borrador Java, otro en C y una
-  versión nueva de una prueba personal. La API solo permite añadir otra
+  respuesta hasta que se observa `RUNNING`, se guarda un nuevo borrador
+  Java, otro en C y una versión nueva de una prueba personal. El código
+  enviado no coincide con ninguno de los borradores. La API solo permite añadir otra
   prueba con otro ID; no se mutan versiones históricas mediante SQL.
 - El backend recibe y registra resultados para la revisión Java original,
   el contenido y orden originales de las dos pruebas, el comparador
-  `lf-exacto-v1` y el perfil suministrado al desencolar. Se comprueba también
+  `lf-exacto-v1` (acepta CRLF, conserva espacios) y el perfil suministrado
+  al desencolar, aunque el doble anuncie otro antes de terminar. La revisión
+  independiente motivó estas aserciones. Se comprueba también
   el código que recibió el runner, la entrada de historial y que se conservan
   ambos borradores posteriores. `scripts/ci/run_snapshot.py` se ejecuta en el
   banco aislado de CI; no acredita compilación real ni aislamiento.

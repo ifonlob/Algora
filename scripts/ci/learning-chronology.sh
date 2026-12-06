@@ -1,17 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Ejecutado por el banco aislado, tras comprobar que inició una base nueva.
-api="http://127.0.0.1:${RETOLAB_API_PORT:?}/api/v1"
-generation=${ALGORA_CI_FRESH_GENERATION:?Se requiere autorización del banco desechable}
-if [[ $(psql -XAt -v ON_ERROR_STOP=1 -c 'SELECT generation FROM workspace') != "$generation" ]] ||
-   [[ $(curl -fsS "$api/workspace" | jq -er .generation) != "$generation" ]]; then
-    echo 'La API y PostgreSQL deben usar la generación del banco desechable.' >&2
-    exit 1
-fi
-fixture=$(dirname -- "${BASH_SOURCE[0]}")/learning-chronology.sql
-psql -X -v ON_ERROR_STOP=1 -f "$fixture"
-dashboard=$(curl -fsS "$api/dashboard")
+# Solo valida la respuesta JSON del banco; no se conecta a ningún servicio.
+dashboard=$(cat)
 
 check_skill() {
     local scenario=$1 level=$2 autonomous=$3 reviewed=$4
@@ -35,3 +26,4 @@ check_skill infraestructura 'Aplicación autónoma' '[990071,990072]' '[]'
 check_skill permutado 'Consolidación observada' '[990081,990082]' '[990081]'
 check_skill 'un solo reto' 'En práctica' '[990091]' '[]'
 check_skill 'práctica caducada' 'En práctica' '[990102]' '[]'
+check_skill 'otro reto' 'Aplicación autónoma' '[990111,990112]' '[]'

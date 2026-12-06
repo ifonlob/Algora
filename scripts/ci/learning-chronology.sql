@@ -7,7 +7,7 @@ INSERT INTO chronology_cases VALUES
     ('múltiples', 990040, false), ('caducado', 990050, false),
     ('provisional', 990060, true), ('infraestructura', 990070, false),
     ('permutado', 990080, false), ('un solo reto', 990090, false),
-    ('práctica caducada', 990100, false);
+    ('práctica caducada', 990100, false), ('otro reto', 990110, false);
 
 INSERT INTO problem(id, title, pedagogy, reviewed_source)
 SELECT base+slot, 'Reto sintético R-503',
@@ -35,12 +35,14 @@ WITH schedule(scenario, slot, kind, day, minute, outcome) AS (VALUES
     ('infraestructura',   1, 'repaso',    3,  0, 'SERVICE_ERROR'),
     ('permutado',          1, 'repaso',    3,  0, 'MATCH'),
     ('un solo reto',       1, 'práctica',  4,  0, 'MATCH'),
-    ('práctica caducada',  1, 'repaso',    3,  0, 'MATCH')
+    ('práctica caducada',  1, 'repaso',    3,  0, 'MATCH'),
+    ('otro reto',          1, 'repaso',    6,  0, 'MATCH')
     UNION ALL
     SELECT scenario, 1, 'práctica',
            CASE WHEN scenario='práctica caducada' THEN 61 ELSE 5 END, 0, 'MATCH' FROM chronology_cases
     UNION ALL
-    SELECT scenario, 2, 'práctica', 4, 0, 'MATCH' FROM chronology_cases WHERE scenario<>'un solo reto'
+    SELECT scenario, 2, 'práctica', CASE WHEN scenario='otro reto' THEN 7 ELSE 4 END, 0, 'MATCH'
+    FROM chronology_cases WHERE scenario<>'un solo reto'
 ), fixture AS MATERIALIZED (
     SELECT gen_random_uuid() AS revision_id, gen_random_uuid() AS execution_id,
            base+slot AS problem_id, scenario, kind='repaso' AS review, outcome,

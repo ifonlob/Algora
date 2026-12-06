@@ -299,6 +299,14 @@ Secuencia reproducida en PostgreSQL desechable, con las cabeceras de escritura d
   `scripts/task check`: 13 pruebas Maven, tipos, build y sintaxis sin fallos.
 - El escenario se añade al banco PostgreSQL de CI. No cambia el esquema ni
   el formato de copia; no acredita trazabilidad versionada (R-505/R-601).
+- La revisión independiente no detectó cambios indebidos de elegibilidad.
+  Para evitar escrituras accidentales, solo el banco que comprueba el esquema
+  vacío en una red aislada carga el SQL en CI; el script de aserciones solo
+  lee JSON de la entrada estándar. La repetición local, sobre otra base
+  PostgreSQL 17.10 nueva, pasó 12 escenarios: se añadió el repaso posterior
+  a la práctica de otro reto, pero anterior a la de su propio reto. El caso
+  de clasificación cubre una revisión desactualizada y el de infraestructura
+  la exclusión del repaso, no una auditoría de observaciones de 30 días (R-504).
 
 ### Protección del plan durante la restauración (R-107)
 

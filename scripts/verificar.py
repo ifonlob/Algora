@@ -101,7 +101,7 @@ def test_ai(api, matched, with_ai):
                       lambda value: value["state"] not in ("QUEUED", "RUNNING"), seconds=60)
         assert result["state"] == "DONE", result["failure"]
         assert result["model"] == provider["model"] and result["answer"]["proposedCode"] is None
-        assert result["revisionId"] == request["revisionId"] and result["promptVersion"] == "algora-es-2"
+        assert result["revisionId"] == request["revisionId"] and result["promptVersion"] == "algora-es-3"
         print("IA real por loopback, modelo listado y revisión correcta: OK", flush=True)
     finally:
         workspace = api.call("/workspace")

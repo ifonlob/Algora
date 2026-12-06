@@ -371,7 +371,7 @@ export function TutorPanel({ id, workspace, services, language, code, run, onApp
         {remote && (!canSend ? <Notice>Para este nivel configura y habilita el proveedor en <a href="#/ajustes">Ajustes</a>. Las pistas iniciales funcionan sin IA.</Notice> :
           <label className="check"><input type="checkbox" checked={consent}
             onChange={e => setConfirmedProvider(e.target.checked ? services?.ai.version : undefined)}/>
-            Confirmo enviar código y contexto acotado a {services?.ai.destination} para esta consulta.</label>)}
+            Confirmo enviar código y contexto acotado (incluida una muestra pública, si está disponible) a {services?.ai.destination} para esta consulta.</label>)}
         {level === 5 && <label className="check"><input type="checkbox" checked={reveal} onChange={e => setReveal(e.target.checked)}/> Quiero ver la solución completa</label>}
         <div className="actions wrap"><button className="button primary" disabled={!ready}>{pending ? 'Solicitando…' : tutorActions[action]}</button>
           {queued && <button className="button" type="button" onClick={async () => {

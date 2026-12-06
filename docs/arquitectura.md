@@ -170,6 +170,8 @@ incluyen `code`, `detail` y `diagnosticId`; `409` indica desactualización,
 | `/dashboard`, `/sessions`, `/workspace/preferences` | Evidencias, sesiones y preferencias. |
 | `/backup`, `/personal-data/deletion` | Exportar, restaurar una copia íntegra y borrar datos con confirmación. |
 
+Desde `algora-es-3`, una consulta avanzada puede incluir un extracto de la entrada y salida esperada de una muestra pública de la versión vigente (hasta 500 unidades UTF-16 por campo, con indicador de recorte). Una propuesta vacía o con el texto `null` se devuelve como `null`, también al consultar el historial.
+
 El `GET /workspace` devuelve `preferencesVersion`. Cada `PUT /workspace/preferences`
 envía ese valor en `X-RetoLab-Preferences-Version`, además de la generación del
 cuaderno. La versión cambia al guardar; si falta se recibe `428` y, si ya no está

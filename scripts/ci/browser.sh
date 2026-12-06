@@ -17,7 +17,8 @@ done
 export RETOLAB_JDBC_URL="jdbc:postgresql://$PGHOST:$PGPORT/$PGDATABASE"
 export RETOLAB_DB_USER=$PGUSER RETOLAB_DB_PASSWORD=$PGPASSWORD RETOLAB_LOAD_SAMPLES=false
 export RETOLAB_API_PORT=8741 RETOLAB_WEB_PORT=5173 RETOLAB_E2E_URL=http://127.0.0.1:5173
-export RETOLAB_AI_URL=http://127.0.0.1:1 RETOLAB_AI_KEY='' RETOLAB_AI_MODEL='' RETOLAB_RUNNER_TOKEN=''
+export RETOLAB_AI_URL=http://127.0.0.1:1 RETOLAB_AI_KEY='' RETOLAB_AI_MODEL=''
+export RETOLAB_RUNNER_PORT=18742 RETOLAB_RUNNER_TOKEN=fixture-para-runner-controlado-ci
 java -jar backend/target/retolab-*.jar &
 backend=$!
 cd frontend
@@ -42,3 +43,5 @@ psql -X -v ON_ERROR_STOP=1 -f ../scripts/ci/catalog-fixture.sql
 psql -X -v ON_ERROR_STOP=1 -f ../scripts/ci/learning-chronology.sql
 curl -q --noproxy '*' -fsS "http://127.0.0.1:$RETOLAB_API_PORT/api/v1/dashboard" \
   | bash ../scripts/ci/learning-chronology.sh
+ALGORA_CI_FRESH_GENERATION=$(psql -XAt -v ON_ERROR_STOP=1 -c 'SELECT generation FROM workspace') \
+  python3 ../scripts/ci/run_snapshot.py

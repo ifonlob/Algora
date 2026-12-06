@@ -268,6 +268,26 @@ Secuencia reproducida en PostgreSQL desechable, con las cabeceras de escritura d
 
 **Herramientas y revisión:** skill `opencode` para contrastar el descubrimiento real. Sin `.opencode/skills/` ni comando Impeccable en el proyecto; ninguna de las nueve skills del protocolo fue ofrecida por la sesión. Se revisaron sus áreas con fuentes, pruebas y herramientas locales. `report` no corresponde a una incidencia de Algora. Roles anunciados: `explore` y `general`; `general` revisó los criterios de restauración de forma conceptual, sin archivos, código ni datos.
 
+### Cierre de la línea base M0 (R-003 y R-007)
+
+- 6 de diciembre de 2026. Base `63808c8`. El [corte M0](#auditoría-m0-del-5-de-diciembre-de-2026)
+  conserva la matriz de requisitos y hallazgos, las diferencias documentales,
+  el contraste de CodeMirror y la ejecución histórica en tres lenguajes. El P0
+  de restauración quedó integrado en la [PR #7](https://github.com/ifonlob/Algora/pull/7).
+- `scripts/task check`: 13 pruebas Maven, tipos, build y sintaxis. En Chromium,
+  con Spring y PostgreSQL 17.10 nuevos, pasaron los cuatro casos de catálogo
+  (incluidos los dos que faltaban en M0) y los dos de práctica sin runner:
+  foco de teclado móvil y recuperación tras abortar el PUT de borrador.
+  `scripts/ci/browser.sh` incorpora estos dos recorridos con `@sin-runner`,
+  sin cambiar las aserciones. No se repitió la certificación de los perfiles.
+- `/api/v1/catalog/coverage` devolvió **24** títulos, **0** fichas importadas,
+  **0** con muestra y **10** clasificaciones revisadas: base desechable con
+  carga de muestras desactivada, semilla y dos filas de `catalog-fixture.sql`.
+  No es un recuento en vivo de Acepta el Reto ni sustituye los de la campaña anterior.
+- R-003 y R-007 cierran la línea base de inventario y verificación, no todos
+  los requisitos del producto. No se cierra M1 ni se declara verificado R-104.
+  No hubo importaciones externas, runner real nuevo, ni datos del cuaderno.
+
 ### Integración documental de skills del 5 de diciembre de 2026
 
 - **Revisión:** `feat/auditoria-general`, base `e4974b0`, árbol con modificaciones previas y archivos locales sin seguimiento. Entorno Linux x86-64 6.17.0-41, OpenCode 2.4.5. Alcance de proceso: R-Q06, reproducibilidad y mantenibilidad (NF-007/NF-009); los requisitos e invariantes del producto no cambiaron.

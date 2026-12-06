@@ -37,6 +37,8 @@ ALGORA_CI_FRESH_GENERATION="$generation" python3 ../scripts/ci/persistence.py
 psql -X -v ON_ERROR_STOP=1 -f ../scripts/ci/catalog-fixture.sql
 ./node_modules/.bin/playwright test tests/audit-regressions.spec.ts tests/catalogo.spec.ts tests/ci-tutor.spec.ts \
   --forbid-only --retries=0
+./node_modules/.bin/playwright test tests/practica.spec.ts --grep @sin-runner \
+  --forbid-only --retries=0
 psql -X -v ON_ERROR_STOP=1 -f ../scripts/ci/learning-chronology.sql
 curl -q --noproxy '*' -fsS "http://127.0.0.1:$RETOLAB_API_PORT/api/v1/dashboard" \
   | bash ../scripts/ci/learning-chronology.sh

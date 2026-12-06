@@ -90,7 +90,7 @@ M2, M3 y M4 pueden avanzar en paralelo después de M1 si no comparten archivos o
 
 ## 3. M0 — Inventario, auditoría y línea base
 
-**Objetivo:** obtener una descripción fiel del repositorio y detectar discrepancias documentales antes de implementar. Prioridad P1, estado EN CURSO.
+**Objetivo:** obtener una descripción fiel del repositorio y detectar discrepancias documentales antes de implementar. Prioridad P1. Cierre de la línea base documentado en [verificación de R-003/R-007](docs/verificacion.md#cierre-de-la-línea-base-m0-r-003-y-r-007).
 
 | ID | Tarea | Prioridad / esfuerzo | Responsable / dependencia |
 |---|---|---|---|
@@ -106,11 +106,13 @@ M2, M3 y M4 pueden avanzar en paralelo después de M1 si no comparten archivos o
 
 **Corte del 05-12-2026:** [matriz requisito–evidencia y hallazgos](docs/verificacion.md#auditoría-m0-del-5-de-diciembre-de-2026). R-001, R-002 y R-005 HECHAS como inventario y contraste, no como aceptación de todos los requisitos. R-003 EN CURSO: build, siete unitarias y diez recorridos pasaron; quedan dos pruebas de catálogo que requieren el índice ampliado. R-004 HECHA para la instancia local medida. R-006 HECHA como revisión inicial de las vistas y temas, sin certificar accesibilidad. R-007 EN CURSO: línea base y prioridades registradas; depende del cierre de R-003. M0 queda abierto; el P0 de recuperación tiene precedencia.
 
-- [ ] Identificar qué requisitos ya se cumplen, cuáles fallan, cuáles no están implementados y cuáles no se pudieron comprobar.
-- [ ] Registrar comandos reales, entorno, versiones, resultados y limitaciones.
-- [ ] Obtener recuentos separados de títulos, fichas, muestras y clasificaciones; no repetir la cifra histórica como actual.
-- [ ] Identificar diferencias entre este conjunto documental, `PRODUCT.md`, `docs/arquitectura.md` y `DESIGN.md`; comprobar que las referencias al editor describen el comportamiento real de CodeMirror 6.
-- [ ] Clasificar hallazgos P0/P1 con evidencia; corregir primero cualquier P0 real.
+**Actualización del 06-12-2026:** R-003 y R-007 HECHAS para el alcance de M0. Se completa la evidencia de los dos recorridos de catálogo faltantes en un entorno desechable y R-107 está integrado. Esto no cierra M1 ni las aceptaciones funcionales detalladas de los hitos siguientes.
+
+- [x] Identificar qué requisitos ya se cumplen, cuáles fallan, cuáles no están implementados y cuáles no se pudieron comprobar.
+- [x] Registrar comandos reales, entorno, versiones, resultados y limitaciones.
+- [x] Obtener recuentos separados de títulos, fichas, muestras y clasificaciones; no repetir la cifra histórica como actual.
+- [x] Identificar diferencias entre este conjunto documental, `PRODUCT.md`, `docs/arquitectura.md` y `DESIGN.md`; comprobar que las referencias al editor describen el comportamiento real de CodeMirror 6.
+- [x] Clasificar hallazgos P0/P1 con evidencia; corregir primero cualquier P0 real.
 
 **Entregables:** inventario y línea base en la ubicación de documentación acordada; matriz requisito-prueba; backlog de hallazgos. No duplicar informes previos si basta ampliarlos.
 
@@ -275,7 +277,7 @@ Roles: ai-engineer, backend, frontend, security y QA. Requisitos F-012, F-016, N
 |---|---|---|---|---|
 | R-501 | Definir taxonomía revisable de conceptos, dificultad, prerrequisitos y confianza. | P1 / M | R-201, R-203 | PENDIENTE |
 | R-502 | Revisar lotes de fichas y registrar justificación/procedencia; separar etiquetas provisionales. | P1 / L | R-501, R-204 | PENDIENTE |
-| R-503 | Auditar reglas de 60 días y autonomía/consolidación; deduplicación y fechas. | P1 / M | M1, M0 | EN CURSO — [regresión cronológica](docs/verificacion.md#cronología-de-repasos-r-503); pendiente de integración |
+| R-503 | Auditar reglas de 60 días y autonomía/consolidación; deduplicación y fechas. | P1 / M | M1, M0 | HECHA para la regla cronológica — [PR #8 integrada](https://github.com/ifonlob/Algora/pull/8), [regresión](docs/verificacion.md#cronología-de-repasos-r-503) |
 | R-504 | Auditar observaciones de 30 días y comparación de revisiones/pruebas compatibles. | P1 / M | R-104, R-110 | POR VERIFICAR |
 | R-505 | Hacer trazables indicadores, evidencias, clasificación y versión de reglas. | P1 / M | R-503, R-504 | POR VERIFICAR |
 | R-506 | Modelar grafo de prerrequisitos acíclico y validar relaciones, sin bloquear libre elección. | P2 / L | R-501, R-502 | PENDIENTE |
@@ -305,7 +307,7 @@ Conservar reglas vigentes y evaluar mejoras transparentes. Generar candidatos el
 
 ### Cierre M5
 
-R-503 corrige la pérdida de fechas sin alterar los filtros (F-014, E2E-08). La regresión por API en PostgreSQL desechable verifica que un repaso anterior no consolida y uno posterior válido sí. R-505 requiere integrar R-503 y verificar R-504, y no queda resuelto por corregir solo la cronología.
+R-503 corrige la pérdida de fechas sin alterar los filtros (F-014, E2E-08). La regresión por API en PostgreSQL desechable verifica que un repaso anterior no consolida y uno posterior válido sí. La corrección está integrada; R-505 todavía requiere verificar R-504 y no queda resuelto por corregir solo la cronología.
 
 - [ ] Aumenta la clasificación revisada con justificación; la cobertura se informa con cifras reales.
 - [ ] Repetir compilaciones o sesiones no duplica evidencia; retos provisionales y fallos de infraestructura no penalizan.

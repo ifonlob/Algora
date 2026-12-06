@@ -45,7 +45,7 @@ test('catalogar, ejecutar Java, solicitar una pista y reabrir el borrador', asyn
   await expect(reopened.getByText('Coincide con la salida esperada', { exact: true })).toBeVisible();
 });
 
-test('tabs y foco de teclado en práctica móvil', async ({ page }) => {
+test('tabs y foco de teclado en práctica móvil', { tag: '@sin-runner' }, async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('/#/reto/116');
   const reading = page.getByRole('tab', { name: 'Enunciado' });
@@ -62,7 +62,7 @@ test('tabs y foco de teclado en práctica móvil', async ({ page }) => {
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });
 
-test('respalda y recupera una edición cuando el guardado queda sin conexión', async ({ page }) => {
+test('respalda y recupera una edición cuando el guardado queda sin conexión', { tag: '@sin-runner' }, async ({ page }) => {
   await page.goto('/#/reto/149');
   await page.route('**/api/v1/problems/149/draft', route =>
     route.request().method() === 'PUT' ? route.abort('failed') : route.continue());

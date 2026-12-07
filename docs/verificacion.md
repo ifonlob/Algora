@@ -349,6 +349,42 @@ Secuencia reproducida en PostgreSQL desechable, con las cabeceras de escritura d
   de clasificación cubre una revisión desactualizada y el de infraestructura
   la exclusión del repaso, no una auditoría de observaciones de 30 días (R-504).
 
+### Auditoría aislamiento runner (R-101)
+
+- 7 de diciembre de 2026, rama `test/r-101-aislamiento-runner`, base `462f05e`. F-010, NF-002, INV-12.
+- Script `scripts/ci/verify_runner_isolation.py` ejecutado contra runner real (`runner/server.py`) en host Linux con Bubblewrap 0.11, systemd user session, cgroups v2 (controladores: cpuset, cpu, io, memory, hugetlb, pids, rdma, misc, dmem).
+- Pruebas superadas (10):
+  1. Prerrequisitos: bwrap, systemd-run, systemctl, cgroups v2, usuario no-root, XDG_RUNTIME_DIR, JDK 17.
+  2. Ejecución básica JAVA/C/CPP: probes reales superados, perfiles anunciados solo tras verificación.
+  3. Ausencia de acceso a red: ConnectException desde sandbox Java.
+  4. Ausencia de acceso a FS host: lectura /etc/passwd bloqueada (COMPILE_ERROR por classpath restringido).
+  5. Timeout compilación: bucle infinito en inicialización estática → COMPILE_ERROR/TIME_LIMIT.
+  6. Timeout ejecución: bucle infinito → TIME_LIMIT en fase RUNNING (wallMs ~2500).
+  7. Límite de salida: 100K líneas → OUTPUT_LIMIT aplicado.
+  8. Límite memoria: asignación ~500MB → RUNTIME_ERROR (OOM kill detectado via cgroups memory.events).
+  9. Cancelación HTTP + SIGTERM: trabajo en RUNNING → CANCELED, unidad systemd detenida.
+  10. Limpieza: sin unidades systemd huérfanas, sin directorios temporales persistentes.
+- Fallo cerrado verificado: perfiles solo se anuncian si sandbox.verify() supera probes reales.
+- Maven: 53 pruebas aprobadas (sin cambios en backend). Runner probado de forma independiente.
+- Pendiente: integración en banco CI con PostgreSQL desechable y pruebas E2E de navegador con runner real.
+
+### Verificar perfiles Java, C, C++, límites y probes (R-102)
+
+- 7 de diciembre de 2026, rama `test/r-102-perfiles-limites`, base `462f05e`. F-010, NF-002, INV-12.
+- Script `scripts/ci/verify_runner_profiles.py` ejecutado contra runner real en host Linux.
+- Pruebas superadas (20):
+  1. Estructura de perfiles: engine, compiler, file, memoryMib, compileSeconds, wallSeconds, outputBytes, tasks, cpu.
+  2. Java: probe real (javac --release 7), ejecución básica, error compilación detectado.
+  3. C: probe real (gcc -std=c17 -O2 -lm), ejecución básica, error compilación detectado.
+  4. C++: probe real (g++ -std=c++11 -O2), ejecución básica, error compilación detectado.
+  5. TIME_LIMIT: bucle infinito → TIME_LIMIT en fase RUNNING (wallMs ~2500).
+  6. MEMORY_LIMIT: asignación ~500MB → RUNTIME_ERROR (OOM detectado via cgroups).
+  7. OUTPUT_LIMIT: 100K líneas → OUTPUT_LIMIT aplicado.
+  8. Diagnósticos: NullPointerException en Java, segfault en C → RUNTIME_ERROR con trazas.
+  9. Fallo cerrado: perfiles solo anunciados si probes reales superados.
+- Maven: 53 pruebas aprobadas (sin cambios en backend).
+- Pendiente: integración en banco CI con PostgreSQL desechable y pruebas E2E de navegador.
+
 ### Protección del plan durante la restauración (R-107)
 
 - 6 de diciembre de 2026, `fix/r-107-proteger-plan-personal` desde `5ebbe7a`.

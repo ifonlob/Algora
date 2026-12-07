@@ -349,6 +349,27 @@ Secuencia reproducida en PostgreSQL desechable, con las cabeceras de escritura d
   de clasificación cubre una revisión desactualizada y el de infraestructura
   la exclusión del repaso, no una auditoría de observaciones de 30 días (R-504).
 
+### Autoguardado, conflictos, respuestas fuera de orden y cambio de lenguaje (R-105)
+
+- 7 de diciembre de 2026, rama `test/r-105-autoguardado-conflictos`, base `462f05e`. F-005–007, F-006, INV-01, INV-09.
+- 14 pruebas de integración con PostgreSQL 17 real (Testcontainers) y Flyway V1–V6:
+  1. Autoguardado básico crea borrador con versión, código, lenguaje y timestamp.
+  2. Autoguardado actualiza borrador existente generando nueva versión.
+  3. Conflicto detectado por version mismatch (409 `borrador_en_conflicto`).
+  4. Mensaje de error de conflicto útil y descriptivo.
+  5. Mismo código con versión antigua aceptado (acceptSame=true).
+  6. Borradores independientes por lenguaje (Java/C/C++ no se afectan mutuamente).
+  7. `drafts()` retorna los tres lenguajes correctamente.
+  8. Condición de carrera concurrente: 10 hilos, solo 1 gana, resto 409.
+  9. Respuestas fuera de orden simuladas: estado final coherente (v3).
+  10. Cambio de lenguaje preserva borradores de otros lenguajes.
+  11. Cambio de lenguaje no sobrescribe borradores existentes.
+  12. Código demasiado largo (>65536 bytes) rechazado con 400.
+  13. Restauración actualiza borrador y crea revisión tipo RESTORE.
+  14. Actualización de study detecta conflicto de versión (409).
+- Maven: 27 pruebas totales (14 nuevas + 13 previas) aprobadas.
+- Pendiente: pruebas E2E en navegador con dos pestañas reales, acuses fuera de orden, recuperación tras corte de red.
+
 ### Protección del plan durante la restauración (R-107)
 
 - 6 de diciembre de 2026, `fix/r-107-proteger-plan-personal` desde `5ebbe7a`.

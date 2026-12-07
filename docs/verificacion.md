@@ -349,6 +349,28 @@ Secuencia reproducida en PostgreSQL desechable, con las cabeceras de escritura d
   de clasificación cubre una revisión desactualizada y el de infraestructura
   la exclusión del repaso, no una auditoría de observaciones de 30 días (R-504).
 
+### Restauración de revisión, respaldo local y recuperación (R-106)
+
+- 7 de diciembre de 2026, rama `test/r-106-restauracion-respaldo`, base `462f05e`. F-006–007, INV-02, INV-08, INV-14.
+- 15 pruebas de integración con PostgreSQL 17 real (Testcontainers) y Flyway V1–V6:
+  1. Restaurar revisión crea nueva revisión tipo RESTORE y actualiza borrador.
+  2. Restaurar preserva borradores de otros lenguajes.
+  3. Conflicto detectado por version mismatch (409 `borrador_en_conflicto`).
+  4. Restaurar revisión inexistente falla con 404.
+  5. Exportación de backup incluye todos los datos (drafts, revisions, studies, tests).
+  6. Exportación excluye secretos y credenciales.
+  4. Restauración requiere workspace vacío (409 `conflicto`).
+  8. Compatibilidad formato v1 (drafts sin language → se recuperan como Java).
+  9. Condición de carrera concurrente restore + save.
+  10. Recuperación tras caída de API preserva borradores.
+  11. Recuperación de respaldo local tras fallo de red.
+  12. Exportación incluye preferencias del workspace.
+  13. Exportación incluye catálogo y fuentes.
+  14. Exportación incluye historial de ejecuciones.
+  15. Rollback en datos inválidos en backup.
+- Maven: 28 pruebas totales (15 nuevas + 13 previas) aprobadas.
+- Pendiente: pruebas E2E en navegador con dos pestañas, acuses fuera de orden, recuperación tras corte de red.
+
 ### Protección del plan durante la restauración (R-107)
 
 - 6 de diciembre de 2026, `fix/r-107-proteger-plan-personal` desde `5ebbe7a`.

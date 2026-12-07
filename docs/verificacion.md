@@ -324,6 +324,25 @@ Secuencia reproducida en PostgreSQL desechable, con las cabeceras de escritura d
 - Maven: 13 pruebas aprobadas. Comparación de resultados parciales y
   atribución de veredictos oficiales ante fallos locales quedan en R-110.
 
+### Auditoría aislamiento runner (R-101)
+
+- 7 de diciembre de 2026, rama `test/r-101-aislamiento-runner`, base `462f05e`. F-010, NF-002, INV-12.
+- Script `scripts/ci/verify_runner_isolation.py` ejecutado contra runner real (`runner/server.py`) en host Linux con Bubblewrap 0.11, systemd user session, cgroups v2 (controladores: cpuset, cpu, io, memory, hugetlb, pids, rdma, misc, dmem).
+- Pruebas superadas (10):
+  1. Prerrequisitos: bwrap, systemd-run, systemctl, cgroups v2, usuario no-root, XDG_RUNTIME_DIR, JDK 17.
+  2. Ejecución básica JAVA/C/CPP: probes reales superados, perfiles anunciados solo tras verificación.
+  3. Ausencia de acceso a red: ConnectException desde sandbox Java.
+  4. Ausencia de acceso a FS host: lectura /etc/passwd bloqueada (COMPILE_ERROR por classpath restringido).
+  5. Timeout compilación: bucle infinito en inicialización estática → COMPILE_ERROR/TIME_LIMIT.
+  6. Timeout ejecución: bucle infinito → TIME_LIMIT en fase RUNNING (wallMs ~2500).
+  7. Límite de salida: 100K líneas → OUTPUT_LIMIT aplicado.
+  8. Límite memoria: asignación ~500MB → RUNTIME_ERROR (OOM kill detectado via cgroups memory.events).
+  9. Cancelación HTTP + SIGTERM: trabajo en RUNNING → CANCELED, unidad systemd detenida.
+  10. Limpieza: sin unidades systemd huérfanas, sin directorios temporales persistentes.
+- Fallo cerrado verificado: perfiles solo se anuncian si sandbox.verify() supera probes reales.
+- Maven: 53 pruebas aprobadas (sin cambios en backend). Runner probado de forma independiente.
+- Pendiente: integración en banco CI con PostgreSQL desechable y pruebas E2E de navegador con runner real.
+
 ### Cronología de repasos (R-503)
 
 - 6 de diciembre de 2026, `fix/r-503-cronologia-repasos` desde `7a7bece`.

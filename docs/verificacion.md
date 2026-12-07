@@ -324,6 +324,22 @@ Secuencia reproducida en PostgreSQL desechable, con las cabeceras de escritura d
 - Maven: 13 pruebas aprobadas. Comparación de resultados parciales y
   atribución de veredictos oficiales ante fallos locales quedan en R-110.
 
+### Comparador exacto, truncamientos y estados de veredicto (R-110)
+
+- 7 de diciembre de 2026, rama `test/r-110-comparador-exacto`, base `462f05e`. F-009, INV-03/05, E2E-04/06.
+- Ampliada `ComparisonTest` con 43 pruebas unitarias parametrizadas cubriendo:
+  - Normalización CRLF→LF únicamente (CR aislado no se normaliza).
+  - Espacios significativos: finales, iniciales, múltiples, tabuladores.
+  - Líneas vacías y salto final como significativos.
+  - Posición exacta de la primera diferencia (línea, columna, carácter).
+  - Unicode plano suplementario (emojis, puntos de código > U+FFFF).
+  - Salidas largas (10K+ caracteres) sin degradación.
+  - Evaluación de resultados: MATCH, DIFFERENT, OBSERVED (sin esperado, PROPOSED, PERSONAL sin esperado).
+  - Propagación de resultados del motor: COMPILE_ERROR, RUNTIME_ERROR, TIME_LIMIT, MEMORY_LIMIT, OUTPUT_LIMIT, CANCELED, SERVICE_ERROR.
+  - Independencia dimensional entre resultado local y veredicto oficial declarado (INV-04, INV-15).
+- Maven: 53 pruebas aprobadas (13 previas + 40 nuevas). No se modificó `Comparison.java` ni `Runs.java`; la implementación existente ya satisface F-009.
+- Pendiente: pruebas E2E de truncamiento de salida, cancelación y fallo de infraestructura en banco real con runner.
+
 ### Cronología de repasos (R-503)
 
 - 6 de diciembre de 2026, `fix/r-503-cronologia-repasos` desde `7a7bece`.

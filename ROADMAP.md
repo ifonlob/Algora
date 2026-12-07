@@ -278,7 +278,7 @@ Roles: ai-engineer, backend, frontend, security y QA. Requisitos F-012, F-016, N
 | R-501 | Definir taxonomía revisable de conceptos, dificultad, prerrequisitos y confianza. | P1 / M | R-201, R-203 | PENDIENTE |
 | R-502 | Revisar lotes de fichas y registrar justificación/procedencia; separar etiquetas provisionales. | P1 / L | R-501, R-204 | PENDIENTE |
 | R-503 | Auditar reglas de 60 días y autonomía/consolidación; deduplicación y fechas. | P1 / M | M1, M0 | HECHA para la regla cronológica — [PR #8 integrada](https://github.com/ifonlob/Algora/pull/8), [regresión](docs/verificacion.md#cronología-de-repasos-r-503) |
-| R-504 | Auditar observaciones de 30 días y comparación de revisiones/pruebas compatibles. | P1 / M | R-104, R-110 | POR VERIFICAR |
+| R-504 | Auditar observaciones de 30 días y comparación de revisiones/pruebas compatibles. | P1 / M | R-104, R-110 | EN CURSO — [16 pruebas de integración con PostgreSQL real](backend/src/test/java/es/retolab/ObservationsTest.java); pendiente E2E navegador |
 | R-505 | Hacer trazables indicadores, evidencias, clasificación y versión de reglas. | P1 / M | R-503, R-504 | POR VERIFICAR |
 | R-506 | Modelar grafo de prerrequisitos acíclico y validar relaciones, sin bloquear libre elección. | P2 / L | R-501, R-502 | PENDIENTE |
 | R-507 | Mejorar recomendador por refuerzo, consolidación y reto siguiente con razones explícitas. | P1 / M | R-502, R-505 | PENDIENTE |

@@ -349,6 +349,28 @@ Secuencia reproducida en PostgreSQL desechable, con las cabeceras de escritura d
   de clasificación cubre una revisión desactualizada y el de infraestructura
   la exclusión del repaso, no una auditoría de observaciones de 30 días (R-504).
 
+### Observaciones de 30 días y comparación compatible (R-504)
+
+- 7 de diciembre de 2026, rama `test/r-504-observaciones-30-dias`, base `462f05e`. F-013/F-015, INV-06/13.
+- 16 pruebas de integración con PostgreSQL 17 real (Testcontainers) y Flyway V1–V6:
+  1. Observaciones requieren 2 revisiones distintas en 30 días (misma revisión no cuenta).
+  2. Observaciones generadas con 2 revisiones distintas en 30 días.
+  3. Fallos de infraestructura (SERVICE_ERROR) excluidos de observaciones de compilación.
+  3. Pruebas compatibles: mismo problema, tests distintos agrupan por revisión.
+  5. Política de comparación: DIFFERENT por espacio/salto final → categoría "formato".
+  6. Deduplicación por revisionId: misma revisión ejecutada múltiples veces no cuenta.
+  7. Categorías descartadas (dismissed) excluidas de observaciones.
+  8. Ventana de 30 días: ejecuciones fuera de ventana no cuentan.
+  9. Categoría "formato" para diferencias de espacio y salto de línea.
+  10. Categoría "límites" para TIME_LIMIT, MEMORY_LIMIT, OUTPUT_LIMIT.
+  10. Evidencia con referencias a revisionId, problemId, timestamp.
+  12. Tests PROPOSED (OBSERVED) no generan observaciones.
+  13. Tests PERSONAL sin expected: errores de motor (COMPILE_ERROR) sí cuentan.
+  14. Límite de 5 intentos en evidencia de observación.
+  15. Confianza "Baja" en observaciones.
+- Maven: 29 pruebas totales (16 nuevas + 13 previas) aprobadas.
+- Pendiente: pruebas E2E en navegador con dos pestañas, acuses fuera de orden, recuperación tras corte de red.
+
 ### Protección del plan durante la restauración (R-107)
 
 - 6 de diciembre de 2026, `fix/r-107-proteger-plan-personal` desde `5ebbe7a`.

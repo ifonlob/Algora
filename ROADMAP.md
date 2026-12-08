@@ -124,7 +124,7 @@ M2, M3 y M4 pueden avanzar en paralelo después de M1 si no comparten archivos o
 |---|---|---|---|---|
 | R-101 | Auditar aislamiento de compilación/ejecución y disponibilidad efectiva de Bubblewrap/cgroups. | P1; P0 si escape/fallback inseguro / L | M0 | POR VERIFICAR |
 | R-102 | Verificar perfiles Java, C, C++, límites y probes; corregir diagnósticos ambiguos. | P1 / M | R-101 | POR VERIFICAR |
-| R-103 | Probar cancelación, bucles, salida excesiva, descendientes y limpieza. | P1; P0 si impacto grave / L | R-101 | POR VERIFICAR |
+| R-103 | Probar cancelación, bucles, salida excesiva, descendientes y limpieza. | P1; P0 si impacto grave / L | R-101 | EN CURSO — [script de verificación cancelación](scripts/ci/verify_runner_cancellation.py); 8 pruebas superadas en host real; pendiente de integración CI |
 | R-104 | Probar snapshot exacto de código/pruebas/perfil y resultados tardíos. | P1 / M | M0 | EN CURSO — [verificada en banco de integración](docs/verificacion.md#atribución-de-una-ejecución-tardía-r-104); pendiente de integración |
 | R-105 | Validar autoguardado, conflictos, respuestas fuera de orden y cambio de lenguaje. | P1; P0 si pérdida / L | M0 | POR VERIFICAR |
 | R-106 | Validar restauración de revisión, respaldo local y recuperación tras caída de API. | P1 / M | R-105 | POR VERIFICAR |

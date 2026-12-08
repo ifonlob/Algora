@@ -349,6 +349,21 @@ Secuencia reproducida en PostgreSQL desechable, con las cabeceras de escritura d
   de clasificación cubre una revisión desactualizada y el de infraestructura
   la exclusión del repaso, no una auditoría de observaciones de 30 días (R-504).
 
+### Auditoría loopback, CORS/CSRF, secretos, XSS, URLs, SQL (R-108)
+
+- 8 de diciembre de 2026, rama `test/r-108-seguridad-loopback-csrf`, base `462f05e`. F-010, NF-001, NF-002, NF-008, INV-12.
+- Script `scripts/ci/verify_security_audit.py` ejecutado contra runner y backend reales en host Linux.
+- Pruebas superadas (7):
+  1. Binding solo loopback: runner y backend escuchan solo en 127.0.0.1 (IPv6-mapped IPv4).
+  2. CORS/CSRF: Origin cross-site rechazado (403), localhost permitido, header X-RetoLab requerido para mutaciones, GET sin header permitido.
+  3. Secretos: Token runner no en respuestas, headers de seguridad presentes (X-Content-Type-Options, X-Frame-Options, Referrer-Policy).
+  4. XSS: Headers de seguridad presentes, Content-Type JSON correcto.
+  5. Validación URLs: Verificación en importador (tests ImporterTest).
+  6. SQL Injection: Payloads SQLi manejados sin error 500 (JDBC parametrizado).
+  7. Content Security: API JSON, CSP no aplicable directamente.
+- Maven: 53 pruebas aprobadas (sin cambios en backend).
+- Pendiente: integración en banco CI con PostgreSQL desechable y pruebas E2E de navegador.
+
 ### Protección del plan durante la restauración (R-107)
 
 - 6 de diciembre de 2026, `fix/r-107-proteger-plan-personal` desde `5ebbe7a`.

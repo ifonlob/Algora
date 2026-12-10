@@ -33,6 +33,15 @@ desempate por UUID. Para consolidación, un repaso requiere inicio posterior al
 cierre de una práctica elegible del mismo reto; un empate no prueba
 posterioridad.
 
+R-505 expone las pruebas que sustentan el cálculo vigente con
+`GET /api/v1/dashboard/evidence/{problemId}` y la versión `pedagogia-v1`.
+La proyección vincula una sesión a una ejecución y caso que cumplen
+la política actual, y muestra la clasificación revisada **vigente** con
+una huella de su contenido. `evaluatedAt` fecha el cálculo. Una asociación
+reproducida en lectura no es una captura histórica y no alimenta los
+experimentos. La futura captura de R-601 guardará lo que se conocía al
+cerrar una sesión, sin rellenar a posteriori esa información.
+
 No usar intentos antiguos como observaciones si falta esa atribución. No
 convertir compilación, ejecución fallida, infraestructura, pruebas sin oráculo,
 veredicto manual aislado ni una clasificación provisional en observaciones

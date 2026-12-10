@@ -18,6 +18,7 @@ class Catalog {
     static final int PAGE_SIZE = 30;
     static final int MAX_CONCEPT_LENGTH = 150;
     private static final Pattern DISPLAY_ID = Pattern.compile("^#\\h*([0-9]{1,6})\\b");
+    private static final Pattern SOURCE_HASH = Pattern.compile("[0-9a-f]{64}");
     private static final String PERSONAL_CLASSIFICATION = """
             CASE WHEN s.fingerprint IS NOT DISTINCT FROM st.classification_source_version THEN st.classification END
             """;
@@ -65,6 +66,8 @@ class Catalog {
     record Coverage(int discovered, int imported, int withSamples, int indexed, int withConcepts, int classified, int reviewed, List<Integer> volumes,
                      List<String> concepts, List<Integer> levels) {}
     record Page(List<Problem> items, int page, boolean more) {}
+    record ClassificationEvidence(String status, String sourceVersion, String version,
+                                  List<String> concepts, Integer level, String provenance) {}
 
     private final Db db;
     private final Practice practice;
@@ -179,6 +182,30 @@ class Catalog {
 
     List<Problem> classifiedForLearning() {
         return db.sql.query(SELECT + " WHERE (" + REVIEWED_CLASSIFICATION + "->>'level') IS NOT NULL ORDER BY p.id", this::problemRow);
+    }
+
+    ClassificationEvidence evidenceClassification(int problemId) {
+        var snapshot = db.one(SELECT + " WHERE p.id=?", (row, n) -> {
+            var problem = problemRow(row, n);
+            var classification = problem.classification();
+            var source = evidenceSource(row.getString("fingerprint"));
+            if (classification == null || classification.path("level").isNull()) {
+                return new ClassificationEvidence("UNCLASSIFIED", source, null, List.of(), null, null);
+            }
+            if (problem.provisional()) {
+                return new ClassificationEvidence("PROVISIONAL", source, null, List.of(), null, problem.classificationSource());
+            }
+            return new ClassificationEvidence("REVIEWED", source, Db.hash(classification.toString()),
+                    classification.path("concepts").valueStream().map(JsonNode::asText).toList(),
+                    classification.path("level").asInt(), problem.classificationSource());
+        }, problemId);
+        if (snapshot == null) throw Api.missing("El reto no está en tu catálogo. Carga su ficha con el enlace oficial.");
+        return snapshot;
+    }
+
+    static String evidenceSource(String sourceVersion) {
+        if (sourceVersion == null || SOURCE_HASH.matcher(sourceVersion).matches()) return sourceVersion;
+        return "sha256:" + Db.hash(sourceVersion);
     }
 
     private Problem problemRow(ResultSet row, int ignored) throws SQLException {

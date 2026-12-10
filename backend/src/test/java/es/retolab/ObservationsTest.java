@@ -2,8 +2,12 @@ package es.retolab;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.util.List;
@@ -23,6 +27,7 @@ import org.junit.jupiter.params.provider.EnumSource;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
@@ -44,6 +49,7 @@ class ObservationsTest {
     private static Runs runs;
     private static Learning learning;
     private static Catalog catalog;
+    private static Backup backup;
     private static int problemId = 116;
     private static int problemId2 = 117;
 
@@ -74,6 +80,7 @@ class ObservationsTest {
         runs = new Runs(dbWrapper, practice, null);
         catalog = new Catalog(dbWrapper, practice);
         learning = new Learning(dbWrapper, catalog, practice);
+        backup = new Backup(dbWrapper, learning);
     }
 
     @AfterAll
@@ -205,8 +212,147 @@ class ObservationsTest {
 
     // --- R-504: Observaciones de 30 días y comparación de revisiones/pruebas compatibles ---
 
+    @Test
+    void tracesPedagogicalIndicatorsToTheirOriginalRows() {
+        transactionTemplate.executeWithoutResult(transaction -> {
+            transaction.setRollbackOnly();
+            jdbc.update("""
+                    UPDATE problem SET reviewed_source=repeat('a',64), pedagogy='{"level":1,"concepts":["Bucles"]}'
+                    WHERE id=?
+                    """, problemId);
+            UUID test = jdbc.queryForObject("""
+                    INSERT INTO test_case(problem_id,origin,name,stdin,expected,source_version,validation)
+                    VALUES (?,'PUBLIC','Muestra sintética','entrada','salida',repeat('a',64),'Validación sintética')
+                    RETURNING id
+                    """, UUID.class, problemId);
+            UUID oldRevision = createRevision(problemId, "// inicial", Language.JAVA);
+            UUID runRevision = createRevision(problemId, "// final", Language.JAVA);
+            UUID sessionRevision = createRevision(problemId, "// final", Language.JAVA);
+            UUID original = executeRevision(problemId, oldRevision, test, Map.of("outcome", "DIFFERENT"));
+            UUID run = executeRevision(problemId, runRevision, test, Map.of("outcome", "MATCH"));
+            jdbc.update("UPDATE execution SET finished_at=now()-interval '2 hours' WHERE id=?", original);
+            UUID session = evidenceSession(problemId, sessionRevision, false);
+            UUID review = evidenceSession(problemId, sessionRevision, true);
+
+            var trace = learning.problemEvidence(problemId, 0);
+            assertThat(trace.ruleVersion()).isEqualTo(learning.dashboard().ruleVersion());
+            assertThat(trace.classification().status()).isEqualTo("REVIEWED");
+            assertThat(trace.classification().version()).hasSize(64);
+            assertThat(trace.classification().concepts()).containsExactly("Bucles");
+            assertThat(trace.sessions()).filteredOn(row -> row.sessionId().equals(session)).singleElement()
+                    .satisfies(row -> {
+                        assertThat(row.reason()).isEqualTo("ELIGIBLE_PRACTICE");
+                        assertThat(row.revisionId()).isEqualTo(sessionRevision);
+                        assertThat(row.witness().revisionId()).isEqualTo(runRevision);
+                        assertThat(row.witness().runId()).isEqualTo(run);
+                        assertThat(row.witness().test().testId()).isEqualTo(test);
+                        assertThat(row.witness().sourceVersion()).isEqualTo("a".repeat(64));
+                        assertThat(row.witness().comparator()).isEqualTo(Comparison.VERSION);
+                        assertThat(row.witness().profileVersion()).hasSize(64);
+                    });
+            assertThat(trace.sessions()).filteredOn(row -> row.sessionId().equals(review)).singleElement()
+                    .satisfies(row -> assertThat(row.reason()).isEqualTo("REVIEW_NOT_AFTER_PRACTICE"));
+            assertThat(trace.correction().before().runId()).isEqualTo(original);
+            assertThat(trace.correction().after().runId()).isEqualTo(run);
+            assertThat(learning.dashboard().week().corrections()).isOne();
+
+            jdbc.update("UPDATE problem SET reviewed_source=repeat('b',64) WHERE id=?", problemId);
+            var revised = learning.problemEvidence(problemId, 0);
+            assertThat(revised.classification().status()).isNotEqualTo("REVIEWED");
+            assertThat(revised.sessions()).allSatisfy(row ->
+                    assertThat(row.reason()).isEqualTo("CLASSIFICATION_NOT_REVIEWED"));
+            assertThat(revised.correction()).isEqualTo(trace.correction());
+        });
+    }
+
+    @Test
+    void reconstructsEvidenceThroughTheApiAfterRestoringACopy() throws Exception {
+        int replayProblem = 900505;
+        try {
+            jdbc.update("""
+                    INSERT INTO problem(id,title,reviewed_source,pedagogy)
+                    VALUES (?,'Reto sintético R-505',repeat('c',64),'{"level":1,"concepts":["Bucles"]}')
+                    """, replayProblem);
+            jdbc.update("""
+                    INSERT INTO problem_source(problem_id,fingerprint,current,metadata) VALUES (?,repeat('c',64),true,'{}')
+                    """, replayProblem);
+            UUID test = jdbc.queryForObject("""
+                    INSERT INTO test_case(problem_id,origin,name,stdin,expected,source_version,validation)
+                    VALUES (?,'PUBLIC','Caso sintético','entrada privada sintética','salida',repeat('c',64),'Fixture')
+                    RETURNING id
+                    """, UUID.class, replayProblem);
+            UUID revision = createRevision(replayProblem, "// código privado sintético", Language.JAVA);
+            UUID run = executeRevision(replayProblem, revision, test, Map.of("outcome", "MATCH"));
+            UUID session = evidenceSession(replayProblem, revision, false);
+            jdbc.update("""
+                    UPDATE practice_session SET started_at=now()-interval '2 hours',finished_at=now()-interval '1 hour' WHERE id=?
+                    """, session);
+            jdbc.update("UPDATE execution SET finished_at=now()-interval '90 minutes' WHERE id=?", run);
+            UUID reviewRun = executeRevision(replayProblem, revision, test, Map.of("outcome", "MATCH"));
+            UUID review = evidenceSession(replayProblem, revision, true);
+            jdbc.update("UPDATE practice_session SET started_at=now()-interval '30 minutes' WHERE id=?", review);
+            jdbc.update("""
+                    INSERT INTO practice_session(problem_id,revision_id,goal,minutes,review,autonomous,started_at,finished_at)
+                    SELECT ?,?,'',25,false,false,now()-interval '50 minutes',now()-interval '45 minutes'
+                    FROM generate_series(1,30)
+                    """, replayProblem, revision);
+            UUID legacy = executeRevision(replayProblem, revision, test, Map.of("outcome", "contenido privado sintético"));
+            jdbc.update("""
+                    UPDATE execution SET profile='{"compiler":"contenido privado sintético","code":"código privado sintético"}'
+                    WHERE id=?
+                    """, legacy);
+
+            var before = evidenceResponse(replayProblem, 0);
+            var practicePage = evidenceResponse(replayProblem, 1);
+            var reviewed = before.path("sessions").get(0);
+            assertThat(before.path("more").asBoolean()).isTrue();
+            assertThat(reviewed.path("sessionId").asText()).isEqualTo(review.toString());
+            assertThat(reviewed.path("reason").asText()).isEqualTo("ELIGIBLE_REVIEW");
+            assertThat(reviewed.path("witness").path("runId").asText()).isEqualTo(reviewRun.toString());
+            assertThat(reviewed.path("priorPractice").path("sessionId").asText()).isEqualTo(session.toString());
+            assertThat(practicePage.path("more").asBoolean()).isFalse();
+            assertThat(practicePage.path("sessions").get(1).path("sessionId").asText()).isEqualTo(session.toString());
+            assertThat(before.path("activity").valueStream().filter(item -> item.path("runId").asText().equals(legacy.toString())))
+                    .singleElement().satisfies(item -> {
+                        assertThat(item.path("test").path("outcome").asText()).isEqualTo("UNKNOWN");
+                        assertThat(item.path("profileVersion").asText()).hasSize(64);
+                    });
+            assertThat(before.toString()).doesNotContain("código privado sintético", "entrada privada sintética",
+                    "contenido privado sintético");
+            var copy = backup.export();
+            var empty = backup.delete(currentGeneration(), "BORRAR");
+            backup.restore(empty.generation(), copy);
+
+            assertThat(evidenceResponse(replayProblem, 0)).isEqualTo(before);
+            assertThat(evidenceResponse(replayProblem, 1)).isEqualTo(practicePage);
+        } finally {
+            backup.delete(currentGeneration(), "BORRAR");
+            jdbc.update("DELETE FROM test_case WHERE problem_id=?", replayProblem);
+            jdbc.update("DELETE FROM problem_source WHERE problem_id=?", replayProblem);
+            jdbc.update("DELETE FROM problem WHERE id=?", replayProblem);
+        }
+    }
+
+    private JsonNode evidenceResponse(int problem, int page) throws Exception {
+        var api = MockMvcBuilders.standaloneSetup(
+                new WorkspaceApi(catalog, practice, null, runs, learning, null, backup, null, null)).build();
+        var response = api.perform(get("/api/v1/dashboard/evidence/{problemId}", problem).param("page", String.valueOf(page)))
+                .andExpect(status().isOk()).andReturn().getResponse();
+        var evidence = (ObjectNode) json.readTree(response.getContentAsByteArray());
+        assertThat(evidence.remove("evaluatedAt")).isNotNull();
+        return evidence;
+    }
+
+    private UUID evidenceSession(int problem, UUID revision, boolean review) {
+        return jdbc.queryForObject("""
+                INSERT INTO practice_session(problem_id,revision_id,goal,minutes,review,autonomous,reflection,started_at,finished_at)
+                VALUES (?,?,'',25,?,true,'Reflexión sintética suficientemente larga',now()-interval '1 hour',now())
+                RETURNING id
+                """, UUID.class, problem, revision, review);
+    }
+
     private enum Incompatible {
-        COMPARATOR, SOURCE, TEST, PROFILE, UNKNOWN_PROFILE, PREVIOUS_WINDOW, CURRENT_WINDOW,
+        COMPARATOR, SOURCE, TEST, PROFILE, UNKNOWN_PROFILE, UNKNOWN_JSON_PROFILE, PREVIOUS_WINDOW, CURRENT_WINDOW,
         SAME_CODE, LANGUAGE, SAME_INSTANT, CANCELED, PARTIAL_FAILURE, TRUNCATED, SERVICE_ERROR
     }
 
@@ -235,6 +381,8 @@ class ObservationsTest {
                         addTestWithExpected(problemId, "otra entrada\n", "salida\n"), current);
                 case PROFILE -> jdbc.update("UPDATE execution SET profile='{\"outputBytes\":8192}' WHERE id=?", previous);
                 case UNKNOWN_PROFILE -> jdbc.update("UPDATE execution SET profile=NULL WHERE id IN (?,?)", previous, current);
+                case UNKNOWN_JSON_PROFILE -> jdbc.update(
+                        "UPDATE execution SET profile='null'::jsonb WHERE id IN (?,?)", previous, current);
                 case PREVIOUS_WINDOW -> jdbc.update(
                         "UPDATE execution SET finished_at=now()-interval '30 days' WHERE id=?", previous);
                 case CURRENT_WINDOW -> {

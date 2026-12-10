@@ -283,8 +283,8 @@ Roles: ai-engineer, backend, frontend, security y QA. Requisitos F-012, F-016, N
 | R-501 | Definir taxonomía revisable de conceptos, dificultad, prerrequisitos y confianza. | P1 / M | R-201, R-203 | PENDIENTE |
 | R-502 | Revisar lotes de fichas y registrar justificación/procedencia; separar etiquetas provisionales. | P1 / L | R-501, R-204 | PENDIENTE |
 | R-503 | Auditar reglas de 60 días y autonomía/consolidación; deduplicación y fechas. | P1 / M | M1, M0 | HECHA para la regla cronológica — [PR #8 integrada](https://github.com/ifonlob/Algora/pull/8), [regresión](docs/verificacion.md#cronología-de-repasos-r-503) |
-| R-504 | Auditar observaciones de 30 días y comparación de revisiones/pruebas compatibles. | P1 / M | R-104, R-110 | EN CURSO — [observaciones y correcciones verificadas en PostgreSQL](docs/verificacion.md#observaciones-de-30-días-y-comparación-compatible-r-504); pendiente de integración |
-| R-505 | Hacer trazables indicadores, evidencias, clasificación y versión de reglas. | P1 / M | R-503, R-504 | POR VERIFICAR |
+| R-504 | Auditar observaciones de 30 días y comparación de revisiones/pruebas compatibles. | P1 / M | R-104, R-110 | HECHA — [PR #16 integrada](https://github.com/ifonlob/Algora/pull/16) y [verificación en PostgreSQL](docs/verificacion.md#observaciones-de-30-días-y-comparación-compatible-r-504) |
+| R-505 | Hacer trazables indicadores, evidencias, clasificación y versión de reglas. | P1 / M | R-503, R-504 | EN CURSO — [trazabilidad y reconstrucción](docs/verificacion.md#trazabilidad-de-los-indicadores-r-505); pendiente de integración |
 | R-506 | Modelar grafo de prerrequisitos acíclico y validar relaciones, sin bloquear libre elección. | P2 / L | R-501, R-502 | PENDIENTE |
 | R-507 | Mejorar recomendador por refuerzo, consolidación y reto siguiente con razones explícitas. | P1 / M | R-502, R-505 | PENDIENTE |
 | R-508 | Mejorar sesiones, reflexión, repaso y vencimiento; respetar código oculto inicialmente. | P2 / M | R-503, R-303 | POR VERIFICAR |
@@ -312,7 +312,7 @@ Conservar reglas vigentes y evaluar mejoras transparentes. Generar candidatos el
 
 ### Cierre M5
 
-R-503 corrige la pérdida de fechas sin alterar los filtros (F-014, E2E-08). La regresión por API en PostgreSQL desechable verifica que un repaso anterior no consolida y uno posterior válido sí. La corrección está integrada; R-505 todavía requiere verificar R-504 y no queda resuelto por corregir solo la cronología.
+R-503 corrige la pérdida de fechas sin alterar los filtros (F-014, E2E-08). La regresión por API en PostgreSQL desechable verifica que un repaso anterior no consolida y uno posterior válido sí. R-504 completa las comprobaciones de compatibilidad y deduplicación. R-505 enlaza los registros que sustentan el cálculo vigente.
 
 - [ ] Aumenta la clasificación revisada con justificación; la cobertura se informa con cifras reales.
 - [ ] Repetir compilaciones o sesiones no duplica evidencia; retos provisionales y fallos de infraestructura no penalizan.

@@ -197,12 +197,13 @@ configuración de arranque, deja vacío `RETOLAB_AI_MODEL` y reinicia.
 ### Qué datos se envían
 
 Algora pide confirmación en cada consulta avanzada y muestra el destino.
-La revisión, el extracto de ficha o del enunciado personal guardado para el
-reto, un extracto de una muestra pública vigente (si existe), las preferencias
-de la consulta y el objetivo del plan llegan al proveedor configurado.
+La revisión, el contexto público disponible para la versión del reto y las
+preferencias escritas para esa consulta llegan al proveedor configurado.
+El contexto público puede incluir un extracto de una muestra.
 Si adjuntas una ejecución, también se incluyen hasta dos entradas
-y extractos de sus diagnósticos. No se envían automáticamente las notas del
-cuaderno.
+y extractos de sus diagnósticos. Si cambias la revisión o la ejecución
+seleccionada, debes volver a confirmar. Las notas, el enunciado privado y
+el objetivo del plan se conservan en el cuaderno.
 La cuota, coste y retención del servicio externo dependen del proveedor y del
 modelo. Algora admite una consulta avanzada activa y hasta 12 en 24 horas.
 

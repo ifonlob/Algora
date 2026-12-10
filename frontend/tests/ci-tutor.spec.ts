@@ -77,3 +77,58 @@ test('configura NVIDIA sin exponer la clave y rechaza el consentimiento anterior
     }
   }
 });
+
+test('exige volver a confirmar cuando cambia la ejecución adjunta', async ({ page }) => {
+  const first = '00000000-0000-0000-0000-000000000101';
+  const second = '00000000-0000-0000-0000-000000000102';
+  const providerVersion = '00000000-0000-0000-0000-000000000103';
+  const runDetail = (id: string, revisionId: string) => ({
+    run: { id, revisionId, problemId: 149, language: 'JAVA', state: 'DONE', comparator: 'lf-exacto-v1',
+      finishedAt: '2026-12-10T12:00:00Z' },
+    cases: [],
+  });
+  let releaseSecond!: () => void;
+  const secondResponse = new Promise<void>(resolve => { releaseSecond = resolve; });
+  await page.route('**/api/v1/services', async route => {
+    const response = await route.fetch();
+    const { runner, ai } = await response.json();
+    await route.fulfill({ json: { runner, ai: { ...ai, configured: true,
+      version: providerVersion, destination: 'http://127.0.0.1:1/v1' } } });
+  });
+  await page.route('**/api/v1/workspace', async route => {
+    const response = await route.fetch();
+    const workspace = await response.json();
+    await route.fulfill({ json: { ...workspace, preferences: { ...workspace.preferences, allowAi: true } } });
+  });
+  await page.route(`**/api/v1/runs/${first}`, route =>
+    route.fulfill({ json: runDetail(first, '10000000-0000-0000-0000-000000000101') }));
+  await page.route(`**/api/v1/runs/${second}`, async route => {
+    await secondResponse;
+    await route.fulfill({ json: runDetail(second, '20000000-0000-0000-0000-000000000102') });
+  });
+
+  try {
+    await page.goto(`/#/reto/149?ejecucion=${first}`);
+    await page.getByText('Tutor de práctica', { exact: true }).click();
+    await page.getByRole('combobox', { name: 'Nivel de ayuda' }).selectOption('3');
+    await page.getByRole('checkbox', { name: /Analizar la revisión ejecutada 10000000/ }).check();
+    const confirmation = page.getByRole('checkbox', { name: /Confirmo enviar el código/ });
+    const ask = page.getByRole('button', { name: 'Dame una pista', exact: true });
+    await confirmation.check();
+    await expect(ask).toBeEnabled();
+
+    const loading = page.waitForRequest(req => req.url().endsWith(`/api/v1/runs/${second}`));
+    await page.evaluate(id => { window.location.hash = `/reto/149?ejecucion=${id}`; }, second);
+    await loading;
+    await expect(ask).toBeDisabled();
+    releaseSecond();
+
+    await expect(page.getByRole('checkbox', { name: /Analizar la revisión ejecutada 20000000/ })).toBeChecked();
+    await expect(confirmation).not.toBeChecked();
+    await expect(ask).toBeDisabled();
+    await confirmation.check();
+    await expect(ask).toBeEnabled();
+  } finally {
+    releaseSecond();
+  }
+});

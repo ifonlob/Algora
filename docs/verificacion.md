@@ -391,3 +391,29 @@ Secuencia reproducida en PostgreSQL desechable, con las cabeceras de escritura d
   estudiante. La revisión independiente comprobó el bloqueo y la
   compatibilidad. Queda fuera de este caso una ficha `personal_only` sin
   fila `study`, combinación no creada por el alta normal de fichas.
+
+### Contexto y consentimiento del tutor (R-109)
+
+- 10 de diciembre de 2026, `fix/r-109-contexto-privado-tutor` desde `462f05e`.
+  F-012/F-016, INV-10/11, E2E-07 (consentimiento, contexto y diff).
+- RED: `TutorTest` capturó que la consulta enviaba el enunciado privado con
+  fuente vigente o cambiada y que una ejecución histórica se ligaba a la
+  fuente nueva. GREEN: conserva la fuente de la ejecución y solo adjunta
+  ficha y muestra públicas si la fuente coincide con la capturada.
+- API Spring, PostgreSQL 17 desechable y doble HTTP del proveedor en loopback:
+  se comprobaron el rechazo sin confirmación y sin permiso de solución
+  completa, el contenido exacto del contexto, la revisión de la respuesta y la
+  revocación durante la consulta de modelos, sin petición de inferencia tardía.
+- El caso histórico usó dos fuentes distintas: el adjunto conservó la fuente
+  y entrada antiguas, y la consulta desde el editor usó la ficha y muestra
+  nuevas. Se comprobó que ni las notas ni el enunciado privado ni el objetivo
+  del plan entraron en la petición.
+- Chromium: aplicación deshabilitada tras editar (390 px) o tras cambiar de
+  Java a C (1440 px). `ci-tutor.spec.ts` (3 pruebas) reproduce y verifica que
+  cambiar el adjunto exige confirmar de nuevo, también durante su carga;
+  la prueba controla la respuesta HTTP sin ejecutar código. La revisión
+  independiente motivó las regresiones de fuente y confirmación del adjunto
+  y comprobó el diff corregido.
+- `scripts/task check`: 16 pruebas Maven, tipos, build y sintaxis. No se
+  usaron proveedores externos ni datos personales. La
+  campaña de cuotas, latencia y respuestas del proveedor sigue en R-405.

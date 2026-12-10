@@ -3,6 +3,7 @@ package es.retolab;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import jakarta.annotation.PostConstruct;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
 import java.io.ByteArrayInputStream;
@@ -25,14 +26,17 @@ import java.util.regex.Pattern;
 import java.util.zip.ZipInputStream;
 import org.jsoup.Jsoup;
 import org.jsoup.nodes.Element;
-import org.springframework.boot.context.event.ApplicationReadyEvent;
-import org.springframework.context.event.EventListener;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.boot.sql.init.dependency.DependsOnDatabaseInitialization;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
 @Service
+@DependsOnDatabaseInitialization
 class Importer {
+    private static final Logger LOG = LoggerFactory.getLogger(Importer.class);
     private static final URI BASE = URI.create(Catalog.BASE);
     private static final Pattern PROBLEM = Pattern.compile("id=([1-9][0-9]{2,5})");
     private static final Pattern ARCHIVE = Pattern.compile("/pub/problems/v[0-9]{3,}/[0-9]{2}/sam/[a-zA-Z0-9_.-]+\\.zip");
@@ -59,13 +63,13 @@ class Importer {
         this.settings = settings;
     }
 
-    @EventListener(ApplicationReadyEvent.class)
+    @PostConstruct
     void seed() throws IOException {
         JsonNode seed;
         try (var stream = new ClassPathResource("catalogo-inicial.json").getInputStream()) {
             seed = db.json.readTree(stream);
         }
-        db.write(null, () -> {
+        List<UUID> recovered = db.write(null, () -> {
             for (JsonNode p : seed) {
                 var pedagogy = (ObjectNode) p.deepCopy();
                 pedagogy.remove("title");
@@ -75,7 +79,9 @@ class Importer {
                         ON CONFLICT(id) DO NOTHING
                         """, p.path("id").asInt(), p.path("title").asText(), db.encode(pedagogy));
             }
-            db.sql.update("UPDATE import_job SET state='QUEUED' WHERE state='RUNNING'");
+            List<UUID> requeued = db.sql.query("""
+                    UPDATE import_job SET state='QUEUED' WHERE state='RUNNING' RETURNING id
+                    """, (row, n) -> row.getObject("id", UUID.class));
             if (settings.loadSamples()) {
                 db.sql.update("""
                         INSERT INTO import_job(mode,state)
@@ -83,8 +89,9 @@ class Importer {
                         AND NOT EXISTS(SELECT 1 FROM import_job WHERE mode='STARTER') ON CONFLICT DO NOTHING
                         """);
             }
-            return null;
+            return requeued;
         });
+        recovered.forEach(id -> LOG.info("importacion={} evento=reinicio estado=QUEUED", id));
     }
 
     Job enqueue(UUID generation, Request request) {
@@ -164,6 +171,8 @@ class Importer {
         }
         String state = errors.isEmpty() ? "DONE" : processed[0] > 0 ? "PARTIAL" : "FAILED";
         update(job.id(), processed[0], errors, state);
+        LOG.info("importacion={} modo={} estado={} fichas={} errores={}",
+                job.id(), job.mode(), state, processed[0], errors.size());
     }
 
     private void importProblems(Job job, List<Integer> ids, List<String> errors, int[] processed, boolean refresh)

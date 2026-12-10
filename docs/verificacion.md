@@ -433,6 +433,42 @@ Secuencia reproducida en PostgreSQL desechable, con las cabeceras de escritura d
 - Maven: 53 pruebas aprobadas (sin cambios en backend).
 - Pendiente: integración en banco CI con PostgreSQL desechable y pruebas E2E de navegador.
 
+### Reinicio de trabajos y registros operativos (R-111)
+
+- 10 de diciembre de 2026, `fix/r-111-recuperacion-trabajos` desde `b7e7683`
+  (R-103 y R-104 integradas). F-009/010/012, NF-002/003/012,
+  INV-02/03/10/12/13; escenarios de E2E-04/06/07.
+- **RED:** antes de la reconciliación, en `ApplicationStartedEvent` una
+  ejecución persistida seguía `COMPILING`, aunque los trabajadores ya podían
+  arrancar. Con `SIGKILL` del runner, el temporal de un intento sobrevivía al
+  siguiente arranque. La cancelación normal y `SIGTERM` ya retiraban recursos.
+- **GREEN, PostgreSQL 17.12 y Flyway V1–V6:** `JobRecoveryTest` arranca dos
+  contextos Spring sobre la misma base desechable. Verifica fallo o cancelación
+  antes de procesar trabajo, ejecución terminal intacta, revisión/prueba/perfil/
+  comparador y resultado parcial conservados, caducidad de cola,
+  reencolado de importación con el mismo ID y fallo de ambas consultas remotas
+  sin reenviarlas. El fixture de importación evita peticiones externas.
+- **GREEN, runner real:** `python3 scripts/verify-sandbox.py`, Bubblewrap 0.11,
+  systemd de usuario 257.9 y cgroups v2. Probes reales de Java, C y C++;
+  cancelación, `SIGTERM` y `SIGKILL` con un programa C sintético. Se comprueba
+  la retirada de los dos PID observados, cgroup, unidad y temporal antes de
+  aceptar una ejecución nueva. La prueba usa un directorio de trabajo
+  desechable y conserva un temporal del mismo intento bajo otro puerto.
+  En una comprobación separada con dobles de `systemctl`, los fallos de
+  `show`, `stop` y de adquisición del bloqueo impidieron anunciar perfiles
+  y dejaron el temporal para un arranque posterior.
+- **Integración local sin dobles:** API Spring sobre otra base PostgreSQL 17
+  desechable y runner real en loopback. `SIGKILL` del backend con Java en
+  `RUNNING` y otro trabajo en `QUEUED`; tras arrancar contra la misma base,
+  el primero refleja fallo de reinicio con el código de su revisión intacto
+  y el segundo alcanza `DONE`/`MATCH`. Archivos prellenados junto al umbral
+  produjeron archivos rotados; los registros activos no contenían el código,
+  la entrada ni las credenciales sintéticas.
+- `scripts/task check`: 87 pruebas Maven, compilación web y sintaxis.
+  La revisión independiente comprobó la atribución por puerto de las
+  unidades, el directorio desechable y la separación de los registros
+  legados. R-111 sigue EN CURSO hasta su integración.
+
 ### Cronología de repasos (R-503)
 
 - 6 de diciembre de 2026, `fix/r-503-cronologia-repasos` desde `7a7bece`.
@@ -479,6 +515,13 @@ Secuencia reproducida en PostgreSQL desechable, con las cabeceras de escritura d
   15. Rollback en datos inválidos en backup.
 - Maven: 28 pruebas totales (15 nuevas + 13 previas) aprobadas.
 - Pendiente: pruebas E2E en navegador con dos pestañas, acuses fuera de orden, recuperación tras corte de red.
+- Comprobación adicional del 10-12-2026 (R-105/R-106): Chromium, Spring
+  y PostgreSQL 17 desechable. Se retrasó el acuse de un PUT Java confirmado
+  mientras se editaba otra versión Java y se guardaba C. El acuse tardío
+  no sobrescribió ninguno; la segunda pestaña obsoleta mostró conflicto
+  y conservó su edición. Restaurar desde el historial creó una revisión
+  nueva con `restoredFrom` y conservó el borrador C. El recorrido de
+  respaldo y recarga tras corte de guardado está en `practica.spec.ts`.
 
 ### Protección del plan durante la restauración (R-107)
 

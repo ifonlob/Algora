@@ -3,6 +3,7 @@ package es.retolab;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import jakarta.annotation.PostConstruct;
 import jakarta.validation.constraints.*;
 import java.io.IOException;
 import java.sql.ResultSet;
@@ -12,13 +13,16 @@ import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.CancellationException;
-import org.springframework.boot.context.event.ApplicationReadyEvent;
-import org.springframework.context.event.EventListener;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.boot.sql.init.dependency.DependsOnDatabaseInitialization;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
 @Service
+@DependsOnDatabaseInitialization
 class Tutor {
+    private static final Logger LOG = LoggerFactory.getLogger(Tutor.class);
     private static final String PROMPT = "algora-es-4";
     enum Action { HINT, ERROR, REVIEW, EDGE, COMPARE, NEXT, SOLUTION }
     record Ask(@NotNull Action action, @Min(1) @Max(5) int level, @NotNull @Size(max = 1500) String instructions,
@@ -46,12 +50,15 @@ class Tutor {
 
     AIProvider.Info info() { return provider.info(); }
 
-    @EventListener(ApplicationReadyEvent.class)
+    @PostConstruct
     void recoverInterrupted() {
-        db.sql.update("""
+        db.sql.query("""
                 UPDATE tutoring SET state='FAILED',failure='Algora se reinició antes de completar la consulta.'
                 WHERE state IN ('QUEUED','RUNNING')
-                """);
+                RETURNING id
+                """, row -> {
+            LOG.info("consulta={} evento=reinicio estado=FAILED", row.getObject("id"));
+        });
     }
 
     Review ask(int problem, UUID generation, Ask input) {
@@ -233,19 +240,22 @@ class Tutor {
             AIProvider.Answer answer = provider.explain(review.providerVersion(), instructions, evidence,
                     review.level() >= 4 && code.length() <= 7000,
                     () -> !get(review.id()).state().equals("RUNNING") || !learning.workspace().preferences().allowAi());
-            db.sql.update("UPDATE tutoring SET answer=?::jsonb,state='DONE' WHERE id=? AND state='RUNNING'",
-                    db.encode(usableAnswer(db.json.valueToTree(answer))), review.id());
+            finish(review.id(), "DONE", db.encode(usableAnswer(db.json.valueToTree(answer))), null);
         } catch (CancellationException ignored) {
-            db.sql.update("UPDATE tutoring SET state='CANCELED' WHERE id=? AND state='RUNNING'", review.id());
+            finish(review.id(), "CANCELED", null, null);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         } catch (IOException | RuntimeException e) {
-            db.sql.update("""
-                    UPDATE tutoring SET state='FAILED',failure=?
-                    WHERE id=? AND state='RUNNING'
-                    """, e instanceof AIProvider.Failure ? e.getMessage()
-                    : "No se recibió una respuesta utilizable. Comprueba que el modelo admite JSON estructurado o prueba una pista local.", review.id());
+            finish(review.id(), "FAILED", null, e instanceof AIProvider.Failure ? e.getMessage()
+                    : "No se recibió una respuesta utilizable. Comprueba que el modelo admite JSON estructurado o prueba una pista local.");
         }
+    }
+
+    private void finish(UUID id, String state, String answer, String failure) {
+        int changed = db.sql.update("""
+                UPDATE tutoring SET state=?,answer=?::jsonb,failure=? WHERE id=? AND state='RUNNING'
+                """, state, answer, failure, id);
+        if (changed > 0) LOG.info("consulta={} estado={}", id, state);
     }
 
     static void addPublicSample(ObjectNode evidence, List<Practice.Case> tests, String sourceVersion) {

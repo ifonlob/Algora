@@ -132,7 +132,7 @@ M2, M3 y M4 pueden avanzar en paralelo después de M1 si no comparten archivos o
 | R-108 | Auditar loopback, CORS/CSRF según mecanismo real, secretos, XSS, URLs y SQL. | P1; P0 si fuga/exposición grave / L | M0 | EN CURSO — [script de auditoría seguridad](scripts/ci/verify_security_audit.py); 7 pruebas superadas en host real; pendiente de integración CI |
 | R-109 | Revisar consentimiento de tutor, contexto y aplicación de diffs obsoletos. | P1; P0 si envío sin permiso / M | M0 | POR VERIFICAR |
 | R-110 | Comprobar comparador exacto, truncamientos, errores y estados de veredicto. | P1 / M | R-104 | EN CURSO — [comparación y estados comprobados](docs/verificacion.md#comparador-exacto-truncamientos-y-estados-de-veredicto-r-110); pendiente de integración |
-| R-111 | Recuperación de trabajos tras reinicio y registros operativos acotados. | P1 / M | R-103, R-104 | POR VERIFICAR |
+| R-111 | Recuperación de trabajos tras reinicio y registros operativos acotados. | P1 / M | R-103, R-104 | EN CURSO — [verificación local y revisión independiente](docs/verificacion.md#reinicio-de-trabajos-y-registros-operativos-r-111); pendiente de integración |
 
 ### Criterios de cierre M1
 
@@ -144,6 +144,7 @@ M2, M3 y M4 pueden avanzar en paralelo después de M1 si no comparten archivos o
 | R-101–103 | `python-pro` + `secure-code-guardian`: host Linux autorizado, Bubblewrap, systemd de usuario, cgroups v2 y compiladores. Registrar perfiles, fallo cerrado, cancelación, descendientes y limpieza. Revisar independientemente los controles; si se modifica una frontera, añadir `differential-review`. |
 | R-105/R-106 | PostgreSQL desechable y `playwright-expert`: dos pestañas del mismo borrador, acuses fuera de orden, recuperación tras corte, cambio de lenguaje y restauración. Controlar el orden de eventos y comprobar versión y contenido final. Revisión independiente si se modifica una garantía de integridad. |
 | R-104/R-110 | Verificar snapshot, perfil y resultados tardíos con cambios de código/pruebas; comparar con oráculo y casos límite, incluido truncamiento; distinguir resultado local de veredicto oficial. Usar `property-based-testing` cuando el dominio aporte cobertura. Revisión funcional y de integridad. |
+| R-111 | Reiniciar backend sobre PostgreSQL 17 y runner real con un intento activo; comprobar estados, historial, ausencia de reenvío del tutor, retirada de recursos propios y rotación de registros. Revisar la frontera de limpieza y el orden de arranque. |
 
 - [ ] Compilar y ejecutar muestras controladas en los tres lenguajes, bajo aislamiento real. Ante capacidades ausentes, el perfil falla cerrado.
 - [ ] Verificar límites y cancelación en un entorno autorizado y de prueba, sin poner en riesgo el equipo ni datos personales.

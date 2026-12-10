@@ -1,5 +1,6 @@
 package es.retolab;
 
+import org.slf4j.LoggerFactory;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
@@ -22,6 +23,8 @@ public class RetolabApplication {
         scheduler.setPoolSize(4);
         scheduler.setThreadNamePrefix("retolab-");
         scheduler.setWaitForTasksToCompleteOnShutdown(false);
+        scheduler.setErrorHandler(error -> LoggerFactory.getLogger(RetolabApplication.class)
+                .warn("Fallo de tarea programada ({})", error.getClass().getSimpleName()));
         return scheduler;
     }
 

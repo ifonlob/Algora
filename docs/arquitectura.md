@@ -171,6 +171,38 @@ requieren contenedores privilegiados para el motor local. Con Judge0 remoto
 habría que verificar en su instancia el valor de `/languages`, aislamiento,
 límites, autenticación y conservación antes de transmitir código.
 
+## Reinicio de trabajos y registros operativos
+
+Se admite un backend por base del cuaderno. Después de Flyway y antes de que
+arranquen los consumidores de cola:
+
+| Trabajo | Estado al reiniciar el backend |
+|---|---|
+| Ejecución en compilación o ejecución | `FAILED` con diagnóstico de reinicio. Conserva revisión, perfil, pruebas y resultados parciales confirmados. |
+| Ejecución en cancelación | `CANCELED`. |
+| Ejecución en cola | Puede procesarse con su revisión y pruebas originales; caduca a los 30 minutos. Si el ejecutor todavía no responde, acaba como fallo técnico. |
+| Consulta del tutor remota en cola o activa | `FAILED`. Para volver a enviarla se necesita una consulta nueva y su consentimiento. |
+| Importación activa | Vuelve a `QUEUED` con el mismo identificador; se conserva el catálogo ya confirmado. |
+
+El runner no reanuda trabajos de su memoria perdida. Los temporales privados
+y las unidades de systemd se identifican por puerto e intento; el proceso adquiere
+un bloqueo por puerto que también retiene el lanzador de la unidad hasta salir.
+Tras una terminación abrupta, verifica o detiene las unidades asociadas antes de
+eliminar esos temporales; si no puede hacerlo de forma segura, no ofrece
+ejecución. No elimina carpetas de otros puertos ni temporales legados sin
+atribución. Si solo reinicia el backend, una caja ya aceptada conserva su plazo
+independiente de 13 segundos.
+
+Los eventos de trabajo registran identificadores, estados y metadatos de
+operación (por ejemplo duración y lenguaje del intento), sin código, entradas,
+salidas, instrucciones del tutor ni credenciales. Los diagnósticos de las
+pruebas siguen accesibles en su resultado, con sus límites existentes.
+`scripts/dev` y `scripts/start-release.sh` guardan registros locales rotativos
+en `.retolab/`: runner a 1 MiB con dos archivos anteriores; backend con
+rotación de 1 MB por archivo o por día, hasta tres días y 4 MB de históricos.
+Los archivos `-rotativo.log` empiezan un historial nuevo al actualizar;
+los registros de versiones anteriores se conservan aparte.
+
 ## Contrato de la aplicación
 
 La API local está en `/api/v1`. Los cambios requieren

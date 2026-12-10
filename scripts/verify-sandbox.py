@@ -30,11 +30,12 @@ def wait_for(read, seconds, description):
 
 
 @contextmanager
-def service(directory, port, token):
-    env = {key: os.environ[key] for key in ("PATH", "DBUS_SESSION_BUS_ADDRESS", "RETOLAB_SANDBOX_JDK")
+def service(directory, port, token, *, crash=False):
+    env = {key: os.environ[key] for key in ("PATH", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "RETOLAB_SANDBOX_JDK")
            if key in os.environ}
-    env.update(XDG_RUNTIME_DIR=directory, RETOLAB_RUNNER_PORT=str(port), RETOLAB_RUNNER_TOKEN=token)
-    with subprocess.Popen([sys.executable, "-B", str(RUNNER / "server.py")], env=env,
+    env.update(RETOLAB_RUNNER_PORT=str(port), RETOLAB_RUNNER_TOKEN=token)
+    launch = "from pathlib import Path; import sys; from server import main; sys.exit(main(Path(sys.argv[1])))"
+    with subprocess.Popen([sys.executable, "-B", "-c", launch, directory], cwd=RUNNER, env=env,
                           stdout=subprocess.PIPE, text=True) as process:
         try:
             # El anuncio se emite después de bind(). Si el puerto ya se ocupó,
@@ -43,7 +44,7 @@ def service(directory, port, token):
                 process.stdout.readline().strip() != f"Ejecutor privado disponible en 127.0.0.1:{port}."
             ):
                 raise RuntimeError("La instancia efímera no confirmó su propio puerto.")
-            yield
+            yield process
         finally:
             if process.poll() is None:
                 process.terminate()
@@ -52,12 +53,12 @@ def service(directory, port, token):
             except subprocess.TimeoutExpired:
                 process.kill()
                 raise
-        if process.returncode:
+        if process.returncode != (-9 if crash else 0):
             raise RuntimeError(f"El servicio no terminó limpiamente: {process.returncode}")
 
 
-def observe_job(identifier, runtime, stack):
-    unit = f"retolab-job-{identifier}.service"
+def observe_job(identifier, runtime, port, stack):
+    unit = f"retolab-job-{port}-{identifier}.service"
     group = wait_for(lambda: Sandbox.accounting(unit), 5, "cgroup del trabajo propio")
     if group.name != unit or not group.resolve().is_relative_to("/sys/fs/cgroup"):
         raise RuntimeError("Ruta de cgroup inesperada.")
@@ -82,14 +83,20 @@ def observe_job(identifier, runtime, stack):
         fd = os.pidfd_open(pid)
         stack.callback(os.close, fd)
         exited.register(fd, select.POLLIN)
-    temporary, = runtime.glob("job-*")
+    temporary, = runtime.glob(f"job-{port}-{identifier}-*")
     if not (temporary / "solution.c").is_file():
         raise RuntimeError("No se encontró el temporal activo de la muestra.")
 
-    def verify_retired():
+    def retired():
         # Los pidfd identifican procesos concretos incluso si se reutiliza el PID.
-        wait_for(lambda: len(exited.poll(0)) == 2 and not group.exists() and not temporary.exists(),
-                 5, "retirada de los dos procesos, el cgroup y el temporal")
+        return len(exited.poll(0)) == 2 and not group.exists() and not temporary.exists()
+
+    def verify_retired(*, before_ready=False):
+        if before_ready:
+            if not retired():
+                raise RuntimeError("El runner anunció disponibilidad con artefactos del intento anterior.")
+        else:
+            wait_for(retired, 5, "retirada de los dos procesos, el cgroup y el temporal")
         state = subprocess.run(["systemctl", "--user", "is-active", unit], capture_output=True,
                                text=True, timeout=3, check=False)
         if state.stdout.strip() not in {"inactive", "unknown"}:
@@ -123,7 +130,7 @@ def verify_restart(directory):
         with service(directory, port, token):
             canceled = uuid.uuid4()
             call("POST", canceled, 202, sample)
-            verify_retired = observe_job(canceled, runtime, stack)
+            verify_retired = observe_job(canceled, runtime, port, stack)
             call("DELETE", canceled, 200)
             result = wait_for(lambda: call("GET", canceled, 200)["result"], 5, "cancelación por HTTP")
             if result["outcome"] != "CANCELED":
@@ -132,19 +139,29 @@ def verify_restart(directory):
 
             interrupted = uuid.uuid4()
             call("POST", interrupted, 202, sample)
-            verify_retired = observe_job(interrupted, runtime, stack)
+            verify_retired = observe_job(interrupted, runtime, port, stack)
         verify_retired()
-    with service(directory, port, token):
-        call("GET", interrupted, 404)
-        fresh = uuid.uuid4()
-        call("POST", fresh, 202, '#include <stdio.h>\nint main(void){puts("nuevo");}')
-        result = wait_for(lambda: call("GET", fresh, 200)["result"], 12, "muestra tras el reinicio")
-        if result["outcome"] != "OK" or result["stdout"] != "nuevo\n":
-            raise RuntimeError("La instancia reiniciada no completó la muestra.")
-    if any(runtime.iterdir()):
+    interrupted = uuid.uuid4()
+    with ExitStack() as stack, tempfile.TemporaryDirectory(prefix=f"job-0-{interrupted}-", dir=runtime) as unrelated:
+        with service(directory, port, token, crash=True) as process:
+            call("POST", interrupted, 202, sample)
+            verify_retired = observe_job(interrupted, runtime, port, stack)
+            process.kill()
+            process.wait(timeout=5)
+        with service(directory, port, token):
+            verify_retired(before_ready=True)
+            call("GET", interrupted, 404)
+            if not Path(unrelated).is_dir():
+                raise RuntimeError("La recuperación retiró un temporal ajeno al puerto.")
+            fresh = uuid.uuid4()
+            call("POST", fresh, 202, '#include <stdio.h>\nint main(void){puts("nuevo");}')
+            result = wait_for(lambda: call("GET", fresh, 200)["result"], 12, "muestra tras el reinicio")
+            if result["outcome"] != "OK" or result["stdout"] != "nuevo\n":
+                raise RuntimeError("La instancia reiniciada no completó la muestra.")
+    if any(runtime.glob(f"job-{port}-*")):
         raise RuntimeError("Quedan temporales tras reiniciar la instancia efímera.")
     print(f"memory.max={MEMORY_MIB * 1024**2}, pids.max={TASK_LIMIT}; "
-          "cancelación, descendientes, temporales y reinicio del servicio: OK")
+          "cancelación, descendientes y limpieza tras SIGTERM y SIGKILL: OK")
 
 
 def verify(sandbox):
@@ -191,10 +208,8 @@ int main(void) {
 
 if __name__ == "__main__":
     runtime = os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
+    os.environ.setdefault("XDG_RUNTIME_DIR", runtime)
     os.environ.setdefault("DBUS_SESSION_BUS_ADDRESS", f"unix:path={runtime}/bus")
     with tempfile.TemporaryDirectory(prefix="algora-verificacion-") as directory:
-        os.environ["XDG_RUNTIME_DIR"] = directory
-        sandbox = Sandbox()
-        os.environ["XDG_RUNTIME_DIR"] = runtime
-        verify(sandbox)
+        verify(Sandbox(Path(directory)))
         verify_restart(directory)

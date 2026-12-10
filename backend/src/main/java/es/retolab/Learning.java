@@ -10,6 +10,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import org.springframework.stereotype.Service;
@@ -203,6 +204,8 @@ class Learning {
                       JOIN revision old_rev ON old_rev.id=older.revision_id JOIN revision new_rev ON new_rev.id=e.revision_id
                       WHERE older.problem_id=e.problem_id AND failed.test_id=ok.test_id AND older.state='DONE'
                         AND older.finished_at<e.finished_at AND older.finished_at>now()-interval '30 days'
+                         AND older.comparator=e.comparator AND older.profile=e.profile
+                         AND older.source_version IS NOT DISTINCT FROM e.source_version
                          AND old_rev.language=new_rev.language AND old_rev.code<>new_rev.code
                          AND failed.result->>'outcome' IN ('DIFFERENT','COMPILE_ERROR','RUNTIME_ERROR')
                     )) AS corrections
@@ -248,9 +251,11 @@ class Learning {
     private List<Observation> observations(Preferences prefs) {
         var candidates = db.sql.query("""
                 SELECT e.id,e.problem_id,e.revision_id,e.finished_at,c.result->>'outcome' AS outcome,
+                       r.language,encode(sha256(convert_to(r.code,'UTF8')),'hex') AS code_hash,
                        c.result->'difference'->>'actualChar' AS actual_char,
                        c.result->'difference'->>'expectedChar' AS expected_char
                 FROM execution e JOIN execution_case c ON c.execution_id=e.id
+                JOIN revision r ON r.id=e.revision_id
                 WHERE e.state='DONE' AND e.finished_at>now()-interval '30 days' AND
                   c.result->>'outcome' IN ('COMPILE_ERROR','RUNTIME_ERROR','DIFFERENT','TIME_LIMIT','MEMORY_LIMIT','OUTPUT_LIMIT')
                 ORDER BY e.finished_at DESC LIMIT 400
@@ -262,13 +267,14 @@ class Learning {
                         ? "formato" : null;
                 default -> "limites";
             };
-            return new PatternEvidence(category, evidence(row, n));
+            var code = new ObservedCode(row.getInt("problem_id"), row.getString("language"), row.getString("code_hash"));
+            return new PatternEvidence(category, code, evidence(row, n));
         });
-        var groups = new LinkedHashMap<String, List<Evidence>>();
+        var groups = new LinkedHashMap<String, Map<ObservedCode, Evidence>>();
         for (PatternEvidence candidate : candidates) {
             if (candidate.category() == null || prefs.dismissed().contains(candidate.category())) continue;
-            var group = groups.computeIfAbsent(candidate.category(), ignored -> new ArrayList<>());
-            if (group.stream().noneMatch(r -> r.revisionId().equals(candidate.evidence().revisionId()))) group.add(candidate.evidence());
+            groups.computeIfAbsent(candidate.category(), ignored -> new LinkedHashMap<>())
+                    .putIfAbsent(candidate.code(), candidate.evidence());
         }
         return groups.entrySet().stream().filter(entry -> entry.getValue().size() >= 2).map(entry -> {
             String label = switch (entry.getKey()) {
@@ -278,11 +284,12 @@ class Learning {
                 default -> "Trabajos detenidos por límites del entorno local.";
             };
             return new Observation(entry.getKey(), label, entry.getValue().size(), "Baja: describe un patrón, no una causa.",
-                    entry.getValue().stream().limit(5).toList());
+                    entry.getValue().values().stream().limit(5).toList());
         }).toList();
     }
 
-    private record PatternEvidence(String category, Evidence evidence) {}
+    private record ObservedCode(int problemId, String language, String codeHash) {}
+    private record PatternEvidence(String category, ObservedCode code, Evidence evidence) {}
     private static boolean space(String value) { return value == null || value.isBlank(); }
 
     private List<Suggestion> suggestions(List<Activity> items, List<Challenge> due, List<Observation> observations,

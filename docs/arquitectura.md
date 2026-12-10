@@ -225,7 +225,9 @@ declarada dan **aplicación autónoma**. Una sesión posterior de repaso con la
 misma evidencia para uno de esos retos da **consolidación observada**. Una
 muestra aislada aporta actividad, no dominio. Las observaciones de formato,
 compilación, ejecución y límites se muestran a partir de dos revisiones en
-30 días, con referencias y confianza baja. Fallos de infraestructura y
+30 días, con referencias y confianza baja. Para un mismo reto y lenguaje,
+reejecutar el mismo contenido cuenta una sola vez por categoría aunque cree
+revisiones nuevas; se muestra la referencia más reciente. Fallos de infraestructura y
 consultas al tutor no penalizan.
 
 En `Learning.evidenceSessions` se comparan fechas antes de reducir las sesiones
@@ -235,7 +237,11 @@ práctica elegible del mismo reto. Esta consulta devuelve como máximo una fila
 por reto y no depende del orden de inserción (F-014, R-503).
 
 Las correcciones semanales cuentan retos donde una revisión reciente supera
-una prueba que falló en una revisión de contenido distinto. El plan combina
+una prueba que falló en una revisión de contenido distinto. Ambas ejecuciones
+deben haber terminado en `DONE` y conservar la misma prueba, lenguaje, versión
+de fuente, comparador y perfil registrado. Una ausencia de fuente en ambas
+ejecuciones es válida (por ejemplo, en un reto personal); un perfil sin
+registrar no permite verificar la compatibilidad. El plan combina
 repasos vencidos, observaciones, tiempo disponible, temas
 elegidos y prerrequisitos practicados. Si faltan retos apropiados ofrece
 «datos insuficientes». El plan incluye fundamentos y rutas temáticas que

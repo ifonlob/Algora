@@ -2,7 +2,10 @@ package es.retolab;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import java.time.OffsetDateTime;
+import java.util.Arrays;
+import java.util.Random;
 import java.util.UUID;
+import java.util.regex.Pattern;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
@@ -10,6 +13,12 @@ import org.junit.jupiter.params.provider.MethodSource;
 import java.util.stream.Stream;
 
 class ComparisonTest {
+
+    private static final long COMPARISON_SEED = 0x1102026L;
+    private static final String[] OUTPUT_TOKENS = {
+        "a", "ñ", "漢", "e\u0301", "🟢", "𝄞", " ", "\t", "\u00a0", "\n", "\r\n", "\r", "\r\r\n"
+    };
+    private static final Pattern CR_BEFORE_LF = Pattern.compile("\r(?=\n)");
 
     @Test
     void normalizesOnlyCrLf() {
@@ -171,6 +180,59 @@ class ComparisonTest {
     }
 
     @Test
+    void normalizesCrLfInOnePass() {
+        assertThat(Comparison.firstDifference("a\r\r\n", "a\r\n")).isEqualTo(
+                new Comparison.Difference(1, 2, "a\r", "a", "\r", "\n"));
+    }
+
+    @Test
+    void exactComparisonAgreesWithCodePointOracle() {
+        var random = new Random(COMPARISON_SEED);
+        for (int example = 0; example < 300; example++) {
+            String prefix = generatedOutput(random) + "📌";
+            String suffix = generatedOutput(random);
+            String expected = prefix + "\r\n" + suffix;
+            assertComparison(expected, prefix + "\n" + suffix, example);
+            assertComparison(expected, prefix + "\n" + generatedOutput(random), example);
+            assertComparison(expected, prefix, example);
+        }
+    }
+
+    private static String generatedOutput(Random random) {
+        StringBuilder output = new StringBuilder();
+        int length = random.nextInt(32);
+        for (int i = 0; i < length; i++) {
+            output.append(OUTPUT_TOKENS[random.nextInt(OUTPUT_TOKENS.length)]);
+        }
+        return output.toString();
+    }
+
+    private static void assertComparison(String expected, String actual, int example) {
+        assertThat(Comparison.firstDifference(expected, actual))
+                .as("semilla=%d, caso=%d, esperado=%s, obtenido=%s",
+                        COMPARISON_SEED, example, escape(expected), escape(actual))
+                .isEqualTo(referenceDifference(expected, actual));
+    }
+
+    private static Comparison.Difference referenceDifference(String expected, String actual) {
+        String left = CR_BEFORE_LF.matcher(expected).replaceAll("");
+        String right = CR_BEFORE_LF.matcher(actual).replaceAll("");
+        int[] leftPoints = left.codePoints().toArray();
+        int[] rightPoints = right.codePoints().toArray();
+        int mismatch = Arrays.mismatch(leftPoints, rightPoints);
+        if (mismatch < 0) return null;
+
+        String[] commonLines = new String(leftPoints, 0, mismatch).split("\n", -1);
+        int lineIndex = commonLines.length - 1;
+        String linePrefix = commonLines[lineIndex];
+        int column = linePrefix.codePointCount(0, linePrefix.length()) + 1;
+        return new Comparison.Difference(lineIndex + 1, column,
+                left.split("\n", -1)[lineIndex], right.split("\n", -1)[lineIndex],
+                mismatch == leftPoints.length ? null : Character.toString(leftPoints[mismatch]),
+                mismatch == rightPoints.length ? null : Character.toString(rightPoints[mismatch]));
+    }
+
+    @Test
     void longOutputHandledCorrectly() {
         // Large outputs should be compared correctly
         String expected = "a".repeat(10000) + "\n";
@@ -241,29 +303,6 @@ class ComparisonTest {
 
         var serviceError = new CodeRunner.Result("SERVICE_ERROR", "RUNNING", "", "runner unavailable", 0, 0L, null);
         assertThat(Runs.evaluate(sample, serviceError).outcome()).isEqualTo("SERVICE_ERROR");
-    }
-
-    @Test
-    void officialVerdictIndependenceFromLocalResult() {
-        // This test documents the invariant INV-04 and INV-15:
-        // Local result and official verdict are independent dimensions
-        var revisionId = UUID.randomUUID();
-        var problemId = 116;
-
-        // Local execution can be DIFFERENT while official verdict is AC
-        // This is a design invariant, not a runtime check
-        // The test ensures the data model supports this separation
-
-        // Run entity stores local result (11 fields in Run record)
-        var run = new Runs.Run(
-                UUID.randomUUID(), problemId, revisionId, "v1", "DONE",
-                Comparison.VERSION, null, "none",
-                OffsetDateTime.now(), OffsetDateTime.now(), Language.JAVA);
-        assertThat(run.state()).isEqualTo("DONE");
-
-        // Official verdict is stored separately (in official_verdict table)
-        // with its own revision_id reference
-        // No automatic coupling between the two
     }
 
     private static String escape(String s) {

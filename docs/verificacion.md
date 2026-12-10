@@ -336,9 +336,30 @@ Secuencia reproducida en PostgreSQL desechable, con las cabeceras de escritura d
   - Salidas largas (10K+ caracteres) sin degradación.
   - Evaluación de resultados: MATCH, DIFFERENT, OBSERVED (sin esperado, PROPOSED, PERSONAL sin esperado).
   - Propagación de resultados del motor: COMPILE_ERROR, RUNTIME_ERROR, TIME_LIMIT, MEMORY_LIMIT, OUTPUT_LIMIT, CANCELED, SERVICE_ERROR.
-  - Independencia dimensional entre resultado local y veredicto oficial declarado (INV-04, INV-15).
-- Maven: 53 pruebas aprobadas (13 previas + 40 nuevas). No se modificó `Comparison.java` ni `Runs.java`; la implementación existente ya satisface F-009.
-- Pendiente: pruebas E2E de truncamiento de salida, cancelación y fallo de infraestructura en banco real con runner.
+- Ese corte pasó 53 pruebas Maven, con verificación de relaciones y fallos de
+  ejecución todavía pendiente en el banco de integración.
+
+**Ampliación del 10-12-2026**, desde `06ab81d`: `scripts/task check` pasó 54
+pruebas Maven, tipos, build y sintaxis. Se añadió una prueba de 900 pares
+generados con semilla `0x1102026`: un oráculo independiente calcula el primer
+punto de código distinto y su ubicación tras una sola pasada de CRLF a LF.
+
+Con API Spring, Flyway V1–V6 y PostgreSQL 17.12 desechable se comprobó
+`scripts/ci/run_snapshot.py` con doble HTTP y, por separado, con Java 17 en
+Bubblewrap y cgroups v2. Un prefijo truncado idéntico al esperado mantuvo
+`OUTPUT_LIMIT` (65 536 bytes con el runner real). Se verificaron `OBSERVED`
+sin salida esperada, diagnósticos de compilación y ejecución, y cancelación
+durante la segunda prueba sin alterar la primera. El doble confirma que la
+segunda prueba empezó y que recibió la cancelación. También se comprobó
+`[MATCH, SERVICE_ERROR, sin resultado]` ante un fallo durante una batería y,
+con el ejecutor ausente, la conservación de la revisión sin juzgar la prueba.
+El `AC` sintético declarado en la revisión A se mantuvo tras los fallos de B,
+con su fecha, referencia y estado de trabajo separado; ninguna coincidencia
+creó un veredicto oficial. La revisión independiente señaló los escenarios
+de cancelación y fallo parcial que se ampliaron en el banco. CI cubre
+persistencia y protocolo con el doble; la verificación del aislamiento usa
+el ejecutor real. No se modificaron `Comparison.java`, `Runs.java` ni el
+comparador `lf-exacto-v1`.
 
 ### Cronología de repasos (R-503)
 

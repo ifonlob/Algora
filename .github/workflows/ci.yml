@@ -29,7 +29,9 @@ jobs:
           distribution: temurin
           java-version: '21'
           cache: maven
-          cache-dependency-path: backend/pom.xml
+          cache-dependency-path: |
+            backend/pom.xml
+            backend/.mvn/wrapper/maven-wrapper.properties
       - name: Compilar y ejecutar pruebas Maven
         working-directory: backend
         run: ./mvnw --batch-mode --no-transfer-progress -DfailIfNoTests=true verify
@@ -111,7 +113,11 @@ jobs:
           distribution: temurin
           java-version: '21'
           cache: maven
-          cache-dependency-path: backend/pom.xml
+          # Solo Backend CI publica la caché, después de ejecutar las pruebas.
+          cache-read-only: true
+          cache-dependency-path: |
+            backend/pom.xml
+            backend/.mvn/wrapper/maven-wrapper.properties
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: '24'

@@ -1,7 +1,9 @@
 """Adaptador privado de Bubblewrap. Ningún ajuste de la caja llega por HTTP."""
 
+import fcntl
 import hmac
 import json
+import logging
 import os
 import re
 import selectors
@@ -15,6 +17,7 @@ import time
 import uuid
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 SOURCE_LIMIT = 65536
@@ -37,6 +40,8 @@ PROBES = {
     "CPP": b'#include <iostream>\n#include <vector>\n'
            b'int main() { std::vector<int> n(1); if (!(std::cin >> n[0])) return 1; std::cout << n[0] + 1 << "\\n"; }',
 }
+LOG = logging.getLogger("algora.runner")
+RECOVERY_LOCK_SECONDS = 17
 
 
 @dataclass
@@ -49,11 +54,12 @@ class Job:
 
 
 class Sandbox:
-    def __init__(self):
+    def __init__(self, artifact_root: Path | None = None):
         self.jdk = Path(os.environ.get("RETOLAB_SANDBOX_JDK", "/usr/lib/jvm/java-17-openjdk-amd64")).resolve()
         self.config = Path("/etc/java-17-openjdk")
         self.lib = Path("/usr/lib") / TRIPLET
-        self.runtime = Path(os.environ["XDG_RUNTIME_DIR"]) / "retolab-runner"
+        root = artifact_root if artifact_root is not None else Path(os.environ["XDG_RUNTIME_DIR"])
+        self.runtime = root / "retolab-runner"
         self.runtime.mkdir(mode=0o700, exist_ok=True)
         if self.runtime.is_symlink() or self.runtime.stat().st_mode & 0o077:
             raise RuntimeError("El directorio temporal del ejecutor debe ser privado.")
@@ -63,6 +69,48 @@ class Sandbox:
             raise RuntimeError("Falta Bubblewrap o systemd.")
         self.profiles = {}
         self.mounts = {}
+        self.job_prefix = "job-"
+        self.unit_prefix = "retolab-job-"
+        self.launcher_fds: tuple[int, ...] = ()
+
+    def recover(self, port: int, lock_fd: int) -> None:
+        # A launcher inherited the same lock if Python was killed during unit creation.
+        # Wait for it before resolving stale unit names; never start without the lock.
+        deadline = time.monotonic() + RECOVERY_LOCK_SECONDS
+        while True:
+            try:
+                fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise RuntimeError("No se liberó el bloqueo del ejecutor anterior.") from None
+                time.sleep(.05)
+        self.job_prefix = f"job-{port}-"
+        self.unit_prefix = f"retolab-job-{port}-"
+        self.launcher_fds = (lock_fd,)
+        for work in self.runtime.glob(f"{self.job_prefix}*"):
+            identifier = work.name[len(self.job_prefix):][:36]
+            try:
+                canonical = str(uuid.UUID(identifier))
+            except ValueError:
+                continue
+            if canonical != identifier or not work.name.startswith(f"{self.job_prefix}{identifier}-"):
+                continue
+            if work.is_symlink() or not work.is_dir():
+                continue
+            unit = self.unit_name(identifier)
+            command = ["systemctl", "--user"]
+            state = subprocess.check_output(
+                [*command, "show", "-p", "LoadState", "--value", unit],
+                text=True, timeout=3,
+            ).strip()
+            if state != "not-found":
+                subprocess.run([*command, "stop", unit], capture_output=True, timeout=3, check=True)
+            shutil.rmtree(work)
+            LOG.info("intento=%s evento=reinicio estado=RETIRADO", identifier)
+
+    def unit_name(self, identifier):
+        return f"{self.unit_prefix}{identifier}.service"
 
     def profile(self, language, compiler):
         return {
@@ -112,7 +160,7 @@ class Sandbox:
                     raise ValueError(f"{probe['outcome']}: {probe['stderr']}")
                 self.profiles[language] = self.profile(language, compiler)
             except (OSError, ValueError, subprocess.SubprocessError) as error:
-                print(f"Perfil {language} no disponible: {error}", file=sys.stderr, flush=True)
+                LOG.warning("perfil=%s estado=NO_DISPONIBLE causa=%s", language, type(error).__name__)
 
     def command(self, work, unit, language):
         return [
@@ -160,13 +208,15 @@ class Sandbox:
         return Path("/sys/fs/cgroup" + group) if group.startswith("/") else None
 
     def run(self, identifier, job, language, code, stdin):
-        unit = f"retolab-job-{identifier}.service"
-        with tempfile.TemporaryDirectory(prefix="job-", dir=self.runtime) as temporary:
+        unit = self.unit_name(identifier)
+        prefix = f"{self.job_prefix}{identifier}-" if self.launcher_fds else self.job_prefix
+        with tempfile.TemporaryDirectory(prefix=prefix, dir=self.runtime) as temporary:
             work = Path(temporary)
             (work / SOURCES[language]).write_bytes(code)
             (work / "stdin").write_bytes(stdin)
             with subprocess.Popen(self.command(work, unit, language), stdin=subprocess.DEVNULL,
-                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                  pass_fds=self.launcher_fds) as process:
                 try:
                     return self.capture(unit, process, job)
                 finally:
@@ -259,9 +309,12 @@ class Runner:
         self.sandbox = sandbox
         self.jobs = {}
         self.lock = threading.Lock()
+        self.stopping = False
 
     def start(self, identifier, language, code, stdin):
         with self.lock:
+            if self.stopping:
+                return None
             now = time.monotonic()
             self.jobs = {k: v for k, v in self.jobs.items() if not v.finished or now - v.finished < 300}
             existing = self.jobs.get(identifier)
@@ -276,6 +329,7 @@ class Runner:
             return job
 
     def work(self, identifier, job, language, code, stdin):
+        started = time.monotonic()
         try:
             result = self.sandbox.run(identifier, job, language, code, stdin)
         except (OSError, subprocess.SubprocessError):
@@ -285,9 +339,12 @@ class Runner:
             job.result = result
             job.state = "DONE"
             job.finished = time.monotonic()
+        LOG.info("intento=%s lenguaje=%s resultado=%s duracion_ms=%d",
+                 identifier, language, result["outcome"], round((job.finished - started) * 1000))
 
     def stop(self):
         with self.lock:
+            self.stopping = True
             active = [job for job in self.jobs.values() if job.finished is None]
             for job in active:
                 job.cancel.set()
@@ -365,31 +422,49 @@ class Handler(BaseHTTPRequestHandler):
         self.dispatch("DELETE")
 
 
-def main():
-    sandbox = Sandbox()
-    sandbox.verify()
+def main(artifact_root: Path | None = None):
+    os.umask(0o077)
+    log_path = os.environ.get("RETOLAB_RUNNER_LOG")
+    handler = (RotatingFileHandler(log_path, maxBytes=1024 * 1024, backupCount=2, encoding="utf-8")
+               if log_path else logging.StreamHandler())
+    logging.basicConfig(level=logging.INFO, handlers=[handler], format="%(asctime)s %(levelname)s %(message)s")
     if "--check" in sys.argv:
+        sandbox = Sandbox(artifact_root)
+        sandbox.verify()
         print(json.dumps(sandbox.profiles, ensure_ascii=False))
         return 0 if sandbox.profiles.keys() == SOURCES.keys() else 1
-    if not sandbox.profiles:
-        raise SystemExit("No se pudo iniciar ningún compilador en el entorno aislado.")
     token = os.environ.get("RETOLAB_RUNNER_TOKEN", "")
     if len(token) < 32:
-        raise SystemExit("Configura un RETOLAB_RUNNER_TOKEN aleatorio de al menos 32 caracteres.")
+        LOG.error("Configura un RETOLAB_RUNNER_TOKEN aleatorio de al menos 32 caracteres.")
+        return 1
     port = int(os.environ.get("RETOLAB_RUNNER_PORT", "8742"))
 
     def terminate(*_):
         raise KeyboardInterrupt()
 
-    with ThreadingHTTPServer(("127.0.0.1", port), Handler) as server:
-        server.authorization = ("Bearer " + token).encode()
-        server.runner = Runner(sandbox)
-        signal.signal(signal.SIGTERM, terminate)
-        print(f"Ejecutor privado disponible en 127.0.0.1:{port}.", flush=True)
-        try:
-            server.serve_forever()
-        except KeyboardInterrupt:
-            server.runner.stop()
+    try:
+        sandbox = Sandbox(artifact_root)
+        with ThreadingHTTPServer(("127.0.0.1", port), Handler) as server, \
+                (sandbox.runtime / f"runner-{port}.lock").open("a") as lock:
+            sandbox.recover(port, lock.fileno())
+            sandbox.verify()
+            if not sandbox.profiles:
+                LOG.error("No se pudo iniciar ningún compilador en el entorno aislado.")
+                return 1
+            server.authorization = ("Bearer " + token).encode()
+            server.runner = Runner(sandbox)
+            signal.signal(signal.SIGTERM, terminate)
+            message = f"Ejecutor privado disponible en 127.0.0.1:{port}."
+            LOG.info("%s", message)
+            if not log_path:
+                print(message, flush=True)
+            try:
+                server.serve_forever()
+            except KeyboardInterrupt:
+                server.runner.stop()
+    except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+        LOG.error("No se pudo preparar el ejecutor privado (puerto=%s, causa=%s).", port, type(error).__name__)
+        return 1
 
 
 if __name__ == "__main__":

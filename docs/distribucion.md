@@ -65,8 +65,11 @@ de arrancar. Conserva las claves fuera del paquete.
 Abre **http://127.0.0.1:8741** (o el `RETOLAB_API_PORT` elegido). Spring sirve
 la web y `/api/v1` en el mismo puerto de loopback; `RETOLAB_WEB_PORT` solo se usa
 en desarrollo. Comprueba el catálogo y **Ajustes → Compiladores locales**.
-Si el runner no está disponible, consulta `.retolab/runner.log`; el editor
-puede seguir funcionando. `Ctrl+C` detiene el backend y el runner.
+Si el runner no está disponible, consulta `.retolab/runner-rotativo.log`; el editor
+puede seguir funcionando. Para incidencias del backend consulta
+`.retolab/backend-rotativo.log`. Ambos registros rotan automáticamente.
+Los archivos de versiones anteriores se conservan aparte.
+`Ctrl+C` detiene el backend y el runner.
 `docker compose stop db` pausa PostgreSQL y mantiene el volumen.
 
 Antes de actualizar, exporta la copia privada del cuaderno desde Ajustes,

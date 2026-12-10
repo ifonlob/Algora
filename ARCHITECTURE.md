@@ -459,6 +459,10 @@ Antes de arrancar: comprobar README, script, configuración, migraciones, compil
 
 Usar identificadores correlacionables de importación, ejecución y consulta. Registrar estado, duración, clase de fallo y versión de perfil/modelo cuando sea útil, evitando código completo, entradas privadas y secretos en logs. Exponer disponibilidad real y fecha de probe. Definir recuperación tras reiniciar procesos: trabajos en curso no deben permanecer eternamente aparentando actividad; reconciliar y distinguir cancelado, indeterminado o fallo técnico. No reiniciar trabajos con efectos remotos sin respetar consentimiento y cuotas.
 
+La reconciliación se realiza tras Flyway y antes de iniciar los trabajadores del
+backend. El runner retira artefactos de su puerto antes de anunciar sus perfiles.
+Consulta [la política de reinicio y registros](docs/arquitectura.md#reinicio-de-trabajos-y-registros-operativos).
+
 ## 16. Rendimiento y escalabilidad proporcional
 
 Medir antes de introducir caché, colas persistentes o virtualización. Línea base: tiempos de arranque y apertura de reto, búsqueda, guardado, ejecución por perfil, importación y tutor. Registrar equipo, versiones, número de fichas, estado de caché y concurrencia. Priorizar el camino del editor y persistencia frente a tareas de fondo. Limitar tamaño de diagnósticos, entradas y respuestas; conservar información suficiente para depurar y marcar truncamiento.

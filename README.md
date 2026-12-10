@@ -38,10 +38,13 @@ inicia PostgreSQL y el script inicia el backend, el ejecutable local y Vite.
 La primera vez se descargan las dependencias y las 22 muestras iniciales. El
 reto **#595** se importa primero. El catálogo indica qué fichas están listas.
 
-Si el ejecutor no arranca, consulta `.retolab/runner-8742.log`; podrás escribir y
+Si el ejecutor no arranca, consulta `.retolab/runner-8742-rotativo.log`; podrás escribir y
 guardar mientras resuelves el problema del entorno. Para incidencias del
-backend, consulta `.retolab/backend-8741.log`. Los números corresponden a los
-puertos elegidos en `.env`. Al pulsar `Ctrl+C` se detienen los procesos de la
+backend, consulta `.retolab/backend-8741-rotativo.log`. Los números corresponden a los
+puertos elegidos en `.env`. Los archivos rotan automáticamente. Los registros
+de versiones anteriores quedan aparte y no se incorporan a la rotación. Si Algora se
+reinicia durante una ejecución, la revisión se conserva y puedes volver a
+ejecutarla desde la práctica. Al pulsar `Ctrl+C` se detienen los procesos de la
 aplicación. `docker compose stop db` pausa PostgreSQL y conserva el volumen.
 `RETOLAB_LOAD_SAMPLES=false` pospone las descargas iniciales; puedes pedirlas
 desde Ajustes.

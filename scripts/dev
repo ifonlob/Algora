@@ -23,8 +23,8 @@ umask 077
 mkdir -p .retolab
 api_port=${RETOLAB_API_PORT:-8741}
 runner_port=${RETOLAB_RUNNER_PORT:-8742}
-backend_log=".retolab/backend-${api_port}.log"
-runner_log=".retolab/runner-${runner_port}.log"
+backend_log=".retolab/backend-${api_port}-rotativo.log"
+runner_log=".retolab/runner-${runner_port}-rotativo.log"
 export RETOLAB_RUNNER_TOKEN
 RETOLAB_RUNNER_TOKEN=$(python3 -c 'import secrets; print(secrets.token_hex(32))')
 pids=()
@@ -40,10 +40,11 @@ env -i PATH="$PATH" XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}" \
     DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=/run/user/$(id -u)/bus}" \
     RETOLAB_RUNNER_TOKEN="$RETOLAB_RUNNER_TOKEN" RETOLAB_RUNNER_PORT="$runner_port" \
     RETOLAB_SANDBOX_JDK="${RETOLAB_SANDBOX_JDK:-/usr/lib/jvm/java-17-openjdk-amd64}" \
-    python3 runner/server.py > "$runner_log" 2>&1 &
+    RETOLAB_RUNNER_LOG="$runner_log" python3 runner/server.py &
 pids+=("$!")
 
-java -jar backend/target/retolab-0.1.0.jar > "$backend_log" 2>&1 &
+LOGGING_FILE_NAME="$backend_log" LOGGING_THRESHOLD_CONSOLE=OFF \
+    java -jar backend/target/retolab-0.1.0.jar &
 backend_pid=$!
 pids+=("$backend_pid")
 

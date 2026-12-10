@@ -345,9 +345,9 @@ Comparador actual documentado: normalizar `\r\n` a `\n` y conservar todo lo dem�
 
 Contrato lógico del tutor:
 1. Resolver acción y nivel pedagógico; la solución completa requiere confirmación adicional.
-2. Capturar revisión exacta y preferencias del usuario.
-3. Preparar extracto de ficha y contexto permitido; si se adjunta ejecución, máximo dos entradas y extractos de diagnósticos según base.
-4. Mostrar destino y exigir consentimiento para cada consulta remota.
+2. Capturar revisión exacta y preferencias escritas para la consulta.
+3. Preparar el extracto de la ficha pública cuando coincida la versión de fuente de la consulta. Si se adjunta ejecución, usar su versión de fuente e incluir como máximo dos entradas y extractos de sus diagnósticos.
+4. Mostrar destino y exigir consentimiento para cada consulta remota; renovar la confirmación si se cambia la revisión, el adjunto o las preferencias de la consulta.
 5. Delegar en `AIProvider`, acotar tiempo, tamaño y consumo, validar respuesta estructurada.
 6. Persistir estado, revisión, modelo, versión de instrucciones y respuesta autorizada.
 7. Presentar observación, hipótesis cuando proceda, siguiente paso y diff opcional. Aplicar cambio solo con confirmación y código/lenguaje coincidentes.
@@ -356,7 +356,7 @@ El proveedor no decide si una prueba pasó ni altera progreso. No usar fallback 
 
 ### 10.2 Control de secretos y contenido
 
-Credenciales en contexto de servidor adecuado, fuera de frontend, repositorio, exportaciones y logs. No copiar API keys al prompt. Tratar ficha, código, comentarios, diagnósticos y respuesta de IA como datos potencialmente no confiables; no permitir que cambien las instrucciones privilegiadas o habiliten herramientas. Renderizar Markdown/HTML con seguridad y escapar contenido de código. No adjuntar notas automáticamente ni enviar un repositorio completo. La configuración de un proveedor no sustituye consentimiento de cada envío.
+Credenciales en contexto de servidor adecuado, fuera de frontend, repositorio, exportaciones y logs. No copiar API keys al prompt. Tratar ficha, código, comentarios, diagnósticos y respuesta de IA como datos potencialmente no confiables; no permitir que cambien las instrucciones privilegiadas o habiliten herramientas. Renderizar Markdown/HTML con seguridad y escapar contenido de código. Excluir las notas, el enunciado privado y el objetivo del plan del contexto automático. La configuración de un proveedor no sustituye consentimiento de cada envío.
 
 La configuración de arranque se carga desde el entorno. Una clave añadida en Ajustes sustituye esa configuración en memoria del backend hasta que se retire o reinicie el proceso. Se eligió memoria en lugar de guardar secretos del tutor en el cuaderno: no requiere copiar, migrar ni cifrar credenciales dentro de PostgreSQL, a cambio de volver a introducirlas tras reiniciar. Desde el navegador solo se puede seleccionar el endpoint fijo de NVIDIA o el configurado al arrancar. Una versión opaca vincula la confirmación y el trabajo en cola a una instantánea del proveedor. La migración V6 admite filas antiguas y las copias v1/v2 excluyen la versión efímera. Para volver a un binario anterior, usa una copia compatible en una base nueva según la [guía de distribución](docs/distribucion.md).
 

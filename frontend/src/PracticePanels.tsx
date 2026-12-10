@@ -309,7 +309,6 @@ export function TutorPanel({ id, workspace, services, language, code, run, onApp
   const [action, setAction] = useState<TutorAction>('HINT');
   const [level, setLevel] = useState(1);
   const [instructions, setInstructions] = useState('');
-  const [confirmedProvider, setConfirmedProvider] = useState<string>();
   const [reveal, setReveal] = useState(false);
   const [attach, setAttach] = useState(false);
   const [reviewId, setReviewId] = useState<string>();
@@ -323,8 +322,19 @@ export function TutorPanel({ id, workspace, services, language, code, run, onApp
   const queued = response.value?.state === 'QUEUED' || response.value?.state === 'RUNNING';
   const remote = level >= 3 && action !== 'NEXT';
   const canSend = !!services?.ai.configured && workspace.preferences.allowAi;
-  const consent = !!confirmedProvider && confirmedProvider === services?.ai.version;
-  const ready = !pending && !queued && (!remote || (canSend && consent)) && (level < 5 || reveal);
+  const attachment = attach ? run : undefined;
+  const missingAttachment = attach && !attachment;
+  const target = {
+    providerVersion: services?.ai.version, instructions,
+    code: attachment ? null : code, language: attachment?.language ?? language,
+    revisionId: attachment?.revisionId ?? null, runId: attachment?.id ?? null,
+  };
+  const [confirmation, setConfirmation] = useState<typeof target>();
+  const consent = !!confirmation && !!target.providerVersion && confirmation.providerVersion === target.providerVersion
+    && confirmation.code === target.code && confirmation.language === target.language
+    && confirmation.revisionId === target.revisionId && confirmation.runId === target.runId
+    && confirmation.instructions === target.instructions;
+  const ready = !pending && !queued && !missingAttachment && (!remote || (canSend && consent)) && (level < 5 || reveal);
 
   useEffect(() => {
     if (reviewId && !response.loading && !response.error && (queued || !response.value)) {
@@ -333,18 +343,17 @@ export function TutorPanel({ id, workspace, services, language, code, run, onApp
     }
   }, [queued, response.loading, response.reload, response.error, response.value, reviewId]);
   async function ask() {
+    if (!ready) return;
     setPending(true); setError('');
     try {
       const reply = await api<TutorReview>(`/problems/${id}/tutor`, { method: 'POST', generation: workspace.generation,
-        data: { action, level, instructions, send: remote && consent, providerVersion: remote ? confirmedProvider : undefined,
-          revealSolution: reveal, code: attach && run ? null : code,
-          language: attach && run ? run.language : language,
-          revisionId: attach && run ? run.revisionId : null, runId: attach && run ? run.id : null } });
+        data: { ...target, action, level, send: remote && consent,
+          providerVersion: remote ? target.providerVersion : undefined, revealSolution: reveal } });
       setReviewId(reply.id); history.reload();
     } catch (issue) {
       if (issue instanceof ApiError && (issue.code === 'proveedor_cambiado' || issue.code === 'ia_desactivada')) reloadServices();
       setError(message(issue));
-    } finally { setPending(false); setConfirmedProvider(undefined); setReveal(false); }
+    } finally { setPending(false); setConfirmation(undefined); setReveal(false); }
   }
 
   return <details className="tutor" onToggle={e => setOpened(e.currentTarget.open)}>
@@ -355,23 +364,32 @@ export function TutorPanel({ id, workspace, services, language, code, run, onApp
           <label>Acción<select value={action} onChange={e => {
             const next = e.target.value as TutorAction;
             setAction(next); setLevel(next === 'SOLUTION' ? 5 : next === 'NEXT' ? 1 : Math.min(level, 4));
-            setConfirmedProvider(undefined); setReveal(false);
+            setConfirmation(undefined); setReveal(false);
           }}>{Object.entries(tutorActions).map(([key, text]) => <option value={key} key={key}>{text}</option>)}</select></label>
           <label>Nivel de ayuda<select value={level} onChange={e => {
             const next = Number(e.target.value);
             setLevel(next);
             if (next === 5) setAction('SOLUTION');
             else if (action === 'SOLUTION' || action === 'NEXT') setAction('HINT');
-            setConfirmedProvider(undefined); setReveal(false);
+            setConfirmation(undefined); setReveal(false);
           }}>{help.map((value, i) => <option key={value} value={i + 1}>{i + 1} · {value}</option>)}</select></label>
         </div>
         <label>Preferencias para esta consulta<input value={instructions} maxLength={1500} placeholder="Por ejemplo, sin sort; mantén mi bucle"
           onChange={e => setInstructions(e.target.value)}/></label>
-        {run && <label className="check"><input type="checkbox" checked={attach} onChange={e => setAttach(e.target.checked)}/> Analizar la revisión ejecutada {run.revisionId.slice(0, 8)} ({languages[run.language].label}) con sus diagnósticos</label>}
-        {remote && (!canSend ? <Notice>Para este nivel configura y habilita el proveedor en <a href="#/ajustes">Ajustes</a>. Las pistas iniciales funcionan sin IA.</Notice> :
-          <label className="check"><input type="checkbox" checked={consent}
-            onChange={e => setConfirmedProvider(e.target.checked ? services?.ai.version : undefined)}/>
-            Confirmo enviar código y contexto acotado (incluida una muestra pública, si está disponible) a {services?.ai.destination} para esta consulta.</label>)}
+        {(run || attach) && <label className="check"><input type="checkbox" checked={attach} onChange={e => {
+          setAttach(e.target.checked); setConfirmation(undefined);
+        }}/>
+          {run ? <>Analizar la revisión ejecutada {run.revisionId.slice(0, 8)} ({languages[run.language].label}) con sus diagnósticos</>
+            : 'No se ha cargado la ejecución adjunta. Desmarca esta opción para analizar el editor.'}
+        </label>}
+        {remote && (!canSend ? <Notice>Para este nivel configura y habilita el proveedor en <a href="#/ajustes">Ajustes</a>. Las pistas iniciales funcionan sin IA.</Notice> : <>
+          <label className="check"><input type="checkbox" checked={consent} disabled={missingAttachment}
+            onChange={e => setConfirmation(e.target.checked ? target : undefined)}/>
+            Confirmo enviar el código, el contexto público disponible del reto y las preferencias de esta consulta a {services?.ai.destination}.
+            {attachment && ' Incluye hasta dos entradas y extractos de los diagnósticos de la ejecución adjunta.'}
+          </label>
+          <p className="muted">Las notas y el enunciado privado se quedan en tu cuaderno.</p>
+        </>)}
         {level === 5 && <label className="check"><input type="checkbox" checked={reveal} onChange={e => setReveal(e.target.checked)}/> Quiero ver la solución completa</label>}
         <div className="actions wrap"><button className="button primary" disabled={!ready}>{pending ? 'Solicitando…' : tutorActions[action]}</button>
           {queued && <button className="button" type="button" onClick={async () => {

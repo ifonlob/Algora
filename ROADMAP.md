@@ -155,6 +155,10 @@ M2, M3 y M4 pueden avanzar en paralelo después de M1 si no comparten archivos o
 
 **Requisitos:** F-005–013, F-016–017; NF-001–004, NF-007, NF-009, NF-012. **Invariantes:** INV-01–05, INV-08–15. Roles: runner, security, backend, database, frontend y QA. Seleccionar especialistas según [AGENTS.md §6.1](AGENTS.md#61-selección-de-skills-y-auditorías-integrales).
 
+**Actualización del 10-12-2026:** R-109 EN CURSO, con [consentimiento, contexto
+privado y propuesta obsoleta comprobados](docs/verificacion.md#contexto-y-consentimiento-del-tutor-r-109),
+pendiente de integración.
+
 ## 5. M2 — Catálogo completo en cobertura progresiva
 
 **Objetivo:** aumentar los retos realmente practicables, sin infringir condiciones de uso ni presentar cobertura falsa. No tratar los 749 títulos históricos como un lote necesariamente disponible o permitido.

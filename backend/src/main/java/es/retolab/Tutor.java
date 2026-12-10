@@ -9,6 +9,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.OffsetDateTime;
 import java.util.List;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.CancellationException;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
@@ -18,7 +19,7 @@ import org.springframework.stereotype.Service;
 
 @Service
 class Tutor {
-    private static final String PROMPT = "algora-es-3";
+    private static final String PROMPT = "algora-es-4";
     enum Action { HINT, ERROR, REVIEW, EDGE, COMPARE, NEXT, SOLUTION }
     record Ask(@NotNull Action action, @Min(1) @Max(5) int level, @NotNull @Size(max = 1500) String instructions,
                @Size(max = 65536) String code, UUID revisionId, UUID runId, boolean send, boolean revealSolution,
@@ -79,6 +80,7 @@ class Tutor {
                     """, Boolean.class))) throw Api.busy("Hay una consulta pendiente. Cancélala o espera a que termine.");
             String code = input.code();
             UUID revision = input.revisionId();
+            String sourceVersion = detail.sourceVersion();
             Language language = Language.orJava(input.language());
             if (revision != null) {
                 var saved = practice.revision(problem, revision);
@@ -94,6 +96,7 @@ class Tutor {
                     throw Api.invalid("La ejecución pertenece a otra revisión. Elige la revisión ejecutada para hablar de su resultado.");
                 }
                 revision = run.revisionId();
+                sourceVersion = run.sourceVersion();
             }
             if (revision == null) revision = practice.addRevision(problem, language, code, "Consulta al tutor", "TUTOR", null).id();
             AIProvider.Answer answer = local ? localAnswer(detail, input) : null;
@@ -101,7 +104,7 @@ class Tutor {
                     INSERT INTO tutoring(problem_id,revision_id,source_version,run_id,action,level,instructions,
                                          provider,model,prompt_version,state,answer,provider_version)
                     VALUES (?,?,?,?,?,?,?,?,?,?,?,?::jsonb,?) RETURNING *
-                    """, this::row, problem, revision, detail.sourceVersion(), input.runId(), input.action().name(),
+                    """, this::row, problem, revision, sourceVersion, input.runId(), input.action().name(),
                     input.level(), input.instructions(), local ? "local" : connection.provider(),
                     local ? "guía por reglas" : connection.model(), PROMPT, local ? "DONE" : "QUEUED",
                     answer == null ? null : db.encode(answer), local ? null : connection.version());
@@ -184,19 +187,18 @@ class Tutor {
             var revision = practice.revision(review.problemId(), review.revisionId());
             String code = revision.code();
             var detail = catalog.detail(review.problemId());
-            var evidence = db.json.createObjectNode().put("reto", review.problemId()).put("título", detail.problem().title())
+            var evidence = db.json.createObjectNode().put("reto", review.problemId())
                     .put("acción", review.action().name()).put("nivel", review.level())
                     .put("lenguaje", revision.language().label).put("archivo", revision.language().file)
-                    .put("preferencias", review.instructions()).put("objetivo", learning.workspace().preferences().goal())
+                    .put("preferencias", review.instructions())
                     .put("código", limit(code, 7000)).put("códigoRecortado", code.length() > 7000);
-            if (!detail.study().privateStatement().isBlank()) {
-                evidence.put("enunciado", limit(detail.study().privateStatement(), 2400));
-            } else if (detail.reading() != null) {
-                evidence.set("ficha", detail.reading());
-            }
-            if (detail.source() != null) evidence.set("límites", detail.source().path("limits"));
-            if (review.sourceVersion() != null && review.sourceVersion().equals(detail.sourceVersion())) {
-                addPublicSample(evidence, detail.tests(), review.sourceVersion());
+            if (Objects.equals(review.sourceVersion(), detail.sourceVersion())) {
+                if (detail.source() != null) {
+                    evidence.put("título", detail.source().path("title").asText(""));
+                    evidence.put("límites", detail.source().path("limits").asText(""));
+                }
+                if (detail.reading() != null) evidence.set("ficha", detail.reading());
+                if (review.sourceVersion() != null) addPublicSample(evidence, detail.tests(), review.sourceVersion());
             }
             if (review.runId() != null) {
                 var cases = evidence.putArray("pruebas");

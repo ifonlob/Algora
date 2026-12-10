@@ -75,6 +75,13 @@ el índice temático si la captura cuadra con su total y sus IDs están presente
 en los volúmenes. R-201 no verificó paginación en vivo ni la importación
 repetible o parcial (E2E-05, R-202); tampoco acredita el flujo E2E-01.
 
+En R-202, un título escrito al crear una ficha personal se conserva en
+`study.personal_title`. El catálogo muestra ese título y permite buscar tanto
+por él como por el oficial. Adoptar la ficha oficial actualiza el título
+público y su procedencia sin sustituir el local. Las copias antiguas recuperan
+el título personal si aún lo conservan en una ficha `personal_only`; borrar
+el cuaderno elimina el título local y deja el oficial cuando está disponible.
+
 En la comprobación histórica del 3 de diciembre de 2026 se indexaron
 **749 títulos en 8 volúmenes**. La selección de arranque registró **22 fichas
 con ZIP comprobado** en los volúmenes 1–6 y **10 clasificaciones revisadas**.

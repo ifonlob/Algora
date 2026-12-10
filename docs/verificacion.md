@@ -222,6 +222,49 @@ Añadir una entrada por campaña relevante sin sobrescribir la evidencia histór
 
 No introducir credenciales ni código personal en registros. Si hay pruebas bloqueadas, describir la causa y el alcance que sí se verificó. Si un hallazgo contradice la documentación, registrarlo y corregir los documentos afectados junto con el cambio autorizado. No reducir aserciones o excluir tests para obtener un resultado verde.
 
+### Corte efectivo de M1
+
+10 de diciembre de 2026: `develop` `e88e71b`, con [CI Gate verde](https://github.com/ifonlob/Algora/actions/runs/48617383346). El [corte del roadmap](../ROADMAP.md#criterios-de-cierre-m1) reutiliza la evidencia de runner real para Java, C y C++, límites, cancelación, limpieza y fallo cerrado (R-101–103/R-111); Chromium y PostgreSQL 17 para guardado y restauración (R-105/R-106); copias v1/v2 y mitigación del P0 del plan (R-107); y las verificaciones integradas de perímetro local, atribución y funcionamiento sin IA o con el runner indisponible (R-104/R-108–110). El Gate acredita la revisión integrada; las pruebas con runner real corresponden a sus campañas en host. La campaña con proveedor externo (R-405) queda en M4.
+
+### Importación incremental y conservación de datos (R-202)
+
+- 10 de diciembre de 2026, `fix/r-202-importacion-incremental` sobre
+  `e88e71b`, diff local. F-002/F-003/F-008, NF-003, INV-03/06/07 y E2E-05.
+  [Fuentes y límites de R-201](arquitectura.md#fuentes-usos-y-permisos-del-catálogo-r-201).
+- [Prueba reproducible](../backend/src/test/java/es/retolab/ImporterPersistenceTest.java):
+  cola, parser y escrituras reales del importador en PostgreSQL 17.12
+  desechable y Flyway V1–V7; DNS/HTTP doblados, páginas y ZIP sintéticos.
+  Sin peticiones al juez ni datos personales. La importación de un volumen
+  paginado completa la primera ficha, registra el fallo de la segunda y
+  completa esta al reintentar sin volver a descargar la ya comprobada. Un índice temático
+  parcial, un listado vacío, un enunciado vacío o una muestra ausente o
+  inválida conservan los datos comprobados.
+- **RED → GREEN:** una captura sin dos contadores sustituía estadísticas
+  completas; se conserva la observación válida con su fecha hasta que los
+  campos previos vuelvan a estar presentes. Un fallo de créditos restauraba la
+  atribución inicial y una respuesta malformada recortaba las categorías; se
+  mantiene lo verificado para esa huella y se admiten correcciones válidas.
+  La repetición conserva la fuente y el ID de la muestra; un cambio válido
+  crea otra versión con su muestra y conserva las anteriores. Se comprobaron
+  borradores Java/C, nota y enunciado propio, clasificación ligada a la fuente,
+  pruebas personales y validadas, y URL de ficha y ZIP.
+- `cd backend && ./mvnw -o -B --no-transfer-progress -Dtest=ImporterPersistenceTest test`
+  (JDK 21): dos fallos de aserción en la base; cuatro pruebas verdes tras el
+  arreglo inicial. La revisión independiente detectó otras dos pérdidas:
+  descubrimiento que reemplazaba un título personal e importación que tomaba
+  al revisor por autor. Las regresiones verifican búsqueda por ambos títulos,
+  restauración de copia v2 con y sin el campo nuevo (incluida una ficha
+  personal antigua sin fila de estudio), y borrado del título local
+  conservando el público. Solo se toma una atribución rotulada como
+  autoría. `JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64 bash scripts/task check`:
+  124 pruebas Maven sin fallos, errores ni omisiones, compilación web y sintaxis.
+- Alcance: las respuestas estructuralmente válidas pero incompletas sin
+  contador de referencia no siempre se pueden detectar. Una respuesta `200`
+  inválida puede quedar en caché hasta 6 h para los lotes; esto puede retrasar
+  el reintento sin sustituir el catálogo validado. No se midió cobertura en
+  vivo. La migración no puede reconstruir un título perdido por versiones
+  anteriores. Pendiente de integración.
+
 ### Comparador exacto, truncamientos y estados de veredicto (R-110)
 
 Evidencia de la [PR #12 integrada](https://github.com/ifonlob/Algora/pull/12).

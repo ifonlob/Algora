@@ -120,25 +120,28 @@ M2, M3 y M4 pueden avanzar en paralelo después de M1 si no comparten archivos o
 
 **Objetivo:** proteger el trabajo y garantizar que ejecutar código no comprometa el equipo. Cualquier P0 confirmado interrumpe tareas cosméticas.
 
-| ID | Tarea | Prioridad / esfuerzo | Dependencias | Estado inicial |
+| ID | Tarea | Prioridad / esfuerzo | Dependencias | Estado |
 |---|---|---|---|---|
-| R-101 | Auditar aislamiento de compilación/ejecución y disponibilidad efectiva de Bubblewrap/cgroups. | P1; P0 si escape/fallback inseguro / L | M0 | POR VERIFICAR |
-| R-102 | Verificar perfiles Java, C, C++, límites y probes; corregir diagnósticos ambiguos. | P1 / M | R-101 | POR VERIFICAR |
-| R-103 | Probar cancelación, bucles, salida excesiva, descendientes y limpieza. | P1; P0 si impacto grave / L | R-101 | EN CURSO — [script de verificación cancelación](scripts/ci/verify_runner_cancellation.py); 8 pruebas superadas en host real; pendiente de integración CI |
-| R-104 | Probar snapshot exacto de código/pruebas/perfil y resultados tardíos. | P1 / M | M0 | EN CURSO — [verificada en banco de integración](docs/verificacion.md#atribución-de-una-ejecución-tardía-r-104); pendiente de integración |
-| R-105 | Validar autoguardado, conflictos, respuestas fuera de orden y cambio de lenguaje. | P1; P0 si pérdida / L | M0 | POR VERIFICAR |
-| R-106 | Validar restauración de revisión, respaldo local y recuperación tras caída de API. | P1 / M | R-105 | EN CURSO — [15 pruebas de integración con PostgreSQL real](backend/src/test/java/es/retolab/RestorationTest.java); pendiente E2E navegador |
+| R-101 | Auditar aislamiento de compilación/ejecución y disponibilidad efectiva de Bubblewrap/cgroups. | P1; P0 si escape/fallback inseguro / L | M0 | HECHA — [runner real y fallo cerrado](docs/verificacion.md#auditoría-aislamiento-runner-r-101) |
+| R-102 | Verificar perfiles Java, C, C++, límites y probes; corregir diagnósticos ambiguos. | P1 / M | R-101 | HECHA — [perfiles y límites reales](docs/verificacion.md#verificar-perfiles-java-c-c-límites-y-probes-r-102) |
+| R-103 | Probar cancelación, bucles, salida excesiva, descendientes y limpieza. | P1; P0 si impacto grave / L | R-101 | HECHA — [cancelación comprobada](docs/verificacion.md#cancelación-bucles-salida-excesiva-descendientes-y-limpieza-r-103), completada con R-111 |
+| R-104 | Probar snapshot exacto de código/pruebas/perfil y resultados tardíos. | P1 / M | M0 | HECHA — [atribución comprobada en integración](docs/verificacion.md#atribución-de-una-ejecución-tardía-r-104) |
+| R-105 | Validar autoguardado, conflictos, respuestas fuera de orden y cambio de lenguaje. | P1; P0 si pérdida / L | M0 | HECHA — [dos pestañas y acuse tardío en Chromium](docs/verificacion.md#restauración-de-revisión-respaldo-local-y-recuperación-r-106) |
+| R-106 | Validar restauración de revisión, respaldo local y recuperación tras caída de API. | P1 / M | R-105 | HECHA — [Chromium y PostgreSQL desechable](docs/verificacion.md#restauración-de-revisión-respaldo-local-y-recuperación-r-106) |
 | R-107 | Impedir que la restauración sustituya un plan personal cuando sea el único dato guardado; conservar formatos 1 y 2, rollback y protección de pestañas antiguas. | P0 confirmado / M | M0 (interrupción por pérdida comprobada) | HECHA — [PR #7 integrada](https://github.com/ifonlob/Algora/pull/7), [CI de `develop`](https://github.com/ifonlob/Algora/actions/runs/47668459214) y [verificación local](docs/verificacion.md#protección-del-plan-durante-la-restauración-r-107) |
-| R-108 | Auditar loopback, CORS/CSRF según mecanismo real, secretos, XSS, URLs y SQL. | P1; P0 si fuga/exposición grave / L | M0 | EN CURSO — [script de auditoría seguridad](scripts/ci/verify_security_audit.py); 7 pruebas superadas en host real; pendiente de integración CI |
-| R-109 | Revisar consentimiento de tutor, contexto y aplicación de diffs obsoletos. | P1; P0 si envío sin permiso / M | M0 | POR VERIFICAR |
-| R-110 | Comprobar comparador exacto, truncamientos, errores y estados de veredicto. | P1 / M | R-104 | EN CURSO — [comparación y estados comprobados](docs/verificacion.md#comparador-exacto-truncamientos-y-estados-de-veredicto-r-110); pendiente de integración |
-| R-111 | Recuperación de trabajos tras reinicio y registros operativos acotados. | P1 / M | R-103, R-104 | EN CURSO — [verificación local y revisión independiente](docs/verificacion.md#reinicio-de-trabajos-y-registros-operativos-r-111); pendiente de integración |
+| R-108 | Auditar loopback, CORS/CSRF según mecanismo real, secretos, XSS, URLs y SQL. | P1; P0 si fuga/exposición grave / L | M0 | HECHA en el alcance local — [auditoría integrada en #19](https://github.com/ifonlob/Algora/pull/19) |
+| R-109 | Revisar consentimiento de tutor, contexto y aplicación de diffs obsoletos. | P1; P0 si envío sin permiso / M | M0 | HECHA — [consentimiento, contexto y propuesta obsoleta comprobados](docs/verificacion.md#contexto-y-consentimiento-del-tutor-r-109) |
+| R-110 | Comprobar comparador exacto, truncamientos, errores y estados de veredicto. | P1 / M | R-104 | HECHA — [comparación y estados comprobados](docs/verificacion.md#comparador-exacto-truncamientos-y-estados-de-veredicto-r-110) |
+| R-111 | Recuperación de trabajos tras reinicio y registros operativos acotados. | P1 / M | R-103, R-104 | HECHA — [reinicio comprobado en host real y PostgreSQL](docs/verificacion.md#reinicio-de-trabajos-y-registros-operativos-r-111) |
 
 ### Criterios de cierre M1
 
-**Orden tras el corte M0:** primero R-107 (F-013/F-017, NF-003, INV-09/14, E2E-03/09). Criterio nuevo de regresión: un plan guardado como único dato debe producir `409` al restaurar y conservar preferencias y generación. Después R-101 → R-102/R-103 y R-105 → R-106; en paralelo, R-104 → R-110. R-108/R-109 tienen controles identificados, con pruebas parciales. R-111 depende de R-103/R-104. Salvo R-107, estas tareas siguen POR VERIFICAR para su aceptación completa. R-503 tiene un defecto de orden temporal identificado para M5. M2–M5 conservan sus dependencias; M6–M8 siguen DIFERIDAS.
+**Corte efectivo del 10-12-2026:** base local cerrada en `develop` `e88e71b`,
+con [CI Gate verde](https://github.com/ifonlob/Algora/actions/runs/48617383346) y
+[evidencia de M1](docs/verificacion.md#corte-efectivo-de-m1). M1 satisface la
+dependencia de M2–M4; se mantienen las demás dependencias del roadmap.
 
-| Tarea | Evidencia y revisión para retomarla |
+| Tarea | Evidencia de referencia para revalidar si cambia el alcance |
 |---|---|
 | R-107 | `systematic-debugging` y regresión RED/GREEN por API con PostgreSQL 17 desechable y la ruta real de restauración. Verificar plan como único dato, concurrencia de preferencias, copia v1/v2, rollback, generación y rechazo de pestaña antigua. Revisión independiente de transacción y seguridad; [reproducción del corte M0](docs/verificacion.md#auditoría-m0-del-5-de-diciembre-de-2026). |
 | R-101–103 | `python-pro` + `secure-code-guardian`: host Linux autorizado, Bubblewrap, systemd de usuario, cgroups v2 y compiladores. Registrar perfiles, fallo cerrado, cancelación, descendientes y limpieza. Revisar independientemente los controles; si se modifica una frontera, añadir `differential-review`. |
@@ -146,19 +149,15 @@ M2, M3 y M4 pueden avanzar en paralelo después de M1 si no comparten archivos o
 | R-104/R-110 | Verificar snapshot, perfil y resultados tardíos con cambios de código/pruebas; comparar con oráculo y casos límite, incluido truncamiento; distinguir resultado local de veredicto oficial. Usar `property-based-testing` cuando el dominio aporte cobertura. Revisión funcional y de integridad. |
 | R-111 | Reiniciar backend sobre PostgreSQL 17 y runner real con un intento activo; comprobar estados, historial, ausencia de reenvío del tutor, retirada de recursos propios y rotación de registros. Revisar la frontera de limpieza y el orden de arranque. |
 
-- [ ] Compilar y ejecutar muestras controladas en los tres lenguajes, bajo aislamiento real. Ante capacidades ausentes, el perfil falla cerrado.
-- [ ] Verificar límites y cancelación en un entorno autorizado y de prueba, sin poner en riesgo el equipo ni datos personales.
-- [ ] No perder código confirmado ni sobrescribir silenciosamente pendientes en escenarios de carrera y recuperación.
-- [ ] Restaurar copias de ambos formatos y probar rechazo de datos inválidos y de clientes obsoletos.
-- [ ] Confirmar que ninguna ejecución, consulta de tutor o veredicto se reasigna al código editado después.
-- [ ] Mantener funciones esenciales sin IA, y guardar con runner indisponible si API funciona.
-- [ ] Ningún P0 conocido sin mitigación; documentar pendientes P1 y decisión de aceptación de riesgo.
+- [x] Compilar y ejecutar muestras controladas en los tres lenguajes, bajo aislamiento real. Ante capacidades ausentes, el perfil falla cerrado.
+- [x] Verificar límites y cancelación en un entorno autorizado y de prueba, sin poner en riesgo el equipo ni datos personales.
+- [x] No perder código confirmado ni sobrescribir silenciosamente pendientes en escenarios de carrera y recuperación.
+- [x] Restaurar copias de ambos formatos y probar rechazo de datos inválidos y de clientes obsoletos.
+- [x] Confirmar que ninguna ejecución, consulta de tutor o veredicto se reasigna al código editado después.
+- [x] Mantener funciones esenciales sin IA, y guardar con runner indisponible si API funciona.
+- [x] Ningún P0 conocido sin mitigación. La verificación con proveedor externo (R-405, P1) queda en M4 y no bloquea la base local.
 
 **Requisitos:** F-005–013, F-016–017; NF-001–004, NF-007, NF-009, NF-012. **Invariantes:** INV-01–05, INV-08–15. Roles: runner, security, backend, database, frontend y QA. Seleccionar especialistas según [AGENTS.md §6.1](AGENTS.md#61-selección-de-skills-y-auditorías-integrales).
-
-**Actualización del 10-12-2026:** R-109 EN CURSO, con [consentimiento, contexto
-privado y propuesta obsoleta comprobados](docs/verificacion.md#contexto-y-consentimiento-del-tutor-r-109),
-pendiente de integración.
 
 ## 5. M2 — Catálogo completo en cobertura progresiva
 
@@ -166,10 +165,10 @@ pendiente de integración.
 
 ### 5.1 Importador y trazabilidad
 
-| ID | Tarea | Prioridad / esfuerzo | Dependencias | Estado inicial |
+| ID | Tarea | Prioridad / esfuerzo | Dependencias | Estado |
 |---|---|---|---|---|
-| R-201 | Verificar fuentes, permisos, estructura de volúmenes, categorías y archivos públicos. | P1 / M | M0 | EN CURSO — [fuentes y permisos contrastados](docs/arquitectura.md#fuentes-usos-y-permisos-del-catálogo-r-201); pendiente de integración |
-| R-202 | Probar importación incremental/idempotente, fallos parciales y protección de datos personales. | P1 / M | M1, R-201 | POR VERIFICAR |
+| R-201 | Verificar fuentes, permisos, estructura de volúmenes, categorías y archivos públicos. | P1 / M | M0 | HECHA — [fuentes y permisos contrastados](docs/arquitectura.md#fuentes-usos-y-permisos-del-catálogo-r-201), [#11 integrada](https://github.com/ifonlob/Algora/pull/11) |
+| R-202 | Probar importación incremental/idempotente, fallos parciales y protección de datos personales. | P1 / M | M1, R-201 | EN CURSO — [verificación local con PostgreSQL 17](docs/verificacion.md#importación-incremental-y-conservación-de-datos-r-202); pendiente de integración |
 | R-203 | Definir inventario de cobertura por ficha y volumen con fecha e incidencias. | P1 / M | R-202 | POR VERIFICAR |
 | R-204 | Ampliar muestras por lotes revisables; ejecutar pruebas de importación y correspondencia. | P1 / L | R-203 | PENDIENTE |
 | R-205 | Establecer detección de contenido cambiado y revisión de material derivado. | P2 / M | R-202 | POR VERIFICAR |
@@ -513,18 +512,9 @@ Usar esta plantilla en el sistema existente de seguimiento o en documentación d
 
 Una tarea bloqueada debe explicar qué falta y cómo retomarla. Una tarea ya implementada puede cerrarse tras verificar el criterio, sin reescribirla para aparentar avance. Si una tarea no aporta valor, diferirla con razón.
 
-## 17. Primer incremento recomendado
+## 17. Continuidad del incremento
 
-No empezar incorporando BKT, un nuevo proveedor remoto, Visual Lab o migrando el editor. Desde el corte M0 registrado en §3, el siguiente incremento funcional recomendado es **R-107**, por la pérdida de un plan ya reproducida. La secuencia de referencia se mantiene así:
-
-1. Retomar R-107 con la regresión del apartado 4; el P0 interrumpe M0 según la dependencia anotada.
-2. Retomar las comprobaciones M0 que queden abiertas, incluido R-003 y su relación con R-007; reutilizar el inventario y las evidencias del corte para R-001, R-002 y R-004 sin reatribuirlas a otra revisión.
-3. Continuar M1 con el orden del apartado 4, incluidas R-101 y R-105. Resolver P0 confirmados antes de mejoras visuales.
-4. R-201–204: preparar un primer lote adicional de fichas reales con muestras comprobadas, sin exceder permisos o límites.
-5. R-501–502: revisar conceptos y dificultad de un subconjunto útil para práctica de fundamentos.
-6. R-303–305: refinar el cuaderno y diagnóstico con evidencia de uso, si no hay bloqueos críticos.
-
-Entregable: una versión que conserva lo que ya funciona, permite practicar más retos reales y cuenta con pruebas y documentación actualizadas. Después seleccionar el siguiente incremento según el uso real, en lugar de añadir todas las propuestas simultáneamente.
+R-107 y M1 se cerraron con las evidencias del [apartado 4](#4-m1--estabilidad-seguridad-e-integridad). Para continuar, selecciona las tareas elegibles según las dependencias de [catálogo](#5-m2--catálogo-completo-en-cobertura-progresiva) y del [motor adaptativo](#secuencia-de-pr-del-motor-adaptativo). Un P0 confirmado tiene precedencia.
 
 ## 18. Definition of Done y evolución del roadmap
 

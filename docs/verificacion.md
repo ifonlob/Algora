@@ -343,6 +343,40 @@ Secuencia reproducida en PostgreSQL desechable, con las cabeceras de escritura d
 - Maven: 53 pruebas aprobadas (sin cambios en backend). Runner probado de forma independiente.
 - Pendiente: integración en banco CI con PostgreSQL desechable y pruebas E2E de navegador con runner real.
 
+### Verificar perfiles Java, C, C++, límites y probes (R-102)
+
+- 7 de diciembre de 2026, rama `test/r-102-perfiles-limites`, base `462f05e`. F-010, NF-002, INV-12.
+- Script `scripts/ci/verify_runner_profiles.py` ejecutado contra runner real en host Linux.
+- Pruebas superadas (20):
+  1. Estructura de perfiles: engine, compiler, file, memoryMib, compileSeconds, wallSeconds, outputBytes, tasks, cpu.
+  2. Java: probe real (javac --release 7), ejecución básica, error compilación detectado.
+  3. C: probe real (gcc -std=c17 -O2 -lm), ejecución básica, error compilación detectado.
+  4. C++: probe real (g++ -std=c++11 -O2), ejecución básica, error compilación detectado.
+  5. TIME_LIMIT: bucle infinito → TIME_LIMIT en fase RUNNING (wallMs ~2500).
+  6. MEMORY_LIMIT: asignación ~500MB → RUNTIME_ERROR (OOM detectado via cgroups).
+  7. OUTPUT_LIMIT: 100K líneas → OUTPUT_LIMIT aplicado.
+  8. Diagnósticos: NullPointerException en Java, segfault en C → RUNTIME_ERROR con trazas.
+  9. Fallo cerrado: perfiles solo anunciados si probes reales superados.
+- Maven: 53 pruebas aprobadas (sin cambios en backend).
+- Pendiente: integración en banco CI con PostgreSQL desechable y pruebas E2E de navegador.
+
+### Cancelación, bucles, salida excesiva, descendientes y limpieza (R-103)
+
+- 7 de diciembre de 2026, rama `test/r-103-cancelacion-limites`, base `462f05e`. F-010, NF-002, INV-12.
+- Script `scripts/ci/verify_runner_cancellation.py` ejecutado contra runner real en host Linux.
+- Pruebas superadas (8):
+  1. Rechazo por runner ocupado (429) cuando WORKER_JOBS=1.
+  2. Cancelación HTTP de trabajo en RUNNING → CANCELED.
+  3. TIME_LIMIT para bucles infinitos (~2500ms).
+  4. OUTPUT_LIMIT para salida excesiva.
+  5. Límite memoria: asignación ~500MB → RUNTIME_ERROR (OOM).
+  6. Diagnósticos: NullPointerException en Java, segfault en C → RUNTIME_ERROR.
+  7. Limpieza tras cancelación múltiple: sin unidades systemd huérfanas.
+  8. Recuperación tras reinicio: runner listo sin trabajos huérfanos.
+- Nota: WORKER_JOBS=1 en runner; queue de trabajos gestionada por backend (BD).
+- Maven: 53 pruebas aprobadas (sin cambios en backend).
+- Pendiente: integración en banco CI con PostgreSQL desechable y pruebas E2E de navegador.
+
 ### Cronología de repasos (R-503)
 
 - 6 de diciembre de 2026, `fix/r-503-cronologia-repasos` desde `7a7bece`.

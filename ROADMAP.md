@@ -122,7 +122,7 @@ M2, M3 y M4 pueden avanzar en paralelo después de M1 si no comparten archivos o
 
 | ID | Tarea | Prioridad / esfuerzo | Dependencias | Estado inicial |
 |---|---|---|---|---|
-| R-101 | Auditar aislamiento de compilación/ejecución y disponibilidad efectiva de Bubblewrap/cgroups. | P1; P0 si escape/fallback inseguro / L | M0 | POR VERIFICAR |
+| R-101 | Auditar aislamiento de compilación/ejecución y disponibilidad efectiva de Bubblewrap/cgroups. | P1; P0 si escape/fallback inseguro / L | M0 | EN CURSO — [script de verificación aislación](scripts/ci/verify_runner_isolation.py); 10 pruebas superadas en host real; pendiente de integración CI |
 | R-102 | Verificar perfiles Java, C, C++, límites y probes; corregir diagnósticos ambiguos. | P1 / M | R-101 | POR VERIFICAR |
 | R-103 | Probar cancelación, bucles, salida excesiva, descendientes y limpieza. | P1; P0 si impacto grave / L | R-101 | POR VERIFICAR |
 | R-104 | Probar snapshot exacto de código/pruebas/perfil y resultados tardíos. | P1 / M | M0 | HECHA — [PR #10 integrada](https://github.com/ifonlob/Algora/pull/10) y [verificación de atribución](docs/verificacion.md#atribución-de-una-ejecución-tardía-r-104) |

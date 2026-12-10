@@ -222,6 +222,62 @@ Añadir una entrada por campaña relevante sin sobrescribir la evidencia histór
 
 No introducir credenciales ni código personal en registros. Si hay pruebas bloqueadas, describir la causa y el alcance que sí se verificó. Si un hallazgo contradice la documentación, registrarlo y corregir los documentos afectados junto con el cambio autorizado. No reducir aserciones o excluir tests para obtener un resultado verde.
 
+### Comparador exacto, truncamientos y estados de veredicto (R-110)
+
+Evidencia de la [PR #12 integrada](https://github.com/ifonlob/Algora/pull/12).
+El corte del 7 de diciembre de 2026 desde `462f05e` pasó 53 pruebas Maven
+(F-009, INV-03/05, E2E-04/06). Los casos abarcan CRLF, CR aislado, espacios
+significativos, líneas vacías, salto final, ubicación de la diferencia,
+Unicode suplementario, salidas largas, resultados comparados y propagación
+de estados del ejecutor.
+
+El 10 de diciembre, desde `06ab81d`, `scripts/task check` pasó 54 pruebas Maven,
+tipos, build y sintaxis. Se añadió una prueba de 900 pares con semilla fija
+`0x1102026`: el oráculo obtiene el primer punto de código distinto y su ubicación
+tras una sola pasada de CRLF a LF.
+
+Con API Spring, Flyway V1–V6 y PostgreSQL 17.12 desechable se comprobó
+`scripts/ci/run_snapshot.py` con doble HTTP y, por separado, con Java 17 en
+Bubblewrap y cgroups v2. Un prefijo truncado idéntico al esperado mantuvo
+`OUTPUT_LIMIT` (65 536 bytes con el runner real). Se verificaron `OBSERVED`
+sin salida esperada, diagnósticos de compilación y ejecución, y cancelación
+durante la segunda prueba sin alterar la primera. El doble confirma que la
+segunda prueba empezó y que recibió la cancelación. También se comprobó
+`[MATCH, SERVICE_ERROR, sin resultado]` ante un fallo durante una batería y,
+con el ejecutor ausente, la conservación de la revisión sin juzgar la prueba.
+El `AC` sintético declarado en la revisión A se mantuvo tras los fallos de B,
+con su fecha, referencia y estado de trabajo separado; ninguna coincidencia
+creó un veredicto oficial. La revisión independiente señaló los escenarios
+de cancelación y fallo parcial que se ampliaron en el banco. CI cubre
+persistencia y protocolo con el doble; la verificación del aislamiento usa
+el ejecutor real. No se modificaron `Comparison.java`, `Runs.java` ni
+el comparador `lf-exacto-v1`.
+
+### Observaciones de 30 días y comparación compatible (R-504)
+
+- **7 de diciembre de 2026**, rama `test/r-504-observaciones-30-dias`, base
+  `462f05e` (F-013/F-015, INV-06/13): 29 pruebas Maven, 16 nuevas en
+  `ObservationsTest` con PostgreSQL 17 y Flyway V1–V6. Se comprobó el mínimo de
+  dos revisiones distintas en 30 días, agrupación entre pruebas del mismo reto
+  y deduplicación, categorías descartadas, formato (espacios y salto final),
+  tiempos/memoria/salida, referencias a revisión, problema y fecha, máximo de
+  cinco intentos y confianza baja. Se excluyeron los fallos de infraestructura
+  y las pruebas propuestas sin oráculo; un error de compilación en una prueba
+  personal puede aportar un indicio sin necesitar salida esperada.
+- **10 de diciembre de 2026**, desde `6f50bd5`: RED/GREEN por
+  `GET /api/v1/dashboard` en Spring con PostgreSQL 17 desechable. Para una
+  transición `DIFFERENT` → `MATCH`, `week.corrections` pasó de 1 a 0 con
+  comparadores distintos y permaneció en 1 con condiciones compatibles.
+  La regresión de `ObservationsTest` verifica también fuente, perfil, prueba,
+  fechas de 7/30 días (límite estricto), contenido, reintentos, cancelación,
+  fallo parcial, truncamiento, infraestructura y veredicto oficial separado.
+  La revisión independiente detectó otro falso positivo: ejecutar dos veces
+  código idéntico crea revisiones distintas y antes bastaba para mostrar un
+  patrón. La regresión usa `Runs.start`, inyecta resultados del compilador en
+  PostgreSQL y comprueba que la segunda ejecución solo aporta evidencia si
+  cambia el código para ese reto y lenguaje.
+  Las ejecuciones son sintéticas; la verificación del runner real consta en R-110.
+
 ### Auditoría M0 del 5 de diciembre de 2026
 
 Árbol de trabajo `feat/auditoria-general`, base `e4974b0`, con cambios previos de documentación, marca, `App.tsx` y CSS. Linux x86-64 6.17.0-41, JDK de servicio 25.0.3, Spring Boot 3.5.16, PostgreSQL 17.12, Python 3.13.7, Bubblewrap 0.11.0, Node 24.21.0, npm 11.19.0. Maven Wrapper, npm con lockfile y Flyway V1–V5. Sin script de lint ni workflow de GitHub Actions en el árbol inspeccionado.
@@ -348,28 +404,6 @@ Secuencia reproducida en PostgreSQL desechable, con las cabeceras de escritura d
   a la práctica de otro reto, pero anterior a la de su propio reto. El caso
   de clasificación cubre una revisión desactualizada y el de infraestructura
   la exclusión del repaso, no una auditoría de observaciones de 30 días (R-504).
-
-### Observaciones de 30 días y comparación compatible (R-504)
-
-- 7 de diciembre de 2026, rama `test/r-504-observaciones-30-dias`, base `462f05e`. F-013/F-015, INV-06/13.
-- 16 pruebas de integración con PostgreSQL 17 real (Testcontainers) y Flyway V1–V6:
-  1. Observaciones requieren 2 revisiones distintas en 30 días (misma revisión no cuenta).
-  2. Observaciones generadas con 2 revisiones distintas en 30 días.
-  3. Fallos de infraestructura (SERVICE_ERROR) excluidos de observaciones de compilación.
-  3. Pruebas compatibles: mismo problema, tests distintos agrupan por revisión.
-  5. Política de comparación: DIFFERENT por espacio/salto final → categoría "formato".
-  6. Deduplicación por revisionId: misma revisión ejecutada múltiples veces no cuenta.
-  7. Categorías descartadas (dismissed) excluidas de observaciones.
-  8. Ventana de 30 días: ejecuciones fuera de ventana no cuentan.
-  9. Categoría "formato" para diferencias de espacio y salto de línea.
-  10. Categoría "límites" para TIME_LIMIT, MEMORY_LIMIT, OUTPUT_LIMIT.
-  10. Evidencia con referencias a revisionId, problemId, timestamp.
-  12. Tests PROPOSED (OBSERVED) no generan observaciones.
-  13. Tests PERSONAL sin expected: errores de motor (COMPILE_ERROR) sí cuentan.
-  14. Límite de 5 intentos en evidencia de observación.
-  15. Confianza "Baja" en observaciones.
-- Maven: 29 pruebas totales (16 nuevas + 13 previas) aprobadas.
-- Pendiente: pruebas E2E en navegador con dos pestañas, acuses fuera de orden, recuperación tras corte de red.
 
 ### Protección del plan durante la restauración (R-107)
 

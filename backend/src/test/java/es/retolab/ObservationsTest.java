@@ -6,6 +6,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
+import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -16,6 +18,8 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
@@ -37,6 +41,7 @@ class ObservationsTest {
     private static ObjectMapper json;
     private static TransactionTemplate transactionTemplate;
     private static Practice practice;
+    private static Runs runs;
     private static Learning learning;
     private static Catalog catalog;
     private static int problemId = 116;
@@ -66,6 +71,7 @@ class ObservationsTest {
 
         Db dbWrapper = new Db(jdbc, json, transactionTemplate);
         practice = new Practice(dbWrapper);
+        runs = new Runs(dbWrapper, practice, null);
         catalog = new Catalog(dbWrapper, practice);
         learning = new Learning(dbWrapper, catalog, practice);
     }
@@ -79,13 +85,13 @@ class ObservationsTest {
 
     @BeforeEach
     void cleanup() {
+        jdbc.update("DELETE FROM official_result WHERE problem_id IN (?, ?)", problemId, problemId2);
         jdbc.update("DELETE FROM execution_case WHERE execution_id IN (SELECT id FROM execution WHERE problem_id IN (?, ?))", problemId, problemId2);
         jdbc.update("DELETE FROM execution WHERE problem_id IN (?, ?)", problemId, problemId2);
         jdbc.update("DELETE FROM draft WHERE problem_id IN (?, ?)", problemId, problemId2);
         jdbc.update("DELETE FROM revision WHERE problem_id IN (?, ?)", problemId, problemId2);
         jdbc.update("DELETE FROM study WHERE problem_id IN (?, ?)", problemId, problemId2);
         jdbc.update("DELETE FROM test_case WHERE problem_id IN (?, ?) AND origin != 'PUBLIC'", problemId, problemId2);
-        jdbc.update("DELETE FROM official_result WHERE problem_id IN (?, ?)", problemId, problemId2);
         jdbc.update("DELETE FROM classification_change WHERE problem_id IN (?, ?)", problemId, problemId2);
         jdbc.update("DELETE FROM tutoring WHERE problem_id IN (?, ?)", problemId, problemId2);
         jdbc.update("DELETE FROM practice_session WHERE problem_id IN (?, ?)", problemId, problemId2);
@@ -198,6 +204,128 @@ class ObservationsTest {
     }
 
     // --- R-504: Observaciones de 30 días y comparación de revisiones/pruebas compatibles ---
+
+    private enum Incompatible {
+        COMPARATOR, SOURCE, TEST, PROFILE, UNKNOWN_PROFILE, PREVIOUS_WINDOW, CURRENT_WINDOW,
+        SAME_CODE, LANGUAGE, SAME_INSTANT, CANCELED, PARTIAL_FAILURE, TRUNCATED, SERVICE_ERROR
+    }
+
+    @ParameterizedTest
+    @EnumSource(Incompatible.class)
+    void doesNotCountIncompatibleCorrections(Incompatible difference) {
+        transactionTemplate.executeWithoutResult(transaction -> {
+            UUID test = addTestWithExpected(problemId, "entrada\n", "salida\n");
+            UUID original = createRevision(problemId, "// original", Language.JAVA);
+            UUID revision = createRevision(problemId, "// corrección", Language.JAVA);
+            UUID previous = executeRevision(problemId, original, test, Map.of("outcome", "DIFFERENT"));
+            UUID current = executeRevision(problemId, revision, test, Map.of("outcome", "MATCH"));
+            jdbc.update("UPDATE execution SET finished_at=now()-interval '1 hour' WHERE id=?", previous);
+
+            switch (difference) {
+                case COMPARATOR -> jdbc.update("UPDATE execution SET comparator='otra-politica-v1' WHERE id=?", previous);
+                case SOURCE -> {
+                    String historic = "c".repeat(64);
+                    jdbc.update("""
+                            INSERT INTO problem_source(problem_id,fingerprint,current,metadata) VALUES (?,?,false,'{}')
+                            ON CONFLICT DO NOTHING
+                            """, problemId, historic);
+                    jdbc.update("UPDATE execution SET source_version=? WHERE id=?", historic, previous);
+                }
+                case TEST -> jdbc.update("UPDATE execution_case SET test_id=? WHERE execution_id=?",
+                        addTestWithExpected(problemId, "otra entrada\n", "salida\n"), current);
+                case PROFILE -> jdbc.update("UPDATE execution SET profile='{\"outputBytes\":8192}' WHERE id=?", previous);
+                case UNKNOWN_PROFILE -> jdbc.update("UPDATE execution SET profile=NULL WHERE id IN (?,?)", previous, current);
+                case PREVIOUS_WINDOW -> jdbc.update(
+                        "UPDATE execution SET finished_at=now()-interval '30 days' WHERE id=?", previous);
+                case CURRENT_WINDOW -> {
+                    jdbc.update("UPDATE execution SET finished_at=now()-interval '8 days' WHERE id=?", previous);
+                    jdbc.update("UPDATE execution SET finished_at=now()-interval '7 days' WHERE id=?", current);
+                }
+                case SAME_CODE -> jdbc.update("UPDATE revision SET code='// original' WHERE id=?", revision);
+                case LANGUAGE -> jdbc.update("UPDATE revision SET language='C' WHERE id=?", revision);
+                case SAME_INSTANT -> jdbc.update("UPDATE execution SET finished_at=now() WHERE id=?", previous);
+                case CANCELED -> jdbc.update("UPDATE execution SET state='CANCELED' WHERE id=?", current);
+                case PARTIAL_FAILURE -> {
+                    jdbc.update("UPDATE execution SET state='FAILED' WHERE id=?", current);
+                    jdbc.update("""
+                            INSERT INTO execution_case(problem_id,execution_id,test_id,position,result)
+                            VALUES (?,?,?,1,'{"outcome":"SERVICE_ERROR"}')
+                            """, problemId, current, addTestWithExpected(problemId, "otra entrada\n", "salida\n"));
+                }
+                case TRUNCATED -> jdbc.update("""
+                        UPDATE execution_case SET result='{"outcome":"OUTPUT_LIMIT","engine":{"stdout":"salida\\n"}}'
+                        WHERE execution_id=?
+                        """, current);
+                case SERVICE_ERROR -> jdbc.update("""
+                        UPDATE execution_case SET result='{"outcome":"SERVICE_ERROR"}' WHERE execution_id=?
+                        """, previous);
+            }
+
+            assertThat(learning.dashboard().week().corrections()).isZero();
+        });
+    }
+
+    @Test
+    void countsOneCorrectionPerProblemWithoutChangingAnOfficialVerdict() {
+        transactionTemplate.executeWithoutResult(transaction -> {
+            UUID test = addTestWithExpected(problemId, "entrada\n", "salida\n");
+            UUID original = createRevision(problemId, "// original", Language.JAVA);
+            UUID revision = createRevision(problemId, "// corrección", Language.JAVA);
+            var official = practice.declare(problemId, currentGeneration(),
+                    new Practice.Declare(original, Practice.Verdict.AC, LocalDate.now(), "Declaración sintética"));
+            assertThat(learning.dashboard().week().corrections()).isZero();
+
+            UUID previous = executeRevision(problemId, original, test, Map.of("outcome", "DIFFERENT"));
+            UUID current = executeRevision(problemId, revision, test, Map.of("outcome", "MATCH"));
+            jdbc.update("""
+                    UPDATE execution SET source_version=NULL, profile='{"compiler":"Java 17","outputBytes":65536}',
+                    finished_at=now()-interval '30 days'+interval '1 second' WHERE id=?
+                    """, previous);
+            jdbc.update("""
+                    UPDATE execution SET source_version=NULL, profile='{"outputBytes":65536,"compiler":"Java 17"}',
+                    finished_at=now()-interval '7 days'+interval '1 second' WHERE id=?
+                    """, current);
+            jdbc.update("""
+                    INSERT INTO execution_case(problem_id,execution_id,test_id,position,result)
+                    VALUES (?,?,?,1,'{"outcome":"RUNTIME_ERROR"}')
+                    """, problemId, current, addTestWithExpected(problemId, "otra entrada\n", "salida\n"));
+
+            assertThat(learning.dashboard().week().corrections()).isOne();
+
+            UUID retry = executeRevision(problemId, revision, test, Map.of("outcome", "MATCH"));
+            jdbc.update("""
+                    UPDATE execution SET source_version=NULL, profile='{"compiler":"Java 17","outputBytes":65536}' WHERE id=?
+                    """, retry);
+            assertThat(learning.dashboard().week().corrections()).isOne();
+            assertThat(practice.official(problemId, 0)).containsExactly(official);
+        });
+    }
+
+    @Test
+    void runningUnchangedCodeTwiceDoesNotCreateAnObservation() {
+        UUID test = addTestWithExpected(problemId, "entrada\n", "salida\n");
+        var first = completeCompilationFailure(test, "// original");
+        var retry = completeCompilationFailure(test, "// original");
+        jdbc.update("UPDATE execution SET finished_at=now()-interval '1 minute' WHERE id=?", first.id());
+        assertThat(retry.revisionId()).isNotEqualTo(first.revisionId());
+        assertThat(learning.dashboard().observations()).isEmpty();
+
+        var changed = completeCompilationFailure(test, "// revisión distinta");
+        assertThat(learning.dashboard().observations()).singleElement()
+                .satisfies(observation -> {
+                    assertThat(observation.category()).isEqualTo("compilacion");
+                    assertThat(observation.attempts()).extracting(Learning.Evidence::runId)
+                            .containsExactlyInAnyOrder(retry.id(), changed.id());
+                });
+    }
+
+    private Runs.Run completeCompilationFailure(UUID test, String code) {
+        var run = runs.start(problemId, currentGeneration(),
+                new Runs.Start(UUID.randomUUID(), code, List.of(test), Language.JAVA));
+        jdbc.update("UPDATE execution SET state='DONE',finished_at=now() WHERE id=?", run.id());
+        jdbc.update("UPDATE execution_case SET result='{\"outcome\":\"COMPILE_ERROR\"}' WHERE execution_id=?", run.id());
+        return run;
+    }
 
     @Test
     void observationsRequireTwoDistinctRevisionsIn30Days() {

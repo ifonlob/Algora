@@ -27,9 +27,11 @@ class WorkspaceApi {
     private final CodeRunner runner;
     private final ChatProvider chatProvider;
     private final BktShadow bktShadow;
+    private final EloShadow eloShadow;
 
     WorkspaceApi(Catalog catalog, Practice practice, Importer importer, Runs runs, Learning learning, Tutor tutor,
-                 Backup backup, CodeRunner runner, ChatProvider chatProvider, BktShadow bktShadow) {
+                 Backup backup, CodeRunner runner, ChatProvider chatProvider, BktShadow bktShadow,
+                 EloShadow eloShadow) {
         this.catalog = catalog;
         this.practice = practice;
         this.importer = importer;
@@ -40,6 +42,7 @@ class WorkspaceApi {
         this.runner = runner;
         this.chatProvider = chatProvider;
         this.bktShadow = bktShadow;
+        this.eloShadow = eloShadow;
     }
 
     @GetMapping("/workspace")
@@ -201,6 +204,13 @@ class WorkspaceApi {
     @GetMapping("/learning/bkt/shadow")
     BktShadow.ShadowReport bktShadow(@RequestParam(required = false) String concept) {
         return bktShadow.shadow(concept);
+    }
+
+    // Modo sombra (R-608): lectura del prototipo Elo sin calibrar; no alimenta
+    // dashboard, progreso ni plan.
+    @GetMapping("/learning/elo/shadow")
+    EloShadow.ShadowReport eloShadow() {
+        return eloShadow.shadow();
     }
 
     @PostMapping("/sessions")

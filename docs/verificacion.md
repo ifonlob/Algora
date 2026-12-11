@@ -839,3 +839,48 @@ Secuencia reproducida en PostgreSQL desechable, con las cabeceras de escritura d
   `cd backend && ./mvnw -B test -Dtest=BktTest,BktShadowTest` →
   **17/17**; batería completa `./mvnw -B test` → **180 pruebas,
   0 fallos, BUILD SUCCESS**.
+
+### Prototipo Elo adaptativo en modo sombra (R-608)
+
+- 11 de diciembre de 2026, rama local `feature/r-608-elo-adaptativo`
+  desde `d4f0b26` (apilada sobre develop + R-204/R-501/R-502/BKT R-602;
+  PRs #27–#30 abiertas y no tocadas; sin push ni PR: el agente principal
+  conserva Git/PR según AGENTS.md §3.1). F-013–F-015, INV-06/13.
+  Skills `property-based-testing` y `test-driven-development` cargadas
+  por la herramienta nativa `skill` en esta sesión; el `pom.xml` no
+  declara librería PBT, así que las propiedades del núcleo se ejercitan
+  con bucles de rejilla y `Random` con semilla fija (patrón de
+  `BktTest`), sin añadir dependencias.
+- RED (TDD): `EloTest` falló en compilación por ausencia de `Elo`
+  y `EloShadowTest` por ausencia de `EloShadow`, antes de implementar.
+  Incidencia de camino: la primera versión de V11 usó `isfinite(double)`,
+  inexistente en PostgreSQL 17 (error Flyway 42883 en el test); se
+  sustituyó por comparación con los infinitos de double precision.
+- GREEN dirigido: `cd backend && ./mvnw -B -Dtest=EloTest,EloShadowTest test`
+  → **20/20** (`EloTest` 12: vector R=D ⇒ E=0.5, victoria +K/2 y derrota
+  −K/2; simetría y monotonías en rejilla con semilla; saturación 0/1
+  documentada ante diferencias finitas extremas; rechazo de S∉{0,1},
+  params no finitos, K≤0 y mapas sin cubrir exactamente 1–5; replay
+  determinista con oráculo clásico literal y sensible al orden;
+  banda hipótesis inclusiva 0.60–0.80. `EloShadowTest` 8 en PostgreSQL
+  17.12 real vía Testcontainers con Flyway V1–V11: solo la primera
+  oportunidad por problema actualiza con conteos exactos (2 aplicadas,
+  2 posteriores, 2 repases, 1 sin ancla, 1 excluida), ancla congelada
+  intacta tras cambiar el nivel revisado a 5, problema sin nivel
+  revisado contado «sin ancla» sin filas fantasma (ni ancla ni
+  snapshot), snapshot rancio borrado al dejar de aplicar, reconstrucción
+  idéntica de rating/conteos/anclas tras exportar/restaurar v3, listado
+  truncado a 200 con 201 aplicadas y endpoint HTTP en sombra).
+- Regresión completa: `cd backend && ./mvnw -B test` →
+  **200 pruebas, 0 fallos, 0 errores, BUILD SUCCESS** (180 de la línea
+  base con R-602 + 20 nuevas). Sin frontend ni runner (sin consumo
+  visual ni ejecución de soluciones en este incremento).
+- Estado «no concluyente sin datos»: K=32, rating inicial 1200 y anclas
+  800/1000/1200/1400/1600 son hipótesis iniciales etiquetadas
+  `calibrated:false`; monousuario no hay datos poblacionales para
+  calibrar ni para validar utilidad/activación (R-610/R-611), así que
+  R-608 queda EN CURSO, no HECHA. Riesgo residual documentado: si la
+  clasificación revisada de un reto cambia de huella entre el primer
+  uso y una restauración, el ancla antigua no es re-derivable desde la
+  copia restaurada y esa oportunidad pasa a «sin ancla» en vez de
+  aplicar una dificultad equivocada.

@@ -263,6 +263,7 @@ incluyen `code`, `detail` y `diagnosticId`; `409` indica desactualización,
 | `/dashboard/evidence/{problemId}?page=0` | Procedencia de los indicadores del reto; 30 sesiones cerradas por página. Reto ausente: `404`; página inválida: `400`. |
 | `/learning-observations[?problemId=…]` | Observaciones adaptativas capturadas al cerrar sesiones (R-601, `oportunidades-v1`); orden `finished_at ASC, session_id ASC`. Sin código, reflexiones ni notas. Modo sombra: no alimenta el dashboard. |
 | `/learning/bkt/shadow[?concept=…]` | Prototipo BKT en sombra (R-602, `bkt-v1` sin calibrar): mastery y predicción por concepto con conteos, política y parámetros; recalcula replayando observaciones elegibles. No alimenta dashboard ni progreso. |
+| `/learning/elo/shadow` | Prototipo Elo personal en sombra (R-608, `elo-v1` sin calibrar): rating, conteos por motivo (aplicadas/posteriores/repases/sin ancla/excluidas), soporte de la banda hipótesis 0.60–0.80 y problemas aplicados con D anclada, nivel y E en su momento (≤200, con `totalProblems`/`truncated`); recalcula replayando la primera oportunidad elegible por problema. No alimenta dashboard, progreso ni plan. |
 | `/backup`, `/personal-data/deletion` | Exportar, restaurar una copia íntegra y borrar datos con confirmación. |
 
 Desde `algora-es-3`, una consulta avanzada puede incluir un extracto de la entrada y salida esperada de una muestra pública de la versión vigente (hasta 500 unidades UTF-16 por campo, con indicador de recorte). Una propuesta vacía o con el texto `null` se devuelve como `null`, también al consultar el historial.
@@ -450,6 +451,47 @@ Contrato técnico de la taxonomía (el pedagógico, en [learning-engine](learnin
   recalcula antes de responder, un snapshot rancio se autocorrige en la
   siguiente lectura. Sin frontend en este incremento; no toca dashboard,
   progreso ni repasos.
+
+### Prototipo Elo adaptativo en sombra (R-608)
+
+- **Núcleo**: `es.retolab.Elo` (puro, sin BD): `Params(initialRating, k,
+  difficultyByLevel)` con K finito y >0 y mapa exacto de niveles 1–5 con
+  dificultades finitas; `expected(R,D)`, `update(params,R,D,S)` con
+  `S∈{0,1}` y `replay` secuencial determinista. `E` satura a 0/1 en
+  double ante diferencias finitas extremas (documentado en
+  [learning-engine](learning-engine.md#prototipo-elo-adaptativo-en-modo-sombra-r-608-implementado-en-rama)).
+  Política `elo-v1` sin calibrar: K=32, rating inicial 1200, anclas por
+  nivel revisado 800/1000/1200/1400/1600 (el volumen nunca ancla).
+- **Elegibilidad (distinta de BKT)**: solo la primera candidata por
+  problema —`INCLUDED` + `AUTONOMOUS_SOLVED`/`ASSISTED_SOLVED` (S=1), en
+  orden `(finished_at, session_id)`— actualiza; esa primera candidata
+  consume la oportunidad aunque sea «sin ancla» (las siguientes son
+  posteriores ignoradas). `REVIEW` y todo `EXCLUDED` fuera: sin negativos
+  fiables en v1 (un fallo de compilación no es S=0).
+- **Persistencia**: migración aditiva `V11` crea `elo_anchor` (PK
+  `(problem_id, anchor_key, policy_version)`; nivel y D fijados en el
+  primer uso bajo la huella congelada de la observación —
+  `reviewed_source`, o en su defecto `classification_source_version`/
+  `classification_version`—) y `elo_shadow_snapshot` (PK
+  `policy_version`; rating, aplicadas, última aplicada, `params` jsonb,
+  `computed_at`). Sin fila de ancla, el nivel se deriva de
+  `Catalog.reviewedLevel` (semántica `REVIEWED_CLASSIFICATION` de
+  `Catalog`, sin SQL divergente) solo si alguna huella congelada
+  coincide con la vigente; sin coincidencia no se inventa dificultad.
+  Si el nivel revisado cambia tras el primer uso, el replay usa el
+  ancla fijada para la huella congelada: el historial no se reescribe.
+- **Copia y lectura**: ninguna de las dos tablas entra en la copia v3 y
+  `Backup` las descarta al borrar y al restaurar; tras restaurar v3 se
+  reconstruyen desde la pedagogía restaurada y las huellas congeladas
+  en las observaciones (rating, conteos y anclas idénticos, probado en
+  PostgreSQL 17). `GET /api/v1/learning/elo/shadow` devuelve
+  `{mode:"shadow", calibrated:false, policyVersion, params, rating,
+  counts{applied,posteriorIgnored,reviewIgnored,withoutAnchor,excluded},
+  bandSupport, problems[], totalProblems, truncated, computedAt}`;
+  problemas sin ancla = estimación insuficiente declarada por su conteo,
+  nunca con dificultad inventada; listado acotado a 200 (rating y
+  conteos cubren todo el historial); con 0 aplicadas no persiste
+  ninguna fila. Sin frontend; no toca dashboard, progreso ni plan.
 
 ## Flujos y fronteras de confianza
 

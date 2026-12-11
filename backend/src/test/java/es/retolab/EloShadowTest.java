@@ -1,0 +1,391 @@
+package es.retolab;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.offset;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import java.time.OffsetDateTime;
+import java.util.List;
+import java.util.UUID;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import org.springframework.transaction.support.TransactionTemplate;
+import org.testcontainers.containers.PostgreSQLContainer;
+import org.testcontainers.junit.jupiter.Container;
+import org.testcontainers.junit.jupiter.Testcontainers;
+
+/**
+ * Persistencia y lectura en sombra del prototipo Elo (R-608) sobre
+ * PostgreSQL 17 real: elegibilidad de primera oportunidad por problema,
+ * anclas congeladas por huella de la observación, snapshot reconstruible
+ * y reconstrucción idéntica tras exportar/restaurar la copia v3 (anclas y
+ * snapshot no entran en la copia).
+ */
+@Testcontainers
+class EloShadowTest {
+
+    @Container
+    static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:17")
+            .withDatabaseName("testdb")
+            .withUsername("test")
+            .withPassword("test");
+
+    private static JdbcTemplate jdbc;
+    private static EloShadow shadow;
+    private static Backup backup;
+    private static Catalog catalog;
+    private static Db dbWrapper;
+
+    private static final OffsetDateTime BASE = OffsetDateTime.parse("2026-01-01T10:00:00Z");
+
+    @BeforeAll
+    static void setupDatabase() {
+        postgres.start();
+        DriverManagerDataSource dataSource = new DriverManagerDataSource(
+                postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword());
+        jdbc = new JdbcTemplate(dataSource);
+        var json = new ObjectMapper();
+        var transactionTemplate = new TransactionTemplate(new DataSourceTransactionManager(dataSource));
+        org.flywaydb.core.Flyway flyway = org.flywaydb.core.Flyway.configure()
+                .dataSource(postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword())
+                .locations("classpath:db/migration").load();
+        flyway.migrate();
+        dbWrapper = new Db(jdbc, json, transactionTemplate);
+        Practice practice = new Practice(dbWrapper);
+        catalog = new Catalog(dbWrapper, practice);
+        Learning learning = new Learning(dbWrapper, catalog, practice);
+        backup = new Backup(dbWrapper, learning);
+        shadow = new EloShadow(dbWrapper, catalog);
+    }
+
+    @AfterAll
+    static void teardown() {
+        if (postgres != null) postgres.stop();
+    }
+
+    @BeforeEach
+    void cleanup() {
+        jdbc.update("DELETE FROM elo_shadow_snapshot");
+        jdbc.update("DELETE FROM elo_anchor");
+        jdbc.update("DELETE FROM learning_observation");
+        jdbc.update("DELETE FROM practice_session");
+        jdbc.update("DELETE FROM problem_source");
+        jdbc.update("DELETE FROM study");
+        jdbc.update("DELETE FROM problem");
+        jdbc.update("UPDATE workspace SET settings='{}'::jsonb");
+    }
+
+    private static String fingerprint(int problemId) {
+        return String.format("%064x", (long) problemId);
+    }
+
+    /** Problema con clasificación revisada semilla vigente de nivel dado. */
+    private String reviewedProblem(int id, int level) {
+        String source = fingerprint(id);
+        jdbc.update("""
+                INSERT INTO problem(id,title,personal_only,pedagogy,reviewed_source)
+                VALUES (?, 'Reto sintético R-608', false, ?::jsonb, ?)
+                """, id, "{\"level\":" + level + ",\"concepts\":[\"Bucles\"]}", source);
+        jdbc.update("INSERT INTO problem_source(problem_id,fingerprint,metadata) VALUES (?,?,'{}'::jsonb)",
+                id, source);
+        return source;
+    }
+
+    private void problemWithoutReviewedLevel(int id) {
+        jdbc.update("INSERT INTO problem(id,title,personal_only) VALUES (?, 'Reto sin revisar R-608', false)", id);
+        jdbc.update("INSERT INTO problem_source(problem_id,fingerprint,metadata) VALUES (?,?,'{}'::jsonb)",
+                id, fingerprint(id));
+    }
+
+    private UUID observation(int problemId, String decision, String category, String status,
+                             String concept, String reviewedSource, String classificationSourceVersion,
+                             String classificationVersion, OffsetDateTime finishedAt) {
+        UUID sessionId = UUID.randomUUID();
+        jdbc.update("""
+                INSERT INTO practice_session(id,problem_id,goal,minutes,review,reflection,autonomous,started_at,finished_at)
+                VALUES (?,?,'',25,false,'reflexión sintética',true,?,?)
+                """, sessionId, problemId, finishedAt.minusHours(1), finishedAt);
+        jdbc.update("""
+                INSERT INTO learning_observation(session_id,problem_id,started_at,finished_at,is_review,
+                    reflection_length,concept,classification_status,classification_source_version,
+                    classification_version,reviewed_source,policy_version,decision,category,reasons,evidence)
+                VALUES (?,?,?, ?,false,10,?,?,?,?,?, 'oportunidades-v1',?,?,'["ok"]'::jsonb,'[]'::jsonb)
+                """, sessionId, problemId, finishedAt.minusHours(1), finishedAt, concept, status,
+                classificationSourceVersion, classificationVersion, reviewedSource, decision, category);
+        return sessionId;
+    }
+
+    /** Observación candidata anclable: INCLUDED resuelta con huellas del problema. */
+    private UUID anchoredObservation(int problemId, String source, OffsetDateTime finishedAt) {
+        return observation(problemId, "INCLUDED", "AUTONOMOUS_SOLVED", "REVIEWED", "Bucles",
+                source, source, "hash-sintetico-" + problemId, finishedAt);
+    }
+
+    /** Oráculo independiente: fórmula clásica literal sobre los eventos aplicados. */
+    private double expectedRating(List<double[]> appliedDifficultyScore) {
+        double rating = 1200.0;
+        for (double[] event : appliedDifficultyScore) {
+            double e = 1.0 / (1.0 + Math.pow(10.0, (event[0] - rating) / 400.0));
+            rating = rating + 32.0 * (event[1] - e);
+        }
+        return rating;
+    }
+
+    @Test
+    void onlyFirstEligibleOpportunityPerProblemUpdatesWithExactCounts() throws Exception {
+        String source1 = reviewedProblem(608001, 3); // D=1200
+        String source2 = reviewedProblem(608002, 2); // D=1000
+        problemWithoutReviewedLevel(608003);
+
+        // Se insertan desordenadas a propósito: manda (finished_at, session_id).
+        var p2applied = anchoredObservation(608002, source2, BASE.plusDays(4));
+        var p1applied = anchoredObservation(608001, source1, BASE);
+        observation(608001, "INCLUDED", "ASSISTED_SOLVED", "REVIEWED", "Bucles",
+                source1, source1, "hash-sintetico-608001", BASE.plusDays(1)); // posterior ignorada
+        observation(608001, "INCLUDED", "REVIEW", "REVIEWED", "Bucles",
+                source1, source1, "hash-sintetico-608001", BASE.plusDays(2)); // repaso: nunca actualiza
+        observation(608001, "EXCLUDED", "INSUFFICIENT_EVIDENCE", "NONE", null,
+                null, null, null, BASE.plusDays(3)); // EXCLUDED: nunca (sin negativos v1)
+        observation(608003, "INCLUDED", "AUTONOMOUS_SOLVED", "REVIEWED", "Bucles",
+                fingerprint(699999), fingerprint(699999), "hash-ajeno", BASE.plusDays(5)); // sin ancla
+        observation(608003, "INCLUDED", "AUTONOMOUS_SOLVED", "REVIEWED", "Bucles",
+                fingerprint(699999), fingerprint(699999), "hash-ajeno", BASE.plusDays(6)); // posterior
+        observation(608002, "INCLUDED", "REVIEW", "REVIEWED", "Bucles",
+                source2, source2, "hash-sintetico-608002", BASE.plusDays(7)); // repaso: nunca actualiza
+
+        var report = shadow.shadow();
+
+        assertThat(report.mode()).isEqualTo("shadow");
+        assertThat(report.calibrated()).isFalse();
+        assertThat(report.policyVersion()).isEqualTo("elo-v1");
+        assertThat(report.params()).isEqualTo(Elo.INITIAL_V1);
+        assertThat(report.counts().applied()).isEqualTo(2);
+        assertThat(report.counts().posteriorIgnored()).isEqualTo(2);
+        assertThat(report.counts().reviewIgnored()).isEqualTo(2);
+        assertThat(report.counts().withoutAnchor()).isEqualTo(1);
+        assertThat(report.counts().excluded()).isEqualTo(1);
+        assertThat(report.totalProblems()).isEqualTo(2);
+        assertThat(report.truncated()).isFalse();
+
+        double afterFirst = expectedRating(List.of(new double[] {1200.0, 1}));
+        assertThat(afterFirst).isEqualTo(1216.0);
+        double expectedFinal = expectedRating(List.of(new double[] {1200.0, 1}, new double[] {1000.0, 1}));
+        assertThat(report.rating()).isCloseTo(expectedFinal, offset(1e-9));
+
+        // Por problema aplicado, en orden de aplicación.
+        assertThat(report.problems()).hasSize(2);
+        var first = report.problems().get(0);
+        assertThat(first.problemId()).isEqualTo(608001);
+        assertThat(first.level()).isEqualTo(3);
+        assertThat(first.difficulty()).isEqualTo(1200.0);
+        assertThat(first.expected()).isEqualTo(0.5);
+        assertThat(first.score()).isEqualTo(1);
+        assertThat(first.inHypothesisBand()).isFalse();
+        assertThat(first.sessionId()).isEqualTo(p1applied);
+        assertThat(first.reviewedSource()).isEqualTo(source1);
+
+        var second = report.problems().get(1);
+        double expectedSecond = 1.0 / (1.0 + Math.pow(10.0, (1000.0 - 1216.0) / 400.0));
+        assertThat(second.problemId()).isEqualTo(608002);
+        assertThat(second.level()).isEqualTo(2);
+        assertThat(second.difficulty()).isEqualTo(1000.0);
+        assertThat(second.expected()).isCloseTo(expectedSecond, offset(1e-12));
+        assertThat(second.score()).isEqualTo(1);
+        assertThat(second.inHypothesisBand()).isTrue();
+        assertThat(second.sessionId()).isEqualTo(p2applied);
+
+        // Banda hipótesis 0.60–0.80: soporte = 1 de 2 aplicadas (solo la segunda).
+        assertThat(report.bandSupport()).isEqualTo(1);
+
+        // Snapshot persistido: rating, aplicadas, última aplicada y params versionados.
+        var row = jdbc.queryForMap("""
+                SELECT rating, applied, last_session_id, last_finished_at, params
+                FROM elo_shadow_snapshot WHERE policy_version='elo-v1'
+                """);
+        assertThat(((Number) row.get("rating")).doubleValue()).isCloseTo(expectedFinal, offset(1e-9));
+        assertThat(((Number) row.get("applied")).intValue()).isEqualTo(2);
+        assertThat(row.get("last_session_id")).isEqualTo(p2applied);
+        assertThat(((java.sql.Timestamp) row.get("last_finished_at")).toInstant())
+                .isEqualTo(BASE.plusDays(4).toInstant());
+        var params = new ObjectMapper().readTree(row.get("params").toString());
+        assertThat(params.path("k").asDouble()).isEqualTo(32.0);
+        assertThat(params.path("initialRating").asDouble()).isEqualTo(1200.0);
+        assertThat(params.path("difficultyByLevel").path("3").asDouble()).isEqualTo(1200.0);
+
+        // Anclas congeladas solo para los problemas aplicados; sin fila fantasma
+        // para el problema sin ancla.
+        assertThat(jdbc.queryForObject(
+                "SELECT level FROM elo_anchor WHERE problem_id=608001 AND policy_version='elo-v1'",
+                Integer.class)).isEqualTo(3);
+        assertThat(jdbc.queryForObject(
+                "SELECT difficulty FROM elo_anchor WHERE problem_id=608002 AND policy_version='elo-v1'",
+                Double.class)).isEqualTo(1000.0);
+        assertThat(jdbc.queryForObject(
+                "SELECT count(*) FROM elo_anchor WHERE problem_id=608003", Integer.class)).isZero();
+    }
+
+    @Test
+    void frozenAnchorSurvivesReviewedLevelChange() {
+        String source = reviewedProblem(608011, 2); // D=1000 en el primer uso
+        anchoredObservation(608011, source, BASE);
+
+        var before = shadow.shadow();
+        double ratingBefore = before.rating();
+        assertThat(before.problems().getFirst().difficulty()).isEqualTo(1000.0);
+
+        // Nueva revisión con otro nivel bajo la misma fuente: el historial
+        // Elo ya fijado no se reescribe (replay usa el ancla congelada).
+        jdbc.update("UPDATE problem SET pedagogy=jsonb_set(pedagogy,'{level}','5'::jsonb) WHERE id=608011");
+
+        var after = shadow.shadow();
+        assertThat(after.rating()).isEqualTo(ratingBefore);
+        assertThat(after.problems().getFirst().level()).isEqualTo(2);
+        assertThat(after.problems().getFirst().difficulty()).isEqualTo(1000.0);
+        assertThat(jdbc.queryForObject(
+                "SELECT level FROM elo_anchor WHERE problem_id=608011", Integer.class)).isEqualTo(2);
+    }
+
+    @Test
+    void problemWithoutReviewedAnchorIsCountedWithoutGhostRows() {
+        problemWithoutReviewedLevel(608021);
+        // Ni siquiera una observación REVIEWED artesanal inventa dificultad:
+        // no hay clasificación revisada vigente que corresponda a su huella.
+        observation(608021, "INCLUDED", "AUTONOMOUS_SOLVED", "REVIEWED", "Bucles",
+                fingerprint(608021), fingerprint(608021), "hash-x", BASE);
+        // Una provisional vigente tampoco ancla nunca.
+        jdbc.update("""
+                UPDATE problem SET catalog_topics=?::jsonb WHERE id=608021
+                """, "{\"estimate\":{\"level\":4,\"concepts\":[\"Bucles\"]},\"concepts\":[],\"categories\":[]}");
+
+        var report = shadow.shadow();
+        assertThat(report.rating()).isEqualTo(1200.0);
+        assertThat(report.counts().applied()).isZero();
+        assertThat(report.counts().withoutAnchor()).isEqualTo(1);
+        assertThat(report.problems()).isEmpty();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM elo_anchor", Integer.class)).isZero();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM elo_shadow_snapshot", Integer.class)).isZero();
+    }
+
+    @Test
+    void reviewAndExcludedOnlyLeaveInitialRatingAndNoSnapshot() {
+        String source = reviewedProblem(608031, 4);
+        observation(608031, "INCLUDED", "REVIEW", "REVIEWED", "Bucles",
+                source, source, "hash-608031", BASE);
+        observation(608031, "EXCLUDED", "INSUFFICIENT_EVIDENCE", "PROVISIONAL", null,
+                null, null, null, BASE.plusDays(1));
+
+        var report = shadow.shadow();
+        assertThat(report.rating()).isEqualTo(1200.0);
+        assertThat(report.counts().applied()).isZero();
+        assertThat(report.counts().reviewIgnored()).isEqualTo(1);
+        assertThat(report.counts().excluded()).isEqualTo(1);
+        assertThat(report.computedAt()).isNull();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM elo_shadow_snapshot", Integer.class)).isZero();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM elo_anchor", Integer.class)).isZero();
+    }
+
+    @Test
+    void recomputeWithNoAppliedDeletesStaleSnapshot() {
+        String source = reviewedProblem(608041, 1);
+        anchoredObservation(608041, source, BASE);
+        assertThat(shadow.shadow().counts().applied()).isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM elo_shadow_snapshot", Integer.class)).isOne();
+
+        jdbc.update("DELETE FROM learning_observation");
+        var report = shadow.shadow();
+        assertThat(report.rating()).isEqualTo(1200.0);
+        assertThat(report.counts().applied()).isZero();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM elo_shadow_snapshot", Integer.class)).isZero();
+    }
+
+    @Test
+    void reconstructionAfterBackupV3RestoreIsIdentical() throws Exception {
+        String source1 = reviewedProblem(608051, 2);
+        String source2 = reviewedProblem(608052, 4);
+        anchoredObservation(608051, source1, BASE);
+        anchoredObservation(608052, source2, BASE.plusDays(1));
+        observation(608051, "INCLUDED", "REVIEW", "REVIEWED", "Bucles",
+                source1, source1, "hash-608051", BASE.plusDays(2));
+        var before = shadow.shadow();
+
+        var copy = backup.export();
+        assertThat(copy.path("version").asInt()).isEqualTo(3);
+        // Ni anclas ni snapshot entran en la copia v3.
+        assertThat(copy.path("tables").has("elo_anchor")).isFalse();
+        assertThat(copy.path("tables").has("elo_shadow_snapshot")).isFalse();
+        assertThat(copy.path("tables").path("learning_observation")).hasSize(3);
+
+        var generation = jdbc.queryForObject("SELECT generation FROM workspace", UUID.class);
+        var empty = backup.delete(generation, "BORRAR");
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM elo_anchor", Integer.class)).isZero();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM elo_shadow_snapshot", Integer.class)).isZero();
+        backup.restore(empty.generation(), copy);
+
+        // Se reconstruyen idénticos desde la pedagogía restaurada y la
+        // reviewed_source congelada en cada observación.
+        var after = shadow.shadow();
+        assertThat(after.rating()).isEqualTo(before.rating());
+        assertThat(after.counts()).isEqualTo(before.counts());
+        assertThat(after.problems()).isEqualTo(before.problems());
+        assertThat(after.bandSupport()).isEqualTo(before.bandSupport());
+        assertThat(jdbc.queryForObject(
+                "SELECT level FROM elo_anchor WHERE problem_id=608051", Integer.class)).isEqualTo(2);
+        assertThat(jdbc.queryForObject(
+                "SELECT difficulty FROM elo_anchor WHERE problem_id=608052", Double.class)).isEqualTo(1400.0);
+    }
+
+    @Test
+    void listingIsBoundedAt200WithTotalAndTruncated() {
+        int total = 201;
+        for (int i = 0; i < total; i++) {
+            int id = 608100 + i;
+            String source = reviewedProblem(id, (i % 5) + 1);
+            anchoredObservation(id, source, BASE.plusDays(i));
+        }
+        var report = shadow.shadow();
+        assertThat(report.counts().applied()).isEqualTo(total);
+        assertThat(report.totalProblems()).isEqualTo(total);
+        assertThat(report.problems()).hasSize(200);
+        assertThat(report.truncated()).isTrue();
+        // El rating replaya las 201 aplicadas, no solo las listadas.
+        var events = new java.util.ArrayList<double[]>();
+        for (int i = 0; i < total; i++) {
+            events.add(new double[] {800.0 + ((i % 5) + 1 - 1) * 200.0, 1});
+        }
+        assertThat(report.rating()).isCloseTo(expectedRating(events), offset(1e-9));
+    }
+
+    @Test
+    void endpointReturnsShadowReportOverHttp() throws Exception {
+        String source = reviewedProblem(608061, 3);
+        anchoredObservation(608061, source, BASE);
+
+        Practice practice = new Practice(dbWrapper);
+        Learning learning = new Learning(dbWrapper, catalog, practice);
+        var api = new WorkspaceApi(catalog, practice, null, null, learning, null,
+                new Backup(dbWrapper, learning), null, null, new BktShadow(dbWrapper), shadow);
+        var mvc = MockMvcBuilders.standaloneSetup(api).build();
+
+        mvc.perform(get("/api/v1/learning/elo/shadow"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.mode").value("shadow"))
+                .andExpect(jsonPath("$.calibrated").value(false))
+                .andExpect(jsonPath("$.policyVersion").value("elo-v1"))
+                .andExpect(jsonPath("$.params.k").value(32.0))
+                .andExpect(jsonPath("$.params.initialRating").value(1200.0))
+                .andExpect(jsonPath("$.counts.applied").value(1))
+                .andExpect(jsonPath("$.problems[0].problemId").value(608061))
+                .andExpect(jsonPath("$.problems[0].level").value(3))
+                .andExpect(jsonPath("$.problems[0].difficulty").value(1200.0))
+                .andExpect(jsonPath("$.problems[0].score").value(1));
+    }
+}

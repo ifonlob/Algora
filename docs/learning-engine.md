@@ -349,6 +349,59 @@ reproyecta el snapshot de sombra ni toca dashboard, progreso ni repasos.
   elegibles en v1, sin clase de fallo— la evaluación real es siempre
   `INSUFFICIENT_SUPPORT`: resultado «no concluyente» honesto, no un fallo.
   La incorporación o rechazo de BKT sigue siendo decisión de R-607.
+## Grafo de prerrequisitos ejecutado (R-506, implementado en rama)
+
+`PrerequisiteGraph` expone en modo informativo el grafo canónico de la
+taxonomía inyectada (`Taxonomy.INSTANCE` en producción; cualquier taxonomía
+vía `Taxonomy.fromJson` en pruebas). No persiste nada ni migra esquema:
+todo se deriva del artefacto `taxonomia-v1` y de `learning_observation`.
+
+- **Relaciones (única fuente de aristas).** Los nodos son los 20 conceptos
+  canónicos (id, nombre, tramo), incluidos explícitamente los aislados
+  (nivel 0, sin prerrequisitos ni dependientes). Las únicas aristas en este
+  incremento son las de `prerequisites` de la taxonomía, con tipo
+  `SUGERENCIA_PEDAGOGICA` («A prepara para B»). Las clasificaciones
+  persistidas —revisadas o provisionales— no se convierten en aristas: no
+  hay tipo `REQUISITO_DECLARADO` y ningún conteo mezcla orígenes; cuando
+  R-502/lotes reales aporten aristas revisadas se añadirán con tipo propio.
+  El payload lo declara explícitamente (`source: "taxonomia"`,
+  `includesReviewedClassifications: false`) para que frente a R-502 nadie lea
+  este grafo como si ya incluyera aristas revisadas. La versión del grafo es
+  la versión de la taxonomía (`taxonomia-v1`).
+- **Recorridos deterministas.** Ordenación topológica de Kahn (O(V+E) sin
+  contar el desempate) con desempate documentado: FIFO por orden de
+  declaración en la taxonomía —la cola inicial de grado cero va en ese
+  orden y quien se libera entra al final recorriendo dependientes también
+  en orden de declaración—. Kahn por sí solo no fija el orden entre nodos
+  sin relación. Se exponen además el cierre transitivo de prerrequisitos,
+  los dependientes directos y el nivel por camino más largo desde una
+  fuente (0 si no hay prerrequisitos), para lectura por tramos.
+  `validateProposedEdges` es puro (no persiste ni muta el grafo): acepta
+  aristas candidatas id→id y devuelve códigos estables
+  (`concepto_desconocido:<texto>` —incluye el anexo provisional, no
+  canónico—, `auto_arista:<id>`, `arista_duplicada:<desde>-><hacia>`,
+  `ciclo:<ids en orden de declaración>`), evaluando ciclos sobre la unión
+  con las aristas vigentes. Como «adición» sobre esa unión, proponer una
+  arista ya vigente es idempotente (se funde, sin código de error);
+  `arista_duplicada` solo marca repeticiones dentro de la propia colección
+  candidata.
+- **Preparación ≠ relación.** Siguiendo a Doignon-Falmagne, que una
+  arista exista (conocimiento) no estima al estudiante (evidencia). Para
+  cada prerrequisito directo e indirecto, `readiness` clasifica su estado
+  de evidencia con la misma elegibilidad de aplicación que BKT
+  (`BktShadow.ELIGIBLE`, constante SQL única compartida): `CON_EVIDENCIA`
+  si hay ≥1 observación INCLUDED revisada con ese concepto primario
+  congelado en categoría `AUTONOMOUS_SOLVED`/`ASSISTED_SOLVED`;
+  `SIN_EVIDENCIA` si hay observaciones atribuibles por ese concepto
+  congelado (cualquier decisión/categoría) pero ninguna elegible —un
+  `REVIEW` mide retención y no cuenta como aplicación—; `SIN_DATOS` si no
+  hay ninguna observación atribuible. Lo desconocido es `SIN_DATOS`, nunca
+  falso. Un concepto pedido desconocido o del anexo es vocabulario inválido
+  (400 `concepto_no_canonico`), no «sin datos».
+- **Nada bloquea.** `blocksFreeChoice` es siempre `false`: ningún endpoint
+  deniega retos ni marca problemas como prohibidos, y ningún flujo
+  existente (catálogo, plan, selección) consulta este servicio. El grafo
+  ordena, valida y describe; usarlo para recomendar es R-507/R-609.
 
 ## Evaluación y activación
 

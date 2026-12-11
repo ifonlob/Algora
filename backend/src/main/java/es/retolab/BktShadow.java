@@ -40,8 +40,10 @@ class BktShadow {
 
     // classification_status='REVIEWED' y concept NOT NULL son defensa en profundidad:
     // hoy los garantiza la captura V8, pero una copia v3 artesanal podría colar
-    // un INCLUDED provisional o sin concepto.
-    // Misma elegibilidad reutilizada por la evaluación derivada (R-603).
+    // un INCLUDED provisional o sin concepto. Misma elegibilidad reutilizada por
+    // la evaluación derivada (R-603) y como criterio de aplicación elegible de la
+    // preparación del grafo (R-506, PrerequisiteGraph): un solo sitio para el SQL.
+
     static final String ELIGIBLE =
             " decision='INCLUDED' AND classification_status='REVIEWED' AND concept IS NOT NULL"
             + " AND category IN ('AUTONOMOUS_SOLVED','ASSISTED_SOLVED') ";

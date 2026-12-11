@@ -29,10 +29,11 @@ class WorkspaceApi {
     private final ClassificationReview classificationReview;
     private final BktShadow bktShadow;
     private final BktEvaluation bktEvaluation;
+    private final PrerequisiteGraph prerequisiteGraph;
 
     WorkspaceApi(Catalog catalog, Practice practice, Importer importer, Runs runs, Learning learning, Tutor tutor,
                  Backup backup, CodeRunner runner, ChatProvider chatProvider, ClassificationReview classificationReview,
-                 BktShadow bktShadow, BktEvaluation bktEvaluation) {
+                 BktShadow bktShadow, BktEvaluation bktEvaluation, PrerequisiteGraph prerequisiteGraph) {
         this.catalog = catalog;
         this.practice = practice;
         this.importer = importer;
@@ -45,6 +46,7 @@ class WorkspaceApi {
         this.classificationReview = classificationReview;
         this.bktShadow = bktShadow;
         this.bktEvaluation = bktEvaluation;
+        this.prerequisiteGraph = prerequisiteGraph;
     }
 
     @GetMapping("/workspace")
@@ -231,6 +233,18 @@ class WorkspaceApi {
     @GetMapping("/learning/bkt/evaluation")
     BktEvaluation.Report bktEvaluation(@RequestParam(required = false) String concept) {
         return bktEvaluation.evaluate(concept);
+    }
+
+    // Grafo de prerrequisitos (R-506): solo lectura e informativo. Ningún flujo
+    // lo consulta para bloquear la libre elección de retos.
+    @GetMapping("/learning/graph")
+    PrerequisiteGraph.GraphReport prerequisiteGraph() {
+        return prerequisiteGraph.graph();
+    }
+
+    @GetMapping("/learning/graph/readiness")
+    PrerequisiteGraph.ReadinessReport prerequisiteReadiness(@RequestParam String concept) {
+        return prerequisiteGraph.readiness(concept);
     }
 
     @PostMapping("/sessions")

@@ -265,6 +265,8 @@ incluyen `code`, `detail` y `diagnosticId`; `409` indica desactualización,
 | `/learning-observations[?problemId=…]` | Observaciones adaptativas capturadas al cerrar sesiones (R-601, `oportunidades-v1`); orden `finished_at ASC, session_id ASC`. Sin código, reflexiones ni notas. Modo sombra: no alimenta el dashboard. |
 | `/learning/bkt/shadow[?concept=…]` | Prototipo BKT en sombra (R-602, `bkt-v1` sin calibrar): mastery y predicción por concepto con conteos, política y parámetros; recalcula replayando observaciones elegibles. No alimenta dashboard ni progreso. |
 | `/learning/bkt/evaluation[?concept=…]` | Evaluación comparada derivada de solo lectura (R-603): Brier/log loss de predicciones previas al intento contra la tasa histórica previa suavizada, por concepto y global, con bandas de calibración por deciles; sin soporte (n≥30 y ambas clases) devuelve `metrics: null` y veredicto `INSUFFICIENT_SUPPORT`. No persiste nada ni toca dashboard/progreso. |
+| `/learning/graph` | Grafo de prerrequisitos (R-506, solo lectura): nodos de la taxonomía versionada con tramo y nivel, aristas tipadas `SUGERENCIA_PEDAGOGICA`, orden topológico determinista, `source="taxonomia"`, `includesReviewedClassifications=false` y `blocksFreeChoice=false`. Sin persistencia. |
+| `/learning/graph/readiness?concept=<id\|nombre>` | Estado de evidencia por prerrequisito directo e indirecto (R-506): `CON_EVIDENCIA`/`SIN_EVIDENCIA`/`SIN_DATOS` derivados de `learning_observation`; concepto no canónico → `400 concepto_no_canonico`. Nunca bloquea la elección de retos. |
 | `/backup`, `/personal-data/deletion` | Exportar, restaurar una copia íntegra y borrar datos con confirmación. |
 
 Desde `algora-es-3`, una consulta avanzada puede incluir un extracto de la entrada y salida esperada de una muestra pública de la versión vigente (hasta 500 unidades UTF-16 por campo, con indicador de recorte). Una propuesta vacía o con el texto `null` se devuelve como `null`, también al consultar el historial.
@@ -495,6 +497,47 @@ Contrato técnico de la taxonomía (el pedagógico, en [learning-engine](learnin
   genera perfiles con fallos solo para el arnés de pruebas; no se cablea a
   endpoints ni escribe en tablas de aprendizaje, y ningún resultado
   sintético se presenta como calibración real.
+### Grafo de prerrequisitos consultable (R-506)
+
+Contrato técnico (el pedagógico, en
+[learning-engine](learning-engine.md#grafo-de-prerrequisitos-ejecutado-r-506-implementado-en-rama)):
+
+- **Clase**: `es.retolab.PrerequisiteGraph` (`@Service`), construida desde la
+  `Taxonomy` inyectada (`INSTANCE` en producción vía el constructor con `Db`;
+  factoría de pruebas con cualquier `Taxonomy.fromJson`). Sin migración ni
+  persistencia: nodos, aristas, niveles y recorridos se derivan en memoria
+  del artefacto; la preparación lee `learning_observation`.
+- **Aristas**: solo `SUGERENCIA_PEDAGOGICA` desde los `prerequisites` de la
+  taxonomía (A→B «A prepara para B»). En este incremento no se derivan
+  aristas de clasificaciones persistidas (ni revisadas ni provisionales):
+  no existe tipo `REQUISITO_DECLARADO` y ningún conteo mezcla orígenes. La
+  versión del grafo es `taxonomia-v1` (la de la taxonomía). Nodos aislados
+  incluidos (nivel 0). Acotado por construcción: 20 nodos.
+- **Recorridos**: orden topológico de Kahn con desempate FIFO por orden de
+  declaración (documentado en la respuesta como `tieBreak`; Kahn no fija el
+  orden entre nodos sin relación), cierre transitivo de prerrequisitos,
+  dependientes directos y nivel por camino más largo desde una fuente.
+  `validateProposedEdges` (puro, sin endpoint de escritura) devuelve códigos
+  estables (`concepto_desconocido:`, `auto_arista:`, `arista_duplicada:`,
+  `ciclo:`) y evalúa ciclos sobre la unión con las aristas vigentes.
+- **Lecturas**: `GET /api/v1/learning/graph` devuelve `{version,
+  source: "taxonomia", includesReviewedClassifications: false,
+  blocksFreeChoice: false, tieBreak, nodes[], edges[], topologicalOrder}`
+  (el payload declara su origen y alcance frente a R-502: solo taxonomía,
+  sin clasificaciones revisadas incorporadas);
+  `GET /api/v1/learning/graph/readiness?concept=<id|nombre>` devuelve el
+  concepto (id, nombre, tramo, nivel) y, por prerrequisito en orden
+  topológico, `{conceptId, conceptName, direct, distance, evidenceState,
+  eligibleObservations, attributableObservations}`. `evidenceState` es
+  estimación derivada de evidencia (separada de la relación): elegible =
+  constante SQL única `BktShadow.ELIGIBLE` compartida (INCLUDED revisada,
+  concepto congelado, `AUTONOMOUS_SOLVED`/`ASSISTED_SOLVED`; `REVIEW` no
+  cuenta). Concepto desconocido, del anexo provisional o en blanco → `400`
+  con código `concepto_no_canonico` (vocabulario inválido, no «sin datos»).
+- **No-bloqueo**: `blocksFreeChoice` es siempre `false` y ningún endpoint
+  deniega retos; solo `WorkspaceApi` consume el servicio (grep sobre
+  `backend/src/main/java`: sin referencias desde catálogo, plan ni selección
+  de problemas). Sin frontend en este incremento.
 
 ## Flujos y fronteras de confianza
 

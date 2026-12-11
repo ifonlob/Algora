@@ -371,7 +371,7 @@ class RecommendationsTest {
         classified(907181, List.of("Bucles"), List.of("Enteros"), 1);
         run(907181, "// práctica", "MATCH", 2);
         due(907181, 3);
-        var api = new WorkspaceApi(catalog, practice, null, null, learning, null, null, null, null, null, null);
+        var api = new WorkspaceApi(catalog, practice, null, null, learning, null, null, null, null, null, null, null, null);
         var mvc = MockMvcBuilders.standaloneSetup(api).build();
 
         mvc.perform(get("/api/v1/dashboard"))

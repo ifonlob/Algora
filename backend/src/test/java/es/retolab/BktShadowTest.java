@@ -1,0 +1,268 @@
+package es.retolab;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import java.time.OffsetDateTime;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import org.springframework.transaction.support.TransactionTemplate;
+import org.testcontainers.containers.PostgreSQLContainer;
+import org.testcontainers.junit.jupiter.Container;
+import org.testcontainers.junit.jupiter.Testcontainers;
+
+/**
+ * Persistencia y lectura en sombra del prototipo BKT (R-602) sobre PostgreSQL 17
+ * real: elegibilidad desde learning_observation, snapshot reconstruible y
+ * reconstrucción idéntica tras exportar/restaurar la copia v3 (la proyección
+ * no entra en la copia).
+ */
+@Testcontainers
+class BktShadowTest {
+
+    @Container
+    static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:17")
+            .withDatabaseName("testdb")
+            .withUsername("test")
+            .withPassword("test");
+
+    private static JdbcTemplate jdbc;
+    private static BktShadow shadow;
+    private static Backup backup;
+
+    private static final OffsetDateTime BASE = OffsetDateTime.parse("2026-01-01T10:00:00Z");
+
+    @BeforeAll
+    static void setupDatabase() {
+        postgres.start();
+        DriverManagerDataSource dataSource = new DriverManagerDataSource(
+                postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword());
+        jdbc = new JdbcTemplate(dataSource);
+        var json = new ObjectMapper();
+        var transactionTemplate = new TransactionTemplate(new DataSourceTransactionManager(dataSource));
+        org.flywaydb.core.Flyway.configure()
+                .dataSource(postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword())
+                .locations("classpath:db/migration").load().migrate();
+        Db dbWrapper = new Db(jdbc, json, transactionTemplate);
+        Practice practice = new Practice(dbWrapper);
+        Learning learning = new Learning(dbWrapper, new Catalog(dbWrapper, practice), practice);
+        backup = new Backup(dbWrapper, learning);
+        shadow = new BktShadow(dbWrapper);
+    }
+
+    @AfterAll
+    static void teardown() {
+        if (postgres != null) postgres.stop();
+    }
+
+    @BeforeEach
+    void cleanup() {
+        jdbc.update("DELETE FROM bkt_shadow_snapshot");
+        jdbc.update("DELETE FROM learning_observation");
+        jdbc.update("DELETE FROM practice_session");
+        jdbc.update("DELETE FROM problem");
+        jdbc.update("UPDATE workspace SET settings='{}'::jsonb");
+    }
+
+    private void problem(int id) {
+        jdbc.update("INSERT INTO problem(id,title,personal_only) VALUES (?, 'Reto sintético R-602', false)", id);
+    }
+
+    /** Siembra una observación; devuelve el session_id usado como desempate cronológico. */
+    private UUID observation(int problemId, String concept, String decision, String category,
+                             OffsetDateTime finishedAt, UUID sessionId) {
+        jdbc.update("""
+                INSERT INTO practice_session(id,problem_id,goal,minutes,review,reflection,autonomous,started_at,finished_at)
+                VALUES (?,?,'',25,false,'reflexión sintética',true,?,?)
+                """, sessionId, problemId, finishedAt.minusHours(1), finishedAt);
+        jdbc.update("""
+                INSERT INTO learning_observation(session_id,problem_id,started_at,finished_at,is_review,
+                    reflection_length,concept,classification_status,policy_version,decision,category,reasons,evidence)
+                VALUES (?,?,?, ?,false,10,?,'REVIEWED','oportunidades-v1',?,?,'["ok"]'::jsonb,'[]'::jsonb)
+                """, sessionId, problemId, finishedAt.minusHours(1), finishedAt, concept, decision, category);
+        return sessionId;
+    }
+
+    private double expectedAfterCorrects(int corrects) {
+        var outcomes = new java.util.ArrayList<Boolean>();
+        for (int i = 0; i < corrects; i++) outcomes.add(true);
+        var states = Bkt.replay(Bkt.SYNTHETIC_V1, outcomes);
+        return states.isEmpty() ? Bkt.SYNTHETIC_V1.initialMastery() : states.getLast();
+    }
+
+    @Test
+    void shadowIgnoresReviewAndExcludedAndCountsCorrectly() throws Exception {
+        problem(602001);
+        problem(602002);
+        var first = observation(602001, "Bucles", "INCLUDED", "AUTONOMOUS_SOLVED", BASE, UUID.randomUUID());
+        observation(602001, "Bucles", "INCLUDED", "ASSISTED_SOLVED", BASE.plusDays(1), UUID.randomUUID());
+        var last = observation(602001, "Bucles", "INCLUDED", "AUTONOMOUS_SOLVED", BASE.plusDays(2), UUID.randomUUID());
+        // REVIEW mide retención (R-604/FSRS), no aplicación nueva: excluida del BKT.
+        observation(602001, "Bucles", "INCLUDED", "REVIEW", BASE.plusDays(3), UUID.randomUUID());
+        // EXCLUDED nunca es un fallo BKT en la política v1.
+        observation(602001, null, "EXCLUDED", "INSUFFICIENT_EVIDENCE", BASE.plusDays(4), UUID.randomUUID());
+        observation(602002, "Arrays", "INCLUDED", "AUTONOMOUS_SOLVED", BASE, UUID.randomUUID());
+
+        var bucles = shadow.recompute("Bucles");
+        assertThat(bucles.observations()).isEqualTo(3);
+        assertThat(bucles.correct()).isEqualTo(3);
+        assertThat(bucles.mastery()).isEqualTo(expectedAfterCorrects(3));
+        assertThat(bucles.lastSessionId()).isEqualTo(last);
+        assertThat(bucles.lastFinishedAt()).isEqualTo(BASE.plusDays(2));
+        assertThat(first).isNotEqualTo(last);
+
+        var arrays = shadow.recompute("Arrays");
+        assertThat(arrays.observations()).isEqualTo(1);
+        assertThat(arrays.mastery()).isCloseTo(0.7097560975609756, org.assertj.core.api.Assertions.offset(1e-9));
+
+        // Snapshot persistido con política y parámetros versionados.
+        var row = jdbc.queryForMap("""
+                SELECT mastery, observations, correct, last_session_id, last_finished_at, params
+                FROM bkt_shadow_snapshot WHERE concept='Bucles' AND policy_version='bkt-v1'
+                """);
+        assertThat(((Number) row.get("mastery")).doubleValue()).isEqualTo(expectedAfterCorrects(3));
+        assertThat(((Number) row.get("observations")).intValue()).isEqualTo(3);
+        assertThat(((Number) row.get("correct")).intValue()).isEqualTo(3);
+        assertThat(row.get("last_session_id")).isEqualTo(last);
+        var params = new ObjectMapper().readTree(row.get("params").toString());
+        assertThat(params.path("initialMastery").asDouble()).isEqualTo(0.30);
+        assertThat(params.path("transition").asDouble()).isEqualTo(0.15);
+        assertThat(params.path("guess").asDouble()).isEqualTo(0.20);
+        assertThat(params.path("slip").asDouble()).isEqualTo(0.10);
+
+        // Lectura sombra: marca explícita, sin calibrar, predicción del siguiente intento.
+        var report = shadow.shadow("Bucles");
+        assertThat(report.mode()).isEqualTo("shadow");
+        assertThat(report.calibrated()).isFalse();
+        assertThat(report.policyVersion()).isEqualTo("bkt-v1");
+        assertThat(report.params()).isEqualTo(Bkt.SYNTHETIC_V1);
+        assertThat(report.states()).singleElement().satisfies(state -> {
+            assertThat(state.nextPrediction()).isEqualTo(Bkt.predict(Bkt.SYNTHETIC_V1, state.mastery()));
+            assertThat(state.nextPrediction()).isBetween(0.0, 1.0);
+        });
+
+        // Sin concepto: todos los conceptos con observaciones elegibles o snapshot.
+        var all = shadow.shadow(null);
+        assertThat(all.states()).extracting(BktShadow.State::concept)
+                .containsExactlyInAnyOrder("Bucles", "Arrays");
+    }
+
+    @Test
+    void chronologicalOrderUsesSessionIdAsTieBreak() {
+        problem(602003);
+        var early = UUID.fromString("00000000-0000-0000-0000-000000000001");
+        var low = UUID.fromString("00000000-0000-0000-0000-000000000002");
+        var high = UUID.fromString("00000000-0000-0000-0000-000000000003");
+        // Se insertan en orden inverso al cronológico; manda finished_at y, en empate, session_id.
+        observation(602003, "Bucles", "INCLUDED", "AUTONOMOUS_SOLVED", BASE.plusDays(5), high);
+        observation(602003, "Bucles", "INCLUDED", "AUTONOMOUS_SOLVED", BASE, early);
+        observation(602003, "Bucles", "INCLUDED", "AUTONOMOUS_SOLVED", BASE.plusDays(5), low);
+
+        var state = shadow.recompute("Bucles");
+        assertThat(state.observations()).isEqualTo(3);
+        // El último aplicado es el de mayor session_id entre los del último finished_at.
+        assertThat(state.lastSessionId()).isEqualTo(high);
+        assertThat(state.lastFinishedAt()).isEqualTo(BASE.plusDays(5));
+        assertThat(state.mastery()).isEqualTo(expectedAfterCorrects(3));
+    }
+
+    @Test
+    void recomputeAfterDeletingSnapshotIsIdentical() {
+        problem(602004);
+        observation(602004, "Bucles", "INCLUDED", "AUTONOMOUS_SOLVED", BASE, UUID.randomUUID());
+        observation(602004, "Bucles", "INCLUDED", "ASSISTED_SOLVED", BASE.plusDays(1), UUID.randomUUID());
+
+        var before = shadow.recompute("Bucles");
+        jdbc.update("DELETE FROM bkt_shadow_snapshot WHERE concept='Bucles'");
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM bkt_shadow_snapshot", Integer.class)).isZero();
+
+        var after = shadow.recompute("Bucles");
+        assertThat(after.mastery()).isEqualTo(before.mastery());
+        assertThat(after.observations()).isEqualTo(before.observations());
+        assertThat(after.correct()).isEqualTo(before.correct());
+        assertThat(after.lastSessionId()).isEqualTo(before.lastSessionId());
+        assertThat(after.lastFinishedAt()).isEqualTo(before.lastFinishedAt());
+    }
+
+    @Test
+    void unknownConceptHasInitialStateWithNoObservations() {
+        var report = shadow.shadow("ConceptoInexistente");
+        assertThat(report.states()).singleElement().satisfies(state -> {
+            assertThat(state.observations()).isZero();
+            assertThat(state.correct()).isZero();
+            assertThat(state.mastery()).isEqualTo(0.30);
+            assertThat(state.nextPrediction()).isCloseTo(0.41, org.assertj.core.api.Assertions.offset(1e-12));
+            assertThat(state.lastSessionId()).isNull();
+            assertThat(state.lastFinishedAt()).isNull();
+        });
+    }
+
+    @Test
+    void reconstructionAfterBackupV3RestoreIsIdentical() {
+        problem(602005);
+        observation(602005, "Bucles", "INCLUDED", "AUTONOMOUS_SOLVED", BASE, UUID.randomUUID());
+        observation(602005, "Bucles", "INCLUDED", "AUTONOMOUS_SOLVED", BASE.plusDays(1), UUID.randomUUID());
+        observation(602005, "Bucles", "INCLUDED", "REVIEW", BASE.plusDays(2), UUID.randomUUID());
+        var before = shadow.recompute("Bucles");
+
+        var copy = backup.export();
+        assertThat(copy.path("version").asInt()).isEqualTo(3);
+        // La proyección BKT no entra en la copia v3.
+        assertThat(copy.path("tables").has("bkt_shadow_snapshot")).isFalse();
+        assertThat(copy.path("tables").path("learning_observation")).hasSize(3);
+
+        var generation = jdbc.queryForObject("SELECT generation FROM workspace", UUID.class);
+        var empty = backup.delete(generation, "BORRAR");
+        // Al borrar/restaurar, la proyección se descarta: se reconstruye replayando.
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM bkt_shadow_snapshot", Integer.class)).isZero();
+        backup.restore(empty.generation(), copy);
+
+        var after = shadow.recompute("Bucles");
+        assertThat(after.mastery()).isEqualTo(before.mastery());
+        assertThat(after.observations()).isEqualTo(before.observations());
+        assertThat(after.correct()).isEqualTo(before.correct());
+        assertThat(after.lastSessionId()).isEqualTo(before.lastSessionId());
+        assertThat(after.lastFinishedAt()).isEqualTo(before.lastFinishedAt());
+    }
+
+    @Test
+    void endpointReturnsShadowReportOverHttp() throws Exception {
+        problem(602006);
+        observation(602006, "Bucles", "INCLUDED", "AUTONOMOUS_SOLVED", BASE, UUID.randomUUID());
+
+        Db dbWrapper = new Db(jdbc, new ObjectMapper(),
+                new TransactionTemplate(new DataSourceTransactionManager(jdbc.getDataSource())));
+        Practice practice = new Practice(dbWrapper);
+        Catalog catalog = new Catalog(dbWrapper, practice);
+        Learning learning = new Learning(dbWrapper, catalog, practice);
+        var api = new WorkspaceApi(catalog, practice, null, null, learning, null,
+                new Backup(dbWrapper, learning), null, null, new BktShadow(dbWrapper));
+        MockMvc mvc = MockMvcBuilders.standaloneSetup(api).build();
+
+        mvc.perform(get("/api/v1/learning/bkt/shadow").param("concept", "Bucles"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.mode").value("shadow"))
+                .andExpect(jsonPath("$.calibrated").value(false))
+                .andExpect(jsonPath("$.policyVersion").value("bkt-v1"))
+                .andExpect(jsonPath("$.params.initialMastery").value(0.30))
+                .andExpect(jsonPath("$.params.transition").value(0.15))
+                .andExpect(jsonPath("$.params.guess").value(0.20))
+                .andExpect(jsonPath("$.params.slip").value(0.10))
+                .andExpect(jsonPath("$.states[0].concept").value("Bucles"))
+                .andExpect(jsonPath("$.states[0].observations").value(1))
+                .andExpect(jsonPath("$.states[0].correct").value(1));
+    }
+}

@@ -262,6 +262,7 @@ incluyen `code`, `detail` y `diagnosticId`; `409` indica desactualización,
 | `/dashboard`, `/sessions`, `/workspace/preferences` | Evidencias, sesiones y preferencias. |
 | `/dashboard/evidence/{problemId}?page=0` | Procedencia de los indicadores del reto; 30 sesiones cerradas por página. Reto ausente: `404`; página inválida: `400`. |
 | `/learning-observations[?problemId=…]` | Observaciones adaptativas capturadas al cerrar sesiones (R-601, `oportunidades-v1`); orden `finished_at ASC, session_id ASC`. Sin código, reflexiones ni notas. Modo sombra: no alimenta el dashboard. |
+| `/learning/bkt/shadow[?concept=…]` | Prototipo BKT en sombra (R-602, `bkt-v1` sin calibrar): mastery y predicción por concepto con conteos, política y parámetros; recalcula replayando observaciones elegibles. No alimenta dashboard ni progreso. |
 | `/backup`, `/personal-data/deletion` | Exportar, restaurar una copia íntegra y borrar datos con confirmación. |
 
 Desde `algora-es-3`, una consulta avanzada puede incluir un extracto de la entrada y salida esperada de una muestra pública de la versión vigente (hasta 500 unidades UTF-16 por campo, con indicador de recorte). Una propuesta vacía o con el texto `null` se devuelve como `null`, también al consultar el historial.
@@ -414,6 +415,34 @@ Contrato técnico de la taxonomía (el pedagógico, en [learning-engine](learnin
   clasificaciones persistidas, `Catalog.needsReview` ni las observaciones R-601
   (congelan nombre y huella de su momento); sin migración: no hay cambios de esquema
   ni del formato de copia.
+
+### Prototipo BKT en sombra (R-602)
+
+- **Núcleo**: `es.retolab.Bkt` (puro, sin BD): `Params(initialMastery,
+  transition, guess, slip)` finitos en [0,1]; `predict`, `update` por
+  acierto/fallo y `replay` secuencial determinista que devuelve la serie
+  de estados posteriores. Fórmulas y rechazo de probabilidad cero según
+  [learning-engine](learning-engine.md#prototipo-bkt-en-modo-sombra-r-602-implementado-en-rama).
+  Política `bkt-v1` con el vector sintético (0.30, 0.15, 0.20, 0.10) sin
+  calibrar como defecto.
+- **Elegibilidad**: solo `learning_observation` `INCLUDED` +
+  `AUTONOMOUS_SOLVED`/`ASSISTED_SOLVED`, orden `(finished_at, session_id)`,
+  por concepto congelado. `REVIEW` y todo `EXCLUDED` fuera: en v1 no hay
+  negativos fiables, así que con los datos actuales solo hay aciertos.
+- **Persistencia**: migración aditiva `V10` crea `bkt_shadow_snapshot`
+  (PK `(concept, policy_version)`; mastery, observaciones aplicadas,
+  aciertos, última observación `finished_at`/`session_id`, `params`
+  jsonb, `computed_at`). `BktShadow.recompute(concept)` replaya y hace
+  upsert en una transacción; la lectura nunca depende de que exista
+  snapshot. La tabla no entra en la copia v3 y `Backup` la descarta al
+  borrar y al restaurar: tras restaurar v3 se reconstruye idéntica
+  replayando las observaciones restauradas.
+- **Lectura**: `GET /api/v1/learning/bkt/shadow[?concept=…]` devuelve
+  `{mode: "shadow", calibrated: false, policyVersion, params, states[]}`
+  (concepto válido ≤150 caracteres; sin concepto, unión de conceptos
+  elegibles y con snapshot ordenada y acotada a 200). Cada estado lleva
+  mastery, `nextPrediction`, conteos y última observación aplicada. Sin
+  frontend en este incremento; no toca dashboard, progreso ni repasos.
 
 ## Flujos y fronteras de confianza
 

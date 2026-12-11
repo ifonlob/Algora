@@ -26,9 +26,10 @@ class WorkspaceApi {
     private final Backup backup;
     private final CodeRunner runner;
     private final ChatProvider chatProvider;
+    private final BktShadow bktShadow;
 
     WorkspaceApi(Catalog catalog, Practice practice, Importer importer, Runs runs, Learning learning, Tutor tutor,
-                 Backup backup, CodeRunner runner, ChatProvider chatProvider) {
+                 Backup backup, CodeRunner runner, ChatProvider chatProvider, BktShadow bktShadow) {
         this.catalog = catalog;
         this.practice = practice;
         this.importer = importer;
@@ -38,6 +39,7 @@ class WorkspaceApi {
         this.backup = backup;
         this.runner = runner;
         this.chatProvider = chatProvider;
+        this.bktShadow = bktShadow;
     }
 
     @GetMapping("/workspace")
@@ -192,6 +194,13 @@ class WorkspaceApi {
     @GetMapping("/learning-observations")
     List<Learning.LearningObservation> learningObservations(@RequestParam(required = false) Integer problemId) {
         return learning.learningObservations(problemId);
+    }
+
+    // Modo sombra (R-602): lectura del prototipo BKT sin calibrar; no alimenta
+    // dashboard, progreso ni fechas de repaso.
+    @GetMapping("/learning/bkt/shadow")
+    BktShadow.ShadowReport bktShadow(@RequestParam(required = false) String concept) {
+        return bktShadow.shadow(concept);
     }
 
     @PostMapping("/sessions")

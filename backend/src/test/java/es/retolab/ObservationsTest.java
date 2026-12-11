@@ -50,6 +50,7 @@ class ObservationsTest {
     private static Learning learning;
     private static Catalog catalog;
     private static Backup backup;
+    private static BktShadow bktShadow;
     private static int problemId = 116;
     private static int problemId2 = 117;
 
@@ -81,6 +82,7 @@ class ObservationsTest {
         catalog = new Catalog(dbWrapper, practice);
         learning = new Learning(dbWrapper, catalog, practice);
         backup = new Backup(dbWrapper, learning);
+        bktShadow = new BktShadow(dbWrapper);
     }
 
     @AfterAll
@@ -335,7 +337,8 @@ class ObservationsTest {
 
     private JsonNode evidenceResponse(int problem, int page) throws Exception {
         var api = MockMvcBuilders.standaloneSetup(
-                new WorkspaceApi(catalog, practice, null, runs, learning, null, backup, null, null)).build();
+                new WorkspaceApi(catalog, practice, null, runs, learning, null, backup, null, null,
+                        bktShadow)).build();
         var response = api.perform(get("/api/v1/dashboard/evidence/{problemId}", problem).param("page", String.valueOf(page)))
                 .andExpect(status().isOk()).andReturn().getResponse();
         var evidence = (ObjectNode) json.readTree(response.getContentAsByteArray());

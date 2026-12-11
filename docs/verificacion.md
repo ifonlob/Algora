@@ -792,3 +792,39 @@ Secuencia reproducida en PostgreSQL desechable, con las cabeceras de escritura d
   de cierre M2 de lotes con cobertura real sigue abierto en el ROADMAP.
   Skills no disponibles por carga nativa: se continuó con el patrón JDBC y
   los dobles existentes, registrándolo aquí.
+
+### Prototipo BKT en modo sombra (R-602)
+
+- 11 de diciembre de 2026, rama `feature/r-602-bkt` desde `eab518d`
+  (apilada sobre R-501/R-204; sin push ni PR: el agente principal conserva
+  Git/PR). F-014/F-015, INV-06/13. Skills `property-based-testing` y
+  `test-driven-development` cargadas por la herramienta nativa `skill`
+  en esta sesión (sin la limitación registrada en R-204). El `pom.xml` no
+  declara librería PBT (jqwik/quickcheck): las propiedades se ejercitan
+  con bucles de rejilla y un `Random` con semilla fija, sin añadir
+  dependencias.
+- RED (TDD): `cd backend && ./mvnw -B test -Dtest=BktTest,BktShadowTest`
+  falló en compilación por ausencia de `Bkt`/`BktShadow` (funcionalidad
+  inexistente), antes de implementar.
+- GREEN dirigido, misma orden: **14/14** (`BktTest` 8: vector sintético
+  exacto (0.30,0.15,0.20,0.10) → predicción 0.41, acierto 0.709756,
+  fallo 0.193220 con tolerancia ≤1e-6; rechazo de parámetros no finitos
+  o fuera de [0,1] y de probabilidad cero; rango [0,1] y predicción en
+  rango en 3000 secuencias aleatorias con semilla; solo aciertos no
+  decreciente con G+S≤1; solo fallos no creciente cuando el primer paso
+  desciende —condición explícita, contada—; determinismo del `replay` y
+  orden relevante salvo T=0; `BktShadowTest` 6 en PostgreSQL 17.12 real
+  vía Testcontainers con Flyway V1–V10: ignora REVIEW y EXCLUDED con
+  conteo exacto, orden `(finished_at, session_id)`, snapshot con
+  params/política, recompute idéntico tras borrar el snapshot y
+  reconstrucción idéntica tras exportar/restaurar v3, endpoint HTTP).
+- Regresión completa: `cd backend && ./mvnw -B test` →
+  **177 pruebas, 0 fallos, 0 errores, BUILD SUCCESS**.
+- Estado «no concluyente» (el exigido por la evaluación de
+  learning-engine): no hay calibración con datos reales ni comparación
+  contra las reglas vigentes; los parámetros `bkt-v1` son el vector
+  sintético de referencia, etiquetados «sin calibrar». Con la
+  elegibilidad v1 (solo resueltos INCLUDED) no existen negativos
+  evaluables, así que solo se ejercitan actualizaciones por acierto
+  contra datos almacenados. Nada de esto acredita mejora pedagógica;
+  queda para R-603/R-610. `scripts/task check` no se ejecutó.

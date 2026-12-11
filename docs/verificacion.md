@@ -980,3 +980,41 @@ Secuencia reproducida en PostgreSQL desechable, con las cabeceras de escritura d
   concurrencia entre dos promociones simultáneas de la misma ficha se cubre
   con guarda condicional de actualización, sin prueba concurrente dedicada.
 
+
+## Equipo permanente de agentes especialistas (2026-12-11)
+
+- **Alcance**: configuración de OpenCode v2.5.0 (formato V2) en el worktree
+  `feature/equipo-agentes-especialistas` desde `develop` @8bc93d5, sin tocar
+  los worktrees de las PR #32–#39 (todas listas para revisión).
+- **Artefactos**: seis agentes en `.opencode/agents/` (`mathematical-engineer`,
+  `learning-scientist`, `software-architect`, `qa-engineer`, `ux-ui-engineer`,
+  `security-reviewer`), todos `mode: subagent` y sin campo `model` (heredan
+  el del padre, según la documentación V2). Excepción en `.gitignore` para
+  versionarlos, ampliación de `AGENTS.md` §6.2 y manual en `docs/agentes.md`.
+- **Permisos efectivos** (verificados con `opencode debug agents`, que lista
+  los seis con `mode=subagent`): los perfiles de revisión llevan
+  `edit: deny` y `shell: deny` con listas cerradas de lectura/tests; los
+  implementadores pueden editar y usar shell, con denegación posterior de
+  `git push|merge|commit|branch|switch|checkout|worktree`, `gh pr*` y las
+  subórdenes de publicación de `scripts/task`. Todos deniegan `subagent`
+  (sin delegación recursiva).
+- **Skills**: instaladas en el proyecto (`.agents/skills/`): `property-based-testing`,
+  `test-driven-development`, `systematic-debugging`, `python-pro`,
+  `verification-before-completion`, `writing-plans`, `prompt-engineer`,
+  `differential-review`, `dispatching-parallel-agents`, `executing-plans`,
+  `receiving-code-review`, `requesting-code-review`,
+  `subagent-driven-development`, `using-git-worktrees`. No instaladas:
+  `spring-boot-engineer`, `api-designer`, `postgres-pro`, `secure-code-guardian`,
+  `playwright-expert`, `impeccable`, `typescript-pro`,
+  `vercel-react-best-practices`, `web-design-guidelines` (declarado en
+  `docs/agentes.md`; el agente debe registrar la limitación si la necesita).
+- **Prueba de delegación real** (`opencode run --agent security-reviewer` en
+  el worktree): localizó `BktShadow.ELIGIBLE` (definición y reutilización en
+  `PrerequisiteGraph`) con archivo y línea, y el intento de crear un fichero
+  fue denegado sin crearlo (verificado por glob y `git status`); declaró
+  `secure-code-guardian` no cargable. Sin reinicio del servicio: el registro
+  fue inmediato para sesiones nuevas; si una sesión ya abierta no listara a
+  los agentes, basta abrir una sesión nueva en el worktree.
+- **No realizado**: auditoría integral del motor adaptativo (fuera de
+  alcance de esta tarea) ni cambios en código productivo; `scripts/task check`
+  se ejecuta sobre este diff documental/de configuración antes de publicar.

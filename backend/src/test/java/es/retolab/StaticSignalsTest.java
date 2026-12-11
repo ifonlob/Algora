@@ -191,6 +191,58 @@ class StaticSignalsTest {
     }
 
     @Test
+    void cppRawStringsWithEmptyDelimiterAndEncodingPrefixesAreDiscarded() {
+        // Delimitador vacío: el cierre es )" y las comillas internas no terminan el literal.
+        var empty = analyze("const char *s = R\"(say \"for\" while)\";", Language.CPP);
+        assertThat(count(empty, "LOOPS")).isZero();
+
+        var u8 = analyze("const char *s = u8R\"(for)\";", Language.CPP);
+        assertThat(count(u8, "LOOPS")).isZero();
+
+        var u = analyze("const char *s = uR\"delim(for)delim\";", Language.CPP);
+        assertThat(count(u, "LOOPS")).isZero();
+
+        var bigU = analyze("const char *s = UR\"(for)\";", Language.CPP);
+        assertThat(count(bigU, "LOOPS")).isZero();
+
+        var wide = analyze("const wchar_t *s = LR\"(for)\";", Language.CPP);
+        assertThat(count(wide, "LOOPS")).isZero();
+
+        // El descarte termina en el cierre correcto: un bucle real posterior sí cuenta (1).
+        var after = analyze("const char *s = R\"(for)\"; for (int i = 0; i < 1; i++) { }", Language.CPP);
+        assertThat(count(after, "LOOPS")).isEqualTo(1);
+    }
+
+    @Test
+    void identifierEndingInRawPrefixIsNotARawString() {
+        // varR no es prefijo válido (hay letras de identificador antes de la secuencia):
+        // la cadena ordinaria "(a" termina en la segunda comilla y el for siguiente cuenta.
+        var analysis = analyze("auto s = varR\"(a\" for )\";", Language.CPP);
+        assertThat(count(analysis, "LOOPS")).isEqualTo(1);
+    }
+
+    @Test
+    void doWhileContributesTwoKeywordHitsAndTernaryIsNotConditional() {
+        var loop = analyze("int main(void) { int x = 5; do { x--; } while (x > 3); return x; }", Language.C);
+        assertThat(count(loop, "LOOPS")).isEqualTo(2); // do + while, un solo bucle
+
+        var ternary = analyze("class solution { static int f(int x) { return x > 0 ? 1 : 2; } }",
+                Language.JAVA);
+        assertThat(count(ternary, "CONDITIONALS")).isZero();
+    }
+
+    @Test
+    void javaTextBlockContentDoesNotCount() {
+        String code = "class solution { public static void main(String[] args) {"
+                + " String s = \"\"\"\n for while if Scanner \n \"\"\";"
+                + " } }";
+        var analysis = analyze(code, Language.JAVA);
+        assertThat(count(analysis, "LOOPS")).isZero();
+        assertThat(count(analysis, "CONDITIONALS")).isZero();
+        assertThat(count(analysis, "CONSOLE_INPUT")).isZero();
+    }
+
+    @Test
     void mainRecursionIsReportedApartFromRecursion() {
         String java = """
                 class solution {

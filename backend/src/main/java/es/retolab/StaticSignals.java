@@ -18,7 +18,9 @@ import java.util.UUID;
  * <p><b>Preproceso.</b> Antes de buscar patrones se descartan comentarios
  * de línea ({@code //}) y de bloque ({@code /* ... *}{@code /}), literales
  * de cadena y de carácter (y bloques de texto Java {@code """..."""}) y
- * literales crudos C++ ({@code R"delim(...)delim"}), sustituyéndolos por
+ * literales crudos C++ (prefijos {@code R}, {@code u8R}, {@code uR},
+ * {@code UR} y {@code LR}, con delimitador posiblemente vacío:
+ * {@code R"delim(...)delim"}), sustituyéndolos por
  * espacios (conservando saltos de línea). En C/C++ también se descartan
  * las directivas del preprocesador (líneas {@code #...} con sus
  * continuaciones {@code \}, incluidos los cuerpos de macros: limitación
@@ -471,17 +473,20 @@ final class StaticSignals {
                 i = skipDelimited(code, i, out, "\"\"\"");
                 continue;
             }
-            if (language == Language.CPP && c == 'R' && i + 1 < n && code.charAt(i + 1) == '"'
-                    && (i == 0 || !Character.isJavaIdentifierPart(code.charAt(i - 1)))) {
-                int openParen = code.indexOf('(', i + 2);
-                if (openParen > i + 2 && openParen - (i + 2) <= 16) {
-                    String delimiter = code.substring(i + 2, openParen);
-                    String terminator = ")" + delimiter + "\"";
-                    int end = code.indexOf(terminator, openParen);
-                    int stop = end < 0 ? n : end + terminator.length();
-                    appendBlank(code, i, stop, out);
-                    i = stop;
-                    continue;
+            if (language == Language.CPP) {
+                int rawQuote = rawStringQuote(code, i);
+                if (rawQuote >= 0) {
+                    int openParen = code.indexOf('(', rawQuote + 1);
+                    if (openParen >= rawQuote + 1 && openParen - (rawQuote + 1) <= 16
+                            && validRawDelimiter(code, rawQuote + 1, openParen)) {
+                        String delimiter = code.substring(rawQuote + 1, openParen);
+                        String terminator = ")" + delimiter + "\"";
+                        int end = code.indexOf(terminator, openParen);
+                        int stop = end < 0 ? n : end + terminator.length();
+                        appendBlank(code, i, stop, out);
+                        i = stop;
+                        continue;
+                    }
                 }
             }
             if (c == '"') {
@@ -496,6 +501,37 @@ final class StaticSignals {
             i++;
         }
         return out.toString();
+    }
+
+    /**
+     * Índice de la comilla de apertura si en {@code i} empieza un raw string
+     * C++ ({@code R"}, {@code u8R"}, {@code uR"}, {@code UR"} o {@code LR"}),
+     * o -1. Criterio de borde: la secuencia de prefijo válida no puede ir
+     * precedida de un carácter de identificador (sería la cola de un
+     * identificador ordinario como {@code varR}, no un prefijo).
+     */
+    private static int rawStringQuote(String code, int i) {
+        int quote;
+        if (code.startsWith("u8R\"", i)) {
+            quote = i + 3;
+        } else if (code.startsWith("uR\"", i) || code.startsWith("UR\"", i) || code.startsWith("LR\"", i)) {
+            quote = i + 2;
+        } else if (code.charAt(i) == 'R' && i + 1 < code.length() && code.charAt(i + 1) == '"') {
+            quote = i + 1;
+        } else {
+            return -1;
+        }
+        if (i > 0 && Character.isJavaIdentifierPart(code.charAt(i - 1))) return -1;
+        return quote;
+    }
+
+    /** Delimitador raw string válido (posible vacío): sin espacios ni {@code " \ ( )} (máx. 16, ya acotado). */
+    private static boolean validRawDelimiter(String code, int from, int to) {
+        for (int i = from; i < to; i++) {
+            char c = code.charAt(i);
+            if (Character.isWhitespace(c) || c == '"' || c == '\\' || c == '(' || c == ')') return false;
+        }
+        return true;
     }
 
     private static boolean onlySpacesSinceNewline(StringBuilder out) {

@@ -887,3 +887,20 @@ Secuencia reproducida en PostgreSQL desechable, con las cabeceras de escritura d
   No se midió acuerdo con clasificaciones revisadas ni beneficio
   alguno: la tarea queda EN CURSO en rama y la decisión de
   incorporación es R-607. Sin frontend ni persistencia nueva.
+- Corrección tras revisión independiente (mismo día, sin bloqueantes):
+  las raw strings C++ con delimitador vacío (`R"(...)"`) o con prefijo
+  de codificación (`u8R`, `uR`, `UR`, `LR`) escapaban al descarte y un
+  patrón dentro del literal contaba (p. ej. `LOOPS=1` en
+  `R"(say "for" while)"`), contradiciendo el javadoc. Ahora se aceptan
+  ambos casos distinguiendo el prefijo válido de la cola de un
+  identificador ordinario (`varR"(a" for )"` cuenta el `for` tras la
+  cadena ordinaria). Tests nuevos: los cinco prefijos con/son sin
+  delimitador sin `LOOPS`, cierre correcto con bucle real posterior
+  (`LOOPS=1`), negativo `varR`, y casos directos `do…while` = 2
+  aciertos, ternario sin `CONDITIONALS` y text block Java sin conteos.
+  RED: el test nuevo de raw strings falló antes del arreglo (1 fallo);
+  GREEN dirigido `./mvnw -B test -Dtest=StaticSignalsTest,StaticSignalsEndpointTest`
+  → **17/17**; batería completa `./mvnw -B test` → **206 pruebas,
+  0 fallos, BUILD SUCCESS**. El javadoc ahora enumera los prefijos y
+  el delimitador vacío; `learning-engine.md` ya afirmaba el descarte
+  genérico y pasa a ser cierto sin cambios.

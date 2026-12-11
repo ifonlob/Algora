@@ -301,6 +301,84 @@ pequeño es evidencia insuficiente para interpretar el número: el
 estado expone predicción y conteos y no se inventan intervalos de
 confianza en esta PR.
 
+## Señales estáticas léxicas (R-606, `señales-v1`, implementado en rama)
+
+Núcleo puro `es.retolab.StaticSignals` (sin BD, sin red, sin ejecutar ni
+compilar el código analizado y sin dependencias nuevas de parsing): un
+analizador léxico propio y acotado que primero descarta comentarios,
+literales de cadena/carácter (y bloques de texto Java y literales crudos
+C++), y en C/C++ las directivas del preprocesador, y después cuenta
+patrones sobre tokens. Sin `main` o con llaves desbalanceadas no lanza:
+devuelve las señales parciales obtenibles con `braceBalanced=false`. El
+patrón léxico exacto de cada señal está en el javadoc de la clase; en
+resumen:
+
+| Señal | Patrón (tokens ya limpios) | Propuesta de concepto |
+|---|---|---|
+| `LOOPS` | palabra ∈ {for, while, do} (un `do…while` aporta 2) | `bucles` |
+| `CONDITIONALS` | palabra `if` (sin ternario) | `condicionales` |
+| `CONSOLE_INPUT` | Java: `Scanner`; C: `scanf/fscanf/sscanf/gets/fgets(`; C++: `cin` | `entrada-y-salida` |
+| `CONSOLE_OUTPUT` | Java: `System.out`; C: `printf/fprintf/sprintf/snprintf/puts/putchar/fputs/fputc(`; C++: `cout` | `entrada-y-salida` |
+| `RECURSION` | llamada `f(` dentro del cuerpo de la definición detectada de `f`, con `f ≠ main` | `recursion` |
+| `MAIN_RECURSION` | el mismo patrón restringido a `main(` (separada, nunca sumada a `RECURSION`) | `recursion` |
+| `MAP` / `SET` | Java: tipos `Map/HashMap/…`, `Set/HashSet/…`; C++: `map/unordered_map/…`, `set/unordered_set/…` seguidos de `<` | `map-y-set` |
+| `LIST` | Java: `List/ArrayList/…`; C++: `vector/list/deque/queue/stack/priority_queue` seguidos de `<` | `colecciones` |
+| `ARRAY` | Java: `[]` declarador o `new tipo[n]`; C/C++: declarador precedido por token de tipo (la indexación `a[i]` tras `=`, `(`, `return` o `.` no cuenta) | `arrays` |
+| `SORT` | llamada `sort(` o `qsort(` (cubre `Arrays.sort`, `Collections.sort`, `std::sort`) | `ordenacion` |
+
+**Separación radical de la evidencia.** Una señal afirma únicamente que
+un patrón léxico aparece; la propuesta lleva siempre
+`status: "propuesta"`, va fusionada por concepto (p. ej. `MAP`+`SET` →
+una propuesta `map-y-set`) y el tipo `Proposal` no expone nivel,
+confianza ni justificación de clasificación revisada. Nada escribe en
+`pedagogy`/`study.classification` ni alimenta dashboard, evidencia,
+observaciones (R-601) ni indicadores; `sort` se reconoce y nunca se
+penaliza. El único acceso es de solo lectura sobre una revisión ya
+almacenada: `GET /api/v1/problems/{id}/revisions/{revisionId}/signals`
+(sin recibir código por HTTP, sin devolverlo en la respuesta y con 404
+si la revisión no es de ese reto). Sin persistencia ni migración nuevas,
+sin frontend en este incremento. La incorporación, el rechazo o la
+continuidad de estas señales se decide en R-607, midiendo falsos
+positivos/negativos contra clasificaciones revisadas y decidir si
+aportan algo sobre las reglas vigentes.
+
+**Falsos positivos y negativos conocidos del enfoque léxico** (no hay
+resolución de nombres, tipos ni expansión de macros):
+
+- **Macros (C/C++):** las directivas `#define` se descartan enteras, así
+  que un bucle, llamada o declaración generados por una macro no se
+  detectan (falso negativo); un macro que abre/cierra llaves puede
+  desbalancear el conteo y degradar el resultado a parcial.
+- **Sobrecarga y llamadas cualificadas:** una llamada a otra sobrecarga
+  con el mismo nombre dentro de la definición cuenta como recursión
+  (falso positivo), igual que `this.f()` u `objeto.f()` en Java; la
+  recursión indirecta o mutua (f→g→f) no se detecta (falso negativo,
+  fijado en prueba). En C++, funciones definidas fuera de su clase
+  (`void Cls::metodo()`) se reconocen por el patrón nombre+paréntesis+
+  bloque, pero un constructor/destructor o una plantilla explícita
+  pueden escapar o coincidir por nombre.
+- **Lambdas:** la «recursión» a través de una lambda asignada a una
+  variable (`std::function` en C++, campos funcionales en Java) no se
+  atribuye a ninguna definición con nombre (falso negativo); un cuerpo
+  de lambda anidado dentro de una definición sí se escanea como parte
+  de ella.
+- **Clases anidadas (Java):** los rangos de definición se solapan; una
+  autollamada de un método de una clase local/anidada puede atribuirse
+  también al método envolvente con el mismo nombre.
+- **Colecciones y consola por nombre:** basta el token de tipo (Java)
+  o el tipo seguido de `<` (C++) — una variable llamada `vector`,
+  `cin` sombreado con otra cosa, o un `sort` propio del estudiante
+  cuentan como la señal (falso positivo por homonimia). A la inversa,
+  alias (`using`, importaciones estáticas, `var`, `auto` sin `<…>`),
+  `BufferedReader` y la entrada por `System.in` a pelo no cuentan
+  (falso negativo).
+- **Arrays en C/C++:** listas de declaradores (`int x, a[3];`), typedefs
+  de array y punteros a array escapan a la regla; un declarador tras un
+  tipo en una declaración puede contar aunque el `[` final sea de otra
+  cosa en código no compilable (el analizador no exige que el código
+  compile: analiza también borradores rotos, y lo declara con
+  `braceBalanced`).
+
 ## Evaluación y activación
 
 Ejecutar inicialmente en modo sombra, sin escribir en los indicadores de

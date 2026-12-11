@@ -264,6 +264,7 @@ incluyen `code`, `detail` y `diagnosticId`; `409` indica desactualización,
 | `/dashboard/evidence/{problemId}?page=0` | Procedencia de los indicadores del reto; 30 sesiones cerradas por página. Reto ausente: `404`; página inválida: `400`. |
 | `/learning-observations[?problemId=…]` | Observaciones adaptativas capturadas al cerrar sesiones (R-601, `oportunidades-v1`); orden `finished_at ASC, session_id ASC`. Sin código, reflexiones ni notas. Modo sombra: no alimenta el dashboard. |
 | `/learning/bkt/shadow[?concept=…]` | Prototipo BKT en sombra (R-602, `bkt-v1` sin calibrar): mastery y predicción por concepto con conteos, política y parámetros; recalcula replayando observaciones elegibles. No alimenta dashboard ni progreso. |
+| `/problems/{id}/revisions/{revisionId}/signals` | Señales estáticas léxicas de una revisión almacenada (R-606, `señales-v1`): solo lectura, sin código en la solicitud ni en la respuesta; propuestas siempre `propuesta`. No ejecuta nada ni escribe clasificaciones ni indicadores. |
 | `/backup`, `/personal-data/deletion` | Exportar, restaurar una copia íntegra y borrar datos con confirmación. |
 
 Desde `algora-es-3`, una consulta avanzada puede incluir un extracto de la entrada y salida esperada de una muestra pública de la versión vigente (hasta 500 unidades UTF-16 por campo, con indicador de recorte). Una propuesta vacía o con el texto `null` se devuelve como `null`, también al consultar el historial.
@@ -453,6 +454,28 @@ Contrato técnico de la taxonomía (el pedagógico, en [learning-engine](learnin
   recalcula antes de responder, un snapshot rancio se autocorrige en la
   siguiente lectura. Sin frontend en este incremento; no toca dashboard,
   progreso ni repasos.
+
+### Señales estáticas léxicas (R-606)
+
+- **Núcleo**: `es.retolab.StaticSignals` (puro, sin BD/red/ejecución ni
+  dependencias de parsing): limpia comentarios y literales —y en C/C++
+  las directivas del preprocesador— y cuenta patrones léxicos sobre
+  tokens (bucles, condicionales, consola por lenguaje, recursión directa
+  con `main` aparte, Map/Set/List, arrays y `sort` neutro), con el
+  patrón exacto de cada señal en su javadoc y la tabla de mapeo a
+  conceptos de `taxonomia-v1` como propuestas `status: "propuesta"`
+  (sin nivel ni confianza) en
+  [learning-engine](learning-engine.md#señales-estáticas-léxicas-r-606-señales-v1-implementado-en-rama),
+  incluidos sus falsos positivos/negativos conocidos.
+- **Lectura**: `GET /api/v1/problems/{id}/revisions/{revisionId}/signals`
+  reutiliza `Practice.revision(id, revisionId)` (404 si la revisión no
+  es de ese reto) y devuelve `{revisionId, problemId, language,
+  analysis{policyVersion, language, braceBalanced, signals[],
+  proposals[]}}` sin el código fuente. No se acepta código arbitrario
+  por HTTP —analizar por revisión almacenada no abre superficie nueva—,
+  no hay persistencia ni migración, y el resultado no alimenta
+  clasificaciones, dashboard ni observaciones. Sin frontend; la
+  decisión de incorporación es R-607.
 
 ## Flujos y fronteras de confianza
 

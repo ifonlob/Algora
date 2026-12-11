@@ -839,3 +839,51 @@ Secuencia reproducida en PostgreSQL desechable, con las cabeceras de escritura d
   `cd backend && ./mvnw -B test -Dtest=BktTest,BktShadowTest` →
   **17/17**; batería completa `./mvnw -B test` → **180 pruebas,
   0 fallos, BUILD SUCCESS**.
+
+### Señales estáticas léxicas (R-606)
+
+- 11 de diciembre de 2026, rama `feature/r-606-analisis-estatico` desde
+  `origin/develop` @`e17756a` (sin push ni PR: el agente principal
+  conserva Git/PR). F-013–F-015 en su separación señal/evidencia;
+  invariantes de que una señal léxica nunca certifica corrección ni
+  dominio y de que ninguna propuesta escribe clasificaciones. Skills
+  `property-based-testing` y `test-driven-development` cargadas por la
+  herramienta nativa `skill` en esta sesión (disponibles); el `pom.xml`
+  no declara librería PBT (jqwik/quickcheck): las propiedades
+  (determinismo y monotonicidad al añadir un `for` real) se ejercitan
+  con un bucle de 400 snippets con `Random` de semilla fija, sin añadir
+  dependencias. Sin parsers externos: análisis léxico propio.
+- RED (TDD): `cd backend && ./mvnw -B test -Dtest=StaticSignalsTest`
+  falló en compilación por ausencia de `StaticSignals`
+  (funcionalidad inexistente), antes de implementar. Dos correcciones
+  durante GREEN quedaron registradas en el diff: el conteo de
+  `CONSOLE_INPUT` en Java cuenta tipo y constructor (`Scanner` ×2 en
+  el snippet canónico), y el test de endpoint no confunde el campo
+  `code` de una señal con el código fuente.
+- Dirigido: `./mvnw -B test -Dtest=StaticSignalsTest,StaticSignalsEndpointTest`
+  → **13/13, BUILD SUCCESS**: positivos por lenguaje (Java/C/C++:
+  bucles, condicionales, consola propia, recursión directa con `main`
+  aparte, Map/Set/List, arrays sin contar indexación, `sort`/`qsort`
+  neutro); negativos con patrones en comentarios de línea/bloque y en
+  literales de cadena/carácter (incluida `std::cin`/`std::cout` y
+  `vector<` en comentarios); recursión indirecta no afirmada; sin
+  `main`, llaves desbalanceadas, vacío y `null` sin excepción (señales
+  parciales con `braceBalanced=false`); 400 iteraciones de
+  determinismo/monotonicidad con semilla fija; toda propuesta con
+  `status=propuesta`, concepto canónico de `taxonomia-v1` verificado
+  contra `Taxonomy` y sin campos de nivel/confianza en el tipo. El
+  endpoint se ejercita sobre PostgreSQL 17 real vía Testcontainers
+  (Flyway completo): devuelve señales de la revisión almacenada sin
+  código en solicitud ni respuesta y 404 para una revisión de otro reto.
+- Regresión completa: `cd backend && ./mvnw -B test` →
+  **202 pruebas, 0 fallos, 0 errores, BUILD SUCCESS** (1 min 48 s).
+  `scripts/task check` no se ejecutó en este incremento.
+- Límites y estado no concluyente: por diseño no se compila ni ejecuta
+  el código analizado (ni siquiera se exige que compile), no hay
+  resolución de nombres/tipos ni expansión de macros; los falsos
+  positivos/negativos conocidos (macros, sobrecarga, lambdas, clases
+  anidadas, homonimias, alias) están enumerados en
+  [learning-engine](learning-engine.md#señales-estáticas-léxicas-r-606-señales-v1-implementado-en-rama).
+  No se midió acuerdo con clasificaciones revisadas ni beneficio
+  alguno: la tarea queda EN CURSO en rama y la decisión de
+  incorporación es R-607. Sin frontend ni persistencia nueva.

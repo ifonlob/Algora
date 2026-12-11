@@ -336,7 +336,7 @@ Roles: ai-engineer, research, backend, database, frontend, QA. Requisitos F-002,
 | R-603 | Comparar BKT con las reglas vigentes; estudiar calibración y representación de incertidumbre. | P2 / L | R-602 |
 | R-604 | Definir unidad y valoración de repaso; evaluar FSRS frente a intervalos configurables. | P2 / L | R-508, R-601 |
 | R-605 | Prototipar FSRS con librería evaluada, reloj controlado y fallback; sin migración automática. | P2 / L | R-604 |
-| R-606 | Evaluar análisis estático Java/C/C++ para señales de estructuras y patrones, sin ejecución adicional. | P2 / L | R-501, M1 |
+| R-606 | Evaluar análisis estático Java/C/C++ para señales de estructuras y patrones, sin ejecución adicional. | P2 / L | R-501, M1 | EN CURSO en rama `feature/r-606-analisis-estatico` — prototipo léxico determinista `señales-v1` como propuestas, sin ejecución ni escritura de clasificaciones ([señales estáticas](docs/learning-engine.md#señales-estáticas-léxicas-r-606-señales-v1-implementado-en-rama)); pendiente de integración y de la decisión R-607 |
 | R-607 | Decisión de incorporación, rechazo o continuidad de cada experimento. | P2 / M | R-603, R-605, R-606 |
 | R-608 | Evaluar Elo monousuario con dificultades ancladas y parámetros explícitos; validar su utilidad antes de activarlo. | P3 / XL | R-601, R-502 |
 | R-609 | Comparar el recomendador híbrido con las reglas vigentes y explicar cada sugerencia a partir de sus factores. | P2 / L | R-507, R-602, R-506, R-608, R-605 |

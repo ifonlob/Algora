@@ -44,8 +44,22 @@ class Importer {
     private static final Pattern ARCHIVE = Pattern.compile("/pub/problems/v[0-9]{3,}/[0-9]{2}/sam/[a-zA-Z0-9_.-]+\\.zip");
     private static final Pattern VOLUME = Pattern.compile("/ws/volume/[1-9][0-9]*/problems/?");
     private static final int CAP = 1024 * 1024;
-    enum Mode { STARTER, CATALOG, PROBLEM, VOLUME }
-    record Request(@NotNull Mode mode, @Size(max = 200) String url, Integer volume) {}
+    enum Mode { STARTER, CATALOG, PROBLEM, VOLUME, BATCH }
+    static final int BATCH_MAX_IDS = 50;
+    static final int PROBLEM_MIN_ID = 100;
+    static final int PROBLEM_MAX_ID = 999999;
+    /** Códigos estables del informe por ficha de un lote BATCH (R-204). */
+    static final String BATCH_SIN_MUESTRA_PUBLICA = "SIN_MUESTRA_PUBLICA";
+    static final String BATCH_FALLO_IMPORTACION = "FALLO_IMPORTACION";
+
+    /**
+     * {@code ids} es un campo aditivo opcional que solo usa el modo BATCH (lista explícita
+     * de fichas); los modos existentes lo ignoran. El constructor de tres argumentos se
+     * conserva para no romper a los consumidores actuales.
+     */
+    record Request(@NotNull Mode mode, @Size(max = 200) String url, Integer volume, List<Integer> ids) {
+        Request(Mode mode, String url, Integer volume) { this(mode, url, volume, null); }
+    }
     record Job(UUID id, Mode mode, Integer target, String state, int processed, JsonNode errors, OffsetDateTime createdAt) {}
     private record Cached(String etag, String modified, byte[] body, OffsetDateTime at) {}
     private record Download(byte[] body, OffsetDateTime at) {}
@@ -105,16 +119,53 @@ class Importer {
         if (request.mode() == Mode.VOLUME && (target == null || target < 1 || target > 9999)) {
             throw Api.invalid("Elige un volumen descubierto.");
         }
+        List<Integer> batch = request.mode() == Mode.BATCH ? validateBatch(request.ids()) : null;
         return db.write(generation, () -> {
             db.sql.queryForObject("SELECT pg_advisory_xact_lock(854001) IS NULL", Boolean.class);
             Job active = db.one("SELECT * FROM import_job WHERE state IN ('QUEUED','RUNNING')", this::jobRow);
             if (active != null) {
-                if (active.mode() == request.mode() && java.util.Objects.equals(active.target(), target)) return active;
+                if (active.mode() == request.mode() && java.util.Objects.equals(active.target(), target)
+                        && (batch == null || batchIds(active.id()).equals(batch))) return active;
                 throw Api.busy("Ya se está importando contenido. Espera a que termine el trabajo.");
+            }
+            if (batch != null) {
+                return db.one("INSERT INTO import_job(mode,target,batch_ids,state) VALUES (?,NULL,?::jsonb,'QUEUED') RETURNING *",
+                        this::jobRow, request.mode().name(), db.encode(batch));
             }
             return db.one("INSERT INTO import_job(mode,target,state) VALUES (?,?,'QUEUED') RETURNING *",
                     this::jobRow, request.mode().name(), target);
         });
+    }
+
+    /**
+     * Validación del lote antes de crear el trabajo: 1..{@value #BATCH_MAX_IDS} ids distintos,
+     * cada uno en el rango válido de problema (100..999999, el mismo del esquema). Sin job
+     * parcial ante cualquier incumplimiento.
+     */
+    private static List<Integer> validateBatch(List<Integer> ids) {
+        if (ids == null || ids.isEmpty()) {
+            throw Api.invalid("El lote debe incluir al menos un identificador de ficha.");
+        }
+        if (ids.size() > BATCH_MAX_IDS) {
+            throw Api.invalid("El lote admite como máximo " + BATCH_MAX_IDS + " fichas.");
+        }
+        if (ids.stream().anyMatch(id -> id == null || id < PROBLEM_MIN_ID || id > PROBLEM_MAX_ID)) {
+            throw Api.invalid("Cada ficha del lote debe tener un identificador entre " + PROBLEM_MIN_ID
+                    + " y " + PROBLEM_MAX_ID + ".");
+        }
+        if (new HashSet<>(ids).size() != ids.size()) {
+            throw Api.invalid("El lote no puede repetir la misma ficha.");
+        }
+        return List.copyOf(ids);
+    }
+
+    private List<Integer> batchIds(UUID jobId) {
+        JsonNode stored = db.one("SELECT batch_ids FROM import_job WHERE id=?",
+                (row, n) -> db.node(row, "batch_ids"), jobId);
+        if (stored == null || !stored.isArray()) return List.of();
+        var ids = new ArrayList<Integer>(stored.size());
+        stored.forEach(node -> ids.add(node.asInt()));
+        return List.copyOf(ids);
     }
 
     Job latest() {
@@ -141,6 +192,7 @@ class Importer {
                     importProblems(job, ids, errors, processed, false);
                 }
                 case PROBLEM -> importProblems(job, List.of(job.target()), errors, processed, true);
+                case BATCH -> importBatch(job, batchIds(job.id()), errors, processed);
                 case CATALOG, VOLUME -> {
                     var discovered = new HashSet<Integer>();
                     for (Volume volume : volumes()) {
@@ -193,6 +245,53 @@ class Importer {
             }
             update(job.id(), processed[0], errors, "RUNNING");
         }
+    }
+
+    /**
+     * Lote revisable (R-204): procesa los ids explícitos en el orden de la petición.
+     * «Preparada» exige correspondencia comprobable —fuente actual y muestra pública
+     * de esa huella (salida y validación las impone el esquema)—, la misma semántica
+     * que el inventario de cobertura (R-203). Las ya preparadas se omiten sin tocar
+     * la red (reanudable e idempotente). {@code processed} cuenta preparadas u
+     * omitidas; las incidencias quedan en {@code errors} como
+     * {@code #<id> <CODIGO>: <detalle>}. Una ficha ya preparada (omitida
+     * sin red) o recién preparada cuenta en {@code processed} y no genera
+     * entrada en {@code errors}: el informe persistido no distingue ambas
+     * (una entrada de éxito en {@code errors} rompería la regla del estado);
+     * {@link #BATCH_SIN_MUESTRA_PUBLICA} y {@link #BATCH_FALLO_IMPORTACION}
+     * sí generan entrada en {@code errors} y no cuentan.
+     */
+    private void importBatch(Job job, List<Integer> ids, List<String> errors, int[] processed)
+            throws InterruptedException, SourceLimit {
+        for (int id : ids) {
+            if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
+            try {
+                if (isPrepared(id)) {
+                    processed[0]++;
+                } else {
+                    importProblem(id, false);
+                    if (isPrepared(id)) {
+                        processed[0]++;
+                    } else {
+                        errors.add("#" + id + " " + BATCH_SIN_MUESTRA_PUBLICA
+                                + ": la ficha se importó sin muestra pública utilizable para la fuente vigente.");
+                    }
+                }
+            } catch (SourceLimit e) {
+                throw e;
+            } catch (IOException | Api e) {
+                errors.add("#" + id + " " + BATCH_FALLO_IMPORTACION + ": " + e.getMessage());
+            }
+            update(job.id(), processed[0], errors, "RUNNING");
+        }
+    }
+
+    private boolean isPrepared(int id) {
+        return Boolean.TRUE.equals(db.sql.queryForObject("""
+                SELECT EXISTS(SELECT 1 FROM problem_source s JOIN test_case t
+                    ON t.problem_id=s.problem_id AND t.source_version=s.fingerprint
+                    WHERE s.problem_id=? AND s.current)
+                """, Boolean.class, id));
     }
 
     private void update(UUID job, int processed, List<String> errors, String state) {

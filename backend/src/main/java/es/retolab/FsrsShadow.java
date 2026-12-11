@@ -1,0 +1,324 @@
+package es.retolab;
+
+import java.time.LocalDate;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
+import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
+import java.util.UUID;
+import org.springframework.stereotype.Service;
+
+/**
+ * Prototipo FSRS-7 en modo sombra (R-605, política {@code fsrs-v1}).
+ *
+ * <p><b>Replay.</b> Por problema, el estado se reconstruye SOLO desde las
+ * sesiones de repaso cerradas con valoración explícita ({@code review=true},
+ * {@code finished_at} no nulo y {@code review_rating} no nulo en
+ * {@code practice_session}), en orden determinista {@code finished_at ASC,
+ * id ASC}. Las sesiones cerradas sin valoración no cuentan ni se convierten:
+ * nunca se deriva un grado de tiempo, muestras ni resultados (R-604).
+ * Mapeo de grados a FSRS: el de la propia librería, fijado en
+ * {@link Learning.ReviewRating#fsrsRating} —AGAIN=1, HARD=2, GOOD=3,
+ * EASY=4—. La primera valoración es {@code initState}; las siguientes son
+ * {@code nextState} con los días transcurridos entre cierres valorados.
+ *
+ * <p><b>Días transcurridos (semántica fijada aquí).</b> Diferencia en días
+ * calendario UTC entre las fechas de cierre de dos valoraciones consecutivas,
+ * entero con mínimo 0: dos repasos valorados el mismo día UTC tienen 0 días
+ * transcurridos (el segundo se aplica con retención a t=0 del modelo). Es la
+ * granularidad de {@code study.review_at} (una {@code LocalDate}) y la que ya
+ * usa {@code ReviewSimulation} (días enteros). La propuesta redondea el
+ * intervalo continuo del núcleo igual que el simulador: {@code max(1,
+ * round(intervalo))} días desde la fecha UTC del último cierre valorado.
+ *
+ * <p><b>Reloj controlado.</b> Toda fecha de cálculo entra por parámetro
+ * ({@code computedAt} en cada método público y en {@link #replay}): esta
+ * clase no contiene ningún {@code now()} de pared. El endpoint declara el
+ * corte usando la fecha actual del servidor y la respuesta lo expone como
+ * {@code computedAt}. La propuesta se ancla en el último cierre valorado,
+ * nunca en {@code computedAt}.
+ *
+ * <p><b>Fallback honesto.</b> Sin ninguna valoración el estado es
+ * {@code SIN_VALORACIONES} y no hay propuesta ni fecha inventada. Con
+ * valoraciones, la propuesta es el último cierre valorado más el intervalo
+ * FSRS-7 a la retención objetivo versionada (0.90 provisional, política
+ * {@code fsrs-v1}); siempre se devuelve junto a {@code study.review_at}
+ * vigente para comparar, sin escribir ninguno de los dos.
+ *
+ * <p><b>Guarda anti-NaN (desviación deliberada respecto al ascendente).</b>
+ * El núcleo {@link Fsrs7} acota sus salidas, pero su curva de olvido solo
+ * acota la estabilidad por abajo ({@code weight2} puede desbordar a
+ * Infinity con una estabilidad finita enorme y producir NaN). Antes de
+ * serializar o proponer, este servicio exige un estado usable —componentes
+ * finitos, estabilidades en [0.0001, 36500] y dificultad en [1, 10], las
+ * cotas internas del núcleo— y un intervalo finito en [0, 36500]; si no, el
+ * problema queda {@code ESTADO_NO_FINITO} sin propuesta ni snapshot. Se
+ * rechaza en vez de recortar en silencio: recortar fabricaría una propuesta
+ * desde un estado inventado.
+ *
+ * <p><b>Persistencia y sombra.</b> {@code fsrs_shadow_snapshot} (V13) es una
+ * proyección reconstruible por (problema, política): estado serializado,
+ * conteo y última valoración, parámetros usados y {@code computedAt}. No
+ * entra en la copia v3: {@code Backup} la descarta al borrar/restaurar y se
+ * reconstruye replayando {@code practice_session}. Cada lectura recalcula
+ * antes de responder (el snapshot nunca es la verdad) y con 0 valoraciones
+ * no persiste filas fantasma. Este servicio no modifica
+ * {@code study.review_at} ni la programación vigente.
+ */
+@Service
+class FsrsShadow {
+    static final String MODE = "shadow";
+    static final String VERSION = "fsrs-v1";
+    static final double DESIRED_RETENTION = 0.90;
+    static final int MAX_PROBLEMS = 200;
+    static final String STATUS_SIN_VALORACIONES = "SIN_VALORACIONES";
+    static final String STATUS_CON_PROPUESTA = "CON_PROPUESTA";
+    static final String STATUS_ESTADO_NO_FINITO = "ESTADO_NO_FINITO";
+    // Cotas internas de Fsrs7 (S_MIN/S_MAX): la guarda del servicio las reutiliza.
+    static final double STABILITY_MIN = 0.0001;
+    static final double STABILITY_MAX = 36500.0;
+    private static final double DIFFICULTY_MIN = 1.0;
+    private static final double DIFFICULTY_MAX = 10.0;
+
+    /** Parámetros versionados de la política: retención objetivo y los 34 W por defecto (efectivos tras el recorte del núcleo). */
+    record PolicyParams(double desiredRetention, List<Double> parameters) {
+        PolicyParams {
+            if (!Double.isFinite(desiredRetention) || desiredRetention <= 0.0 || desiredRetention >= 1.0) {
+                throw new IllegalArgumentException("La retención objetivo FSRS debe ser finita y estar en (0, 1).");
+            }
+            if (parameters == null || parameters.size() != Fsrs7.PARAM_LEN) {
+                throw new IllegalArgumentException("La política FSRS exige exactamente " + Fsrs7.PARAM_LEN + " parámetros.");
+            }
+            for (Double parameter : parameters) {
+                if (parameter == null || !Double.isFinite(parameter)) {
+                    throw new IllegalArgumentException("Los parámetros FSRS deben ser finitos.");
+                }
+            }
+            parameters = List.copyOf(parameters);
+        }
+    }
+
+    static final PolicyParams POLICY = new PolicyParams(DESIRED_RETENTION,
+            java.util.Arrays.stream(Fsrs7.defaults().parameters()).boxed().toList());
+
+    /** Una valoración explícita ya leída de una sesión de repaso cerrada. */
+    record RatedReview(UUID sessionId, OffsetDateTime finishedAt, Learning.ReviewRating rating) {}
+
+    /**
+     * Estado en sombra de un problema. Componentes del estado FSRS y propuesta
+     * nulos en {@code SIN_VALORACIONES} y en {@code ESTADO_NO_FINITO};
+     * {@code reviewAt} es siempre la fecha vigente de {@code study} (o nula si
+     * no hay fila) y {@code deltaDays} es propuesta menos vigente cuando ambas
+     * existen.
+     */
+    record ProblemShadow(int problemId, String status, int ratingCount,
+                         Double stability, Double difficulty, Double stabilityFast,
+                         LocalDate proposedReviewAt, Long proposedIntervalDays,
+                         LocalDate reviewAt, Long deltaDays,
+                         OffsetDateTime lastRatedAt, UUID lastRatedSessionId, String lastRating,
+                         OffsetDateTime computedAt) {}
+
+    record ShadowReport(String mode, boolean calibrated, String policyVersion, PolicyParams params,
+                        List<ProblemShadow> problems, int totalProblems, boolean truncated,
+                        OffsetDateTime computedAt) {
+        ShadowReport {
+            problems = List.copyOf(problems);
+        }
+    }
+
+    private record StoredRow(UUID sessionId, OffsetDateTime finishedAt, String rating) {}
+
+    private final Db db;
+
+    FsrsShadow(Db db) {
+        this.db = db;
+    }
+
+    /**
+     * Replay puro y determinista: ordena por instante de cierre y desempata
+     * por id de sesión, aplica {@code initState}/{@code nextState} con la
+     * guarda anti-NaN y deriva la propuesta. Sin BD y sin reloj: {@code
+     * computedAt} es el corte declarado por el llamante.
+     */
+    static ProblemShadow replay(int problemId, List<RatedReview> rated, LocalDate reviewAt,
+                                OffsetDateTime computedAt) {
+        if (computedAt == null) {
+            throw new IllegalArgumentException("El cálculo FSRS en sombra exige un computedAt explícito.");
+        }
+        var sorted = new ArrayList<RatedReview>();
+        if (rated != null) {
+            for (RatedReview review : rated) {
+                if (review != null && review.sessionId() != null && review.finishedAt() != null
+                        && review.rating() != null) {
+                    sorted.add(review);
+                }
+            }
+        }
+        sorted.sort(Comparator.comparing((RatedReview review) -> review.finishedAt().toInstant())
+                .thenComparing(RatedReview::sessionId));
+        if (sorted.isEmpty()) {
+            return new ProblemShadow(problemId, STATUS_SIN_VALORACIONES, 0, null, null, null,
+                    null, null, reviewAt, null, null, null, null, computedAt);
+        }
+        RatedReview last = sorted.getLast();
+        try {
+            Fsrs7 fsrs = Fsrs7.defaults();
+            Fsrs7.State state = fsrs.initState(sorted.getFirst().rating().fsrsRating);
+            if (!isUsableState(state)) {
+                return nonFinite(problemId, sorted, reviewAt, computedAt);
+            }
+            for (int i = 1; i < sorted.size(); i++) {
+                long elapsed = elapsedDays(sorted.get(i - 1).finishedAt(), sorted.get(i).finishedAt());
+                state = fsrs.nextState(state, (double) elapsed, sorted.get(i).rating().fsrsRating);
+                if (!isUsableState(state)) {
+                    return nonFinite(problemId, sorted, reviewAt, computedAt);
+                }
+            }
+            double interval = fsrs.intervalAtRetention(state, DESIRED_RETENTION);
+            if (!Double.isFinite(interval) || interval < 0.0 || interval > STABILITY_MAX) {
+                return nonFinite(problemId, sorted, reviewAt, computedAt);
+            }
+            long intervalDays = Math.max(1L, Math.round(interval));
+            LocalDate lastRatedDate = utcDate(last.finishedAt());
+            LocalDate proposed = lastRatedDate.plusDays(intervalDays);
+            Long delta = reviewAt == null ? null : ChronoUnit.DAYS.between(reviewAt, proposed);
+            return new ProblemShadow(problemId, STATUS_CON_PROPUESTA, sorted.size(),
+                    state.stability(), state.difficulty(), state.stabilityFast(),
+                    proposed, intervalDays, reviewAt, delta,
+                    last.finishedAt(), last.sessionId(), last.rating().name(), computedAt);
+        } catch (IllegalArgumentException rejected) {
+            return nonFinite(problemId, sorted, reviewAt, computedAt);
+        }
+    }
+
+    /**
+     * Guarda anti-NaN del servicio: solo un estado con componentes finitos y
+     * dentro de las cotas del núcleo puede serializarse o producir propuesta.
+     */
+    static boolean isUsableState(Fsrs7.State state) {
+        return state != null
+                && Double.isFinite(state.stability())
+                && Double.isFinite(state.difficulty())
+                && Double.isFinite(state.stabilityFast())
+                && state.stability() >= STABILITY_MIN && state.stability() <= STABILITY_MAX
+                && state.stabilityFast() >= STABILITY_MIN && state.stabilityFast() <= STABILITY_MAX
+                && state.difficulty() >= DIFFICULTY_MIN && state.difficulty() <= DIFFICULTY_MAX;
+    }
+
+    /** Días calendario UTC entre dos cierres, con mínimo 0 (mismo día = 0). */
+    static long elapsedDays(OffsetDateTime previous, OffsetDateTime current) {
+        return Math.max(0L, ChronoUnit.DAYS.between(utcDate(previous), utcDate(current)));
+    }
+
+    private static LocalDate utcDate(OffsetDateTime at) {
+        return at.withOffsetSameInstant(ZoneOffset.UTC).toLocalDate();
+    }
+
+    private static ProblemShadow nonFinite(int problemId, List<RatedReview> sorted, LocalDate reviewAt,
+                                           OffsetDateTime computedAt) {
+        RatedReview last = sorted.getLast();
+        return new ProblemShadow(problemId, STATUS_ESTADO_NO_FINITO, sorted.size(), null, null, null,
+                null, null, reviewAt, null, last.finishedAt(), last.sessionId(), last.rating().name(), computedAt);
+    }
+
+    /**
+     * Recalcula el problema desde las sesiones valoradas y reproyecta el
+     * snapshot derivado en la misma transacción. Con proposal usable persiste
+     * el upsert por (problema, política) con el {@code computedAt} declarado;
+     * sin valoraciones (o con estado no finito) borra un snapshot previo y no
+     * persiste nada. Problema ausente del catálogo: 404, como el resto de la API.
+     */
+    ProblemShadow recompute(int problemId, OffsetDateTime computedAt) {
+        if (computedAt == null) {
+            throw new IllegalArgumentException("El cálculo FSRS en sombra exige un computedAt explícito.");
+        }
+        return db.transaction(() -> {
+            Boolean exists = db.sql.queryForObject("SELECT EXISTS(SELECT 1 FROM problem WHERE id=?)",
+                    Boolean.class, problemId);
+            if (!Boolean.TRUE.equals(exists)) {
+                throw Api.missing("El reto no está en el catálogo. Puedes importarlo por su enlace oficial.");
+            }
+            var stored = db.sql.query("""
+                    SELECT id,finished_at,review_rating FROM practice_session
+                    WHERE problem_id=? AND review AND finished_at IS NOT NULL AND review_rating IS NOT NULL
+                    ORDER BY finished_at ASC, id ASC
+                    """, (row, n) -> new StoredRow(row.getObject("id", UUID.class),
+                    row.getObject("finished_at", OffsetDateTime.class), row.getString("review_rating")),
+                    problemId);
+            var rated = new ArrayList<RatedReview>(stored.size());
+            for (StoredRow row : stored) {
+                Learning.ReviewRating rating;
+                try {
+                    rating = Learning.ReviewRating.parse(row.rating());
+                } catch (IllegalArgumentException unknown) {
+                    // Defensa ante una copia artesanal: el CHECK de V12 solo admite
+                    // los cuatro grados; uno desconocido no se convierte en dato.
+                    continue;
+                }
+                if (rating != null) {
+                    rated.add(new RatedReview(row.sessionId(), row.finishedAt(), rating));
+                }
+            }
+            LocalDate reviewAt = db.one("SELECT review_at FROM study WHERE problem_id=?",
+                    (row, n) -> row.getObject("review_at", LocalDate.class), problemId);
+            ProblemShadow replayed = replay(problemId, rated, reviewAt, computedAt);
+            if (STATUS_CON_PROPUESTA.equals(replayed.status())) {
+                db.sql.update("""
+                        INSERT INTO fsrs_shadow_snapshot(problem_id,policy_version,stability,difficulty,
+                            stability_fast,rating_count,last_rated_at,last_session_id,last_rating,
+                            desired_retention,params,computed_at)
+                        VALUES (?,?,?,?,?,?,?,?,?,?,?::jsonb,?)
+                        ON CONFLICT(problem_id,policy_version) DO UPDATE SET
+                            stability=excluded.stability,difficulty=excluded.difficulty,
+                            stability_fast=excluded.stability_fast,rating_count=excluded.rating_count,
+                            last_rated_at=excluded.last_rated_at,last_session_id=excluded.last_session_id,
+                            last_rating=excluded.last_rating,desired_retention=excluded.desired_retention,
+                            params=excluded.params,computed_at=excluded.computed_at
+                        """, problemId, VERSION, replayed.stability(), replayed.difficulty(),
+                        replayed.stabilityFast(), replayed.ratingCount(), replayed.lastRatedAt(),
+                        replayed.lastRatedSessionId(), replayed.lastRating(), DESIRED_RETENTION,
+                        db.encode(POLICY), computedAt);
+            } else {
+                db.sql.update("DELETE FROM fsrs_shadow_snapshot WHERE problem_id=? AND policy_version=?",
+                        problemId, VERSION);
+            }
+            return replayed;
+        });
+    }
+
+    /**
+     * Lectura en sombra. Con problema: su estado recalculado (404 si no existe
+     * en el catálogo; {@code SIN_VALORACIONES} si existe pero nadie lo valoró).
+     * Sin problema: todos los problemas con valoraciones o snapshot, en orden
+     * de id y acotados a {@link #MAX_PROBLEMS} con {@code totalProblems}/
+     * {@code truncated}. Cada problema se recalcula antes de responder.
+     */
+    ShadowReport shadow(Integer problemId, OffsetDateTime computedAt) {
+        if (computedAt == null) {
+            throw new IllegalArgumentException("El cálculo FSRS en sombra exige un computedAt explícito.");
+        }
+        if (problemId != null) {
+            ProblemShadow single = recompute(problemId, computedAt);
+            return new ShadowReport(MODE, false, VERSION, POLICY, List.of(single), 1, false, computedAt);
+        }
+        String universe = """
+                SELECT DISTINCT problem_id FROM practice_session
+                WHERE review AND finished_at IS NOT NULL AND review_rating IS NOT NULL
+                UNION
+                SELECT problem_id FROM fsrs_shadow_snapshot
+                WHERE policy_version=? AND rating_count>0
+                """;
+        int total = db.sql.queryForObject("SELECT count(*) FROM (" + universe + ") problems",
+                Integer.class, VERSION);
+        List<Integer> ids = db.sql.query("SELECT problem_id FROM (" + universe + ") problems"
+                + " ORDER BY problem_id LIMIT ?",
+                (row, n) -> row.getInt("problem_id"), VERSION, MAX_PROBLEMS);
+        var problems = new ArrayList<ProblemShadow>(ids.size());
+        for (int id : ids) {
+            problems.add(recompute(id, computedAt));
+        }
+        return new ShadowReport(MODE, false, VERSION, POLICY, problems, total, total > problems.size(), computedAt);
+    }
+}

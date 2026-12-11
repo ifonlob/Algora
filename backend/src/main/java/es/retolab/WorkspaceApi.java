@@ -4,6 +4,8 @@ import com.fasterxml.jackson.databind.JsonNode;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Size;
 import java.io.IOException;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -29,10 +31,11 @@ class WorkspaceApi {
     private final ClassificationReview classificationReview;
     private final BktShadow bktShadow;
     private final EloShadow eloShadow;
+    private final FsrsShadow fsrsShadow;
 
     WorkspaceApi(Catalog catalog, Practice practice, Importer importer, Runs runs, Learning learning, Tutor tutor,
                  Backup backup, CodeRunner runner, ChatProvider chatProvider, ClassificationReview classificationReview,
-                 BktShadow bktShadow, EloShadow eloShadow) {
+                 BktShadow bktShadow, EloShadow eloShadow, FsrsShadow fsrsShadow) {
         this.catalog = catalog;
         this.practice = practice;
         this.importer = importer;
@@ -45,6 +48,7 @@ class WorkspaceApi {
         this.classificationReview = classificationReview;
         this.bktShadow = bktShadow;
         this.eloShadow = eloShadow;
+        this.fsrsShadow = fsrsShadow;
     }
 
     @GetMapping("/workspace")
@@ -231,6 +235,14 @@ class WorkspaceApi {
     @GetMapping("/learning/elo/shadow")
     EloShadow.ShadowReport eloShadow() {
         return eloShadow.shadow();
+    }
+
+    // Modo sombra (R-605): propuesta FSRS-7 de solo lectura frente a la
+    // programación vigente; jamás escribe study.review_at. El corte declarado
+    // es la fecha actual del servidor (computedAt), nunca un now() del núcleo.
+    @GetMapping("/learning/fsrs/shadow")
+    FsrsShadow.ShadowReport fsrsShadow(@RequestParam(required = false) Integer problemId) {
+        return fsrsShadow.shadow(problemId, OffsetDateTime.now(ZoneOffset.UTC));
     }
 
     @PostMapping("/sessions")

@@ -265,6 +265,7 @@ incluyen `code`, `detail` y `diagnosticId`; `409` indica desactualización,
 | `/learning-observations[?problemId=…]` | Observaciones adaptativas capturadas al cerrar sesiones (R-601, `oportunidades-v1`); orden `finished_at ASC, session_id ASC`. Sin código, reflexiones ni notas. Modo sombra: no alimenta el dashboard. |
 | `/learning/bkt/shadow[?concept=…]` | Prototipo BKT en sombra (R-602, `bkt-v1` sin calibrar): mastery y predicción por concepto con conteos, política y parámetros; recalcula replayando observaciones elegibles. No alimenta dashboard ni progreso. |
 | `/learning/elo/shadow` | Prototipo Elo personal en sombra (R-608, `elo-v1` sin calibrar): rating, conteos por motivo (aplicadas/posteriores/repases/sin ancla/excluidas), soporte de la banda hipótesis 0.60–0.80 y problemas aplicados con D anclada, nivel y E en su momento (≤200, con `totalProblems`/`truncated`); recalcula replayando la primera oportunidad elegible por problema. No alimenta dashboard, progreso ni plan. |
+| `/learning/fsrs/shadow[?problemId=…]` | Prototipo FSRS-7 en sombra (R-605, `fsrs-v1` sin calibrar, retención objetivo 0.90 provisional): por problema, conteo de valoraciones, estado resumido, propuesta de fecha e intervalo, `reviewAt` vigente y delta en días (lista ≤200 con `totalProblems`/`truncated`); recalcula replayando repasos valorados con `computedAt` como corte declarado. Problema ausente: `404`; parámetro mal formado: `400`. Jamás escribe `study.review_at` ni el plan. |
 | `/backup`, `/personal-data/deletion` | Exportar, restaurar una copia íntegra y borrar datos con confirmación. |
 
 Desde `algora-es-3`, una consulta avanzada puede incluir un extracto de la entrada y salida esperada de una muestra pública de la versión vigente (hasta 500 unidades UTF-16 por campo, con indicador de recorte). Una propuesta vacía o con el texto `null` se devuelve como `null`, también al consultar el historial.
@@ -523,6 +524,63 @@ Contrato técnico de la taxonomía (el pedagógico, en [learning-engine](learnin
   nunca con dificultad inventada; listado acotado a 200 (rating y
   conteos cubren todo el historial); con 0 aplicadas no persiste
   ninguna fila. Sin frontend; no toca dashboard, progreso ni plan.
+
+### Prototipo FSRS en sombra (R-605)
+
+Decisión y semántica completa en [learning-engine](learning-engine.md#prototipo-fsrs-en-sombra-r-605-implementado-en-rama).
+
+- **Servicio**: `es.retolab.FsrsShadow` (patrón BKT/Elo). Por problema replaya
+  SOLO sesiones de repaso cerradas con valoración explícita (`review=true`,
+  `finished_at` y `review_rating` no nulos de `practice_session`), en orden
+  `finished_at ASC, id ASC`: primera valoración `Fsrs7.initState` y siguientes
+  `nextState` con los días calendario UTC entre cierres valorados (entero,
+  mínimo 0; dos el mismo día UTC = 0). Mapeo `AGAIN=1, HARD=2, GOOD=3, EASY=4`
+  (el de la propia librería, `Learning.ReviewRating.fsrsRating`). Las sesiones
+  sin valoración no cuentan ni se convierten en grado.
+- **Reloj controlado**: ningún `now()` en el servicio ni en el replay puro;
+  `computedAt` entra siempre por parámetro (en tests, un instante fijo). El
+  endpoint `GET /learning/fsrs/shadow` declara como corte la fecha actual del
+  servidor y la devuelve en la respuesta. La propuesta se ancla en la fecha
+  UTC del último cierre valorado más `max(1, round(intervalo a retención
+  objetivo))` días —la redondez ya fijada en `ReviewSimulation`—.
+- **Fallback y comparación**: sin valoraciones, estado `SIN_VALORACIONES`,
+  sin propuesta ni fecha inventada (visible al pedir un problema existente; el
+  listado solo incluye problemas con valoraciones o snapshot). Con
+  valoraciones, la respuesta devuelve siempre la propuesta junto al
+  `study.review_at` vigente y su `deltaDays` (propuesta − vigente, nulo si
+  falta alguno), sin escribir ninguno.
+- **Guarda anti-NaN**: antes de serializar o proponer se exige estado usable
+  (componentes finitos, estabilidades en [0.0001, 36500], dificultad en
+  [1, 10], las cotas internas de `Fsrs7`) e intervalo finito en [0, 36500];
+  en caso contrario el problema queda `ESTADO_NO_FINITO` sin propuesta ni
+  snapshot. Desviación deliberada frente al ascendente: la curva de olvido
+  Java solo acota la estabilidad por abajo y su `weight2` puede desbordar con
+  una estabilidad enorme; recortar en silencio fabricaría una propuesta desde
+  un estado inventado, así que el servicio rechaza (segunda línea: los
+  `CHECK` de rango de V13 en PostgreSQL).
+- **Persistencia**: migración aditiva `V13` crea `fsrs_shadow_snapshot`
+  (PK `(problem_id, policy_version)`; estabilidad lenta/rápida y dificultad,
+  `rating_count > 0`, última valoración `finished_at`/`session_id`/grado,
+  `desired_retention`, `params` jsonb con los 34 parámetros efectivos y
+  `computed_at` sin default de pared). Es una proyección reconstruible fuera
+  de la copia v3: `Backup` la descarta al borrar y al restaurar (como BKT/Elo)
+  y tras restaurar se reconstruye replayando `practice_session` (probado en
+  PostgreSQL 17). La lectura recalcula antes de responder —nunca lee el
+  snapshot como verdad— y con 0 valoraciones borra el snapshot previo sin
+  persistir filas fantasma.
+- **Lectura**: `GET /api/v1/learning/fsrs/shadow[?problemId=…]` devuelve
+  `{mode:"shadow", calibrated:false, policyVersion:"fsrs-v1",
+  params{desiredRetention:0.90, parameters[34]}, problems[], totalProblems,
+  truncated, computedAt}`. Por problema: `status`
+  (`CON_PROPUESTA`/`SIN_VALORACIONES`/`ESTADO_NO_FINITO`), `ratingCount`,
+  `stability`/`difficulty`/`stabilityFast`, `proposedReviewAt`,
+  `proposedIntervalDays`, `reviewAt`, `deltaDays`, `lastRatedAt`,
+  `lastRatedSessionId`, `lastRating`, `computedAt`. Sin problema, listado
+  acotado a 200 por `problem_id`; problema ausente `404`, parámetro mal
+  formado `400` (patrón del proyecto). Sin frontend; no toca dashboard,
+  progreso, plan ni `study.review_at`. La paridad binaria `f32` contra el
+  binario ascendente sigue pendiente (sin `cargo`/`rustc` en el entorno) y la
+  incorporación se decide en R-607.
 
 ### Unidad y valoración del repaso (R-604)
 

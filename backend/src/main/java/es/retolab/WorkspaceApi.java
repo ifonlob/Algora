@@ -33,10 +33,12 @@ class WorkspaceApi {
     private final EloShadow eloShadow;
     private final FsrsShadow fsrsShadow;
     private final HybridShadow hybridShadow;
+    private final PrerequisiteGraph prerequisiteGraph;
 
     WorkspaceApi(Catalog catalog, Practice practice, Importer importer, Runs runs, Learning learning, Tutor tutor,
                  Backup backup, CodeRunner runner, ChatProvider chatProvider, ClassificationReview classificationReview,
-                 BktShadow bktShadow, EloShadow eloShadow, FsrsShadow fsrsShadow, HybridShadow hybridShadow) {
+                 BktShadow bktShadow, EloShadow eloShadow, FsrsShadow fsrsShadow, HybridShadow hybridShadow,
+                 PrerequisiteGraph prerequisiteGraph) {
         this.catalog = catalog;
         this.practice = practice;
         this.importer = importer;
@@ -51,6 +53,7 @@ class WorkspaceApi {
         this.eloShadow = eloShadow;
         this.fsrsShadow = fsrsShadow;
         this.hybridShadow = hybridShadow;
+        this.prerequisiteGraph = prerequisiteGraph;
     }
 
     @GetMapping("/workspace")
@@ -234,6 +237,16 @@ class WorkspaceApi {
 
     // Modo sombra (R-608): lectura del prototipo Elo sin calibrar; no alimenta
     // dashboard, progreso ni plan.
+    @GetMapping("/learning/graph")
+    PrerequisiteGraph.GraphReport prerequisiteGraph() {
+        return prerequisiteGraph.graph();
+    }
+
+    @GetMapping("/learning/graph/readiness")
+    PrerequisiteGraph.ReadinessReport prerequisiteReadiness(@RequestParam String concept) {
+        return prerequisiteGraph.readiness(concept);
+    }
+
     @GetMapping("/learning/elo/shadow")
     EloShadow.ShadowReport eloShadow() {
         return eloShadow.shadow();

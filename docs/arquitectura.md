@@ -222,6 +222,7 @@ incluyen `code`, `detail` y `diagnosticId`; `409` indica desactualización,
 | `/problems/{id}/tutor`, `/tutor/{uuid}`, `/services` | Solicitar y leer consulta, cancelar, conocer configuración de servicios. El modelo se verifica al usarlo. |
 | `PUT /tutor/provider`, `DELETE /tutor/provider?version=…` | Sustituir o retirar la configuración temporal del tutor. Devuelven solo metadatos de `services.ai`. |
 | `/dashboard`, `/sessions`, `/workspace/preferences` | Evidencias, sesiones y preferencias. |
+| `/dashboard/evidence/{problemId}?page=0` | Procedencia de los indicadores del reto; 30 sesiones cerradas por página. Reto ausente: `404`; página inválida: `400`. |
 | `/backup`, `/personal-data/deletion` | Exportar, restaurar una copia íntegra y borrar datos con confirmación. |
 
 Desde `algora-es-3`, una consulta avanzada puede incluir un extracto de la entrada y salida esperada de una muestra pública de la versión vigente (hasta 500 unidades UTF-16 por campo, con indicador de recorte). Una propuesta vacía o con el texto `null` se devuelve como `null`, también al consultar el historial.
@@ -278,6 +279,30 @@ repasos vencidos, observaciones, tiempo disponible, temas
 elegidos y prerrequisitos practicados. Si faltan retos apropiados ofrece
 «datos insuficientes». El plan incluye fundamentos y rutas temáticas que
 enlazan al índice de conceptos del catálogo.
+
+El dashboard y el detalle se calculan cada uno en una lectura repetible
+con la misma versión de reglas (`pedagogia-v1`). El detalle identifica la
+clasificación revisada utilizada (fuente, huella SHA-256 del JSON de
+PostgreSQL, conceptos, nivel y procedencia); una provisional o ausente no
+aporta dominio. Las sesiones incluyen el UUID de cierre, revisión,
+lenguaje, fechas, tipo y motivo de inclusión o exclusión. Un caso que
+justifica el resultado lleva ID de ejecución, revisión ejecutada, versión
+de fuente, comparador, huella del perfil, fecha, prueba, intento, origen y
+resultado. El repaso referencia la primera práctica elegible del reto, incluso
+si aparece en otra página. Los resultados fuera del vocabulario se exponen
+como `UNKNOWN`; las fuentes y comparadores históricos fuera del formato
+vigente se restituyen como huellas opacas. Un perfil JSON `null` no
+demuestra compatibilidad. La huella identifica la representación guardada;
+la compatibilidad se decide en PostgreSQL por igualdad `jsonb`, no por
+igualdad de huellas.
+Las correcciones muestran una pareja compatible por reto; las observaciones
+del detalle muestran todos los intentos de ese reto que cuentan para
+la frecuencia de la categoría, manteniendo el límite de candidatos vigente.
+No se devuelven código, entradas, salidas ni reflexiones en este contrato.
+La copia v2 conserva los registros base: el detalle se vuelve a calcular
+con las reglas y clasificación vigentes, y puede variar si cambian la
+clasificación o el corte temporal. Cada página es una evaluación nueva;
+`evaluatedAt` permite distinguir lecturas en momentos diferentes.
 
 La copia JSON `retolab-workspace`, `version: 2`, contiene `settings`,
 `exportedAt` y `tables`: `problem`, `problem_source`, `test_case`, `draft`,

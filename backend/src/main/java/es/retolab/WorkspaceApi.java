@@ -175,6 +175,11 @@ class WorkspaceApi {
     @GetMapping("/dashboard")
     Learning.Dashboard dashboard() { return learning.dashboard(); }
 
+    @GetMapping("/dashboard/evidence/{problemId}")
+    Learning.ProblemEvidence problemEvidence(@PathVariable int problemId, @RequestParam(defaultValue = "0") int page) {
+        return learning.problemEvidence(problemId, page(page));
+    }
+
     @GetMapping("/sessions")
     List<Learning.Session> sessions(@RequestParam(defaultValue = "0") int page) { return learning.sessions(page(page)); }
 

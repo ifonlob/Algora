@@ -14,9 +14,48 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Transactional;
 
 @Service
 class Learning {
+    private static final String RULE_VERSION = "pedagogia-v1";
+    private static final int EVIDENCE_PAGE_SIZE = 30;
+    private static final Set<String> EVIDENCE_OUTCOMES = Set.of("MATCH", "DIFFERENT", "OBSERVED", "COMPILE_ERROR",
+            "RUNTIME_ERROR", "TIME_LIMIT", "MEMORY_LIMIT", "OUTPUT_LIMIT", "SERVICE_ERROR", "CANCELED");
+    private static final String SESSION_WINDOW = "s.finished_at>now()-interval '60 days'";
+    private static final String REFLECTION = "length(btrim(s.reflection))>=25";
+    private static final String SESSION_RULE = SESSION_WINDOW + " AND s.autonomous AND " + REFLECTION;
+    private static final String SESSION_WITNESS = """
+            FROM execution e JOIN revision er ON er.id=e.revision_id
+            JOIN execution_case c ON c.execution_id=e.id JOIN test_case t ON t.id=c.test_id
+            WHERE e.problem_id=s.problem_id AND e.state='DONE' AND e.source_version=src.fingerprint
+              AND er.language=r.language AND er.code=r.code AND e.finished_at BETWEEN s.started_at AND s.finished_at
+              AND t.origin IN ('PUBLIC','VALIDATED') AND c.result->>'outcome'='MATCH'
+              AND NOT EXISTS (SELECT 1 FROM execution_case other WHERE other.execution_id=e.id
+                              AND COALESCE(other.result->>'outcome','') NOT IN ('MATCH','OBSERVED'))
+            """;
+    private static final String CORRECTION_MATCH = """
+            e.state='DONE' AND e.finished_at>now()-interval '7 days' AND c.result->>'outcome'='MATCH'
+            """;
+    private static final String CORRECTION_WITNESS = """
+            FROM execution older JOIN execution_case failed ON failed.execution_id=older.id
+            JOIN revision old_rev ON old_rev.id=older.revision_id
+            WHERE older.problem_id=e.problem_id AND failed.test_id=c.test_id AND older.state='DONE'
+              AND older.finished_at<e.finished_at AND older.finished_at>now()-interval '30 days'
+              AND older.comparator=e.comparator AND older.profile=e.profile AND jsonb_typeof(e.profile)='object'
+              AND older.source_version IS NOT DISTINCT FROM e.source_version
+              AND old_rev.language=er.language AND old_rev.code<>er.code
+              AND failed.result->>'outcome' IN ('DIFFERENT','COMPILE_ERROR','RUNTIME_ERROR')
+            """;
+    private static final String CASE_COLUMNS = """
+            e.id,e.problem_id,e.revision_id,e.finished_at,e.source_version,e.comparator,e.profile,er.language,
+            c.test_id,c.attempt_id,t.origin,c.result->>'outcome' AS outcome
+            """;
+    private static final String CASE_RELATIONS = """
+            FROM execution e JOIN revision er ON er.id=e.revision_id
+            JOIN execution_case c ON c.execution_id=e.id JOIN test_case t ON t.id=c.test_id
+            """;
     static final List<String> SKILLS = List.of("Entrada y salida", "Enteros", "Condicionales", "Bucles", "Aritmética",
             "Arrays", "Cadenas", "Colecciones", "Map y Set", "Tipos y desbordamientos", "Recursión",
             "Búsqueda", "Ordenación", "Complejidad");
@@ -38,15 +77,26 @@ class Learning {
     record Session(UUID id, int problemId, UUID revisionId, String goal, int minutes, boolean review,
                    String reflection, Boolean autonomous, OffsetDateTime startedAt, OffsetDateTime finishedAt) {}
     record Skill(String name, String level, List<Integer> practiced, List<Integer> autonomous, List<Integer> reviewed) {}
-    record Evidence(UUID runId, int problemId, UUID revisionId, OffsetDateTime at) {}
+    record TestEvidence(UUID testId, UUID attemptId, String origin, String outcome) {}
+    record Evidence(UUID runId, int problemId, UUID revisionId, OffsetDateTime at, Language language,
+                    String sourceVersion, String comparator, String profileVersion, TestEvidence test) {}
     record Observation(String category, String label, int frequency, String confidence, List<Evidence> attempts) {}
     record Suggestion(String kind, Integer problemId, String title, String reason, List<Evidence> evidence) {}
     record Challenge(int id, String title) {}
     record Weekly(int executions, int hints, int reflections, int reviews, int corrections) {}
     record Dashboard(Challenge resume, List<Challenge> reviews, List<Suggestion> suggestions, List<Skill> skills,
-                     List<Observation> observations, Session active, Weekly week) {}
+                     List<Observation> observations, Session active, Weekly week, String ruleVersion) {}
+    record PracticeAnchor(UUID sessionId, OffsetDateTime finishedAt) {}
+    record SessionTrace(UUID sessionId, UUID revisionId, Language language, OffsetDateTime startedAt,
+                        OffsetDateTime finishedAt, boolean review, String reason, Evidence witness, PracticeAnchor priorPractice) {}
+    record CorrectionTrace(Evidence before, Evidence after) {}
+    record ObservationTrace(String category, int frequency, List<Evidence> attempts) {}
+    record ProblemEvidence(int problemId, String ruleVersion, OffsetDateTime evaluatedAt,
+                           Catalog.ClassificationEvidence classification, List<Evidence> activity, List<SessionTrace> sessions,
+                           int page, boolean more, CorrectionTrace correction, List<ObservationTrace> observations) {}
     private record Activity(Catalog.Problem problem, List<Evidence> runs, Set<Integer> autonomous, Set<Integer> reviewed) {}
     private record SessionEvidence(int problemId, boolean subsequentReview) {}
+    private record CorrectionCases(UUID before, UUID after) {}
 
     private final Db db;
     private final Catalog catalog;
@@ -158,6 +208,7 @@ class Learning {
         });
     }
 
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     Dashboard dashboard() {
         Preferences prefs = workspace().preferences();
         var classified = catalog.classifiedForLearning();
@@ -168,13 +219,7 @@ class Learning {
                 SELECT p.id,p.title FROM study st JOIN problem p ON p.id=st.problem_id
                 WHERE st.review_at<=CURRENT_DATE ORDER BY st.review_at,p.id LIMIT 40
                 """, this::challenge);
-        var recent = db.sql.query("""
-                SELECT e.id,e.problem_id,e.revision_id,e.finished_at FROM execution e
-                WHERE e.state='DONE' AND e.finished_at>now()-interval '60 days'
-                  AND EXISTS (SELECT 1 FROM execution_case c WHERE c.execution_id=e.id AND
-                    c.result->>'outcome' NOT IN ('SERVICE_ERROR','CANCELED'))
-                ORDER BY e.finished_at DESC LIMIT 300
-                """, this::evidence);
+        var recent = activityEvidence();
         Set<Integer> autonomous = new HashSet<>();
         Set<Integer> reviewed = new HashSet<>();
         for (SessionEvidence evidence : evidenceSessions()) {
@@ -197,20 +242,24 @@ class Learning {
                   (SELECT count(*) FROM practice_session WHERE finished_at>now()-interval '7 days'
                      AND btrim(reflection)<>'') AS reflections,
                   (SELECT count(*) FROM practice_session WHERE review AND finished_at>now()-interval '7 days') AS reviews,
-                  (SELECT count(DISTINCT e.problem_id) FROM execution e JOIN execution_case ok ON ok.execution_id=e.id
-                   WHERE e.state='DONE' AND e.finished_at>now()-interval '7 days' AND ok.result->>'outcome'='MATCH'
-                    AND EXISTS (
-                      SELECT 1 FROM execution older JOIN execution_case failed ON failed.execution_id=older.id
-                      JOIN revision old_rev ON old_rev.id=older.revision_id JOIN revision new_rev ON new_rev.id=e.revision_id
-                      WHERE older.problem_id=e.problem_id AND failed.test_id=ok.test_id AND older.state='DONE'
-                        AND older.finished_at<e.finished_at AND older.finished_at>now()-interval '30 days'
-                         AND older.comparator=e.comparator AND older.profile=e.profile
-                         AND older.source_version IS NOT DISTINCT FROM e.source_version
-                         AND old_rev.language=new_rev.language AND old_rev.code<>new_rev.code
-                         AND failed.result->>'outcome' IN ('DIFFERENT','COMPILE_ERROR','RUNTIME_ERROR')
-                    )) AS corrections
-                """, (r, n) -> new Weekly(r.getInt(1), r.getInt(2), r.getInt(3), r.getInt(4), r.getInt(5)));
-        return new Dashboard(resume, due, suggestions, skills, observations, activeSession(), week);
+                  (SELECT count(DISTINCT e.problem_id)
+                """ + CASE_RELATIONS + " WHERE " + CORRECTION_MATCH
+                + " AND EXISTS (SELECT 1 " + CORRECTION_WITNESS + ")) AS corrections",
+                (r, n) -> new Weekly(r.getInt(1), r.getInt(2), r.getInt(3), r.getInt(4), r.getInt(5)));
+        return new Dashboard(resume, due, suggestions, skills, observations, activeSession(), week, RULE_VERSION);
+    }
+
+    private List<Evidence> activityEvidence() {
+        return db.sql.query("SELECT " + CASE_COLUMNS + """
+                FROM execution e JOIN revision er ON er.id=e.revision_id
+                JOIN LATERAL (
+                    SELECT test_id,attempt_id,result FROM execution_case
+                    WHERE execution_id=e.id AND result->>'outcome' NOT IN ('SERVICE_ERROR','CANCELED')
+                    ORDER BY position LIMIT 1
+                ) c ON true JOIN test_case t ON t.id=c.test_id
+                WHERE e.state='DONE' AND e.finished_at>now()-interval '60 days'
+                ORDER BY e.finished_at DESC,e.id LIMIT 300
+                """, this::evidence);
     }
 
     private List<SessionEvidence> evidenceSessions() {
@@ -219,20 +268,89 @@ class Learning {
                     SELECT s.problem_id, s.review, s.started_at, s.finished_at FROM practice_session s
                     JOIN revision r ON r.id=s.revision_id
                     JOIN problem_source src ON src.problem_id=s.problem_id AND src.current
-                    WHERE s.finished_at>now()-interval '60 days' AND s.autonomous AND length(btrim(s.reflection))>=25
-                      AND EXISTS (
-                        SELECT 1 FROM execution e JOIN revision er ON er.id=e.revision_id
-                        WHERE e.problem_id=s.problem_id AND e.state='DONE' AND e.source_version=src.fingerprint
-                          AND er.language=r.language AND er.code=r.code AND e.finished_at BETWEEN s.started_at AND s.finished_at
-                          AND EXISTS (SELECT 1 FROM execution_case c JOIN test_case t ON t.id=c.test_id
-                                      WHERE c.execution_id=e.id AND t.origin IN ('PUBLIC','VALIDATED') AND c.result->>'outcome'='MATCH')
-                          AND NOT EXISTS (SELECT 1 FROM execution_case c WHERE c.execution_id=e.id
-                                      AND COALESCE(c.result->>'outcome','') NOT IN ('MATCH','OBSERVED')))
-                )
-                SELECT problem_id, MAX(started_at) FILTER (WHERE review)
+                     WHERE %s AND EXISTS (SELECT 1 %s)
+                 )
+                 SELECT problem_id, MAX(started_at) FILTER (WHERE review)
                     > MIN(finished_at) FILTER (WHERE NOT review) AS subsequent_review
                 FROM eligible GROUP BY problem_id HAVING bool_or(NOT review)
-                """, (r, n) -> new SessionEvidence(r.getInt("problem_id"), r.getBoolean("subsequent_review")));
+                """.formatted(SESSION_RULE, SESSION_WITNESS),
+                (r, n) -> new SessionEvidence(r.getInt("problem_id"), r.getBoolean("subsequent_review")));
+    }
+
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    ProblemEvidence problemEvidence(int problemId, int page) {
+        var classification = catalog.evidenceClassification(problemId);
+        boolean reviewed = "REVIEWED".equals(classification.status());
+        var firstPractice = reviewed ? db.one("""
+                SELECT s.id,s.finished_at FROM practice_session s
+                JOIN revision r ON r.id=s.revision_id JOIN problem_source src ON src.problem_id=s.problem_id AND src.current
+                WHERE s.problem_id=? AND NOT s.review AND %s AND EXISTS (SELECT 1 %s)
+                ORDER BY s.finished_at,s.id LIMIT 1
+                """.formatted(SESSION_RULE, SESSION_WITNESS), (row, n) ->
+                new PracticeAnchor(row.getObject("id", UUID.class), row.getObject("finished_at", OffsetDateTime.class)),
+                problemId) : null;
+        var sessions = db.sql.query("""
+                SELECT s.id AS session_id,r.id AS session_revision_id,r.language AS session_language,
+                    s.started_at AS session_start,s.finished_at AS session_end,s.review,s.autonomous,
+                    src.fingerprint IS NOT NULL AS has_source, %s AS in_window, %s AS reflected, witness.*
+                FROM practice_session s LEFT JOIN revision r ON r.id=s.revision_id
+                LEFT JOIN problem_source src ON src.problem_id=s.problem_id AND src.current
+                LEFT JOIN LATERAL (
+                    SELECT %s %s
+                    ORDER BY e.finished_at,e.id,c.position LIMIT 1
+                ) witness ON true
+                WHERE s.problem_id=? AND s.finished_at IS NOT NULL
+                ORDER BY s.finished_at DESC,s.id LIMIT ? OFFSET ?
+                """.formatted(SESSION_WINDOW, REFLECTION, CASE_COLUMNS, SESSION_WITNESS), (row, n) -> {
+            UUID revision = row.getObject("session_revision_id", UUID.class);
+            OffsetDateTime started = row.getObject("session_start", OffsetDateTime.class);
+            boolean review = row.getBoolean("review");
+            Evidence witness = row.getObject("id") == null ? null : evidence(row, n);
+            String reason = sessionReason(row, reviewed, revision, witness, firstPractice, started, review);
+            return new SessionTrace(row.getObject("session_id", UUID.class), revision,
+                    revision == null ? null : Language.valueOf(row.getString("session_language")),
+                    started, row.getObject("session_end", OffsetDateTime.class), review, reason, witness, review ? firstPractice : null);
+        }, problemId, EVIDENCE_PAGE_SIZE + 1, page * (long) EVIDENCE_PAGE_SIZE);
+        var observations = observationGroups(workspace().preferences()).entrySet().stream()
+                .filter(entry -> entry.getValue().size() >= 2)
+                .map(entry -> new ObservationTrace(entry.getKey(), entry.getValue().size(), entry.getValue().values().stream()
+                        .filter(attempt -> attempt.problemId() == problemId).toList()))
+                .filter(observation -> !observation.attempts().isEmpty()).toList();
+        var activity = reviewed ? activityEvidence().stream()
+                .filter(attempt -> attempt.problemId() == problemId).toList() : List.<Evidence>of();
+        return new ProblemEvidence(problemId, RULE_VERSION,
+                db.sql.queryForObject("SELECT now()", (row, n) -> row.getObject(1, OffsetDateTime.class)), classification,
+                activity,
+                sessions.stream().limit(EVIDENCE_PAGE_SIZE).toList(), page, sessions.size() > EVIDENCE_PAGE_SIZE,
+                correction(problemId), observations);
+    }
+
+    private static String sessionReason(ResultSet row, boolean reviewed, UUID revision, Evidence witness,
+                                        PracticeAnchor firstPractice, OffsetDateTime started, boolean review) throws SQLException {
+        if (!row.getBoolean("in_window")) return "OUTSIDE_WINDOW";
+        if (revision == null) return "NO_REVISION";
+        if (!reviewed) return "CLASSIFICATION_NOT_REVIEWED";
+        if (!row.getBoolean("has_source")) return "NO_CURRENT_SOURCE";
+        if (!row.getBoolean("autonomous")) return "AUTONOMY_NOT_DECLARED";
+        if (!row.getBoolean("reflected")) return "REFLECTION_TOO_SHORT";
+        if (witness == null) return "NO_ELIGIBLE_RUN";
+        if (!review) return "ELIGIBLE_PRACTICE";
+        return firstPractice != null && started.isAfter(firstPractice.finishedAt()) ? "ELIGIBLE_REVIEW" : "REVIEW_NOT_AFTER_PRACTICE";
+    }
+
+    private CorrectionTrace correction(int problemId) {
+        var pair = db.one("SELECT witness.attempt_id AS before,c.attempt_id AS after " + CASE_RELATIONS
+                + " JOIN LATERAL (SELECT failed.attempt_id " + CORRECTION_WITNESS + """
+                    ORDER BY older.finished_at DESC,older.id LIMIT 1
+                ) witness ON true
+                WHERE e.problem_id=? AND
+                """ + CORRECTION_MATCH + " ORDER BY e.finished_at DESC,e.id,c.position LIMIT 1",
+                (row, n) -> new CorrectionCases(row.getObject("before", UUID.class), row.getObject("after", UUID.class)), problemId);
+        return pair == null ? null : new CorrectionTrace(caseEvidence(pair.before()), caseEvidence(pair.after()));
+    }
+
+    private Evidence caseEvidence(UUID attemptId) {
+        return db.one("SELECT " + CASE_COLUMNS + CASE_RELATIONS + " WHERE c.attempt_id=?", this::evidence, attemptId);
     }
 
     private Skill skill(String name, List<Activity> activity) {
@@ -248,17 +366,15 @@ class Learning {
         return new Skill(name, level, practiced, autonomous, reviewed);
     }
 
-    private List<Observation> observations(Preferences prefs) {
-        var candidates = db.sql.query("""
-                SELECT e.id,e.problem_id,e.revision_id,e.finished_at,c.result->>'outcome' AS outcome,
-                       r.language,encode(sha256(convert_to(r.code,'UTF8')),'hex') AS code_hash,
+    private Map<String, Map<ObservedCode, Evidence>> observationGroups(Preferences prefs) {
+        var candidates = db.sql.query("SELECT " + CASE_COLUMNS + """
+                , encode(sha256(convert_to(er.code,'UTF8')),'hex') AS code_hash,
                        c.result->'difference'->>'actualChar' AS actual_char,
                        c.result->'difference'->>'expectedChar' AS expected_char
-                FROM execution e JOIN execution_case c ON c.execution_id=e.id
-                JOIN revision r ON r.id=e.revision_id
+                """ + CASE_RELATIONS + """
                 WHERE e.state='DONE' AND e.finished_at>now()-interval '30 days' AND
                   c.result->>'outcome' IN ('COMPILE_ERROR','RUNTIME_ERROR','DIFFERENT','TIME_LIMIT','MEMORY_LIMIT','OUTPUT_LIMIT')
-                ORDER BY e.finished_at DESC LIMIT 400
+                ORDER BY e.finished_at DESC,e.id,c.position LIMIT 400
                 """, (row, n) -> {
             String category = switch (row.getString("outcome")) {
                 case "COMPILE_ERROR" -> "compilacion";
@@ -276,7 +392,11 @@ class Learning {
             groups.computeIfAbsent(candidate.category(), ignored -> new LinkedHashMap<>())
                     .putIfAbsent(candidate.code(), candidate.evidence());
         }
-        return groups.entrySet().stream().filter(entry -> entry.getValue().size() >= 2).map(entry -> {
+        return groups;
+    }
+
+    private List<Observation> observations(Preferences prefs) {
+        return observationGroups(prefs).entrySet().stream().filter(entry -> entry.getValue().size() >= 2).map(entry -> {
             String label = switch (entry.getKey()) {
                 case "compilacion" -> "Errores de compilación repetidos. Revisa los diagnósticos originales.";
                 case "ejecucion" -> "Fallos durante la ejecución. Los diagnósticos no bastan para atribuir una causa común.";
@@ -354,8 +474,16 @@ class Learning {
     }
 
     private Evidence evidence(ResultSet row, int ignored) throws SQLException {
+        String outcome = row.getString("outcome");
+        String comparator = row.getString("comparator");
+        JsonNode profile = db.node(row, "profile");
         return new Evidence(row.getObject("id", UUID.class), row.getInt("problem_id"), row.getObject("revision_id", UUID.class),
-                row.getObject("finished_at", OffsetDateTime.class));
+                row.getObject("finished_at", OffsetDateTime.class), Language.valueOf(row.getString("language")),
+                Catalog.evidenceSource(row.getString("source_version")),
+                Comparison.VERSION.equals(comparator) ? comparator : "sha256:" + Db.hash(comparator),
+                profile != null && profile.isObject() ? Db.hash(profile.toString()) : null,
+                new TestEvidence(row.getObject("test_id", UUID.class), row.getObject("attempt_id", UUID.class),
+                        row.getString("origin"), outcome != null && EVIDENCE_OUTCOMES.contains(outcome) ? outcome : "UNKNOWN"));
     }
 
     private Challenge challenge(ResultSet row, int ignored) throws SQLException {

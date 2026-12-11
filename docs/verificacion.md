@@ -253,6 +253,27 @@ persistencia y protocolo con el doble; la verificación del aislamiento usa
 el ejecutor real. No se modificaron `Comparison.java`, `Runs.java` ni
 el comparador `lf-exacto-v1`.
 
+### Trazabilidad de los indicadores (R-505)
+
+- Base `e88e71b`, R-503 y R-504 integradas. F-014/015, INV-03/06/13.
+  `ObservationsTest` usa PostgreSQL 17 y Flyway V1–V6: compara IDs de
+  sesión, revisiones, caso, ejecución, fuente y regla con los registros
+  de origen. Un repaso simultáneo no consolida; invalidar la clasificación
+  excluye la sesión y conserva la corrección local independiente.
+- MockMvc sobre el servicio real y PostgreSQL desechable: la misma ruta
+  devuelve relaciones y huellas idénticas tras exportar, vaciar y restaurar
+  una copia v2, excluyendo el instante de evaluación. Un repaso sigue
+  apuntando a su práctica elegible cuando esta queda en otra página.
+- La revisión independiente detectó que un perfil o resultado libre en una
+  copia antigua podía filtrar contenido. La regresión reproduce la exposición
+  y verifica que el detalle conserva la huella y `UNKNOWN`, sin valores
+  libres del perfil o resultado. También cubre un perfil JSON `null` como
+  no comparable.
+- API Spring real con PostgreSQL 17 y la fixture de cronología: muestra
+  razones de inclusión/exclusión, devuelve `400`/`404` en los casos previstos
+  y conserva los 12 escenarios de R-503. Esta proyección no acredita capturas
+  históricas ni añade observaciones adaptativas.
+
 ### Observaciones de 30 días y comparación compatible (R-504)
 
 - **7 de diciembre de 2026**, rama `test/r-504-observaciones-30-dias`, base

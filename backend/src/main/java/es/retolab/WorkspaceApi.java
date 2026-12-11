@@ -183,6 +183,11 @@ class WorkspaceApi {
     @GetMapping("/sessions")
     List<Learning.Session> sessions(@RequestParam(defaultValue = "0") int page) { return learning.sessions(page(page)); }
 
+    @GetMapping("/learning-observations")
+    List<Learning.LearningObservation> learningObservations(@RequestParam(required = false) Integer problemId) {
+        return learning.learningObservations(problemId);
+    }
+
     @PostMapping("/sessions")
     @ResponseStatus(HttpStatus.CREATED)
     Learning.Session startSession(@RequestHeader(Api.WORKSPACE) UUID workspace, @Valid @RequestBody Learning.StartSession request) {
@@ -224,7 +229,7 @@ class WorkspaceApi {
 
     @GetMapping("/backup")
     ResponseEntity<JsonNode> export() {
-        return ResponseEntity.ok().header("Content-Disposition", "attachment; filename=\"algora-copia-v2.json\"").body(backup.export());
+        return ResponseEntity.ok().header("Content-Disposition", "attachment; filename=\"algora-copia-v3.json\"").body(backup.export());
     }
 
     @PostMapping("/backup")

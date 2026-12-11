@@ -20,6 +20,7 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 class Learning {
     private static final String RULE_VERSION = "pedagogia-v1";
+    private static final String OBSERVATION_POLICY = "oportunidades-v1";
     private static final int EVIDENCE_PAGE_SIZE = 30;
     private static final Set<String> EVIDENCE_OUTCOMES = Set.of("MATCH", "DIFFERENT", "OBSERVED", "COMPILE_ERROR",
             "RUNTIME_ERROR", "TIME_LIMIT", "MEMORY_LIMIT", "OUTPUT_LIMIT", "SERVICE_ERROR", "CANCELED");
@@ -94,6 +95,15 @@ class Learning {
     record ProblemEvidence(int problemId, String ruleVersion, OffsetDateTime evaluatedAt,
                            Catalog.ClassificationEvidence classification, List<Evidence> activity, List<SessionTrace> sessions,
                            int page, boolean more, CorrectionTrace correction, List<ObservationTrace> observations) {}
+    record LearningObservation(UUID id, UUID sessionId, int problemId, UUID revisionId, Language language,
+                               OffsetDateTime startedAt, OffsetDateTime finishedAt, boolean review, Boolean autonomous,
+                               int reflectionLength, String concept, String classificationStatus,
+                               String classificationSourceVersion, String classificationVersion,
+                               String classificationProvenance, String reviewedSource, String policyVersion,
+                               String decision, String category, List<String> reasons, JsonNode evidence,
+                               OffsetDateTime createdAt) {}
+    private record WitnessCapture(UUID runId, UUID attemptId, UUID testId, String outcome) {}
+    private record ClassificationCapture(boolean stale, String reviewedSource) {}
     private record Activity(Catalog.Problem problem, List<Evidence> runs, Set<Integer> autonomous, Set<Integer> reviewed) {}
     private record SessionEvidence(int problemId, boolean subsequentReview) {}
     private record CorrectionCases(UUID before, UUID after) {}
@@ -204,8 +214,142 @@ class Learning {
                         WHERE problem_id=?
                         """, current.problemId());
             }
+            captureObservation(finished);
             return finished;
         });
+    }
+
+    // R-601 (oportunidades-v1): captura en modo sombra, misma transacción que el cierre.
+    // No alimenta pedagogia-v1 ni el dashboard. Sin backfill: solo se invoca tras cerrar
+    // una sesión abierta; el retorno temprano de endSession no fabrica observaciones.
+    // La categoría autónoma/asistida es la autonomía declarada al cerrar; no se infiere
+    // ayuda por ausencia de tutorías ni se usa tutoría DONE nivel 5 (REVEALED): su
+    // vínculo a la revisión de cierre sería frágil y la declaración ya la recoge.
+    private void captureObservation(Session finished) {
+        UUID revisionId = finished.revisionId();
+        Language language = revisionId == null ? null : db.one("SELECT language FROM revision WHERE id=?",
+                (row, n) -> Language.valueOf(row.getString(1)), revisionId);
+        WitnessCapture witness = revisionId == null ? null : db.one("""
+                SELECT witness.run_id,witness.attempt_id,witness.test_id,witness.outcome
+                FROM practice_session s
+                JOIN revision r ON r.id=s.revision_id
+                JOIN problem_source src ON src.problem_id=s.problem_id AND src.current
+                LEFT JOIN LATERAL (
+                    SELECT e.id AS run_id,c.attempt_id AS attempt_id,c.test_id AS test_id,
+                           c.result->>'outcome' AS outcome
+                """ + SESSION_WITNESS + """
+                    ORDER BY e.finished_at,e.id,c.position LIMIT 1
+                ) witness ON true
+                WHERE s.id=? AND witness.run_id IS NOT NULL
+                """, (row, n) -> new WitnessCapture(row.getObject("run_id", UUID.class),
+                row.getObject("attempt_id", UUID.class), row.getObject("test_id", UUID.class),
+                row.getString("outcome")), finished.id());
+        var classification = catalog.evidenceClassification(finished.problemId());
+        var capture = db.one("""
+                SELECT p.reviewed_source AS reviewed_source,
+                    ((p.pedagogy IS NOT NULL AND s.fingerprint IS NOT NULL
+                      AND p.reviewed_source IS DISTINCT FROM s.fingerprint)
+                     OR (st.classification IS NOT NULL
+                      AND s.fingerprint IS DISTINCT FROM st.classification_source_version)
+                     OR (s.fingerprint IS NOT NULL
+                      AND (p.catalog_topics #>> '{statementEstimate,hash}') IS NOT NULL
+                      AND (s.metadata->>'statementHash') IS DISTINCT FROM
+                          (p.catalog_topics #>> '{statementEstimate,hash}'))) AS stale
+                FROM problem p LEFT JOIN problem_source s ON s.problem_id=p.id AND s.current
+                LEFT JOIN study st ON st.problem_id=p.id WHERE p.id=?
+                """, (row, n) -> new ClassificationCapture(row.getBoolean("stale"), row.getString("reviewed_source")),
+                finished.problemId());
+        String status;
+        if ("REVIEWED".equals(classification.status())) status = "REVIEWED";
+        else if (capture != null && capture.stale()) status = "STALE";
+        else if ("PROVISIONAL".equals(classification.status())) status = "PROVISIONAL";
+        else status = "NONE";
+        String primary = "REVIEWED".equals(status) && !classification.concepts().isEmpty()
+                ? classification.concepts().getFirst() : null;
+        var reasons = new ArrayList<String>();
+        boolean excluded = false;
+        if (revisionId == null) {
+            reasons.add("sin_revision");
+            excluded = true;
+        } else if (witness == null) {
+            reasons.add("sin_testigo_elegible");
+            excluded = true;
+        }
+        switch (status) {
+            case "PROVISIONAL" -> {
+                reasons.add("clasificacion_provisional");
+                excluded = true;
+            }
+            case "STALE" -> {
+                reasons.add("clasificacion_obsoleta");
+                excluded = true;
+            }
+            case "NONE" -> {
+                reasons.add("clasificacion_no_revisada");
+                excluded = true;
+            }
+            default -> {
+                if (primary == null) {
+                    reasons.add("sin_concepto_primario");
+                    excluded = true;
+                }
+            }
+        }
+        if (finished.review()) reasons.add("sesion_repaso");
+        String decision = excluded ? "EXCLUDED" : "INCLUDED";
+        String category = excluded ? "INSUFFICIENT_EVIDENCE" : finished.review() ? "REVIEW"
+                : Boolean.TRUE.equals(finished.autonomous()) ? "AUTONOMOUS_SOLVED" : "ASSISTED_SOLVED";
+        if (!excluded) reasons.add(0, "ok");
+        String concept = excluded ? null : primary;
+        var evidenceNode = db.json.createArrayNode();
+        if (witness != null) {
+            var item = evidenceNode.addObject();
+            item.put("executionId", witness.runId().toString());
+            item.put("attemptId", witness.attemptId().toString());
+            item.put("testId", witness.testId().toString());
+            item.put("outcome", witness.outcome());
+        }
+        int reflectionLength = finished.reflection() == null ? 0 : finished.reflection().strip().length();
+        db.sql.update("""
+                INSERT INTO learning_observation(session_id,problem_id,revision_id,language,started_at,finished_at,
+                    is_review,autonomous,reflection_length,concept,classification_status,classification_source_version,
+                    classification_version,classification_provenance,reviewed_source,policy_version,decision,category,
+                    reasons,evidence)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?::jsonb,?::jsonb)
+                ON CONFLICT(session_id) DO NOTHING
+                """, finished.id(), finished.problemId(), revisionId, language == null ? null : language.name(),
+                finished.startedAt(), finished.finishedAt(), finished.review(), finished.autonomous(),
+                reflectionLength, concept, status, classification.sourceVersion(), classification.version(),
+                classification.provenance(), capture == null ? null : capture.reviewedSource(),
+                OBSERVATION_POLICY, decision, category, db.encode(reasons), evidenceNode.toString());
+    }
+
+    List<LearningObservation> learningObservations(Integer problemId) {
+        String where = problemId == null ? "" : "WHERE problem_id=? ";
+        Object[] args = problemId == null ? new Object[]{} : new Object[]{problemId};
+        return db.sql.query("""
+                SELECT id,session_id,problem_id,revision_id,language,started_at,finished_at,is_review,autonomous,
+                    reflection_length,concept,classification_status,classification_source_version,classification_version,
+                    classification_provenance,reviewed_source,policy_version,decision,category,reasons,evidence,created_at
+                FROM learning_observation
+                """ + where + "ORDER BY finished_at ASC,session_id ASC", this::learningObservationRow, args);
+    }
+
+    private LearningObservation learningObservationRow(ResultSet row, int ignored) throws SQLException {
+        String language = row.getString("language");
+        JsonNode reasons = db.node(row, "reasons");
+        List<String> reasonList = reasons == null ? List.of()
+                : reasons.valueStream().map(JsonNode::asText).toList();
+        return new LearningObservation(row.getObject("id", UUID.class), row.getObject("session_id", UUID.class),
+                row.getInt("problem_id"), row.getObject("revision_id", UUID.class),
+                language == null ? null : Language.valueOf(language),
+                row.getObject("started_at", OffsetDateTime.class), row.getObject("finished_at", OffsetDateTime.class),
+                row.getBoolean("is_review"), row.getObject("autonomous", Boolean.class), row.getInt("reflection_length"),
+                row.getString("concept"), row.getString("classification_status"),
+                row.getString("classification_source_version"), row.getString("classification_version"),
+                row.getString("classification_provenance"), row.getString("reviewed_source"),
+                row.getString("policy_version"), row.getString("decision"), row.getString("category"),
+                reasonList, db.node(row, "evidence"), row.getObject("created_at", OffsetDateTime.class));
     }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)

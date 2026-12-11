@@ -223,6 +223,7 @@ incluyen `code`, `detail` y `diagnosticId`; `409` indica desactualización,
 | `PUT /tutor/provider`, `DELETE /tutor/provider?version=…` | Sustituir o retirar la configuración temporal del tutor. Devuelven solo metadatos de `services.ai`. |
 | `/dashboard`, `/sessions`, `/workspace/preferences` | Evidencias, sesiones y preferencias. |
 | `/dashboard/evidence/{problemId}?page=0` | Procedencia de los indicadores del reto; 30 sesiones cerradas por página. Reto ausente: `404`; página inválida: `400`. |
+| `/learning-observations[?problemId=…]` | Observaciones adaptativas capturadas al cerrar sesiones (R-601, `oportunidades-v1`); orden `finished_at ASC, session_id ASC`. Sin código, reflexiones ni notas. Modo sombra: no alimenta el dashboard. |
 | `/backup`, `/personal-data/deletion` | Exportar, restaurar una copia íntegra y borrar datos con confirmación. |
 
 Desde `algora-es-3`, una consulta avanzada puede incluir un extracto de la entrada y salida esperada de una muestra pública de la versión vigente (hasta 500 unidades UTF-16 por campo, con indicador de recorte). Una propuesta vacía o con el texto `null` se devuelve como `null`, también al consultar el historial.
@@ -304,15 +305,33 @@ con las reglas y clasificación vigentes, y puede variar si cambian la
 clasificación o el corte temporal. Cada página es una evaluación nueva;
 `evaluatedAt` permite distinguir lecturas en momentos diferentes.
 
-La copia JSON `retolab-workspace`, `version: 2`, contiene `settings`,
+R-601 añade la tabla `learning_observation` (migración aditiva `V8`, con
+V7 reservado en otra línea): un hecho por sesión (`session_id` único),
+congelado por `Learning.endSession` en la misma transacción del cierre
+sin backfill —revisión y lenguaje exactos o nulos, fechas copiadas de la
+sesión, autonomía declarada, longitud de reflexión sin su texto, snapshot
+de clasificación (`REVIEWED`/`PROVISIONAL`/`STALE`/`NONE`, huellas y
+`reviewed_source`), `policy_version` `oportunidades-v1`, decisión
+(`INCLUDED`/`EXCLUDED`) y categoría separadas, códigos de razón estables y
+referencias acotadas del testigo de R-505 (solo ids y `outcome`). Índices
+de reconstrucción por `(problem_id, finished_at, session_id)` y
+`(finished_at, session_id)`. No se infiere autonomía desde el tutor: la
+categoría usa la declaración del cierre y no tutorías `DONE` nivel 5.
+El contrato completo está en [learning-engine](learning-engine.md#captura-r-601-oportunidades-v1-implementada-en-esta-rama).
+
+La copia JSON `retolab-workspace`, `version: 3`, contiene `settings`,
 `exportedAt` y `tables`: `problem`, `problem_source`, `test_case`, `draft`,
 `revision`, `study`, `classification_change`, `execution`, `execution_case`,
-`official_result`, `tutoring` y `practice_session`. Las filas usan los nombres
-de columna de las migraciones, incluido el lenguaje; se conservan UUID, fechas
-y referencias. Al restaurar una copia de versión 1, se añade Java a sus
-borradores y revisiones. El formato es una instantánea privada, no un API de intercambio ni de mezcla de
+`official_result`, `tutoring`, `practice_session` y `learning_observation`
+(esta última tras `practice_session`, en orden `(finished_at, session_id)`).
+Las filas usan los nombres de columna de las migraciones, incluido el
+lenguaje; se conservan UUID, fechas y referencias. Las copias v1 y v2
+siguen legibles (version-aware: restauran con cero observaciones); al
+restaurar una copia de versión 1, se añade Java a sus borradores y
+revisiones. El formato es una instantánea privada, no un API de intercambio ni de mezcla de
 dos espacios. Excluye la caché, los trabajos de importación y la configuración
-secreta. La restauración valida el formato y las relaciones en una transacción.
+secreta. La restauración valida el formato y las relaciones en una transacción;
+`learning_observation` forma parte de `PERSONAL` (espacio vacío y borrado).
 `Backup.restore` considera ocupadas también las preferencias distintas de las
 predeterminadas. Las lee bajo el mismo bloqueo exclusivo de `workspace` que
 usa el guardado de preferencias. Si el guardado se confirma primero, se

@@ -314,7 +314,7 @@ class BktShadowTest {
         Learning learning = new Learning(dbWrapper, catalog, practice);
         var api = new WorkspaceApi(catalog, practice, null, null, learning, null,
                 new Backup(dbWrapper, learning), null, null, null, new BktShadow(dbWrapper),
-                new EloShadow(dbWrapper, catalog), new FsrsShadow(dbWrapper), null);
+                new EloShadow(dbWrapper, catalog), new FsrsShadow(dbWrapper), null, null);
         MockMvc mvc = MockMvcBuilders.standaloneSetup(api).build();
 
         mvc.perform(get("/api/v1/learning/bkt/shadow").param("concept", "Bucles"))

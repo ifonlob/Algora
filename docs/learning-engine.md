@@ -301,6 +301,55 @@ pequeño es evidencia insuficiente para interpretar el número: el
 estado expone predicción y conteos y no se inventan intervalos de
 confianza en esta PR.
 
+### Evaluación comparada (R-603, implementada en rama)
+
+Núcleo puro `BktEvaluator` + lectura derivada `BktEvaluation`
+(`GET /api/v1/learning/bkt/evaluation[?concept=…]`, solo lectura, sin
+persistencia nueva): reutiliza la única definición SQL de elegibilidad de
+`BktShadow.ELIGIBLE` y el mismo orden `(finished_at, session_id)`; no
+reproyecta el snapshot de sombra ni toca dashboard, progreso ni repasos.
+
+- **Anti-fuga (predicciones previas).** `score` recorre cada secuencia en
+  orden y registra la predicción BKT del estado **antes** de aplicar esa
+  observación (primer intento: predicción desde L0, 0.41 con el vector de
+  referencia). La línea base `tasa-historica-previa-suavizada-v1` es la
+  tasa acumulada **solo con observaciones anteriores del mismo concepto**,
+  suavizada Laplace (1,1): `(aciertosPrevios+1)/(totalPrevios+2)` (primer
+  intento: 0.5). Ninguna métrica usa el resultado del intento para
+  predecirlo; probado con el oráculo con fuga explícito y en bucle con
+  semilla (200 secuencias: primera predicción invariable sea cual sea el
+  primer resultado).
+- **Métricas.** Brier medio `Σ(p−y)²/n` con los valores emitidos y log loss
+  medio con recorte a `[1e-15, 1−1e-15]` aplicado a la probabilidad del
+  resultado observado solo dentro del logaritmo (extremo equivocado:
+  `−ln(1e-15)`; finitos y acotados incluso con predicciones 0/1). El recorte
+  no resucita actualizaciones de probabilidad cero: `Bkt.update` las sigue
+  rechazando (coherente con R-602). El veredicto compara solo Brier
+  (`MODEL_LOWER_BRIER` / `MODEL_NOT_LOWER_BRIER`).
+- **Soporte y «no concluyente».** Ningún agregado se afirma sin
+  `MIN_SUPPORT=30` observaciones **y ambas clases** en ese alcance: sin
+  soporte, `metrics`/`globalMetrics` son `null` y el veredicto es
+  `INSUFFICIENT_SUPPORT`. Se publican siempre los conteos (`n`, aciertos) y,
+  como descriptivos sin afirmación, la media y la desviación típica
+  poblacional de las predicciones previas emitidas. Las bandas de
+  calibración son los 10 deciles de la predicción del modelo: publican
+  siempre su `n` y su `correct`, y suprimen media/tasa observada cuando
+  `n<30` en la banda (una predicción 1.0 cae en la última banda).
+- **Incertidumbre sin inventar.** No hay intervalo de confianza en v1
+  (un único estudiante y parámetros sin calibrar): la respuesta lleva
+  `uncertaintyNote`, el `n` de cada cifra, `predictionStdDev` descriptiva
+  (no es un intervalo) y la marca de soporte. `calibrated: false`,
+  `mode: shadow`, política `bkt-v1` con el vector sintético de R-602.
+- **Sintéticos separados.** `BktSynthetic` (semilla fija `60320261211`,
+  4 perfiles con salto brusco 0.20–0.30 → 0.80–0.90 y 1 plano 0.35) es un
+  generador puro solo para pruebas: no se cablea a ningún endpoint, no
+  escribe en tablas de aprendizaje y sus resultados (global
+  `MODEL_LOWER_BRIER` con n=560, perfil plano con victoria de la línea
+  base) no son calibración real. Con los datos almacenados —solo aciertos
+  elegibles en v1, sin clase de fallo— la evaluación real es siempre
+  `INSUFFICIENT_SUPPORT`: resultado «no concluyente» honesto, no un fallo.
+  La incorporación o rechazo de BKT sigue siendo decisión de R-607.
+
 ## Evaluación y activación
 
 Ejecutar inicialmente en modo sombra, sin escribir en los indicadores de

@@ -28,10 +28,11 @@ class WorkspaceApi {
     private final ChatProvider chatProvider;
     private final ClassificationReview classificationReview;
     private final BktShadow bktShadow;
+    private final BktEvaluation bktEvaluation;
 
     WorkspaceApi(Catalog catalog, Practice practice, Importer importer, Runs runs, Learning learning, Tutor tutor,
                  Backup backup, CodeRunner runner, ChatProvider chatProvider, ClassificationReview classificationReview,
-                 BktShadow bktShadow) {
+                 BktShadow bktShadow, BktEvaluation bktEvaluation) {
         this.catalog = catalog;
         this.practice = practice;
         this.importer = importer;
@@ -43,6 +44,7 @@ class WorkspaceApi {
         this.chatProvider = chatProvider;
         this.classificationReview = classificationReview;
         this.bktShadow = bktShadow;
+        this.bktEvaluation = bktEvaluation;
     }
 
     @GetMapping("/workspace")
@@ -222,6 +224,13 @@ class WorkspaceApi {
     @GetMapping("/learning/bkt/shadow")
     BktShadow.ShadowReport bktShadow(@RequestParam(required = false) String concept) {
         return bktShadow.shadow(concept);
+    }
+
+    // Evaluación derivada en sombra (R-603): solo lectura, sin persistencia;
+    // compara predicciones previas al intento contra la tasa histórica previa.
+    @GetMapping("/learning/bkt/evaluation")
+    BktEvaluation.Report bktEvaluation(@RequestParam(required = false) String concept) {
+        return bktEvaluation.evaluate(concept);
     }
 
     @PostMapping("/sessions")

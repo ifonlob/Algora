@@ -488,7 +488,7 @@ class ClassificationReviewTest {
                 estimateJson(2, "[\"Bucles\"]", "[]", "MEDIA"));
         problemReviewed(502802, FP_B);
         MockMvc api = MockMvcBuilders.standaloneSetup(new WorkspaceApi(catalog, practice, null, null, learning,
-                        null, null, null, null, review, null))
+                        null, null, null, null, review, null, null))
                 .setControllerAdvice(new ApiErrors()).build();
         String generation = generation().toString();
 

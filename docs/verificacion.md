@@ -839,3 +839,47 @@ Secuencia reproducida en PostgreSQL desechable, con las cabeceras de escritura d
   `cd backend && ./mvnw -B test -Dtest=BktTest,BktShadowTest` →
   **17/17**; batería completa `./mvnw -B test` → **180 pruebas,
   0 fallos, BUILD SUCCESS**.
+
+### Evaluación comparada BKT en sombra (R-603)
+
+- 11 de diciembre de 2026, rama `feature/r-603-comparacion-bkt` sobre
+  `origin/develop` @`e17756a` (R-602 integrada vía PR #29; sin push ni PR:
+  el agente principal conserva Git/PR). F-014/F-015, INV-06/13. Skills
+  `property-based-testing` y `test-driven-development` cargadas por la
+  herramienta nativa `skill` en esta sesión. El `pom.xml` no declara
+  librería PBT (jqwik/quickcheck): las propiedades se ejercitan con un
+  `Random` con semilla fija (200 secuencias) y valores extremos a mano,
+  sin añadir dependencias (mismo patrón que R-602).
+- Auditoría del borrador sin commitear (19/19 dirigidos ya verificados por
+  el principal y repetidos aquí): conservados `BktEvaluator`,
+  `BktEvaluation`, `BktSynthetic`, el endpoint
+  `GET /api/v1/learning/bkt/evaluation`, la elegibilidad compartida
+  `BktShadow.ELIGIBLE` (única definición SQL) y los ajustes de
+  constructores en pruebas. Corregido tras una prueba nueva en rojo: el
+  log loss recortaba la predicción y calculaba `1−(1−ε)`, que en binario
+  se desvía 2·10⁻⁴ del `−ln(ε)` documentado con predicciones 0/1; ahora
+  recorta la probabilidad del resultado observado. Sin negativos fiables
+  en v1, la evaluación sobre datos almacenados es
+  `INSUFFICIENT_SUPPORT` aunque n≥30: estado **no concluyente sin datos
+  reales**, no una calibración.
+- Dirigido: `cd backend && ./mvnw -B test
+  -Dtest=BktEvaluatorTest,BktEvaluationTest,BktShadowTest` →
+  **21/21** (`BktEvaluatorTest` 9: anti-fuga frente al oráculo con fuga y
+  en bucle con semilla, métricas a mano, extremos 0/1 finitos y acotados
+  con el recorte, bandas con supresión sin soporte pero recuentos siempre
+  visibles, una sola clase nunca soportada, generador sintético
+  determinista y sensible a la semilla, modelo mejor que la línea base en
+  el conjunto sintético y peor en el perfil plano; `BktEvaluationTest` 4
+  en PostgreSQL 17 real vía Testcontainers con Flyway V1–V10: elegibilidad
+  exacta —REVIEW/EXCLUDED/provisional fuera de todo conteo—, solo aciertos
+  no concluyente con 40 observaciones y sin escritura del snapshot,
+  concepto desconocido en estado inicial, endpoint HTTP;
+  `BktShadowTest` 8 sin regresión).
+- Batería completa: `cd backend && ./mvnw -B test` → **202 pruebas,
+  0 fallos, 0 errores, BUILD SUCCESS** (PostgreSQL 17 vía Testcontainers).
+  `scripts/task check` no se ejecutó en este incremento.
+- Límites: sin datos reales (sintéticos solo en pruebas, nunca
+  presentados como calibración), sin intervalo de confianza inventado (la
+  incertidumbre v1 son conteos, marca de soporte, dispersión descriptiva
+  y `uncertaintyNote`), sin activar BKT en indicadores; la decisión de
+  incorporación es R-607 y el simulador completo es R-610.

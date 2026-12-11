@@ -264,6 +264,7 @@ incluyen `code`, `detail` y `diagnosticId`; `409` indica desactualización,
 | `/dashboard/evidence/{problemId}?page=0` | Procedencia de los indicadores del reto; 30 sesiones cerradas por página. Reto ausente: `404`; página inválida: `400`. |
 | `/learning-observations[?problemId=…]` | Observaciones adaptativas capturadas al cerrar sesiones (R-601, `oportunidades-v1`); orden `finished_at ASC, session_id ASC`. Sin código, reflexiones ni notas. Modo sombra: no alimenta el dashboard. |
 | `/learning/bkt/shadow[?concept=…]` | Prototipo BKT en sombra (R-602, `bkt-v1` sin calibrar): mastery y predicción por concepto con conteos, política y parámetros; recalcula replayando observaciones elegibles. No alimenta dashboard ni progreso. |
+| `/learning/bkt/evaluation[?concept=…]` | Evaluación comparada derivada de solo lectura (R-603): Brier/log loss de predicciones previas al intento contra la tasa histórica previa suavizada, por concepto y global, con bandas de calibración por deciles; sin soporte (n≥30 y ambas clases) devuelve `metrics: null` y veredicto `INSUFFICIENT_SUPPORT`. No persiste nada ni toca dashboard/progreso. |
 | `/backup`, `/personal-data/deletion` | Exportar, restaurar una copia íntegra y borrar datos con confirmación. |
 
 Desde `algora-es-3`, una consulta avanzada puede incluir un extracto de la entrada y salida esperada de una muestra pública de la versión vigente (hasta 500 unidades UTF-16 por campo, con indicador de recorte). Una propuesta vacía o con el texto `null` se devuelve como `null`, también al consultar el historial.
@@ -453,6 +454,47 @@ Contrato técnico de la taxonomía (el pedagógico, en [learning-engine](learnin
   recalcula antes de responder, un snapshot rancio se autocorrige en la
   siguiente lectura. Sin frontend en este incremento; no toca dashboard,
   progreso ni repasos.
+
+### Evaluación comparada BKT en sombra (R-603)
+
+- **Clases**: `es.retolab.BktEvaluator` (núcleo puro, sin BD) y
+  `es.retolab.BktEvaluation` (servicio de lectura). La evaluación es
+  derivada y de solo lectura: sin migración, sin tablas nuevas y sin
+  escribir el snapshot de R-602 (probado: la tabla queda vacía tras
+  evaluar). Reutiliza la única definición SQL de elegibilidad
+  `BktShadow.ELIGIBLE` (visible para el paquete) y el orden
+  `(finished_at, session_id)`; sin concepto enumera los conceptos
+  elegibles válidos (≤150 caracteres, no blancos) ordenados y acotados a
+  200, con `totalConcepts`/`truncated` como en sombra; la petición
+  explícita se valida igual (`400` si el concepto no es válido).
+- **Anti-fuga y línea base**: cada observación se puntúa con la predicción
+  BKT del estado anterior a ella y con
+  `tasa-historica-previa-suavizada-v1` —`(aciertosPrevios+1)/(totalPrevios+2)`
+  solo del mismo concepto—; el resultado del intento nunca entra en su
+  propia predicción. Una actualización de probabilidad cero en la
+  secuencia propaga el rechazo de `Bkt.update` (fallo cerrado).
+- **Métricas y soporte**: Brier medio con valores emitidos; log loss medio
+  con recorte `[1e-15, 1−1e-15]` sobre la probabilidad del resultado
+  observado solo dentro del logaritmo. `MIN_SUPPORT=30` y ambas clases:
+  sin soporte, `metrics`/`globalMetrics` son `null` y el veredicto es
+  `INSUFFICIENT_SUPPORT` (el veredicto con soporte compara solo Brier).
+  Las 10 bandas por deciles publican siempre `n`/`correct` y suprimen
+  media y tasa con `n<30` en la banda.
+- **Lectura**: `GET /api/v1/learning/bkt/evaluation[?concept=…]` devuelve
+  `{mode: "shadow", calibrated: false, policyVersion: "bkt-v1", params,
+  baseline, minSupport, uncertaintyNote, concepts[{concept, n, correct,
+  meanModelPrediction, predictionStdDev, currentMastery, nextPrediction,
+  metrics|null, supported, verdict}], globalMetrics|null, globalSupported,
+  globalVerdict, calibrationBands[10], totalObservations, totalConcepts,
+  truncated}`. `predictionStdDev` es la dispersión descriptiva poblacional
+  de las predicciones previas emitidas, no un intervalo de confianza
+  (no hay ninguno en v1). No entra en la copia ni alimenta dashboard,
+  `pedagogia-v1`, progreso o repasos. Contrato pedagógico completo en
+  [learning-engine](learning-engine.md#evaluación-comparada-r-603-implementada-en-rama).
+- **Sintéticos**: `es.retolab.BktSynthetic` (semilla fija `60320261211`)
+  genera perfiles con fallos solo para el arnés de pruebas; no se cablea a
+  endpoints ni escribe en tablas de aprendizaje, y ningún resultado
+  sintético se presenta como calibración real.
 
 ## Flujos y fronteras de confianza
 

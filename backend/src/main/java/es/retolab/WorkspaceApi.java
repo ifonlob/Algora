@@ -34,8 +34,8 @@ class WorkspaceApi {
 
     WorkspaceApi(Catalog catalog, Practice practice, Importer importer, Runs runs, Learning learning, Tutor tutor,
                  Backup backup, CodeRunner runner, ChatProvider chatProvider, ClassificationReview classificationReview,
-                 BktShadow bktShadow, BktEvaluation bktEvaluation, PrerequisiteGraph prerequisiteGraph) {
-                 BktShadow bktShadow, EloShadow eloShadow, PrerequisiteGraph prerequisiteGraph) {
+                 BktShadow bktShadow, BktEvaluation bktEvaluation, EloShadow eloShadow,
+                 PrerequisiteGraph prerequisiteGraph) {
         this.catalog = catalog;
         this.practice = practice;
         this.importer = importer;

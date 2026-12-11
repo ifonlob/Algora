@@ -287,7 +287,7 @@ Roles: ai-engineer, backend, frontend, security y QA. Requisitos F-012, F-016, N
 | R-504 | Auditar observaciones de 30 días y comparación de revisiones/pruebas compatibles. | P1 / M | R-104, R-110 | HECHA — [PR #16 integrada](https://github.com/ifonlob/Algora/pull/16) y [verificación en PostgreSQL](docs/verificacion.md#observaciones-de-30-días-y-comparación-compatible-r-504) |
 | R-505 | Hacer trazables indicadores, evidencias, clasificación y versión de reglas. | P1 / M | R-503, R-504 | EN CURSO — [trazabilidad y reconstrucción](docs/verificacion.md#trazabilidad-de-los-indicadores-r-505); pendiente de integración |
 | R-506 | Modelar grafo de prerrequisitos acíclico y validar relaciones, sin bloquear libre elección. | P2 / L | R-501, R-502 | EN CURSO — implementada en `feature/r-506-grafo-prerrequisitos` (grafo consultable desde la taxonomía `taxonomia-v1`, sin persistencia ni bloqueo; aristas solo `SUGERENCIA_PEDAGOGICA` taxonómicas en este incremento); no HECHA: las aristas revisadas las aportan el uso de R-502/lotes reales y el grafo no se cablea a recomendación (R-507/R-609) |
-| R-507 | Mejorar recomendador por refuerzo, consolidación y reto siguiente con razones explícitas. | P1 / M | R-502, R-505 | PENDIENTE |
+| R-507 | Mejorar recomendador por refuerzo, consolidación y reto siguiente con razones explícitas. | P1 / M | R-502, R-505 | EN CURSO — implementada en `feature/r-507-recomendador` ([verificación local](docs/verificacion.md#recomendador-con-razones-explícitas-r-507)); pendiente de integración |
 | R-508 | Mejorar sesiones, reflexión, repaso y vencimiento; respetar código oculto inicialmente. | P2 / M | R-503, R-303 | POR VERIFICAR |
 | R-509 | Refinar panel de progreso y mapa de conocimientos con datos reales y accesibilidad. | P2 / L | R-505–507, R-301 | PENDIENTE |
 | R-510 | Incorporar feedback sobre recomendaciones y revisar patrones de error descartables. | P2 / M | R-504, R-507 | PENDIENTE |
@@ -312,6 +312,8 @@ Cada habilidad necesita definición, ejemplos, no-ejemplos, relaciones revisadas
 ### 8.2 Recomendador inicial
 
 Conservar reglas vigentes y evaluar mejoras transparentes. Generar candidatos elegibles, priorizar repasos, conceptos objetivo y refuerzo, variar los retos y manejar «datos insuficientes». Propuesta experimental: `0.35*necesidad + 0.25*adecuacion + 0.20*repaso + 0.10*novedad + 0.10*objetivo`, con variables 0–1 y pesos versionados; no introducirla como fórmula científicamente calibrada ni sustituir silenciosamente el recomendador actual. Definir qué hacer ante valores ausentes y explicar motivos al usuario.
+
+**Precisión operativa del recomendador (R-507).** La política vigente es `recomendaciones-v2` (sobre `pedagogia-v1`, sin cambios): tres familias como máximo —una por familia, sin repetir reto— en orden `REVIEW` (repaso vencido más antiguo) > `REINFORCE` (concepto objetivo sin aplicación autónoma vigente y/o dificultad observada) > `NEXT` (sin trabajo reciente con concepto primario objetivo o prerrequisito directo practicado), con desempates deterministas y razones derivadas de códigos/factores auditables. Sin candidato auditable en una familia, esta se omite (lista vacía = datos insuficientes en la API); no se rellena con marcadores. La fórmula ponderada experimental anterior **no** se adopta en R-507: queda como propuesta a comparar en R-609. Contrato completo en [arquitectura](docs/arquitectura.md#recomendador-explicable-recomendaciones-v2-r-507).
 
 ### Cierre M5
 

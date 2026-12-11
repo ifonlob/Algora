@@ -301,6 +301,107 @@ pequeño es evidencia insuficiente para interpretar el número: el
 estado expone predicción y conteos y no se inventan intervalos de
 confianza en esta PR.
 
+### Evaluación comparada (R-603, implementada en rama)
+
+Núcleo puro `BktEvaluator` + lectura derivada `BktEvaluation`
+(`GET /api/v1/learning/bkt/evaluation[?concept=…]`, solo lectura, sin
+persistencia nueva): reutiliza la única definición SQL de elegibilidad de
+`BktShadow.ELIGIBLE` y el mismo orden `(finished_at, session_id)`; no
+reproyecta el snapshot de sombra ni toca dashboard, progreso ni repasos.
+
+- **Anti-fuga (predicciones previas).** `score` recorre cada secuencia en
+  orden y registra la predicción BKT del estado **antes** de aplicar esa
+  observación (primer intento: predicción desde L0, 0.41 con el vector de
+  referencia). La línea base `tasa-historica-previa-suavizada-v1` es la
+  tasa acumulada **solo con observaciones anteriores del mismo concepto**,
+  suavizada Laplace (1,1): `(aciertosPrevios+1)/(totalPrevios+2)` (primer
+  intento: 0.5). Ninguna métrica usa el resultado del intento para
+  predecirlo; probado con el oráculo con fuga explícito y en bucle con
+  semilla (200 secuencias: primera predicción invariable sea cual sea el
+  primer resultado).
+- **Métricas.** Brier medio `Σ(p−y)²/n` con los valores emitidos y log loss
+  medio con recorte a `[1e-15, 1−1e-15]` aplicado a la probabilidad del
+  resultado observado solo dentro del logaritmo (extremo equivocado:
+  `−ln(1e-15)`; finitos y acotados incluso con predicciones 0/1). El recorte
+  no resucita actualizaciones de probabilidad cero: `Bkt.update` las sigue
+  rechazando (coherente con R-602). El veredicto compara solo Brier
+  (`MODEL_LOWER_BRIER` / `MODEL_NOT_LOWER_BRIER`).
+- **Soporte y «no concluyente».** Ningún agregado se afirma sin
+  `MIN_SUPPORT=30` observaciones **y ambas clases** en ese alcance: sin
+  soporte, `metrics`/`globalMetrics` son `null` y el veredicto es
+  `INSUFFICIENT_SUPPORT`. Se publican siempre los conteos (`n`, aciertos) y,
+  como descriptivos sin afirmación, la media y la desviación típica
+  poblacional de las predicciones previas emitidas. Las bandas de
+  calibración son los 10 deciles de la predicción del modelo: publican
+  siempre su `n` y su `correct`, y suprimen media/tasa observada cuando
+  `n<30` en la banda (una predicción 1.0 cae en la última banda).
+- **Incertidumbre sin inventar.** No hay intervalo de confianza en v1
+  (un único estudiante y parámetros sin calibrar): la respuesta lleva
+  `uncertaintyNote`, el `n` de cada cifra, `predictionStdDev` descriptiva
+  (no es un intervalo) y la marca de soporte. `calibrated: false`,
+  `mode: shadow`, política `bkt-v1` con el vector sintético de R-602.
+- **Sintéticos separados.** `BktSynthetic` (semilla fija `60320261211`,
+  4 perfiles con salto brusco 0.20–0.30 → 0.80–0.90 y 1 plano 0.35) es un
+  generador puro solo para pruebas: no se cablea a ningún endpoint, no
+  escribe en tablas de aprendizaje y sus resultados (global
+  `MODEL_LOWER_BRIER` con n=560, perfil plano con victoria de la línea
+  base) no son calibración real. Con los datos almacenados —solo aciertos
+  elegibles en v1, sin clase de fallo— la evaluación real es siempre
+  `INSUFFICIENT_SUPPORT`: resultado «no concluyente» honesto, no un fallo.
+  La incorporación o rechazo de BKT sigue siendo decisión de R-607.
+## Grafo de prerrequisitos ejecutado (R-506, implementado en rama)
+
+`PrerequisiteGraph` expone en modo informativo el grafo canónico de la
+taxonomía inyectada (`Taxonomy.INSTANCE` en producción; cualquier taxonomía
+vía `Taxonomy.fromJson` en pruebas). No persiste nada ni migra esquema:
+todo se deriva del artefacto `taxonomia-v1` y de `learning_observation`.
+
+- **Relaciones (única fuente de aristas).** Los nodos son los 20 conceptos
+  canónicos (id, nombre, tramo), incluidos explícitamente los aislados
+  (nivel 0, sin prerrequisitos ni dependientes). Las únicas aristas en este
+  incremento son las de `prerequisites` de la taxonomía, con tipo
+  `SUGERENCIA_PEDAGOGICA` («A prepara para B»). Las clasificaciones
+  persistidas —revisadas o provisionales— no se convierten en aristas: no
+  hay tipo `REQUISITO_DECLARADO` y ningún conteo mezcla orígenes; cuando
+  R-502/lotes reales aporten aristas revisadas se añadirán con tipo propio.
+  El payload lo declara explícitamente (`source: "taxonomia"`,
+  `includesReviewedClassifications: false`) para que frente a R-502 nadie lea
+  este grafo como si ya incluyera aristas revisadas. La versión del grafo es
+  la versión de la taxonomía (`taxonomia-v1`).
+- **Recorridos deterministas.** Ordenación topológica de Kahn (O(V+E) sin
+  contar el desempate) con desempate documentado: FIFO por orden de
+  declaración en la taxonomía —la cola inicial de grado cero va en ese
+  orden y quien se libera entra al final recorriendo dependientes también
+  en orden de declaración—. Kahn por sí solo no fija el orden entre nodos
+  sin relación. Se exponen además el cierre transitivo de prerrequisitos,
+  los dependientes directos y el nivel por camino más largo desde una
+  fuente (0 si no hay prerrequisitos), para lectura por tramos.
+  `validateProposedEdges` es puro (no persiste ni muta el grafo): acepta
+  aristas candidatas id→id y devuelve códigos estables
+  (`concepto_desconocido:<texto>` —incluye el anexo provisional, no
+  canónico—, `auto_arista:<id>`, `arista_duplicada:<desde>-><hacia>`,
+  `ciclo:<ids en orden de declaración>`), evaluando ciclos sobre la unión
+  con las aristas vigentes. Como «adición» sobre esa unión, proponer una
+  arista ya vigente es idempotente (se funde, sin código de error);
+  `arista_duplicada` solo marca repeticiones dentro de la propia colección
+  candidata.
+- **Preparación ≠ relación.** Siguiendo a Doignon-Falmagne, que una
+  arista exista (conocimiento) no estima al estudiante (evidencia). Para
+  cada prerrequisito directo e indirecto, `readiness` clasifica su estado
+  de evidencia con la misma elegibilidad de aplicación que BKT
+  (`BktShadow.ELIGIBLE`, constante SQL única compartida): `CON_EVIDENCIA`
+  si hay ≥1 observación INCLUDED revisada con ese concepto primario
+  congelado en categoría `AUTONOMOUS_SOLVED`/`ASSISTED_SOLVED`;
+  `SIN_EVIDENCIA` si hay observaciones atribuibles por ese concepto
+  congelado (cualquier decisión/categoría) pero ninguna elegible —un
+  `REVIEW` mide retención y no cuenta como aplicación—; `SIN_DATOS` si no
+  hay ninguna observación atribuible. Lo desconocido es `SIN_DATOS`, nunca
+  falso. Un concepto pedido desconocido o del anexo es vocabulario inválido
+  (400 `concepto_no_canonico`), no «sin datos».
+- **Nada bloquea.** `blocksFreeChoice` es siempre `false`: ningún endpoint
+  deniega retos ni marca problemas como prohibidos, y ningún flujo
+  existente (catálogo, plan, selección) consulta este servicio. El grafo
+  ordena, valida y describe; usarlo para recomendar es R-507/R-609.
 ## Prototipo Elo adaptativo en modo sombra (R-608, implementado en rama)
 
 Núcleo puro `es.retolab.Elo` (sin BD ni aleatoriedad) con la formulación

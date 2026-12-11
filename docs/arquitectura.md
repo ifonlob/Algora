@@ -264,6 +264,9 @@ incluyen `code`, `detail` y `diagnosticId`; `409` indica desactualización,
 | `/dashboard/evidence/{problemId}?page=0` | Procedencia de los indicadores del reto; 30 sesiones cerradas por página. Reto ausente: `404`; página inválida: `400`. |
 | `/learning-observations[?problemId=…]` | Observaciones adaptativas capturadas al cerrar sesiones (R-601, `oportunidades-v1`); orden `finished_at ASC, session_id ASC`. Sin código, reflexiones ni notas. Modo sombra: no alimenta el dashboard. |
 | `/learning/bkt/shadow[?concept=…]` | Prototipo BKT en sombra (R-602, `bkt-v1` sin calibrar): mastery y predicción por concepto con conteos, política y parámetros; recalcula replayando observaciones elegibles. No alimenta dashboard ni progreso. |
+| `/learning/bkt/evaluation[?concept=…]` | Evaluación comparada derivada de solo lectura (R-603): Brier/log loss de predicciones previas al intento contra la tasa histórica previa suavizada, por concepto y global, con bandas de calibración por deciles; sin soporte (n≥30 y ambas clases) devuelve `metrics: null` y veredicto `INSUFFICIENT_SUPPORT`. No persiste nada ni toca dashboard/progreso. |
+| `/learning/graph` | Grafo de prerrequisitos (R-506, solo lectura): nodos de la taxonomía versionada con tramo y nivel, aristas tipadas `SUGERENCIA_PEDAGOGICA`, orden topológico determinista, `source="taxonomia"`, `includesReviewedClassifications=false` y `blocksFreeChoice=false`. Sin persistencia. |
+| `/learning/graph/readiness?concept=<id\|nombre>` | Estado de evidencia por prerrequisito directo e indirecto (R-506): `CON_EVIDENCIA`/`SIN_EVIDENCIA`/`SIN_DATOS` derivados de `learning_observation`; concepto no canónico → `400 concepto_no_canonico`. Nunca bloquea la elección de retos. |
 | `/learning/elo/shadow` | Prototipo Elo personal en sombra (R-608, `elo-v1` sin calibrar): rating, conteos por motivo (aplicadas/posteriores/repases/sin ancla/excluidas), soporte de la banda hipótesis 0.60–0.80 y problemas aplicados con D anclada, nivel y E en su momento (≤200, con `totalProblems`/`truncated`); recalcula replayando la primera oportunidad elegible por problema. No alimenta dashboard, progreso ni plan. |
 | `/backup`, `/personal-data/deletion` | Exportar, restaurar una copia íntegra y borrar datos con confirmación. |
 
@@ -338,9 +341,61 @@ de fuente, comparador y perfil registrado. Una ausencia de fuente en ambas
 ejecuciones es válida (por ejemplo, en un reto personal); un perfil sin
 registrar no permite verificar la compatibilidad. El plan combina
 repasos vencidos, observaciones, tiempo disponible, temas
-elegidos y prerrequisitos practicados. Si faltan retos apropiados ofrece
-«datos insuficientes». El plan incluye fundamentos y rutas temáticas que
-enlazan al índice de conceptos del catálogo.
+elegidos y prerrequisitos practicados. Si faltan retos apropiados, el
+recomendador omite la familia sin candidato auditable (ver abajo). El plan
+incluye fundamentos y rutas temáticas que enlazan al índice de conceptos del
+catálogo.
+
+### Recomendador explicable (`recomendaciones-v2`, R-507)
+
+`GET /dashboard` expone `suggestionPolicy` (`recomendaciones-v2`) junto a
+`ruleVersion` (`pedagogia-v1`, sin cambios) y cada `Suggestion` añade, tras
+los cinco componentes heredados (`kind`, `problemId`, `title`, `reason`,
+`evidence`), los campos aditivos `family`, `policyVersion`, `reasonCodes`,
+`concept` (concepto primario `concepts[0]` de la clasificación revisada) y
+`factors` (valores calculados, `clave=valor`). Es aditivo para Jackson y para
+el frontend actual: `frontend/src/types.ts`/`CatalogScreen.tsx` consumen solo
+los campos heredados e ignoran los nuevos y `suggestionPolicy` (limitación
+documentada: mostrar códigos/factores es R-509; con cero sugerencias el panel
+renderiza una lista vacía sin texto explícito de «datos insuficientes»). El
+texto `reason` se deriva de los códigos/factores de la elección elegida, no
+es independiente, y `evidence` enlaza solo ejecuciones ya existentes (máx. 3),
+nunca código ni notas.
+
+Base elegible común: reto de `Catalog.classifiedForLearning()` (clasificación
+revisada vigente), con muestra pública, no aparcado (`work != PARKED`), nivel
+1–2 (solo nivel 1 si `minutes < 15`) y concepto primario presente. Como
+máximo una sugerencia por familia y tres en total, en este orden, sin repetir
+un reto ya elegido; si una familia no tiene candidato auditable se omite en
+vez de rellenar con un marcador (lista vacía = datos insuficientes en la API).
+No consume BKT, Elo, FSRS ni el grafo de prerrequisitos R-506; la taxonomía
+`taxonomia-v1` solo aporta los prerrequisitos directos ya declarados del
+concepto primario (o los de la clasificación revisada si el primario no es
+canónico), sin bloquear ninguna elección libre.
+
+- `REVIEW` («Consolidación»): `study.review_at` vencido o de hoy, en orden
+  `review_at ASC, id ASC` (el más vencido primero). Código `repaso_vencido`;
+  factores `repaso_vencido=true`, `review_at=…`, `dias_vencido=…`.
+- `REINFORCE` («Refuerzo»): algún concepto objetivo (`concepto_objetivo`) o
+  reto presente en una observación vigente (`dificultad_observada`), y sin
+  aplicación autónoma vigente `pedagogia-v1` en ese reto. Orden: frecuencia
+  máxima de observación descendente, observación sí/no, primario objetivo,
+  cualquier concepto objetivo, nivel e id. Factores `concepto_objetivo=…`,
+  `observacion=<categoría>:frecuencia=…`, `sin_aplicacion_autonoma=true`.
+- `NEXT` («Siguiente desafío»): sin ejecuciones en la actividad de 60 días y
+  con señal suficiente: primario objetivo (`concepto_objetivo`) o algún
+  prerrequisito directo practicado (`prerrequisitos_practicados`, practicado
+  = presente en `Skill.practiced`). Orden: primario objetivo, nº de
+  prerrequisitos practicados, nivel e id. Factores `concepto_objetivo=…`,
+  `prerrequisito_practicado=…`, `sin_trabajo_reciente=true`; `evidence` vacía.
+
+Sin aleatoriedad: mismas entradas (ventanas de 60/30 días, vencimientos y
+preferencias ya vigentes) producen la misma lista y el mismo desempate
+(nivel, id). La fórmula ponderada experimental de ROADMAP §8.2
+(`0.35*necesidad + …`) **no** se adopta: sigue siendo propuesta sin calibrar,
+a comparar en R-609; `recomendaciones-v2` es la política versionada explícita
+que sustituye la heurística anterior (marcadores forzados por familia y la
+semilla fija «Enteros» como practicado, ambas retiradas).
 
 El dashboard y el detalle se calculan cada uno en una lectura repetible
 con la misma versión de reglas (`pedagogia-v1`). El detalle identifica la
@@ -475,6 +530,87 @@ Contrato técnico de la taxonomía (el pedagógico, en [learning-engine](learnin
   siguiente lectura. Sin frontend en este incremento; no toca dashboard,
   progreso ni repasos.
 
+### Evaluación comparada BKT en sombra (R-603)
+
+- **Clases**: `es.retolab.BktEvaluator` (núcleo puro, sin BD) y
+  `es.retolab.BktEvaluation` (servicio de lectura). La evaluación es
+  derivada y de solo lectura: sin migración, sin tablas nuevas y sin
+  escribir el snapshot de R-602 (probado: la tabla queda vacía tras
+  evaluar). Reutiliza la única definición SQL de elegibilidad
+  `BktShadow.ELIGIBLE` (visible para el paquete) y el orden
+  `(finished_at, session_id)`; sin concepto enumera los conceptos
+  elegibles válidos (≤150 caracteres, no blancos) ordenados y acotados a
+  200, con `totalConcepts`/`truncated` como en sombra; la petición
+  explícita se valida igual (`400` si el concepto no es válido).
+- **Anti-fuga y línea base**: cada observación se puntúa con la predicción
+  BKT del estado anterior a ella y con
+  `tasa-historica-previa-suavizada-v1` —`(aciertosPrevios+1)/(totalPrevios+2)`
+  solo del mismo concepto—; el resultado del intento nunca entra en su
+  propia predicción. Una actualización de probabilidad cero en la
+  secuencia propaga el rechazo de `Bkt.update` (fallo cerrado).
+- **Métricas y soporte**: Brier medio con valores emitidos; log loss medio
+  con recorte `[1e-15, 1−1e-15]` sobre la probabilidad del resultado
+  observado solo dentro del logaritmo. `MIN_SUPPORT=30` y ambas clases:
+  sin soporte, `metrics`/`globalMetrics` son `null` y el veredicto es
+  `INSUFFICIENT_SUPPORT` (el veredicto con soporte compara solo Brier).
+  Las 10 bandas por deciles publican siempre `n`/`correct` y suprimen
+  media y tasa con `n<30` en la banda.
+- **Lectura**: `GET /api/v1/learning/bkt/evaluation[?concept=…]` devuelve
+  `{mode: "shadow", calibrated: false, policyVersion: "bkt-v1", params,
+  baseline, minSupport, uncertaintyNote, concepts[{concept, n, correct,
+  meanModelPrediction, predictionStdDev, currentMastery, nextPrediction,
+  metrics|null, supported, verdict}], globalMetrics|null, globalSupported,
+  globalVerdict, calibrationBands[10], totalObservations, totalConcepts,
+  truncated}`. `predictionStdDev` es la dispersión descriptiva poblacional
+  de las predicciones previas emitidas, no un intervalo de confianza
+  (no hay ninguno en v1). No entra en la copia ni alimenta dashboard,
+  `pedagogia-v1`, progreso o repasos. Contrato pedagógico completo en
+  [learning-engine](learning-engine.md#evaluación-comparada-r-603-implementada-en-rama).
+- **Sintéticos**: `es.retolab.BktSynthetic` (semilla fija `60320261211`)
+  genera perfiles con fallos solo para el arnés de pruebas; no se cablea a
+  endpoints ni escribe en tablas de aprendizaje, y ningún resultado
+  sintético se presenta como calibración real.
+### Grafo de prerrequisitos consultable (R-506)
+
+Contrato técnico (el pedagógico, en
+[learning-engine](learning-engine.md#grafo-de-prerrequisitos-ejecutado-r-506-implementado-en-rama)):
+
+- **Clase**: `es.retolab.PrerequisiteGraph` (`@Service`), construida desde la
+  `Taxonomy` inyectada (`INSTANCE` en producción vía el constructor con `Db`;
+  factoría de pruebas con cualquier `Taxonomy.fromJson`). Sin migración ni
+  persistencia: nodos, aristas, niveles y recorridos se derivan en memoria
+  del artefacto; la preparación lee `learning_observation`.
+- **Aristas**: solo `SUGERENCIA_PEDAGOGICA` desde los `prerequisites` de la
+  taxonomía (A→B «A prepara para B»). En este incremento no se derivan
+  aristas de clasificaciones persistidas (ni revisadas ni provisionales):
+  no existe tipo `REQUISITO_DECLARADO` y ningún conteo mezcla orígenes. La
+  versión del grafo es `taxonomia-v1` (la de la taxonomía). Nodos aislados
+  incluidos (nivel 0). Acotado por construcción: 20 nodos.
+- **Recorridos**: orden topológico de Kahn con desempate FIFO por orden de
+  declaración (documentado en la respuesta como `tieBreak`; Kahn no fija el
+  orden entre nodos sin relación), cierre transitivo de prerrequisitos,
+  dependientes directos y nivel por camino más largo desde una fuente.
+  `validateProposedEdges` (puro, sin endpoint de escritura) devuelve códigos
+  estables (`concepto_desconocido:`, `auto_arista:`, `arista_duplicada:`,
+  `ciclo:`) y evalúa ciclos sobre la unión con las aristas vigentes.
+- **Lecturas**: `GET /api/v1/learning/graph` devuelve `{version,
+  source: "taxonomia", includesReviewedClassifications: false,
+  blocksFreeChoice: false, tieBreak, nodes[], edges[], topologicalOrder}`
+  (el payload declara su origen y alcance frente a R-502: solo taxonomía,
+  sin clasificaciones revisadas incorporadas);
+  `GET /api/v1/learning/graph/readiness?concept=<id|nombre>` devuelve el
+  concepto (id, nombre, tramo, nivel) y, por prerrequisito en orden
+  topológico, `{conceptId, conceptName, direct, distance, evidenceState,
+  eligibleObservations, attributableObservations}`. `evidenceState` es
+  estimación derivada de evidencia (separada de la relación): elegible =
+  constante SQL única `BktShadow.ELIGIBLE` compartida (INCLUDED revisada,
+  concepto congelado, `AUTONOMOUS_SOLVED`/`ASSISTED_SOLVED`; `REVIEW` no
+  cuenta). Concepto desconocido, del anexo provisional o en blanco → `400`
+  con código `concepto_no_canonico` (vocabulario inválido, no «sin datos»).
+- **No-bloqueo**: `blocksFreeChoice` es siempre `false` y ningún endpoint
+  deniega retos; solo `WorkspaceApi` consume el servicio (grep sobre
+  `backend/src/main/java`: sin referencias desde catálogo, plan ni selección
+  de problemas). Sin frontend en este incremento.
 ### Prototipo Elo adaptativo en sombra (R-608)
 
 - **Núcleo**: `es.retolab.Elo` (puro, sin BD): `Params(initialRating, k,

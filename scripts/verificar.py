@@ -112,7 +112,7 @@ def test_ai(api, matched, with_ai):
 def api_flow(api, with_ai):
     snapshot = api.call("/backup")
     personal = ("draft", "revision", "study", "execution", "execution_case", "tutoring", "official_result",
-                "practice_session", "classification_change")
+                "practice_session", "classification_change", "learning_observation")
     defaults = {"goal": "", "minutes": 25, "concepts": [], "intervals": [2, 7, 21],
                 "allowAi": False, "dismissed": []}
     if (any(snapshot["tables"][key] for key in personal)

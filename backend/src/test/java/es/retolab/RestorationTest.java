@@ -194,7 +194,7 @@ class RestorationTest {
 
         assertThat(export).isNotNull();
         assertThat(export.path("format").asText()).isEqualTo("retolab-workspace");
-        assertThat(export.path("version").asInt()).isEqualTo(2);
+        assertThat(export.path("version").asInt()).isEqualTo(3);
         assertThat(export.path("tables").path("draft").isArray()).isTrue();
         assertThat(export.path("tables").path("revision").isArray()).isTrue();
         assertThat(export.path("tables").path("study").isArray()).isTrue();

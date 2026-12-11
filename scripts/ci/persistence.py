@@ -138,7 +138,7 @@ def verify_history(generation):
         "revisionId": revision["id"], "verdict": "AC", "date": "2025-01-01", "reference": "Declaración sintética CI",
     }, 201)
     backup = request("GET", "/backup")
-    check(backup["version"] == 2 and len(backup["tables"]["revision"]) == 2, "Copia incompleta.")
+    check(backup["version"] == 3 and len(backup["tables"]["revision"]) == 2, "Copia incompleta.")
     check(request("POST", "/backup", generation, backup, 409)["code"] == "conflicto",
           "Se permitió reemplazar un espacio ocupado.")
 
@@ -158,7 +158,9 @@ def verify_history(generation):
 
     expected_preferences = {**backup["settings"], "goal": "Objetivo de la copia", "minutes": 42}
     backup["settings"] = {**expected_preferences, "allowAi": True}
-    legacy = {**backup, "version": 1, "tables": {**backup["tables"]}}
+    legacy = {**backup, "version": 1,
+              "tables": {table: rows for table, rows in backup["tables"].items()
+                         if table != "learning_observation"}}
     for table in ("draft", "revision"):
         legacy["tables"][table] = [{key: value for key, value in row.items() if key != "language"}
                                    for row in backup["tables"][table]]

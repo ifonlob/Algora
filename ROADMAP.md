@@ -327,7 +327,7 @@ Roles: ai-engineer, research, backend, database, frontend, QA. Requisitos F-002,
 
 | ID | Tarea | Prioridad / esfuerzo | Dependencias |
 |---|---|---|---|
-| R-601 | Definir e implementar la captura trazable de oportunidades, elegibilidad versionada y reproducción cronológica. | P2 / M | R-107, R-503, R-505 |
+| R-601 | Definir e implementar la captura trazable de oportunidades, elegibilidad versionada y reproducción cronológica. Implementada en `feature/r-601-evidencias-aprendizaje` (captura `oportunidades-v1` en modo sombra, copia v3, sin backfill); pendiente de integración tras la PR #23 de R-505 — no integrada, no HECHA. | P2 / M | R-107, R-503, R-505 |
 | R-602 | Prototipar BKT con parámetros versionados, pruebas matemáticas y cálculo en modo sombra. | P2 / L | R-601, R-502 |
 | R-603 | Comparar BKT con las reglas vigentes; estudiar calibración y representación de incertidumbre. | P2 / L | R-602 |
 | R-604 | Definir unidad y valoración de repaso; evaluar FSRS frente a intervalos configurables. | P2 / L | R-508, R-601 |

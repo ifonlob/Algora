@@ -12,9 +12,9 @@ siendo señales separadas. Las clasificaciones vigentes se obtienen de `Catalog`
 y pueden cambiar. El progreso actual usa 60 días; las observaciones, 30.
 `/dashboard`, `/sessions` y `/workspace/preferences` alimentan Inicio, Progreso
 y Plan. Las fechas vigentes de repaso se guardan en `study.review_at` en lugar
-de inferirse del calendario. La copia v2 ya conserva sesiones, revisiones,
-ejecuciones, casos y declaraciones, pero no la asociación sesión–ejecución ni
-la versión histórica de la clasificación que se utilizó al evaluar un intento.
+de inferirse del calendario. La copia v3 conserva además las observaciones
+capturadas por R-601 (véase abajo); las sesiones cerradas antes de la migración
+V8 no tienen observación y no se rellenan a posteriori.
 
 R-107 es la puerta de integridad del plan y R-503 la de cronología. En una
 base sintética PostgreSQL 17 con Flyway V1–V6, dos retos revisados con práctica
@@ -41,6 +41,64 @@ una huella de su contenido. `evaluatedAt` fecha el cálculo. Una asociación
 reproducida en lectura no es una captura histórica y no alimenta los
 experimentos. La futura captura de R-601 guardará lo que se conocía al
 cerrar una sesión, sin rellenar a posteriori esa información.
+
+### Captura R-601 (`oportunidades-v1`, implementada en esta rama)
+
+Al cerrar una sesión, en la misma transacción que el cierre, `Learning`
+inserta un hecho en `learning_observation` (migración aditiva `V8`; V7 está
+reservado en otra línea y Flyway acepta el salto V6→V8). La unicidad por
+`session_id` y `ON CONFLICT DO NOTHING` garantizan una sola fila ante un
+doble cierre secuencial o concurrente; repetir el cierre de una sesión ya
+cerrada antes de V8 devuelve la sesión sin fabricar fila (sin backfill).
+Los hechos congelados son la sesión y su revisión exacta (si existe), el
+lenguaje, `started_at`/`finished_at` copiados de la sesión, `is_review`, la
+autonomía declarada y la longitud de la reflexión — nunca su texto ni el
+código. El testigo reutiliza la semántica `SESSION_WITNESS` de R-505
+(ejecución `DONE`, mismo problema, código y lenguaje de la revisión,
+`source_version` vigente, dentro de la ventana de la sesión, `MATCH` en
+prueba pública/validada y ningún resultado no `MATCH`/`OBSERVED` en esa
+ejecución); `evidence` guarda solo `executionId`, `attemptId`, `testId` y
+`outcome` de ese testigo, o `[]` si no hubo.
+
+La clasificación se congela con el snapshot de `Catalog` vigente al cerrar:
+estado `REVIEWED`/`PROVISIONAL`/`STALE`/`NONE` (`STALE`: la foto de
+clasificación no es aplicable por obsolescencia según las tres condiciones
+de `needsReview` de `Catalog` —pedagogía revisada contra la huella
+vigente, clasificación personal contra su versión de fuente y estimación
+de enunciado contra su huella—, solo cuando no aplica ninguna
+clasificación `REVIEWED` vigente; nunca produce `INCLUDED`), versión de
+fuente vigente, huella SHA-256 del
+JSON clasificado, procedencia y `reviewed_source` del reto. El concepto
+evaluado (`concept`) solo se rellena en observaciones `INCLUDED` y es el
+primero de la clasificación revisada; provisional, obsoleta o ausente nunca
+producen concepto evaluado. Cambiar la clasificación después no altera lo
+capturado.
+
+Reglas `oportunidades-v1` (`policy_version`): `INCLUDED` exige revisión no
+nula, testigo elegible y clasificación revisada vigente con concepto
+primario. Categoría: repaso → `REVIEW`; autónoma declarada →
+`AUTONOMOUS_SOLVED`; asistida → `ASSISTED_SOLVED`. Toda exclusión queda
+como fila `EXCLUDED`/`INSUFFICIENT_EVIDENCE` con razones estables de
+inclusión/exclusión (`sin_revision`, `sin_testigo_elegible`,
+`clasificacion_no_revisada`, `clasificacion_provisional`,
+`clasificacion_obsoleta`, `sin_concepto_primario`, más `sesion_repaso` en
+repasos y `ok` como primera razón de las incluidas): compilación fallida,
+infraestructura, pruebas sin oráculo, veredicto oficial manual aislado y
+clasificación provisional nunca crean un positivo ni un negativo binario.
+La autonomía es exclusivamente la declarada al cerrar; no se infiere por
+ausencia de consultas al tutor ni se usa una tutoría `DONE` de nivel 5
+(`REVEALED`): vincularla a la revisión de cierre sería frágil y la
+declaración del cierre ya recoge la ayuda conocida. Esta política no exige
+la ventana de 60 días ni la reflexión mínima de `pedagogia-v1`.
+
+`GET /api/v1/learning-observations[?problemId=…]` reconstruye las filas en
+orden determinista `finished_at ASC, session_id ASC`, sin código,
+reflexiones ni notas. La captura es modo sombra: no alimenta el dashboard
+ni los indicadores vigentes. La copia pasa a v3 —exporta
+`learning_observation` tras `practice_session` en orden
+`(finished_at, session_id)` y la restaura validando relaciones por FK
+con el espacio vacío/`PERSONAL` existentes—; las copias v1 y v2 siguen
+legibles y restauran con cero observaciones, sin inventar historial.
 
 No usar intentos antiguos como observaciones si falta esa atribución. No
 convertir compilación, ejecución fallida, infraestructura, pruebas sin oráculo,

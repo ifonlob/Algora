@@ -317,6 +317,52 @@ el comparador `lf-exacto-v1`.
   y conserva los 12 escenarios de R-503. Esta proyección no acredita capturas
   históricas ni añade observaciones adaptativas.
 
+### Captura de observaciones adaptativas (R-601)
+
+- 11 de diciembre de 2026, rama `feature/r-601-evidencias-aprendizaje`
+  sobre `026d05d` (R-505, PR #23 sin integrar). F-014/F-015, NF-003,
+  INV-01/02/06/09/13. Datos sintéticos desechables; sin push ni PR en este
+  incremento. Skill `postgres-pro` no disponible vía la herramienta skill
+  (anotado); `property-based-testing` cargada y aplicada como propiedades
+  de idempotencia, congelación y roundtrip de copia —sin añadir dependencia
+  PBT al proyecto—.
+- Flyway acepta el salto V6→V8 (V7 reservado por otra línea): en PostgreSQL
+  17.12 se validaron y aplicaron 7 migraciones sobre la base vacía.
+- Nueva `LearningObservationCaptureTest` (13 pruebas, PostgreSQL 17 real
+  vía Testcontainers): cierre autónomo elegible → una fila
+  `INCLUDED`/`AUTONOMOUS_SOLVED` con concepto, huellas de clasificación y
+  testigo congelados y política `oportunidades-v1`; categorías asistida y
+  de repaso (`REVIEW`); doble cierre secuencial y concurrente
+  (`ExecutorService`+`CountDownLatch`) → una fila sin excepciones;
+  exclusiones por `sin_revision`, `sin_testigo_elegible` (solo `DIFFERENT`),
+  `clasificacion_provisional` y `clasificacion_obsoleta`, todas con
+  `concept` nulo y categoría `INSUFFICIENT_EVIDENCE`; cambiar la
+  clasificación tras el cierre no altera la observación; orden determinista
+  `finished_at ASC, session_id ASC` con empate desempatado por UUID
+  (timestamps ajustados vía JDBC); sesión histórica cerrada en BD sin
+  observación fabricada; roundtrip de copia v3 (exportar → borrar →
+  restaurar → reconstrucción idéntica) y copia v2 → cero observaciones con
+  el dashboard operativo. Primera ejecución: 12/13 (el fixture provisional
+  incumplía el CHECK de `catalog_topics` por omitir `categories`);
+  corregido el fixture, 13/13.
+- Regresiones dirigidas:
+  `./mvnw -B test -Dtest=ObservationsTest,PracticeTest,RestorationTest`
+  → 64/64 (ObservationsTest 35, RestorationTest 15 —su aserción de versión
+  de copia pasa de 2 a 3—, PracticeTest 14). Sin cambios en `pedagogia-v1`
+  ni en el dashboard; `scripts/ci/persistence.py` y `scripts/verificar.py`
+  se adaptan a la copia v3 (versión afirmada y tablas v1 sin
+  `learning_observation`). No se ejecutó frontend ni el runner real: la
+  captura no depende de ellos y el testigo se siembra en PostgreSQL.
+- Decisión registrada: no se usa tutoría `DONE` nivel 5 (`REVEALED`) —la
+  categoría autónoma/asistida es la declarada al cerrar y no se infiere
+  ayuda por ausencia de consultas—. Riesgo residual: sin backfill, los
+  experimentos M6 solo tienen observaciones desde V8; la concurrencia real
+  con dos procesos backend queda fuera del alcance local monoproceso.
+- Revisión independiente (2026-12-11): sin bloqueantes; único hallazgo
+  R601-1, precisión documental del estado `STALE` —espeja las tres
+  condiciones de `Catalog.needsReview`, solo sin `REVIEWED` vigente y nunca
+  `INCLUDED`—, corregida sin cambiar la SQL de captura ni las reglas.
+
 ### Observaciones de 30 días y comparación compatible (R-504)
 
 - **7 de diciembre de 2026**, rama `test/r-504-observaciones-30-dias`, base

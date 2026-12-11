@@ -290,6 +290,46 @@ class ClassificationReviewTest {
     }
 
     @Test
+    void duplicateAfterCanonicalNormalizationIsRejectedWithoutWritingInBothOrigins() {
+        // MANUAL: «arrays» (id) y «Arrays» (nombre) son el mismo concepto canónico.
+        problemWithTopicsEstimate(502901, FP_A, estimateJson(2, "[\"Bucles\"]", "[]", "MEDIA"));
+        var manualDuplicate = new Practice.Classification(3, List.of("arrays", "Arrays"), List.of("Bucles"),
+                "Razón manual suficiente.", Practice.Confidence.ALTA);
+        assertThatThrownBy(() -> review.promote(generation(), manual(502901, manualDuplicate)))
+                .isInstanceOfSatisfying(Api.class, api -> assertThat(api.getMessage())
+                        .contains("concepto_duplicado:Arrays"));
+        assertThat(pedagogy(502901)).isNull();
+        assertThat(changes(502901)).isZero();
+
+        // MANUAL en prerequisites: «bucles» (id) y «Bucles» (nombre).
+        var manualPrerequisiteDuplicate = new Practice.Classification(3, List.of("Arrays"),
+                List.of("bucles", "Bucles"), "Razón manual suficiente.", Practice.Confidence.ALTA);
+        assertThatThrownBy(() -> review.promote(generation(), manual(502901, manualPrerequisiteDuplicate)))
+                .isInstanceOfSatisfying(Api.class, api -> assertThat(api.getMessage())
+                        .contains("prerrequisito_duplicado:Bucles"));
+        assertThat(pedagogy(502901)).isNull();
+        assertThat(changes(502901)).isZero();
+
+        // PROVISIONAL: la estimación por enunciado mezcla id y nombre en concepts…
+        problemWithStatementEstimate(502902, FP_B, STMT_HASH, STMT_HASH,
+                estimateJson(2, "[\"arrays\",\"Arrays\"]", "[\"Enteros\"]", "MEDIA"));
+        assertThatThrownBy(() -> review.promote(generation(), provisional(502902, "Justificación válida.")))
+                .isInstanceOfSatisfying(Api.class, api -> assertThat(api.getMessage())
+                        .contains("concepto_duplicado:Arrays"));
+        assertThat(pedagogy(502902)).isNull();
+        assertThat(changes(502902)).isZero();
+
+        // …y en prerequisites.
+        problemWithStatementEstimate(502903, FP_C, STMT_HASH, STMT_HASH,
+                estimateJson(2, "[\"Arrays\"]", "[\"bucles\",\"Bucles\"]", "MEDIA"));
+        assertThatThrownBy(() -> review.promote(generation(), provisional(502903, "Justificación válida.")))
+                .isInstanceOfSatisfying(Api.class, api -> assertThat(api.getMessage())
+                        .contains("prerrequisito_duplicado:Bucles"));
+        assertThat(pedagogy(502903)).isNull();
+        assertThat(changes(502903)).isZero();
+    }
+
+    @Test
     void manualPromotionWithoutEstimateNormalizesIdsAndPreservesPreviousExtras() {
         String previous = "{\"level\":1,\"concepts\":[\"Enteros\"],\"confidence\":\"ALTA\","
                 + "\"reason\":\"revisión anterior\",\"scheme\":\"COUNT\",\"summary\":\"Resumen viejo\"}";

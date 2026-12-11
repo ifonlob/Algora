@@ -377,6 +377,9 @@ class ClassificationReview {
     }
 
     private List<String> validateEstimate(JsonNode estimate) {
+        // Asimetría consciente (F-2): una estimación sin campo `prerequisites` se promueve
+        // con lista vacía (textsOrNull la trata como ausente), porque las estimaciones
+        // generadas siempre lo traen; solo MANUAL exige el campo presente.
         var codes = new ArrayList<>(Taxonomy.INSTANCE.validateClassification(estimate));
         addBeanCodes(codes, textsOrNull(estimate.path("concepts")), textsOrNull(estimate.path("prerequisites")),
                 textOrNull(estimate.path("reason")));
@@ -426,8 +429,10 @@ class ClassificationReview {
                 continue;
             }
             if (value.length() > 60 && !codes.contains(longCode)) codes.add(longCode);
-            if (!seen.add(value)) {
-                String duplicate = kind + "_duplicado:" + value;
+            // Duplicados tras normalizar id→nombre canónico: «arrays» y «Arrays» colisionan (F-1).
+            String canonical = canonicalName(value);
+            if (!seen.add(canonical)) {
+                String duplicate = kind + "_duplicado:" + canonical;
                 if (!codes.contains(duplicate)) codes.add(duplicate);
             }
         }
@@ -439,13 +444,15 @@ class ClassificationReview {
                 reason == null ? "" : reason.strip(), confidence);
     }
 
+    private static String canonicalName(String value) {
+        return Taxonomy.INSTANCE.conceptById(value).map(Taxonomy.Concept::name).orElse(value);
+    }
+
     /** Un id de la taxonomía se guarda como su nombre canónico (concepts[0] alimenta R-601). */
     private static List<String> canonicalNames(List<String> values) {
         if (values == null) return List.of();
         var result = new ArrayList<String>(values.size());
-        for (String value : values) {
-            result.add(Taxonomy.INSTANCE.conceptById(value).map(Taxonomy.Concept::name).orElse(value));
-        }
+        for (String value : values) result.add(canonicalName(value));
         return List.copyOf(result);
     }
 

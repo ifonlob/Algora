@@ -97,10 +97,15 @@ class BktShadowTest {
     }
 
     private double expectedAfterCorrects(int corrects) {
-        var outcomes = new java.util.ArrayList<Boolean>();
-        for (int i = 0; i < corrects; i++) outcomes.add(true);
-        var states = Bkt.replay(Bkt.SYNTHETIC_V1, outcomes);
-        return states.isEmpty() ? Bkt.SYNTHETIC_V1.initialMastery() : states.getLast();
+        // Ancla independiente del snapshot: aritmética literal, paso a paso, del
+        // vector sintético (L0,T,G,S)=(0.30,0.15,0.20,0.10) para puros aciertos,
+        // sin usar Bkt.replay como oráculo de sí mismo.
+        double p = 0.30;
+        for (int i = 0; i < corrects; i++) {
+            double q = p * (1 - 0.10) / (p * (1 - 0.10) + (1 - p) * 0.20);
+            p = q + (1 - q) * 0.15;
+        }
+        return p;
     }
 
     @Test
@@ -114,6 +119,12 @@ class BktShadowTest {
         observation(602001, "Bucles", "INCLUDED", "REVIEW", BASE.plusDays(3), UUID.randomUUID());
         // EXCLUDED nunca es un fallo BKT en la política v1.
         observation(602001, null, "EXCLUDED", "INSUFFICIENT_EVIDENCE", BASE.plusDays(4), UUID.randomUUID());
+        // Defensa de elegibilidad: un INCLUDED con clasificación provisional (solo
+        // posible vía copia artesanal; la captura V8 no lo produce) tampoco cuenta.
+        var provisional = observation(602001, "Bucles", "INCLUDED", "AUTONOMOUS_SOLVED",
+                BASE.plusDays(5), UUID.randomUUID());
+        jdbc.update("UPDATE learning_observation SET classification_status='PROVISIONAL' WHERE session_id=?",
+                provisional);
         observation(602002, "Arrays", "INCLUDED", "AUTONOMOUS_SOLVED", BASE, UUID.randomUUID());
 
         var bucles = shadow.recompute("Bucles");
@@ -154,10 +165,17 @@ class BktShadowTest {
             assertThat(state.nextPrediction()).isBetween(0.0, 1.0);
         });
 
+        // Un concepto pedido sin observaciones (n=0) no contamina el listado.
+        shadow.shadow("SinObservaciones");
+        assertThat(jdbc.queryForObject(
+                "SELECT count(*) FROM bkt_shadow_snapshot WHERE concept='SinObservaciones'", Integer.class)).isZero();
+
         // Sin concepto: todos los conceptos con observaciones elegibles o snapshot.
         var all = shadow.shadow(null);
         assertThat(all.states()).extracting(BktShadow.State::concept)
                 .containsExactlyInAnyOrder("Bucles", "Arrays");
+        assertThat(all.totalConcepts()).isEqualTo(2);
+        assertThat(all.truncated()).isFalse();
     }
 
     @Test
@@ -208,6 +226,52 @@ class BktShadowTest {
             assertThat(state.lastSessionId()).isNull();
             assertThat(state.lastFinishedAt()).isNull();
         });
+        // Bloqueante R-602: la lectura n=0 no crea snapshot fantasma…
+        assertThat(jdbc.queryForObject(
+                "SELECT count(*) FROM bkt_shadow_snapshot WHERE concept='ConceptoInexistente'",
+                Integer.class)).isZero();
+        // …ni aparece después en el listado sin concepto.
+        assertThat(shadow.shadow(null).states()).extracting(BktShadow.State::concept)
+                .doesNotContain("ConceptoInexistente");
+    }
+
+    @Test
+    void recomputeWithNoEligibleObservationsDeletesStaleSnapshot() {
+        problem(602007);
+        observation(602007, "Bucles", "INCLUDED", "AUTONOMOUS_SOLVED", BASE, UUID.randomUUID());
+        assertThat(shadow.recompute("Bucles").observations()).isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM bkt_shadow_snapshot WHERE concept='Bucles'",
+                Integer.class)).isOne();
+
+        // Si las observaciones dejan de ser elegibles, el snapshot previo se borra:
+        // deja de ser calculable = deja de estar.
+        jdbc.update("DELETE FROM learning_observation");
+        var state = shadow.recompute("Bucles");
+        assertThat(state.observations()).isZero();
+        assertThat(state.mastery()).isEqualTo(0.30);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM bkt_shadow_snapshot WHERE concept='Bucles'",
+                Integer.class)).isZero();
+        assertThat(shadow.shadow(null).states()).extracting(BktShadow.State::concept).doesNotContain("Bucles");
+    }
+
+    @Test
+    void listingSkipsDegenerateConceptsFromCraftedCopy() {
+        problem(602008);
+        observation(602008, "Bucles", "INCLUDED", "AUTONOMOUS_SOLVED", BASE, UUID.randomUUID());
+        // Conceptos degenerados que solo puede colar una copia artesanal: el
+        // listado los filtra sin abortar entero.
+        observation(602008, "   ", "INCLUDED", "AUTONOMOUS_SOLVED", BASE.plusDays(1), UUID.randomUUID());
+        observation(602008, "X".repeat(200), "INCLUDED", "AUTONOMOUS_SOLVED", BASE.plusDays(2), UUID.randomUUID());
+        jdbc.update("""
+                INSERT INTO bkt_shadow_snapshot(concept,policy_version,mastery,observations,correct,
+                    last_finished_at,last_session_id,params)
+                VALUES ('  ','bkt-v1',0.5,2,2,?::timestamptz,gen_random_uuid(),'{}'::jsonb)
+                """, BASE.plusDays(3));
+
+        var all = shadow.shadow(null);
+        assertThat(all.states()).extracting(BktShadow.State::concept).containsExactly("Bucles");
+        assertThat(all.totalConcepts()).isEqualTo(1);
+        assertThat(all.truncated()).isFalse();
     }
 
     @Test

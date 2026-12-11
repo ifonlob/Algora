@@ -59,6 +59,29 @@ class BktTest {
     }
 
     @Test
+    void boundaryMasteriesWithExtremeParamsAreDefinedOrRejected() {
+        // p=0 con acierto y G>0: q=0/(0+G)=0 ⇒ posterior = T.
+        assertThat(Bkt.update(new Bkt.Params(0.30, 0.15, 0.20, 0.10), 0.0, true)).isCloseTo(0.15, offset(1e-12));
+        assertThat(Bkt.update(new Bkt.Params(0.30, 0.0, 0.20, 0.10), 0.0, true)).isZero();
+        // p=0 con fallo y G<1: q=0 ⇒ posterior = T (S no interviene en el numerador).
+        assertThat(Bkt.update(new Bkt.Params(0.30, 0.15, 0.20, 0.10), 0.0, false)).isCloseTo(0.15, offset(1e-12));
+        // p=0 con fallo y G=1: denominador (1-p)(1-G)=0 ⇒ probabilidad cero, rechazado.
+        assertThatIllegalArgumentException().isThrownBy(
+                () -> Bkt.update(new Bkt.Params(0.30, 0.15, 1.0, 0.10), 0.0, false));
+        // p=1 con fallo y S>0: q=S/S=1 ⇒ posterior 1, con cualquier T.
+        assertThat(Bkt.update(new Bkt.Params(0.30, 0.15, 0.20, 0.10), 1.0, false)).isOne();
+        assertThat(Bkt.update(new Bkt.Params(0.30, 0.0, 0.20, 0.01), 1.0, false)).isOne();
+        // p=1 con acierto y S<1: q=(1-S)/(1-S)=1 ⇒ posterior 1.
+        assertThat(Bkt.update(new Bkt.Params(0.30, 0.15, 0.20, 0.10), 1.0, true)).isOne();
+        // p=1 con acierto y S=1: denominador p(1-S)=0 ⇒ rechazado.
+        assertThatIllegalArgumentException().isThrownBy(
+                () -> Bkt.update(new Bkt.Params(0.30, 0.15, 0.20, 1.0), 1.0, true));
+        // Predicción en los bordes: p=0 ⇒ G; p=1 ⇒ 1-S.
+        assertThat(Bkt.predict(SYNTHETIC, 0.0)).isCloseTo(0.20, offset(1e-12));
+        assertThat(Bkt.predict(SYNTHETIC, 1.0)).isCloseTo(0.90, offset(1e-12));
+    }
+
+    @Test
     void replayIsDeterministicAndDoesNotMutateInput() {
         var outcomes = new ArrayList<>(List.of(true, false, true, true, false, true));
         var first = Bkt.replay(SYNTHETIC, outcomes);

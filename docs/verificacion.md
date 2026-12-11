@@ -828,3 +828,14 @@ Secuencia reproducida en PostgreSQL desechable, con las cabeceras de escritura d
   evaluables, así que solo se ejercitan actualizaciones por acierto
   contra datos almacenados. Nada de esto acredita mejora pedagógica;
   queda para R-603/R-610. `scripts/task check` no se ejecutó.
+- Corrección tras revisión independiente (mismo día): la lectura ya no
+  persiste snapshots con n=0 (ni contamina el listado), el snapshot es
+  caché autocorregible al recalcular, la elegibilidad exige además
+  `classification_status='REVIEWED'` y concepto no nulo, el listado
+  filtra conceptos degenerados y snapshots con `observations=0`, y la
+  respuesta sin concepto gana `totalConcepts`/`truncated`. Ancla
+  independiente de 3 aciertos por aritmética literal en el test (sin
+  `Bkt.replay` como oráculo) y matriz de bordes p∈{0,1}.
+  `cd backend && ./mvnw -B test -Dtest=BktTest,BktShadowTest` →
+  **17/17**; batería completa `./mvnw -B test` → **180 pruebas,
+  0 fallos, BUILD SUCCESS**.

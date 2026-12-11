@@ -425,7 +425,8 @@ Contrato técnico de la taxonomía (el pedagógico, en [learning-engine](learnin
   [learning-engine](learning-engine.md#prototipo-bkt-en-modo-sombra-r-602-implementado-en-rama).
   Política `bkt-v1` con el vector sintético (0.30, 0.15, 0.20, 0.10) sin
   calibrar como defecto.
-- **Elegibilidad**: solo `learning_observation` `INCLUDED` +
+- **Elegibilidad**: solo `learning_observation` `INCLUDED` con
+  `classification_status='REVIEWED'` y concepto no nulo +
   `AUTONOMOUS_SOLVED`/`ASSISTED_SOLVED`, orden `(finished_at, session_id)`,
   por concepto congelado. `REVIEW` y todo `EXCLUDED` fuera: en v1 no hay
   negativos fiables, así que con los datos actuales solo hay aciertos.
@@ -438,11 +439,17 @@ Contrato técnico de la taxonomía (el pedagógico, en [learning-engine](learnin
   borrar y al restaurar: tras restaurar v3 se reconstruye idéntica
   replayando las observaciones restauradas.
 - **Lectura**: `GET /api/v1/learning/bkt/shadow[?concept=…]` devuelve
-  `{mode: "shadow", calibrated: false, policyVersion, params, states[]}`
-  (concepto válido ≤150 caracteres; sin concepto, unión de conceptos
-  elegibles y con snapshot ordenada y acotada a 200). Cada estado lleva
-  mastery, `nextPrediction`, conteos y última observación aplicada. Sin
-  frontend en este incremento; no toca dashboard, progreso ni repasos.
+  `{mode: "shadow", calibrated: false, policyVersion, params, states[],
+  totalConcepts, truncated}` (concepto válido ≤150 caracteres; sin
+  concepto, unión de conceptos elegibles y con snapshot `observations>0`
+  ordenada y acotada a 200, filtrando conceptos degenerados —blancos o
+  >150— para no abortar el listado; `truncated` si el total supera lo
+  devuelto). Cada estado lleva mastery, `nextPrediction`, conteos y
+  última observación aplicada. La lectura puede reproyectar el snapshot
+  (escritura derivada) pero con n=0 no persiste nada; como siempre se
+  recalcula antes de responder, un snapshot rancio se autocorrige en la
+  siguiente lectura. Sin frontend en este incremento; no toca dashboard,
+  progreso ni repasos.
 
 ## Flujos y fronteras de confianza
 

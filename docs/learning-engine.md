@@ -250,7 +250,9 @@ la calibración con datos es R-603.
 
 **Elegibilidad (una observación almacenada no es elegible para todos los
 modelos).** La serie por concepto se construye solo desde
-`learning_observation` con `decision='INCLUDED'` y categoría
+`learning_observation` con `decision='INCLUDED'`,
+`classification_status='REVIEWED'`, concepto no nulo (defensa ante una
+copia artesanal; la captura V8 ya lo garantiza) y categoría
 `AUTONOMOUS_SOLVED` o `ASSISTED_SOLVED` (outcome correcto), orden
 `finished_at ASC, session_id ASC`, agrupada por el concepto congelado.
 `REVIEW` se excluye —mide retención, dominio de R-604/FSRS, no
@@ -264,9 +266,13 @@ explícitos para futuros negativos evaluables.
 —mastery, nº de observaciones aplicadas y de aciertos, última
 observación (`finished_at`/`session_id` del último aplicado), `params`
 jsonb y `computed_at`, por (concepto, `policy_version`)—. Es una
-proyección reconstruible: `recompute(concept)` replaya desde las
-observaciones y hace upsert; si no hay snapshot se recalcula, nunca se
-lee como verdad. No entra en la copia v3 (igual que un índice) y se
+proyección reconstruible —mera caché—: `recompute(concept)` replaya
+desde las observaciones y hace upsert solo si hay observaciones
+elegibles; con n=0 no persiste nada (devuelve el estado inicial en
+memoria) y borra un snapshot previo. Si no hay snapshot se recalcula,
+nunca se lee como verdad: como siempre se recalcula antes de responder,
+un snapshot rancio por una carrera con restore/delete se autocorrige en
+la siguiente lectura. No entra en la copia v3 (igual que un índice) y se
 descarta al borrar/restaurar: restaurando una copia v3, el estado se
 reconstruye idéntico replayando las observaciones restauradas (probado
 en PostgreSQL 17). `GET /api/v1/learning/bkt/shadow?concept=…` (sin

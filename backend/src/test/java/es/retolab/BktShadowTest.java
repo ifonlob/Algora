@@ -313,7 +313,7 @@ class BktShadowTest {
         Catalog catalog = new Catalog(dbWrapper, practice);
         Learning learning = new Learning(dbWrapper, catalog, practice);
         var api = new WorkspaceApi(catalog, practice, null, null, learning, null,
-                new Backup(dbWrapper, learning), null, null, new BktShadow(dbWrapper),
+                new Backup(dbWrapper, learning), null, null, null, new BktShadow(dbWrapper),
                 new EloShadow(dbWrapper, catalog));
         MockMvc mvc = MockMvcBuilders.standaloneSetup(api).build();
 

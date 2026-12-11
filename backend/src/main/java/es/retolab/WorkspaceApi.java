@@ -26,12 +26,13 @@ class WorkspaceApi {
     private final Backup backup;
     private final CodeRunner runner;
     private final ChatProvider chatProvider;
+    private final ClassificationReview classificationReview;
     private final BktShadow bktShadow;
     private final EloShadow eloShadow;
 
     WorkspaceApi(Catalog catalog, Practice practice, Importer importer, Runs runs, Learning learning, Tutor tutor,
-                 Backup backup, CodeRunner runner, ChatProvider chatProvider, BktShadow bktShadow,
-                 EloShadow eloShadow) {
+                 Backup backup, CodeRunner runner, ChatProvider chatProvider, ClassificationReview classificationReview,
+                 BktShadow bktShadow, EloShadow eloShadow) {
         this.catalog = catalog;
         this.practice = practice;
         this.importer = importer;
@@ -41,6 +42,7 @@ class WorkspaceApi {
         this.backup = backup;
         this.runner = runner;
         this.chatProvider = chatProvider;
+        this.classificationReview = classificationReview;
         this.bktShadow = bktShadow;
         this.eloShadow = eloShadow;
     }
@@ -97,6 +99,24 @@ class WorkspaceApi {
 
     @GetMapping("/problems/{id}")
     Catalog.Detail detail(@PathVariable int id) { return catalog.detail(id); }
+
+    @GetMapping("/catalog/classification-candidates")
+    ClassificationReview.CandidatePage classificationCandidates(@RequestParam(defaultValue = "0") int page,
+                                                               @RequestParam(defaultValue = "30") int size) {
+        return classificationReview.candidates(page, size);
+    }
+
+    @PostMapping("/problems/{id}/classification-review")
+    ClassificationReview.Outcome classifyReview(@PathVariable int id, @RequestHeader(Api.WORKSPACE) UUID workspace,
+                                                @Valid @RequestBody ClassificationReview.PromotionRequest request) {
+        return classificationReview.promote(workspace, id, request);
+    }
+
+    @PostMapping("/catalog/classification-review-batches")
+    ClassificationReview.BatchReport classifyReviewBatch(@RequestHeader(Api.WORKSPACE) UUID workspace,
+                                                          @Valid @RequestBody ClassificationReview.BatchPromotion request) {
+        return classificationReview.promoteBatch(workspace, request);
+    }
 
     @PostMapping("/personal-problems")
     @ResponseStatus(HttpStatus.CREATED)

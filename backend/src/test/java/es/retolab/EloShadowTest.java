@@ -445,7 +445,7 @@ class EloShadowTest {
         Practice practice = new Practice(dbWrapper);
         Learning learning = new Learning(dbWrapper, catalog, practice);
         var api = new WorkspaceApi(catalog, practice, null, null, learning, null,
-                new Backup(dbWrapper, learning), null, null, new BktShadow(dbWrapper), shadow);
+                new Backup(dbWrapper, learning), null, null, null, new BktShadow(dbWrapper), shadow);
         var mvc = MockMvcBuilders.standaloneSetup(api).build();
 
         mvc.perform(get("/api/v1/learning/elo/shadow"))

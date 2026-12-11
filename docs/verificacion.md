@@ -912,3 +912,53 @@ Secuencia reproducida en PostgreSQL desechable, con las cabeceras de escritura d
   la afirmación de reconstrucción idéntica queda así cualificada —vale
   si la clasificación revisada no cambió desde la captura— en
   learning-engine y arquitectura.
+
+### Revisión de clasificaciones por lotes (R-502)
+
+- 11 de diciembre de 2026, `feature/r-502-revision-clasificaciones` desde
+  `eab518d` (base con R-501 `taxonomia-v1` y R-204). F-002/F-013–F-015,
+  INV-03/06/13. Sin migración V10: procedencia en el JSONB `pedagogy`,
+  historial en `classification_change` existente; formato de copia v3 intacto.
+- RED (TDD): `ClassificationReviewTest` no compilaba por no existir
+  `ClassificationReview`. GREEN tras implementar el servicio y los tres
+  endpoints (`GET /catalog/classification-candidates`,
+  `POST /problems/{id}/classification-review`,
+  `POST /catalog/classification-review-batches`).
+- `ClassificationReviewTest` (8 pruebas) sobre PostgreSQL 17 real vía
+  Testcontainers (Flyway V1–V9) y datos sintéticos desechables, sin red:
+  candidatas aplicables (enunciado y por categorías) con revisada vigente,
+  obsoleta por enunciado, sin fuente y semilla obsoleta excluidas, orden por
+  id y paginación; promoción `PROVISIONAL` desde estimación por enunciado con
+  procedencia completa (fuente, hash, `taxonomia-v1`, justificación recortada,
+  `reviewedAt`), `reviewed_source`=huella, fila en `classification_change`
+  (`previous` nulo correcto) y `Catalog` exponiéndola como revisada sin
+  `needsReview`; rechazos sin escritura (justificación vacía/excedida,
+  estimación obsoleta, «Intervalos» del anexo en `PROVISIONAL` y `MANUAL`,
+  nivel fuera de escala, manual ausente, sin fuente); `MANUAL` válido sin
+  estimación previa (ids normalizados a nombres, extras previos conservados,
+  `previous` = pedagogía anterior); idempotencia (segunda promoción
+  `ALREADY_REVIEWED`, una sola fila de historial); lote mixto
+  `PROMOTED`/`ALREADY_REVIEWED`/`REJECTED` sin abortar y validación de lote
+  (vacío, 51, duplicados → 400 sin escrituras); compatibilidad R-601 (sesión
+  cerrada antes de promover queda `EXCLUDED`/provisional congelada, la
+  posterior es `INCLUDED` con `concepts[0]` promovido, y al cambiar la huella
+  la clasificación vuelve a `needsReview` sin tocar lo capturado); endpoints
+  HTTP con `MockMvc` standalone (candidatas, promoción, `ALREADY_REVIEWED` y
+  lote duplicado → 400).
+- Comandos ejecutados en `backend/` el 2026-12-11:
+  `./mvnw -B test -Dtest=ClassificationReviewTest` → **8/8, BUILD SUCCESS**;
+  `./mvnw -B test` (batería completa, tras la guarda de concurrencia) →
+  **171 pruebas, 0 fallos, 0 errores, BUILD SUCCESS**. `scripts/task check`
+  no se ejecutó en este incremento (sin cambios de frontend).
+- Skills: `test-driven-development` y `property-based-testing` cargadas por
+  vía nativa (sin librería PBT en el proyecto: no se añadió dependencia; la
+  idempotencia se ejercita como propiedad con ejemplo). `postgres-pro` no
+  pudo cargarse por vía nativa ni existe en `.agents/skills/postgres-pro/`
+  del worktree: se aplicó el patrón JDBC/PostgreSQL vigente (sin JPA) y se
+  deja registrada la limitación.
+- Límites: sin frontend (queda como incremento posterior); no se ejecutó
+  ningún lote real de revisión sobre el catálogo, así que R-502 queda
+  EN CURSO y el criterio de cobertura M5 sigue abierto en el ROADMAP. La
+  concurrencia entre dos promociones simultáneas de la misma ficha se cubre
+  con guarda condicional de actualización, sin prueba concurrente dedicada.
+

@@ -107,6 +107,12 @@ class Backup {
                         + " FROM jsonb_populate_recordset(NULL::" + table + ", ?::jsonb) record", db.encode(rows.get(table)));
             }
             db.sql.update("""
+                    INSERT INTO study(problem_id,version,work,favorite,notes,private_statement,personal_title)
+                    SELECT id,gen_random_uuid(),'NEW',false,'','',title FROM problem WHERE personal_only
+                    ON CONFLICT(problem_id) DO UPDATE SET personal_title=excluded.personal_title
+                    WHERE study.personal_title IS NULL
+                    """);
+            db.sql.update("""
                     UPDATE execution SET state='FAILED',failure='Trabajo pendiente en el momento de la copia.', finished_at=now()
                     WHERE state IN ('QUEUED','RUNNING','COMPILING','CANCELING')
                     """);

@@ -19,6 +19,7 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -37,6 +38,7 @@ import org.springframework.stereotype.Service;
 @DependsOnDatabaseInitialization
 class Importer {
     private static final Logger LOG = LoggerFactory.getLogger(Importer.class);
+    private static final Set<String> AUTHOR_LABELS = Set.of("autor", "autora", "autores", "autoras");
     private static final URI BASE = URI.create(Catalog.BASE);
     private static final Pattern PROBLEM = Pattern.compile("id=([1-9][0-9]{2,5})");
     private static final Pattern ARCHIVE = Pattern.compile("/pub/problems/v[0-9]{3,}/[0-9]{2}/sam/[a-zA-Z0-9_.-]+\\.zip");
@@ -230,9 +232,15 @@ class Importer {
                 for (String key : List.of("ac", "totalSubs", "dacu", "totalUsers")) {
                     if (item.path(key).isIntegralNumber() && item.path(key).longValue() >= 0) stats.set(key, item.get(key));
                 }
+                // Una consulta incompleta no sustituye los contadores ni su fecha por separado.
                 db.sql.update("""
                         INSERT INTO problem(id,title,stats) VALUES (?,?,?::jsonb)
-                        ON CONFLICT(id) DO UPDATE SET stats=excluded.stats,personal_only=false,
+                        ON CONFLICT(id) DO UPDATE SET personal_only=false,
+                             stats=CASE WHEN jsonb_exists_all(excluded.stats, ARRAY(
+                                 SELECT key FROM jsonb_object_keys(
+                                     CASE WHEN jsonb_typeof(problem.stats)='object' THEN problem.stats END
+                                 ) AS previous(key) WHERE key<>'observedAt'
+                             )) THEN excluded.stats ELSE problem.stats END,
                              title=CASE WHEN problem.checked_at IS NULL THEN excluded.title ELSE problem.title END
                         """, id, item.path("title").asText().strip(), db.encode(stats));
             });
@@ -367,8 +375,12 @@ class Importer {
             meta.put("sampleUrl", archive.toString());
             meta.put("sampleHash", sample.hash());
         }
-        if (seed != null && seed.has("author")) meta.set("author", seed.get("author"));
         if (seed == null || refresh) addOptionalMetadata(id, meta, refresh);
+        // La autoría inicial solo sirve de respaldo; una consulta opcional fallida no rebaja la atribución.
+        var fallback = db.json.createObjectNode();
+        if (seed != null && seed.hasNonNull("author")) fallback.set("author", seed.get("author"));
+        String fallbackMetadata = db.encode(fallback);
+        String metadata = db.encode(meta);
 
         // Evita que cambios de caché, de estadísticas o de categorías invaliden las muestras.
         String version = Db.hash(title.text() + "\n" + meta.path("statementHash").asText() + "\n"
@@ -380,10 +392,11 @@ class Importer {
                     """, id, title.text(), statement.at());
             db.sql.update("UPDATE problem_source SET current=false WHERE problem_id=? AND current AND fingerprint<>?", id, version);
             db.sql.update("""
-                    INSERT INTO problem_source(problem_id,fingerprint,current,metadata) VALUES (?,?,true,?::jsonb)
+                    INSERT INTO problem_source(problem_id,fingerprint,current,metadata)
+                    VALUES (?,?,true,?::jsonb || ?::jsonb)
                     ON CONFLICT(problem_id,fingerprint) DO UPDATE SET current=true,
-                         metadata=problem_source.metadata || excluded.metadata
-                    """, id, version, db.encode(meta));
+                         metadata=?::jsonb || problem_source.metadata || ?::jsonb
+                    """, id, version, fallbackMetadata, metadata, fallbackMetadata, metadata);
             if (seed != null && sample != null && sample.hash().equals(seed.path("hash").asText())) {
                 db.sql.update("""
                         UPDATE problem SET reviewed_source=? WHERE id=? AND reviewed_source IS NULL
@@ -405,8 +418,14 @@ class Importer {
         try {
             URI credits = BASE.resolve("/problem/credits.php?id=" + id);
             var html = Jsoup.parse(utf8(fetch(credits, false, refresh).body()));
-            var author = html.selectFirst("#credits b + a");
-            if (author != null && !author.text().isBlank()) meta.put("author", author.text());
+            for (Element link : html.select("#credits b + a")) {
+                var label = link.previousElementSibling().text().strip().toLowerCase(Locale.ROOT);
+                label = label.replaceFirst(":$", "").strip();
+                if (AUTHOR_LABELS.contains(label) && !link.text().isBlank()) {
+                    meta.put("author", link.text());
+                    break;
+                }
+            }
         } catch (SourceLimit e) {
             throw e;
         } catch (IOException ignored) {
@@ -415,12 +434,15 @@ class Importer {
         try {
             JsonNode cats = readJson(fetch(BASE.resolve("/ws/problem/" + id + "/cat"), true, refresh).body()).path("category");
             if (cats.isObject()) cats = db.json.createArrayNode().add(cats);
-            if (cats.isArray() && !cats.isEmpty()) {
+            if (cats.isArray() && !cats.isEmpty() && cats.size() <= 40) {
                 var names = db.json.createArrayNode();
-                cats.forEach(cat -> {
-                    String name = cat.path("name").asText("");
-                    if (!name.isBlank() && name.length() <= 150 && names.size() < 40) names.add(name);
-                });
+                for (JsonNode cat : cats) {
+                    String name = cat.path("name").textValue();
+                    if (name == null || name.isBlank() || name.length() > 150) {
+                        throw new IOException("La ficha devolvió categorías incompletas.");
+                    }
+                    names.add(name);
+                }
                 meta.set("categories", names);
             }
         } catch (SourceLimit e) {

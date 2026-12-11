@@ -46,7 +46,7 @@ class Catalog {
             LEFT JOIN study st ON st.problem_id=p.id
             """;
     private static final String SELECT = """
-            SELECT p.id,p.title,p.volume,p.starter,p.stats,p.checked_at,s.fingerprint,s.metadata,
+            SELECT p.id,COALESCE(st.personal_title,p.title) AS title,p.volume,p.starter,p.stats,p.checked_at,s.fingerprint,s.metadata,
                 p.pedagogy,p.reviewed_source,p.catalog_topics, st.favorite, st.review_at,
                 (st.classification IS NOT NULL AND s.fingerprint IS DISTINCT FROM st.classification_source_version) AS stale_personal,
             """ + WORK + " AS work, " + """
@@ -94,10 +94,13 @@ class Catalog {
                 if (!q.isEmpty()) {
                     sql.append("""
                              AND (strpos(regexp_replace(translate(lower(p.title),'áéíóúüñ','aeiouun'),
+                                    '[^[:alnum:]]+', ' ', 'g'),?)>0
+                                  OR strpos(regexp_replace(translate(lower(st.personal_title),'áéíóúüñ','aeiouun'),
                                     '[^[:alnum:]]+', ' ', 'g'),?)>0 OR strpos(p.id::text,?)=1)
                             """);
-                    args.add(q);
-                    args.add(q);
+                args.add(q);
+                args.add(q);
+                args.add(q);
                 }
             }
         }

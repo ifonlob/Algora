@@ -285,11 +285,22 @@ No introducir credenciales ni código personal en registros. Si hay pruebas bloq
   paginación inválida. Un test adicional contrasta los totales del inventario
   con `Catalog.coverage()` sobre la misma foto (descubiertos, importados/con
   fuente, con muestras, clasificadas y revisadas).
+- Revisión independiente (11 de diciembre de 2026): sin bloqueantes; el
+  hallazgo R203-1 alineó el estado `STALE` del inventario con `needsReview`
+  de `Catalog.problemRow`, que incluye además `stale_statement_estimate`
+  (estimación de enunciado sobre otra huella), reutilizando la expresión
+  `STALE_STATEMENT_ESTIMATE` del `SELECT` vigente. Caso nuevo en la batería:
+  ficha con estimación de enunciado obsoleta → `STALE`/`CLASIFICACION_OBSOLETA`
+  y conteo por volumen (**RED** antes del cambio: `UNCLASSIFIED`; **GREEN**
+  después).
 - Comandos reales ejecutados en `backend/`:
-  `./mvnw -B test -Dtest=CatalogCoverageInventoryTest` → **5 pruebas, 0 fallos**.
-  Regresiones dirigidas `./mvnw -B test -Dtest=ImporterPersistenceTest,CatalogTopicsTest`
-  → **7 pruebas (5 + 2), 0 fallos**. Batería completa `./mvnw -B test` →
-  **129 pruebas, 0 fallos ni errores**. Sin recorrido de navegador (sin consumo
+  `./mvnw -B test -Dtest=CatalogCoverageInventoryTest` → **6 pruebas, 0 fallos**
+  (tras la alineación R203-1). Regresiones dirigidas
+  `./mvnw -B test -Dtest=ImporterPersistenceTest,CatalogTopicsTest`
+  → **7 pruebas (5 + 2), 0 fallos**; comando combinado
+  `CatalogCoverageInventoryTest,ImporterPersistenceTest,CatalogTopicsTest`
+  → **13 pruebas, 0 fallos**. Batería completa `./mvnw -B test` →
+  **130 pruebas, 0 fallos ni errores**. Sin recorrido de navegador (sin consumo
   visual: R-206) y sin medición en vivo del catálogo oficial. El endpoint se
   ejercita a nivel de servicio `Catalog` (patrón de la batería existente), no
   vía MockMvc. Pendiente de integración tras #24.

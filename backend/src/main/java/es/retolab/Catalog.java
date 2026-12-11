@@ -224,7 +224,8 @@ class Catalog {
                      AND s.fingerprint IS DISTINCT FROM p.reviewed_source) AS seed_stale,
                     EXISTS(SELECT 1 FROM test_case t WHERE t.problem_id=p.id
                         AND t.source_version=s.fingerprint) AS sample,
-                """ + CLASSIFICATION + " AS classification, (" + REVIEWED_CLASSIFICATION + ") IS NOT NULL AS reviewed " + FROM + """
+                """ + CLASSIFICATION + " AS classification, (" + REVIEWED_CLASSIFICATION + ") IS NOT NULL AS reviewed, "
+                + STALE_STATEMENT_ESTIMATE + " AS stale_statement_estimate " + FROM + """
                 ORDER BY p.volume,p.id
                 """, (row, n) -> {
             String fingerprint = row.getString("fingerprint");
@@ -235,10 +236,12 @@ class Catalog {
             boolean classified = classification != null && classification.hasNonNull("level");
             boolean seedStale = row.getBoolean("seed_stale");
             boolean stalePersonal = row.getBoolean("stale_personal");
+            // Misma condición que needsReview en problemRow: semilla, personal o estimación de enunciado obsoleta.
+            boolean staleStatementEstimate = row.getBoolean("stale_statement_estimate");
             String state;
             if (reviewed) {
                 state = "REVIEWED";
-            } else if (seedStale || stalePersonal) {
+            } else if (seedStale || stalePersonal || staleStatementEstimate) {
                 state = "STALE";
             } else if (classified) {
                 state = "PROVISIONAL";

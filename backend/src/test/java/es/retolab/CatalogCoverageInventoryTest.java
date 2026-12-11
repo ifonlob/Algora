@@ -62,6 +62,27 @@ class CatalogCoverageInventoryTest {
                 + "\"confidence\":\"BAJA\"}}";
     }
 
+    private static String catalogTopicsWithStaleStatementEstimate(String estimateHash) {
+        return "{\"concepts\":[\"Bucles\"],\"categories\":[],\"statementEstimate\":{\"hash\":\"" + estimateHash
+                + "\",\"readOn\":\"2026-12-01\",\"estimate\":{\"level\":2,\"concepts\":[\"Bucles\"],"
+                + "\"prerequisites\":[],\"reason\":\"Estimación por enunciado sintética\",\"confidence\":\"BAJA\"}}}";
+    }
+
+    private void problemStatement(int id, String fingerprint, String metadataStatementHash, String catalogTopics) {
+        OffsetDateTime discovered = OffsetDateTime.now().minusDays(5);
+        OffsetDateTime checkedAt = OffsetDateTime.now().minusDays(1);
+        db.sql.update("""
+                INSERT INTO problem(id,title,discovered_at,checked_at,catalog_topics)
+                VALUES (?,?,?,?,?::jsonb)
+                """, id, "Ficha sintética " + id, discovered, checkedAt, catalogTopics);
+        db.sql.update("INSERT INTO problem_source(problem_id,fingerprint,metadata) VALUES (?,?, ?::jsonb)",
+                id, fingerprint, "{\"statementHash\":\"" + metadataStatementHash + "\"}");
+        db.sql.update("""
+                INSERT INTO test_case(problem_id,origin,name,stdin,expected,source_version,validation)
+                VALUES (?,'PUBLIC','Muestra','1\\n','1\\n',?,'ZIP sintético comprobado')
+                """, id, fingerprint);
+    }
+
     private void problem(int id, String fingerprint, String pedagogyJson, String reviewedSource,
                          String catalogTopics, boolean checked, boolean sample) {
         OffsetDateTime discovered = OffsetDateTime.now().minusDays(5);
@@ -227,6 +248,30 @@ class CatalogCoverageInventoryTest {
         assertThat(catalog.coverageInventory(9, 3).entries()).isEmpty();
         assertThat(catalog.coverageInventory(9, 3).more()).isFalse();
         assertThat(catalog.coverageInventory(0, 3).more()).isTrue();
+    }
+
+    @Test
+    void staleStatementEstimateCountsAsObsoleteLikeNeedsReview() {
+        // 301: estimación de enunciado sobre otra huella que la del metadato vigente;
+        // sin pedagogía ni clasificación personal. Catalog la marca needsReview.
+        problemStatement(301, FP_A, "1".repeat(64), catalogTopicsWithStaleStatementEstimate("2".repeat(64)));
+        // 302 completa en el mismo volumen, para el agregado.
+        problem(302, FP_B, pedagogy(2), FP_B, null, true, true);
+
+        assertThat(catalog.detail(301).problem().needsReview()).isTrue();
+        var inventory = catalog.coverageInventory(0, 30);
+        var entries = byId(inventory);
+        assertThat(entries.get(301).classificationState()).isEqualTo("STALE");
+        assertThat(entries.get(301).incidences()).containsExactly("CLASIFICACION_OBSOLETA");
+        assertThat(entries.get(302).classificationState()).isEqualTo("REVIEWED");
+        assertThat(entries.get(302).incidences()).isEmpty();
+
+        var vol3 = inventory.volumes().stream().filter(v -> v.volume() == 3).findFirst().orElseThrow();
+        assertThat(vol3.discovered()).isEqualTo(2);
+        assertThat(vol3.reviewed()).isEqualTo(1);
+        assertThat(vol3.incidences()).containsEntry("CLASIFICACION_OBSOLETA", 1)
+                .containsEntry("SIN_CLASIFICAR", 0);
+        assertThat(inventory.totals().incidences()).containsEntry("CLASIFICACION_OBSOLETA", 1);
     }
 
     @Test

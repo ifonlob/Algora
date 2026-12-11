@@ -479,6 +479,12 @@ Según la descripción funcional del producto, `AIProvider` admite proveedores c
 
 Estas referencias orientan la revisión; no declaran tareas cerradas. Para cambios de contratos, perfiles, migraciones o políticas de comparación, registrar motivo, compatibilidad, pruebas, plan de recuperación y actualización de documentación. No modificar migraciones ya aplicadas sin analizar el mecanismo de Flyway y la estrategia de evolución.
 
+### Lotes revisables de muestras (R-204)
+
+Modo `BATCH` del importador (`Importer.Mode.BATCH`, migración V9): el contrato de `POST /imports` gana un campo aditivo opcional `ids` que solo usa este modo; los modos existentes lo ignoran y el constructor de tres argumentos se conserva. La lista es explícita y auditable (sin planificación automática ni descarga masiva): 1..50 ids distintos en el rango de problema 100..999999, validados en servidor antes de crear el trabajo (cualquier incumplimiento devuelve 400 sin crear job). La lista se persiste en `import_job.batch_ids` (jsonb) con `target` nulo; un reintento con el mismo lote mientras hay un trabajo activo devuelve ese trabajo, y con otro lote devuelve ocupado, como el resto de modos. `import_job` no forma parte de la copia v3.
+
+Procesamiento en el orden de la petición, con progreso persistido tras cada ficha. Una ficha está *preparada* si tiene fuente actual y una muestra pública de esa huella (la misma semántica que el inventario R-203; el esquema exige salida y validación para PUBLIC): las preparadas se omiten sin petición de red (reanudable e idempotente, sin duplicar `test_case` por el índice único vigente) y el resto se importa por la ruta habitual (`importProblem(id, false)`) con las garantías de conservación de R-202 intactas. `processed` cuenta preparadas y omitidas. Las incidencias quedan en `errors` como strings compatibles con la UI actual (`#<id> <CODIGO>: <detalle>`): `SIN_MUESTRA_PUBLICA` si la ficha se importó sin muestra utilizable para la huella vigente (no cuenta como preparada), `FALLO_IMPORTACION` si la descarga o el parseo fallaron (se conserva el mensaje seguro existente). No se distingue «no disponible/no autorizado» de otros fallos HTTP porque la infraestructura actual no lo sostiene de forma fiable; inventarlo daría falsas precisiones. El estado final reutiliza la regla existente (DONE sin incidencias, PARTIAL con preparadas e incidencias, FAILED sin preparadas).
+
 ## Evolución y decisiones pendientes
 
 - Ampliar muestras y clasificación revisada por lotes, preservando versiones históricas.

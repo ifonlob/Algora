@@ -51,7 +51,7 @@ export interface Coverage {
 export interface CatalogPage { items: Problem[]; page: number; more: boolean }
 export interface ImportJob {
   id: string;
-  mode: 'STARTER' | 'CATALOG' | 'PROBLEM' | 'VOLUME';
+  mode: 'STARTER' | 'CATALOG' | 'PROBLEM' | 'VOLUME' | 'BATCH';
   target: number | null;
   state: 'QUEUED' | 'RUNNING' | 'DONE' | 'PARTIAL' | 'FAILED';
   processed: number;

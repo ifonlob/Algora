@@ -288,7 +288,7 @@ Roles: ai-engineer, backend, frontend, security y QA. Requisitos F-012, F-016, N
 | R-505 | Hacer trazables indicadores, evidencias, clasificación y versión de reglas. | P1 / M | R-503, R-504 | EN CURSO — [trazabilidad y reconstrucción](docs/verificacion.md#trazabilidad-de-los-indicadores-r-505); pendiente de integración |
 | R-506 | Modelar grafo de prerrequisitos acíclico y validar relaciones, sin bloquear libre elección. | P2 / L | R-501, R-502 | PENDIENTE |
 | R-507 | Mejorar recomendador por refuerzo, consolidación y reto siguiente con razones explícitas. | P1 / M | R-502, R-505 | PENDIENTE |
-| R-508 | Mejorar sesiones, reflexión, repaso y vencimiento; respetar código oculto inicialmente. | P2 / M | R-503, R-303 | POR VERIFICAR |
+| R-508 | Mejorar sesiones, reflexión, repaso y vencimiento; respetar código oculto inicialmente. | P2 / M | R-503, R-303 | EN CURSO — precisión del cierre (código en blanco) y fecha de vencimiento expuesta en `feature/r-508-sesiones-repaso` ([verificación local](docs/verificacion.md#sesiones-reflexión-y-repaso-r-508)); pendiente de integración. El detalle de ficha sigue transportando borradores aunque la vista de repaso los oculte (fuera de alcance). |
 | R-509 | Refinar panel de progreso y mapa de conocimientos con datos reales y accesibilidad. | P2 / L | R-505–507, R-301 | PENDIENTE |
 | R-510 | Incorporar feedback sobre recomendaciones y revisar patrones de error descartables. | P2 / M | R-504, R-507 | PENDIENTE |
 

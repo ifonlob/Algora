@@ -443,6 +443,77 @@ el comparador `lf-exacto-v1`.
   condiciones de `Catalog.needsReview`, solo sin `REVIEWED` vigente y nunca
   `INCLUDED`—, corregida sin cambiar la SQL de captura ni las reglas.
 
+### Sesiones, reflexión y repaso (R-508)
+
+- 11 de diciembre de 2026, rama local `feature/r-508-sesiones-repaso` sobre
+  `e17756a` (incluye R-502, R-601, R-602 y R-505). F-013/F-014/F-015, NF-003,
+  INV-06/13 y E2E-08. Skill `test-driven-development` cargada vía la
+  herramienta skill y aplicada (RED → GREEN por comportamiento). Sin push ni
+  PR en este incremento; PostgreSQL 17 real vía Testcontainers, datos
+  sintéticos, sin red.
+- **Inventario verificado en código** (`Learning.startSession/endSession`,
+  `Practice`, consumo en `frontend/src` solo lectura):
+  - *Ciclo de vida:* una sola sesión abierta (`one_open_session`); iniciar
+    otra devuelve `409` («Ya tienes una sesión abierta…»). Sin caducidad ni
+    abandono de sesiones abiertas viejas: bloquean hasta cerrarse (la vista
+    muestra «Sesión abierta» y enlaza de vuelta); no se añade TTL porque sería
+    una política nueva fuera de alcance.
+  - *Cierre:* `PUT /sessions/{id}` con bloqueo `FOR UPDATE`. Sesión inexistente
+    → `404 no_encontrado`. Ya cerrada → devuelve la sesión sin efectos (sin
+    revisión, sin reprogramar y sin segunda observación: la idempotencia que
+    ya protegía R-601 se conserva; convertirla en `409` rompería el reintento
+    tras un fallo de red posterior al cierre confirmado). Repaso sin código o
+    sin lenguaje → `400 entrada_invalida` preciso. Sesión ordinaria sin código
+    → borrador guardado; el lenguaje ausente se normaliza a JAVA (documentado).
+  - *Reflexión y autonomía:* opcionales al cerrar (F-013: «cerrar con o sin
+    reflexión»). Exigir ≥25 caracteres al cerrar contradiría F-013; la regla
+    `pedagogia-v1` (ventana 60 días, `btrim(reflection)>=25`, autonomía
+    declarada, testigo `PUBLIC`/`VALIDATED`) se aplica al calcular, y el
+    motivo `REFLECTION_TOO_SHORT` ya se expone en la evidencia. La captura
+    R-601 guarda la longitud sin excluir por ella. Sin cambio de semántica.
+  - *Programación de repaso:* con `scheduleReview`, `review_at = hoy +
+    intervalos[min(repasos cerrados, último)]` (el repaso que se cierra se
+    cuenta a sí mismo tras el `UPDATE`, progresión monótona existente, no
+    alterada). Sin programar y siendo repaso → `review_at=NULL`,
+    `work=ACTIVE`. Sin programar y no siendo repaso → no se toca `study`.
+  - *Código oculto inicial:* la respuesta de sesión no tiene campo de código
+    y al abrir un repaso `revisionId` es nulo (fijado por regresión). La vista
+    de repaso ignora el borrador inicial (`draft.ts`, namespace separado) y
+    no ofrece restaurar ni historial del tutor. Limitación: el detalle
+    `GET /problems/{id}` sigue transportando `drafts` en la respuesta aunque
+    la UI no los muestre; excluirlos exigiría un contrato nuevo para la vista
+    de repaso (alcance R-303), fuera de este incremento.
+  - *Vencimiento:* `study.review_at <= CURRENT_DATE` ya ordenaba y filtraba
+    (`due`, `reviewDue`), pero el dashboard no exponía la fecha almacenada.
+- **Defectos corregidos (mínimos):**
+  1. El cierre aceptaba código vacío o solo espacios: en repaso creaba una
+     revisión vacía y cerraba; en sesión ordinaria sustituía al borrador por
+     una revisión vacía. Ahora el blanco se trata como ausente (repaso:
+     `400` con el mensaje existente y la sesión sigue abierta; ordinaria:
+     borrador guardado si lo hay, ninguna revisión si no).
+  2. `Challenge` (dashboard `resume`/`reviews`) no exponía `review_at`.
+     Campo aditivo `reviewAt` con la fecha ya almacenada; sin cambios de
+     intervalos, vencimiento ni frontend (el tipo TS ignora el campo extra).
+- **RED → GREEN** (`SessionsReviewTest`, 7 pruebas, PostgreSQL 17 desechable):
+  primera ejecución 6 pruebas con exactamente 2 fallos (cierre de repaso con
+  código en blanco no rechazado; revisión vacía en vez del borrador); tras el
+  arreglo, 6/6. Después se añadió `dashboardReviewsExposeStoredDueDate`
+  (RED: `reviewAt()` inexistente) y con el campo aditivo, 7/7. La clase fija
+  además, como caracterización: inicio de repaso sin revisión anterior
+  expuesta, `404` preciso al cerrar sesión inexistente, reflexión corta que
+  cierra y queda `REFLECTION_TOO_SHORT` en `pedagogia-v1` con observación
+  R-601 de longitud 5, y doble cierre que mantiene exactamente una
+  observación, su revisión y `review_at` sin cambios.
+- Comandos reales en `backend/`: `./mvnw -B test -Dtest=SessionsReviewTest`
+  → **7 pruebas, 0 fallos**; `./mvnw -B test` (batería completa) →
+  **196 pruebas, 0 fallos ni errores**. Sin recorrido de navegador (sin
+  cambios visuales ni de consumo frontend) y sin runner real (la semántica
+  verificada es de persistencia/contrato).
+- Limitaciones: sin TTL de sesiones abiertas; el detalle sigue transportando
+  borradores en modo repaso (ver inventario); la fecha de vencimiento se
+  expone en el contrato pero la vista actual no la pinta (R-303/R-509).
+  Pendiente de integración; no se declara HECHA.
+
 ### Observaciones de 30 días y comparación compatible (R-504)
 
 - **7 de diciembre de 2026**, rama `test/r-504-observaciones-30-dias`, base

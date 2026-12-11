@@ -169,7 +169,7 @@ dependencia de M2–M4; se mantienen las demás dependencias del roadmap.
 |---|---|---|---|---|
 | R-201 | Verificar fuentes, permisos, estructura de volúmenes, categorías y archivos públicos. | P1 / M | M0 | HECHA — [fuentes y permisos contrastados](docs/arquitectura.md#fuentes-usos-y-permisos-del-catálogo-r-201), [#11 integrada](https://github.com/ifonlob/Algora/pull/11) |
 | R-202 | Probar importación incremental/idempotente, fallos parciales y protección de datos personales. | P1 / M | M1, R-201 | EN CURSO — [verificación local con PostgreSQL 17](docs/verificacion.md#importación-incremental-y-conservación-de-datos-r-202); pendiente de integración |
-| R-203 | Definir inventario de cobertura por ficha y volumen con fecha e incidencias. | P1 / M | R-202 | POR VERIFICAR |
+| R-203 | Definir inventario de cobertura por ficha y volumen con fecha e incidencias. | P1 / M | R-202 | EN CURSO — implementada en `feature/r-203-inventario-cobertura` sobre R-202 ([verificación local](docs/verificacion.md#inventario-de-cobertura-por-ficha-y-volumen-r-203)); pendiente de integración tras #24 |
 | R-204 | Ampliar muestras por lotes revisables; ejecutar pruebas de importación y correspondencia. | P1 / L | R-203 | PENDIENTE |
 | R-205 | Establecer detección de contenido cambiado y revisión de material derivado. | P2 / M | R-202 | POR VERIFICAR |
 | R-206 | Revisar etiquetas agrupadas, filtros, búsqueda y navegación de resultados incompletos. | P1 / M | R-203 | POR VERIFICAR |
@@ -190,6 +190,8 @@ No iniciar una descarga masiva como primera tarea. Usar lotes limitados, reanuda
 | Incidencias | Fallo de descarga/parseo, falta de permiso, sin muestra, cambio de fuente u otra causa. |
 
 Mostrar numerador, denominador y fecha del recuento; si denominador es cero, informar no aplicable. La meta aspiracional es cubrir todo el catálogo accesible y autorizado; no prometer 100% si faltan muestras o permisos. Los objetivos intermedios se fijan tras M0 y R-201 con un número de fichas por lote que puedan comprobarse realmente.
+
+**Precisión operativa del inventario (R-203).** El endpoint aditivo `GET /api/v1/catalog/coverage/inventory` expone por ficha y por volumen, con `countedAt` como instante de la consulta sobre la BD local (no una medición en vivo del catálogo oficial), reutilizando la semántica vigente de `Catalog.coverage()`: *fichas disponibles* = ficha con fuente actual (`problem_source.current`); *muestras comprobadas* = prueba pública de la versión de fuente vigente con salida y validación (el esquema exige ambos para `PUBLIC`, criterio idéntico al `hasSample`/`sample` existente); *clasificaciones revisadas* = clasificación revisada vigente (`REVIEWED_CLASSIFICATION`), separada de la provisional y de la obsoleta por cambio de huella. Los ratios con denominador cero se devuelven `null` (no aplicable), nunca `NaN`. Las incidencias por ficha son códigos estables derivados solo de la BD: `SIN_FUENTE_ACTUAL`, `SIN_MUESTRAS_PUBLICAS`, `SIN_COMPROBAR`, `CLASIFICACION_PROVISIONAL`, `CLASIFICACION_OBSOLETA` y `SIN_CLASIFICAR`, con a lo sumo una incidencia de clasificación por ficha; el contrato preciso está en [arquitectura](docs/arquitectura.md#inventario-de-cobertura-por-ficha-y-volumen-r-203). Esto no rebaja los criterios anteriores: «descubierto» sigue sin equivaler a disponible, comprobado en muestras ni revisado.
 
 ### 5.3 Pruebas adicionales y comparadores
 

@@ -121,6 +121,37 @@ versión de fuente no reasigna resultados históricos ni valida automáticamente
 pruebas y clasificaciones anteriores. Tras reiniciar, una importación activa
 se reencola y omite las fichas comprobadas recientemente.
 
+### Inventario de cobertura por ficha y volumen (R-203)
+
+`GET /api/v1/catalog/coverage/inventory?page=0&size=30` devuelve un inventario aditivo (el `GET /api/v1/catalog/coverage` y su `Coverage` actuales no cambian). `page` vale 0–40000 y `size` 1–100; fuera de rango, `400 entrada_invalida`. El orden es determinista por `volume, id`. Sin red y sin importación implícita al consultar: una sola lectura ordenada de la BD local alimenta agregados y página, de modo que comparten la misma foto.
+
+`countedAt` es el instante de la consulta. Es una foto sobre la BD local, **no** una medición en vivo del catálogo oficial: no descarga, no redescubre títulos ni contrasta disponibilidad actual en origen. Cada entrada (`entries[]`) incluye `id`, `volume`, `discoveredAt` (`problem.discovered_at`), `checkedAt` (`problem.checked_at`, nullable), `hasCurrentSource`, `hasPublicSample`, `classificationState` (`REVIEWED`/`PROVISIONAL`/`STALE`/`UNCLASSIFIED`), `sourceVersion` (huella de la fuente actual, nullable), `reviewedSource` y `classificationSourceVersion` (nullable) e `incidences`. Los recuentos totales y por volumen (`totals`, `volumes[]`) son `discovered`, `withCurrentSource`, `withPublicSample`, `classified`, `reviewed`, el conteo por incidencia y los ratios `sampleCoverage`/`didacticCoverage` (nullable, `null` si el denominador es cero).
+
+Definiciones, reutilizando la semántica vigente de `Catalog` — no se redefine otra SQL divergente:
+
+| Concepto | Definición operativa |
+|---|---|
+| Descubiertos | Filas de `problem`. |
+| Fichas disponibles (`withCurrentSource`) | Existe `problem_source.current` para la ficha — el mismo criterio que `coverage.imported` (`count(fingerprint)`). |
+| Muestras comprobadas (`withPublicSample`) | Existe `test_case` con `source_version` igual a la huella actual. Es el `EXISTS` exacto de `Catalog` (`sample`/`hasSample`) y de `coverage()`: el esquema exige `source_version` no nulo, salida esperada y validación para `PUBLIC` y lo prohíbe para el resto de orígenes, así que el resultado coincide con «prueba `PUBLIC` de la versión vigente con salida y validación»; no se añade un filtro `origin` redundante. |
+| Clasificadas (`classified`) | `CLASSIFICATION` vigente con nivel — el mismo criterio que `coverage.classified`. |
+| Revisadas (`reviewed`) | `REVIEWED_CLASSIFICATION` vigente no nula — el mismo criterio que `coverage.reviewed`. |
+
+`classificationState` se deriva con esta precedencia, sobre los flags vigentes (`reviewed`, `seedStale`, `stale_personal`, nivel en `CLASSIFICATION`): `REVIEWED` si la clasificación revisada está vigente (personal ligada a la huella actual, o pedagogía semilla con `reviewed_source` igual a la huella actual y nivel); si no, `STALE` si hay pedagogía semilla cuya huella (`reviewed_source`) no coincide con la actual (`seedStale`, que exige huella actual y pedagogía presentes) o una clasificación personal ligada a otra versión (`stale_personal`); si no, `PROVISIONAL` si `CLASSIFICATION` tiene nivel (estimación vigente); en otro caso, `UNCLASSIFIED`.
+
+Incidencias — códigos estables derivados solo de datos en BD, sin red en tiempo de consulta:
+
+| Código | Condición precisa |
+|---|---|
+| `SIN_FUENTE_ACTUAL` | No existe fuente actual (`fingerprint` nulo). |
+| `SIN_MUESTRAS_PUBLICAS` | Hay fuente actual pero ninguna muestra pública de esa versión. No se emite sin fuente actual: `SIN_FUENTE_ACTUAL` ya explica la ausencia. |
+| `SIN_COMPROBAR` | `problem.checked_at` es nulo (nunca comprobada). |
+| `CLASIFICACION_PROVISIONAL` | `classificationState = PROVISIONAL`. |
+| `CLASIFICACION_OBSOLETA` | `classificationState = STALE`. |
+| `SIN_CLASIFICAR` | `classificationState = UNCLASSIFIED`. |
+
+Como máximo una incidencia de clasificación por ficha; las de fuente, muestra y comprobación son dimensiones ortogonales y pueden coexistir con la de clasificación. No se inventan incidencias que el esquema no sostenga (fallos de descarga o de permiso en vivo quedan fuera: exigirían consulta a la fuente, no una foto local).
+
 ## Perfiles y frontera de ejecución
 
 [Judge0 CE](https://ce.judge0.com/) es una alternativa histórica, no una fuente
@@ -221,7 +252,7 @@ incluyen `code`, `detail` y `diagnosticId`; `409` indica desactualización,
 
 | Recurso | Operación |
 |---|---|
-| `/catalog`, `/catalog/coverage`, `/problems/{id}` | Combinan filtros y permiten buscar por título o por ID con `#`. `review=true` incluye repasos programados y retos marcados como pendientes; `due=true` se limita a repasos vencidos. La cobertura indica los conceptos y niveles que existen en el catálogo. |
+| `/catalog`, `/catalog/coverage`, `/catalog/coverage/inventory`, `/problems/{id}` | Combinan filtros y permiten buscar por título o por ID con `#`. `review=true` incluye repasos programados y retos marcados como pendientes; `due=true` se limita a repasos vencidos. La cobertura indica los conceptos y niveles que existen en el catálogo. El inventario de cobertura (R-203) detalla por ficha y por volumen, con `countedAt`, las dimensiones e incidencias de la sección de inventario; no sustituye a `/catalog/coverage`. |
 | `/imports`, `/imports/latest`, `/personal-problems` | Crear trabajo de importación, ver estado o agregar ficha de texto personal. |
 | `/problems/{id}/draft`, `/study` del problema | El borrador acepta `language` en la consulta GET y en el cuerpo PUT. Guardar con el UUID de versión del mismo lenguaje; enviar `null` si aún no existe. |
 | `/problems/{id}/revisions`, `/restorations`, `/tests`, `/official` del problema | Los hitos aceptan `language`; restaurar actualiza el borrador del lenguaje de la revisión. Las pruebas se comparten y los envíos se vinculan a una revisión. |

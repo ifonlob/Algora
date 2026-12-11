@@ -911,6 +911,94 @@ Secuencia reproducida en PostgreSQL desechable, con las cabeceras de escritura d
   **17/17**; batería completa `./mvnw -B test` → **180 pruebas,
   0 fallos, BUILD SUCCESS**.
 
+### Recomendador con razones explícitas (R-507)
+
+- 11 de diciembre de 2026, rama `feature/r-507-recomendador` desde
+  `origin/develop` @`e17756a` (incluye R-501/#28, R-502/#30, R-602/#29);
+  sin push ni PR: el agente principal conserva Git/PR. F-013–F-015,
+  INV-06/13 (sin inventar progreso; sin IA). Skills
+  `property-based-testing` y `test-driven-development` cargadas por la
+  herramienta `skill` en esta sesión. La implementación llegó sin
+  commitear tras un reinicio y se conservó tras auditarla contra ROADMAP
+  §8.2: no hubo RED previo para los tests añadidos (fijan por regresión el
+  comportamiento ya implementado y pasaron en su primera ejecución); el
+  `pom.xml` no gana dependencia PBT.
+- Auditoría del borrador: familias `REVIEW`/`REINFORCE`/`NEXT` presentes y
+  distinguibles (`family` + `kind` heredado), máximo una por familia y sin
+  repetir reto; `REVIEW` toma el vencimiento más antiguo; razones derivadas
+  de códigos/factores (`repaso_vencido`, `concepto_objetivo`,
+  `dificultad_observada`, `prerrequisitos_practicados`) sin la semilla fija
+  «Enteros» anterior; sin candidato auditable la familia se omite (nada de
+  marcadores forzados); desempates deterministas (nivel, id). La fórmula
+  ponderada experimental de §8.2 no se adopta (queda para R-609).
+- `RecommendationsTest` (13 pruebas, PostgreSQL 17.12 real vía
+  Testcontainers, Flyway V1–V10, datos sintéticos 907xxx): REVIEW con
+  código/evidencia/política, REINFORCE con objetivo + observación sin
+  aplicación autónoma, NEXT por prerrequisito taxonómico practicado, NEXT
+  ausente sin señal, no clasificado nunca sugerido aunque vencido, objetivo
+  alineado REINFORCE→NEXT sin duplicar, orden determinista (dos lecturas
+  iguales, máx. 3), autónomo no reforzado, JSON heredado + campos aditivos,
+  sin datos → lista vacía, vencido+objetivo solo como REVIEW (sin duplicar
+  entre familias), desempate NEXT por nivel e id, y `minutes < 15` excluye
+  el nivel 2 de toda familia.
+- Ejecutado en esta sesión:
+  `cd backend && ./mvnw -B test -Dtest=RecommendationsTest` →
+  **13/13, BUILD SUCCESS**; batería completa
+  `cd backend && ./mvnw -B test` → **202 pruebas, 0 fallos, 0 errores,
+  BUILD SUCCESS** (2 min 1 s). Sin fallos preexistentes observados.
+  `scripts/task check` y build de frontend no se ejecutaron en este
+  incremento.
+- Compatibilidad: los campos nuevos de `Suggestion` y `suggestionPolicy`
+  en `Dashboard` son aditivos en JSON; el frontend actual
+  (`types.ts`/`CatalogScreen.tsx`) consume solo los campos heredados e
+  ignora códigos/factores (el texto `reason` derivado sí se muestra).
+  Limitación residual: con cero sugerencias el panel renderiza una lista
+  vacía en vez de un texto explícito de «datos insuficientes»; la
+  visualización de razones es R-509. Contrato en
+  [arquitectura](arquitectura.md#recomendador-explicable-recomendaciones-v2-r-507).
+### Evaluación comparada BKT en sombra (R-603)
+
+- 11 de diciembre de 2026, rama `feature/r-603-comparacion-bkt` sobre
+  `origin/develop` @`e17756a` (R-602 integrada vía PR #29; sin push ni PR:
+  el agente principal conserva Git/PR). F-014/F-015, INV-06/13. Skills
+  `property-based-testing` y `test-driven-development` cargadas por la
+  herramienta nativa `skill` en esta sesión. El `pom.xml` no declara
+  librería PBT (jqwik/quickcheck): las propiedades se ejercitan con un
+  `Random` con semilla fija (200 secuencias) y valores extremos a mano,
+  sin añadir dependencias (mismo patrón que R-602).
+- Auditoría del borrador sin commitear (19/19 dirigidos ya verificados por
+  el principal y repetidos aquí): conservados `BktEvaluator`,
+  `BktEvaluation`, `BktSynthetic`, el endpoint
+  `GET /api/v1/learning/bkt/evaluation`, la elegibilidad compartida
+  `BktShadow.ELIGIBLE` (única definición SQL) y los ajustes de
+  constructores en pruebas. Corregido tras una prueba nueva en rojo: el
+  log loss recortaba la predicción y calculaba `1−(1−ε)`, que en binario
+  se desvía 2·10⁻⁴ del `−ln(ε)` documentado con predicciones 0/1; ahora
+  recorta la probabilidad del resultado observado. Sin negativos fiables
+  en v1, la evaluación sobre datos almacenados es
+  `INSUFFICIENT_SUPPORT` aunque n≥30: estado **no concluyente sin datos
+  reales**, no una calibración.
+- Dirigido: `cd backend && ./mvnw -B test
+  -Dtest=BktEvaluatorTest,BktEvaluationTest,BktShadowTest` →
+  **21/21** (`BktEvaluatorTest` 9: anti-fuga frente al oráculo con fuga y
+  en bucle con semilla, métricas a mano, extremos 0/1 finitos y acotados
+  con el recorte, bandas con supresión sin soporte pero recuentos siempre
+  visibles, una sola clase nunca soportada, generador sintético
+  determinista y sensible a la semilla, modelo mejor que la línea base en
+  el conjunto sintético y peor en el perfil plano; `BktEvaluationTest` 4
+  en PostgreSQL 17 real vía Testcontainers con Flyway V1–V10: elegibilidad
+  exacta —REVIEW/EXCLUDED/provisional fuera de todo conteo—, solo aciertos
+  no concluyente con 40 observaciones y sin escritura del snapshot,
+  concepto desconocido en estado inicial, endpoint HTTP;
+  `BktShadowTest` 8 sin regresión).
+- Batería completa: `cd backend && ./mvnw -B test` → **202 pruebas,
+  0 fallos, 0 errores, BUILD SUCCESS** (PostgreSQL 17 vía Testcontainers).
+  `scripts/task check` no se ejecutó en este incremento.
+- Límites: sin datos reales (sintéticos solo en pruebas, nunca
+  presentados como calibración), sin intervalo de confianza inventado (la
+  incertidumbre v1 son conteos, marca de soporte, dispersión descriptiva
+  y `uncertaintyNote`), sin activar BKT en indicadores; la decisión de
+  incorporación es R-607 y el simulador completo es R-610.
 ### Grafo de prerrequisitos consultable (R-506)
 
 - 11 de diciembre de 2026, rama `feature/r-506-grafo-prerrequisitos` desde
@@ -958,49 +1046,78 @@ Secuencia reproducida en PostgreSQL desechable, con las cabeceras de escritura d
   `BktShadow` y en los dos GET de `WorkspaceApi`; catálogo, plan y selección
   de problemas no lo consultan y esta PR no los toca. Ambas respuestas
   llevan `blocksFreeChoice=false` (probado por HTTP y en servicio).
+### Prototipo Elo adaptativo en modo sombra (R-608)
+
+- 11 de diciembre de 2026, rama local `feature/r-608-elo-adaptativo`
+  desde `d4f0b26` (apilada sobre develop + R-204/R-501/R-502/BKT R-602;
+  PRs #27–#30 abiertas y no tocadas; sin push ni PR: el agente principal
+  conserva Git/PR según AGENTS.md §3.1). F-013–F-015, INV-06/13.
+  Skills `property-based-testing` y `test-driven-development` cargadas
+  por la herramienta nativa `skill` en esta sesión; el `pom.xml` no
+  declara librería PBT, así que las propiedades del núcleo se ejercitan
+  con bucles de rejilla y `Random` con semilla fija (patrón de
+  `BktTest`), sin añadir dependencias.
+- RED (TDD): `EloTest` falló en compilación por ausencia de `Elo`
+  y `EloShadowTest` por ausencia de `EloShadow`, antes de implementar.
+  Incidencia de camino: la primera versión de V11 usó `isfinite(double)`,
+  inexistente en PostgreSQL 17 (error Flyway 42883 en el test); se
+  sustituyó por comparación con los infinitos de double precision.
+- GREEN dirigido: `cd backend && ./mvnw -B -Dtest=EloTest,EloShadowTest test`
+  → **20/20** (`EloTest` 12: vector R=D ⇒ E=0.5, victoria +K/2 y derrota
+  −K/2; simetría y monotonías en rejilla con semilla; saturación 0/1
+  documentada ante diferencias finitas extremas; rechazo de S∉{0,1},
+  params no finitos, K≤0 y mapas sin cubrir exactamente 1–5; replay
+  determinista con oráculo clásico literal y sensible al orden;
+  banda hipótesis inclusiva 0.60–0.80. `EloShadowTest` 8 en PostgreSQL
+  17.12 real vía Testcontainers con Flyway V1–V11: solo la primera
+  oportunidad por problema actualiza con conteos exactos (2 aplicadas,
+  2 posteriores, 2 repases, 1 sin ancla, 1 excluida), ancla congelada
+  intacta tras cambiar el nivel revisado a 5, problema sin nivel
+  revisado contado «sin ancla» sin filas fantasma (ni ancla ni
+  snapshot), snapshot rancio borrado al dejar de aplicar, reconstrucción
+  idéntica de rating/conteos/anclas tras exportar/restaurar v3, listado
+  truncado a 200 con 201 aplicadas y endpoint HTTP en sombra).
 - Regresión completa: `cd backend && ./mvnw -B test` →
-  **193 pruebas, 0 fallos, 0 errores, BUILD SUCCESS**. `scripts/task check`
-  no se ejecutó en este incremento; sin frontend.
-- Límites: R-506 queda EN CURSO en rama, no HECHA —las aristas revisadas las
-  aportarán R-502/lotes reales con tipo propio separado, y recomendar con el
-  grafo es R-507/R-609—. La preparación es estimación derivada de evidencia
-  elegible, no dominio ni probabilidad; con las exclusiones reales
-  (concepto nulo en EXCLUDED) una observación no atribuible da `SIN_DATOS`
-  para ese concepto, nunca un falso negativo. `validateProposedEdges` no
-  tiene endpoint (validación pura para futuras ediciones del artefacto).
-
-### Corrección tras revisión independiente de R-506 (alcance y fixtures)
-
-- 11 de diciembre de 2026, misma rama, sobre `09109f7`; sin bloqueantes en la
-  revisión. (1) El payload del grafo declara ahora su origen y alcance
-  frente a R-502: `source: "taxonomia"` e
-  `includesReviewedClassifications: false` en `GraphReport`, fijados por el
-  test del endpoint y por las docs de [arquitectura](arquitectura.md) y
-  [learning-engine](learning-engine.md). (2) Fixture topológico con
-  declaración barajada (d, b, a, c, e: dependientes antes que su
-  prerrequisito a) con orden y niveles literales calculados a mano
-  (`a,b,c,d,e`; niveles 0,1,1,2,3): confirma que el desempate es el Kahn
-  FIFO documentado y no «devolver la declaración»; **el algoritmo ya era
-  correcto, sin cambios**. (3) Semántica de la arista ya vigente en
-  `validateProposedEdges` explicitada como adición idempotente (se funde en
-  la unión; `arista_duplicada` solo dentro de la colección candidata), con
-  test corto y sin cambiar ningún código estable existente. (4) Fidelidad de
-  siembra: la fila `EXCLUDED` del test DB usa ahora `concept=null` como la
-  captura real R-601 (la entrada anterior de esta misma verificación decía
-  «EXCLUDED atribuible… 2 atribuibles» para aquel sembrado ya corregido; con
-  la siembra fiel, `attributableObservations` de Enteros es 1 —solo la
-  REVIEW— y el estado sigue probado `SIN_EVIDENCIA` por esa REVIEW), y el
-  test de clasificación persistida reconstruye el servicio
-  (`new PrerequisiteGraph(db)`) **después** de sembrar la ficha antes de
-  afirmar que no crea aristas.
-- Ejecutado: `cd backend && ./mvnw -B test
-  -Dtest=PrerequisiteGraphTest,PrerequisiteGraphDbTest` → **14/14**;
-  batería completa `./mvnw -B test` → **194 pruebas, 0 fallos, 0 errores,
-  BUILD SUCCESS**.
-- El punto 5 del revisor (desacoplar `BktShadow.ELIGIBLE` con nombre/política
-  propia) queda fuera por decisión del agente principal: no existía nota
-  previa en docs sobre ese desacople, la constante compartida no se toca y
-  sigue siendo el único sitio del SQL de elegibilidad de aplicación.
+  **200 pruebas, 0 fallos, 0 errores, BUILD SUCCESS** (180 de la línea
+  base con R-602 + 20 nuevas). Sin frontend ni runner (sin consumo
+  visual ni ejecución de soluciones en este incremento).
+- Estado «no concluyente sin datos»: K=32, rating inicial 1200 y anclas
+  800/1000/1200/1400/1600 son hipótesis iniciales etiquetadas
+  `calibrated:false`; monousuario no hay datos poblacionales para
+  calibrar ni para validar utilidad/activación (R-610/R-611), así que
+  R-608 queda EN CURSO, no HECHA. Riesgo residual documentado: si la
+  clasificación revisada de un reto cambia de huella entre el primer
+  uso y una restauración, el ancla antigua no es re-derivable desde la
+  copia restaurada y esa oportunidad pasa a «sin ancla» en vez de
+  aplicar una dificultad equivocada.
+- Corrección tras revisión independiente (mismo día, bloqueante
+  confirmado): la derivación del ancla aceptaba coincidencia por
+  cualquiera de las tres huellas congeladas, pero solo
+  `classification_version` (hash del JSON completo, nivel incluido)
+  liga el nivel; las huellas de fuente solo ligan el enunciado, así que
+  un cambio de nivel entre la captura y el primer uso (o entre copia y
+  restore) anclaba perezosamente el nivel actual equivocado para
+  siempre. Ahora, si la observación trae `classification_version` se
+  exige igualdad con la vigente para derivar (el OR por fuente queda
+  solo como fallback sin versión congelada), y la clave de ancla
+  prefiere esa `classification_version` para no mezclar niveles bajo
+  una misma fuente. Fixtures: las observaciones sembradas que deben
+  anclar llevan ahora la versión real expuesto por
+  `Catalog.reviewedLevel(...).version()` (antes un literal
+  `hash-sintetico-…` que jamás coincidía y anclaba por la vía débil).
+  RED: los dos tests nuevos fallaron contra el código anterior
+  (anclaban el nivel 5 nuevo); tras la corrección,
+  `./mvnw -B -Dtest=EloTest,EloShadowTest test` → **22/22** y batería
+  completa `./mvnw -B test` → **202 pruebas, 0 fallos, BUILD SUCCESS**.
+  Tests nuevos: cambio de nivel antes del primer uso (misma huella de
+  fuente) → `withoutAnchor`, rating inicial, sin fila de ancla; restore
+  con cambio solo de nivel → la oportunidad histórica queda
+  «sin ancla» (fallo cerrado, nunca la D nueva). Se mantienen verdes el
+  cambio tras el primer uso (ancla ya creada se conserva) y la
+  reconstrucción idéntica tras restore **sin** cambios de clasificación:
+  la afirmación de reconstrucción idéntica queda así cualificada —vale
+  si la clasificación revisada no cambió desde la captura— en
+  learning-engine y arquitectura.
 
 ### Revisión de clasificaciones por lotes (R-502)
 
@@ -1051,3 +1168,99 @@ Secuencia reproducida en PostgreSQL desechable, con las cabeceras de escritura d
   concurrencia entre dos promociones simultáneas de la misma ficha se cubre
   con guarda condicional de actualización, sin prueba concurrente dedicada.
 
+
+## Equipo permanente de agentes especialistas (2026-12-11)
+
+- **Alcance**: configuración de OpenCode v2.5.0 (formato V2) en el worktree
+  `feature/equipo-agentes-especialistas` desde `develop` @8bc93d5, sin tocar
+  los worktrees de las PR #32–#39 (todas listas para revisión).
+- **Artefactos**: seis agentes en `.opencode/agents/` (`mathematical-engineer`,
+  `learning-scientist`, `software-architect`, `qa-engineer`, `ux-ui-engineer`,
+  `security-reviewer`), todos `mode: subagent` y sin campo `model` (heredan
+  el del padre, según la documentación V2). Excepción en `.gitignore` para
+  versionarlos, ampliación de `AGENTS.md` §6.2 y manual en `docs/agentes.md`.
+- **Permisos efectivos** (verificados con `opencode debug agents`, que lista
+  los seis con `mode=subagent`): los perfiles de revisión llevan
+  `edit: deny` y `shell: deny` con listas cerradas de lectura/tests; los
+  implementadores pueden editar y usar shell, con denegación posterior de
+  `git push|merge|commit|branch|switch|checkout|worktree`, `gh pr*` y las
+  subórdenes de publicación de `scripts/task`. Todos deniegan `subagent`
+  (sin delegación recursiva).
+- **Skills**: instaladas en el proyecto (`.agents/skills/`): `property-based-testing`,
+  `test-driven-development`, `systematic-debugging`, `python-pro`,
+  `verification-before-completion`, `writing-plans`, `prompt-engineer`,
+  `differential-review`, `dispatching-parallel-agents`, `executing-plans`,
+  `receiving-code-review`, `requesting-code-review`,
+  `subagent-driven-development`, `using-git-worktrees`. No instaladas:
+  `spring-boot-engineer`, `api-designer`, `postgres-pro`, `secure-code-guardian`,
+  `playwright-expert`, `impeccable`, `typescript-pro`,
+  `vercel-react-best-practices`, `web-design-guidelines` (declarado en
+  `docs/agentes.md`; el agente debe registrar la limitación si la necesita).
+- **Prueba de delegación real** (`opencode run --agent security-reviewer` en
+  el worktree): localizó `BktShadow.ELIGIBLE` (definición y reutilización en
+  `PrerequisiteGraph`) con archivo y línea, y el intento de crear un fichero
+  fue denegado sin crearlo (verificado por glob y `git status`); declaró
+  `secure-code-guardian` no cargable. Sin reinicio del servicio: el registro
+  fue inmediato para sesiones nuevas; si una sesión ya abierta no listara a
+  los agentes, basta abrir una sesión nueva en el worktree.
+- **No realizado**: auditoría integral del motor adaptativo (fuera de
+  alcance de esta tarea) ni cambios en código productivo; `scripts/task check`
+  se ejecuta sobre este diff documental/de configuración antes de publicar.
+
+## Recuperación de skills y delegación real del equipo (2026-12-11)
+
+- **Procedencia** (`docs/skills.md`): las nueve skills ausentes eran la
+  colección original en `.opencode/skills/`, con manifiesto
+  `.opencode/retolab-skills.lock.json` no localizado en disco. Se recuperaron
+  desde los commits fijados en ese inventario —Jeffallan `111c923` (6),
+  vercel-labs `5a37a63` (2; `react-best-practices` → `vercel-react-best-practices`)
+  y pbakaus/impeccable `85d0df9` (1, con su árbol `.opencode/skills/impeccable`
+  completo y un solo `SKILL.md`: las subskills son documentos de `reference/`)—
+  extrayendo cada `plugin/skills/<id>` / `skills/<id>` del blob fijado.
+- **Integridad**: comparación automatizada de los 177 ficheros contra sus
+  blobs SHA del árbol fijado: 0 diferencias tras restaurar los bytes exactos
+  de `scripts/impeccable.cmd` (la extracción tar había alterado sus finales de
+  línea). Única desviación deliberada posterior, documentada: tres enlaces de
+  `vercel-react-best-practices/AGENTS.md` apuntan a `./rules/<fichero>` en vez
+  de `./<fichero>` (el ascendente enlaza mal y el escaneo de publicación exige
+  destinos versionados), y `.gitattributes` exime el whitespace de las copias
+  vendorizadas del `diff --check` del repo para no alterar sus bytes fijados. Licencia de Impeccable (Apache-2.0) añadida a `.agents/licenses/`;
+  la de Jeffallan (MIT) ya estaba versionada; Vercel declara MIT en el
+  frontmatter sin `LICENSE` en el árbol fijado.
+- **Registro y carga nativos**: `opencode api get /api/skill` para este
+  worktree enumera 25 IDs (23 del proyecto en `.agents/skills` +
+  `.opencode/skills`, más `opencode` y `report` incorporadas; `browser` ya no
+  aparece enumerada en v2.5.0). Delegando desde el orquestador, los siete
+  especialistas cargaron su skill de prueba desde la ruta efectiva
+  (`property-based-testing`, `writing-plans`, `typescript-pro` y
+  `postgres-pro` ya funcionaban; `spring-boot-engineer`, `playwright-expert` y
+  `secure-code-guardian` cargan ahora desde `.opencode/skills/`).
+- **Delegación real orquestador → especialistas** (máx. 2 simultáneos,
+  worktree de configuración): los 7 delegan y responden con el formato
+  exigido. Los implementadores (`mathematical-engineer`, `learning-scientist`,
+  `ux-ui-engineer`, `backend-engineer`) funcionaron a la primera; los tres
+  revisores solo tras el ajuste siguiente.
+- **Permisos efectivos (hallazgo probado)**: con `edit: deny` el runner de
+  subagentes de esta sesión rechaza invocar al agente («cannot run as a
+  subagent»); con `edit: ask` + `write/patch: deny` delega, el **shell sí se
+  aplica** (push denegado incluso en `--dry-run` a un implementador; a los
+  revisores solo responden los comandos exactos de la allowlist), pero la
+  herramienta `write` creó igualmente el fichero de prueba —también fuera del
+  worktree para un implementador—. El CLI nativo de OpenCode sí aplica el
+  `deny` de edición (probado antes con `security-reviewer`). Conclusión:
+  separación revisión/implementación garantizada en CLI nativo y, en esta
+  sesión, por shell aplicado + mandato de prompt + **verificación posterior
+  del orquestador con `git status`** tras cada delegación (control
+  compensatorio documentado en `docs/agentes.md`). Las sondas creadas por las
+  pruebas se retiraron; ningún fichero ajeno quedó modificado.
+- **Revisores ejecutando tests**: `qa-engineer` y `security-reviewer` pueden
+  ejecutar `./mvnw`, `npm test|run build|ci`, `npx playwright*` y
+  `scripts/task check|ci|review` según su allowlist (salidas solo en
+  directorios ignorados por Git), sin permiso de edición de fuentes.
+- **Perfil nuevo**: `backend-engineer` (implementador acotado a su worktree,
+  sin Git de publicación) para que las correcciones backend —como la unión de
+  constructores de `WorkspaceApi` en la estabilización de #32–#39— no
+  dependan de un perfil de solo lectura.
+- **No realizado**: auditoría integral del motor adaptativo (siguiente paso,
+  aún no iniciada) ni cambios en algoritmos; esta rama solo añade skills,
+  el séptimo agente y documentación de configuración.

@@ -301,6 +301,54 @@ pequeño es evidencia insuficiente para interpretar el número: el
 estado expone predicción y conteos y no se inventan intervalos de
 confianza en esta PR.
 
+### Evaluación comparada (R-603, implementada en rama)
+
+Núcleo puro `BktEvaluator` + lectura derivada `BktEvaluation`
+(`GET /api/v1/learning/bkt/evaluation[?concept=…]`, solo lectura, sin
+persistencia nueva): reutiliza la única definición SQL de elegibilidad de
+`BktShadow.ELIGIBLE` y el mismo orden `(finished_at, session_id)`; no
+reproyecta el snapshot de sombra ni toca dashboard, progreso ni repasos.
+
+- **Anti-fuga (predicciones previas).** `score` recorre cada secuencia en
+  orden y registra la predicción BKT del estado **antes** de aplicar esa
+  observación (primer intento: predicción desde L0, 0.41 con el vector de
+  referencia). La línea base `tasa-historica-previa-suavizada-v1` es la
+  tasa acumulada **solo con observaciones anteriores del mismo concepto**,
+  suavizada Laplace (1,1): `(aciertosPrevios+1)/(totalPrevios+2)` (primer
+  intento: 0.5). Ninguna métrica usa el resultado del intento para
+  predecirlo; probado con el oráculo con fuga explícito y en bucle con
+  semilla (200 secuencias: primera predicción invariable sea cual sea el
+  primer resultado).
+- **Métricas.** Brier medio `Σ(p−y)²/n` con los valores emitidos y log loss
+  medio con recorte a `[1e-15, 1−1e-15]` aplicado a la probabilidad del
+  resultado observado solo dentro del logaritmo (extremo equivocado:
+  `−ln(1e-15)`; finitos y acotados incluso con predicciones 0/1). El recorte
+  no resucita actualizaciones de probabilidad cero: `Bkt.update` las sigue
+  rechazando (coherente con R-602). El veredicto compara solo Brier
+  (`MODEL_LOWER_BRIER` / `MODEL_NOT_LOWER_BRIER`).
+- **Soporte y «no concluyente».** Ningún agregado se afirma sin
+  `MIN_SUPPORT=30` observaciones **y ambas clases** en ese alcance: sin
+  soporte, `metrics`/`globalMetrics` son `null` y el veredicto es
+  `INSUFFICIENT_SUPPORT`. Se publican siempre los conteos (`n`, aciertos) y,
+  como descriptivos sin afirmación, la media y la desviación típica
+  poblacional de las predicciones previas emitidas. Las bandas de
+  calibración son los 10 deciles de la predicción del modelo: publican
+  siempre su `n` y su `correct`, y suprimen media/tasa observada cuando
+  `n<30` en la banda (una predicción 1.0 cae en la última banda).
+- **Incertidumbre sin inventar.** No hay intervalo de confianza en v1
+  (un único estudiante y parámetros sin calibrar): la respuesta lleva
+  `uncertaintyNote`, el `n` de cada cifra, `predictionStdDev` descriptiva
+  (no es un intervalo) y la marca de soporte. `calibrated: false`,
+  `mode: shadow`, política `bkt-v1` con el vector sintético de R-602.
+- **Sintéticos separados.** `BktSynthetic` (semilla fija `60320261211`,
+  4 perfiles con salto brusco 0.20–0.30 → 0.80–0.90 y 1 plano 0.35) es un
+  generador puro solo para pruebas: no se cablea a ningún endpoint, no
+  escribe en tablas de aprendizaje y sus resultados (global
+  `MODEL_LOWER_BRIER` con n=560, perfil plano con victoria de la línea
+  base) no son calibración real. Con los datos almacenados —solo aciertos
+  elegibles en v1, sin clase de fallo— la evaluación real es siempre
+  `INSUFFICIENT_SUPPORT`: resultado «no concluyente» honesto, no un fallo.
+  La incorporación o rechazo de BKT sigue siendo decisión de R-607.
 ## Grafo de prerrequisitos ejecutado (R-506, implementado en rama)
 
 `PrerequisiteGraph` expone en modo informativo el grafo canónico de la
@@ -354,6 +402,103 @@ todo se deriva del artefacto `taxonomia-v1` y de `learning_observation`.
   deniega retos ni marca problemas como prohibidos, y ningún flujo
   existente (catálogo, plan, selección) consulta este servicio. El grafo
   ordena, valida y describe; usarlo para recomendar es R-507/R-609.
+## Prototipo Elo adaptativo en modo sombra (R-608, implementado en rama)
+
+Núcleo puro `es.retolab.Elo` (sin BD ni aleatoriedad) con la formulación
+fijada arriba: `E=1/(1+10^((D−R)/400))` y `R'=R+K(S−E)`, calculada con la
+logística equivalente para no desbordar la exponencial. `expected` admite
+solo entradas finitas: con diferencia extrema la esperanza matemática en
+(0,1) no es representable y el resultado satura a 0 o 1 en double (nunca
+fuera de [0,1]); eso está documentado y probado, no oculto. `update` solo
+admite `S∈{0,1}` —un fallo de compilación nunca es un S=0 encubierto— y
+`replay` devuelve la serie de ratings posteriores en orden, sin efectos
+laterales.
+
+**Parámetros `elo-v1` (hipótesis sin calibrar).** K=32, rating inicial
+1200 y anclas por nivel revisado 1–5 de 800/1000/1200/1400/1600: el
+espaciado uniforme de 200 puntos es la hipótesis inicial declarada y el
+nivel 3 queda anclado en el rating inicial (primer acierto de nivel 3:
+E=0.5, suma K/2=16). No hay datos poblacionales en un uso monousuario con
+que calibrar K, anclas ni dificultades por reto; cambiarlos exige una
+política nueva y versionada. El nivel sale de la clasificación
+**revisada**; el volumen nunca ancla.
+
+**Elegibilidad (distinta de BKT).** Solo la primera oportunidad
+candidata por problema actualiza: `decision='INCLUDED'` con categoría
+`AUTONOMOUS_SOLVED`/`ASSISTED_SOLVED` (S=1), en orden
+`finished_at, session_id`. Esa primera candidata consume la oportunidad
+del reto aunque no sea anclable: si no tiene ancla se cuenta como «sin
+ancla» y las siguientes del mismo reto son «posteriores ignoradas» (no
+una segunda ocasión sobre el mismo problema). `REVIEW` nunca actualiza —
+mide retención (R-604/FSRS)— y todo `EXCLUDED` nunca actualiza (sin
+negativos fiables en v1). Con los datos actuales solo habrá
+actualizaciones con S=1; el núcleo sí acepta S=0 explícito.
+
+**Anclas congeladas y snapshot.** La migración aditiva V11 crea
+`elo_anchor` —(problema, clave de huella, política)→ nivel y D fijados
+en el primer uso— y `elo_shadow_snapshot` —rating actual, nº de
+aplicadas, última aplicada, `params` jsonb y `computed_at`, por
+política—. La clave de huella se toma de la observación anclada
+prefiriendo su `classification_version` congelada (hash del JSON
+completo, nivel incluido: liga el nivel y no mezcla clasificaciones
+personales distintas bajo una misma fuente); solo sin ella se usa su
+`reviewed_source` y, en última instancia, su
+`classification_source_version`. Sin fila
+de ancla, el nivel se deriva de la clasificación revisada vigente
+(`Catalog.reviewedLevel`, la semántica exacta de `Catalog`: personal
+ligada a la huella actual o pedagogía semilla con `reviewed_source`
+igual a la huella actual) solo si lo congelado liga ese nivel: si la
+observación trae `classification_version` —en capturas reales REVIEWED
+siempre la trae— se exige igualdad con la versión vigente, porque
+`reviewed_source` y `classification_source_version` solo ligan la
+huella del enunciado, no el nivel; el OR por huella de fuente queda
+solo como fallback cuando la versión congelada falta. Sin esa
+coincidencia la oportunidad es «sin ancla» y no se inventa ninguna
+dificultad.
+
+La distinción temporal es la que manda. Si el nivel revisado cambia
+**después** de fijar el ancla —nueva revisión con otra huella, u otro
+nivel bajo la misma fuente—, el replay histórico sigue usando el ancla
+fijada para la huella congelada de cada observación: el historial no
+se reescribe. Si cambia **antes** del primer uso —incluido cambiar solo
+el nivel bajo la misma huella de enunciado entre la captura y la
+primera lectura sombra—, el ancla aún no existe y la versión congelada
+ya no coincide con la vigente: la oportunidad pasa a «sin ancla» en vez
+de derivar el nivel nuevo equivocado (fallo cerrado, probado).
+
+Ambas tablas son proyecciones reconstruibles fuera de la copia v3:
+`Backup` las descarta al borrar/restaurar (como el snapshot BKT) y tras
+restaurar se reconstruyen desde la pedagogía restaurada más las huellas
+congeladas en las observaciones restauradas **si la clasificación
+revisada no cambió desde la captura** (probado en PostgreSQL 17:
+rating, conteos, anclas y entradas aplicadas idénticos). Si entre la
+captura y la restauración cambió solo el nivel bajo la misma huella de
+fuente, la copia restaurada contiene la clasificación nueva mientras
+la observación congela la antigua: como el ancla no entra en la copia
+y aún no existía, no es re-derivable y la oportunidad histórica pasa a
+contar como «sin ancla» —nunca reaplica con la D nueva—. Nunca
+se lee el snapshot como verdad: cada lectura sombra replaya antes de
+responder, y con 0 aplicadas no persiste snapshot ni anclas (sin filas
+fantasma).
+
+**Lectura sombra.** `GET /api/v1/learning/elo/shadow` devuelve
+`{mode:"shadow", calibrated:false, policyVersion:"elo-v1", params,
+rating, counts, bandSupport, problems[], totalProblems, truncated,
+computedAt}`. `counts` desglosa aplicadas, posteriores ignoradas,
+repases ignoradas, sin ancla y excluidas sobre todo el historial. Los
+problemas sin ancla quedan declarados como estimación insuficiente con
+su conteo (`counts.withoutAnchor`), nunca con una dificultad inventada.
+Por problema aplicado se exponen D anclada, nivel, E esperado en su
+momento, S, si E caía en la banda hipótesis 0.60–0.80 (inclusive) y su
+referencia de sesión/observación; `bandSupport` cuenta cuántas aplicadas
+—de todo el historial, no solo de las listadas— caen en esa banda: es el
+soporte de una hipótesis, no evidencia de corrección ni de dominio. El
+listado se acota a 200 con `totalProblems`/`truncated` (el rating y los
+conteos siempre cubren todo). No toca dashboard, progreso ni plan, y no
+hay frontend en este incremento. Un rating con pocas aplicadas es un
+número sin interpretar: sin datos de uso el experimento es no
+concluyente y R-608 no queda HECHA (validar utilidad/activación es
+R-610/R-611).
 
 ## Evaluación y activación
 

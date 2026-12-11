@@ -264,8 +264,10 @@ incluyen `code`, `detail` y `diagnosticId`; `409` indica desactualización,
 | `/dashboard/evidence/{problemId}?page=0` | Procedencia de los indicadores del reto; 30 sesiones cerradas por página. Reto ausente: `404`; página inválida: `400`. |
 | `/learning-observations[?problemId=…]` | Observaciones adaptativas capturadas al cerrar sesiones (R-601, `oportunidades-v1`); orden `finished_at ASC, session_id ASC`. Sin código, reflexiones ni notas. Modo sombra: no alimenta el dashboard. |
 | `/learning/bkt/shadow[?concept=…]` | Prototipo BKT en sombra (R-602, `bkt-v1` sin calibrar): mastery y predicción por concepto con conteos, política y parámetros; recalcula replayando observaciones elegibles. No alimenta dashboard ni progreso. |
+| `/learning/bkt/evaluation[?concept=…]` | Evaluación comparada derivada de solo lectura (R-603): Brier/log loss de predicciones previas al intento contra la tasa histórica previa suavizada, por concepto y global, con bandas de calibración por deciles; sin soporte (n≥30 y ambas clases) devuelve `metrics: null` y veredicto `INSUFFICIENT_SUPPORT`. No persiste nada ni toca dashboard/progreso. |
 | `/learning/graph` | Grafo de prerrequisitos (R-506, solo lectura): nodos de la taxonomía versionada con tramo y nivel, aristas tipadas `SUGERENCIA_PEDAGOGICA`, orden topológico determinista, `source="taxonomia"`, `includesReviewedClassifications=false` y `blocksFreeChoice=false`. Sin persistencia. |
 | `/learning/graph/readiness?concept=<id\|nombre>` | Estado de evidencia por prerrequisito directo e indirecto (R-506): `CON_EVIDENCIA`/`SIN_EVIDENCIA`/`SIN_DATOS` derivados de `learning_observation`; concepto no canónico → `400 concepto_no_canonico`. Nunca bloquea la elección de retos. |
+| `/learning/elo/shadow` | Prototipo Elo personal en sombra (R-608, `elo-v1` sin calibrar): rating, conteos por motivo (aplicadas/posteriores/repases/sin ancla/excluidas), soporte de la banda hipótesis 0.60–0.80 y problemas aplicados con D anclada, nivel y E en su momento (≤200, con `totalProblems`/`truncated`); recalcula replayando la primera oportunidad elegible por problema. No alimenta dashboard, progreso ni plan. |
 | `/backup`, `/personal-data/deletion` | Exportar, restaurar una copia íntegra y borrar datos con confirmación. |
 
 Desde `algora-es-3`, una consulta avanzada puede incluir un extracto de la entrada y salida esperada de una muestra pública de la versión vigente (hasta 500 unidades UTF-16 por campo, con indicador de recorte). Una propuesta vacía o con el texto `null` se devuelve como `null`, también al consultar el historial.
@@ -337,9 +339,61 @@ de fuente, comparador y perfil registrado. Una ausencia de fuente en ambas
 ejecuciones es válida (por ejemplo, en un reto personal); un perfil sin
 registrar no permite verificar la compatibilidad. El plan combina
 repasos vencidos, observaciones, tiempo disponible, temas
-elegidos y prerrequisitos practicados. Si faltan retos apropiados ofrece
-«datos insuficientes». El plan incluye fundamentos y rutas temáticas que
-enlazan al índice de conceptos del catálogo.
+elegidos y prerrequisitos practicados. Si faltan retos apropiados, el
+recomendador omite la familia sin candidato auditable (ver abajo). El plan
+incluye fundamentos y rutas temáticas que enlazan al índice de conceptos del
+catálogo.
+
+### Recomendador explicable (`recomendaciones-v2`, R-507)
+
+`GET /dashboard` expone `suggestionPolicy` (`recomendaciones-v2`) junto a
+`ruleVersion` (`pedagogia-v1`, sin cambios) y cada `Suggestion` añade, tras
+los cinco componentes heredados (`kind`, `problemId`, `title`, `reason`,
+`evidence`), los campos aditivos `family`, `policyVersion`, `reasonCodes`,
+`concept` (concepto primario `concepts[0]` de la clasificación revisada) y
+`factors` (valores calculados, `clave=valor`). Es aditivo para Jackson y para
+el frontend actual: `frontend/src/types.ts`/`CatalogScreen.tsx` consumen solo
+los campos heredados e ignoran los nuevos y `suggestionPolicy` (limitación
+documentada: mostrar códigos/factores es R-509; con cero sugerencias el panel
+renderiza una lista vacía sin texto explícito de «datos insuficientes»). El
+texto `reason` se deriva de los códigos/factores de la elección elegida, no
+es independiente, y `evidence` enlaza solo ejecuciones ya existentes (máx. 3),
+nunca código ni notas.
+
+Base elegible común: reto de `Catalog.classifiedForLearning()` (clasificación
+revisada vigente), con muestra pública, no aparcado (`work != PARKED`), nivel
+1–2 (solo nivel 1 si `minutes < 15`) y concepto primario presente. Como
+máximo una sugerencia por familia y tres en total, en este orden, sin repetir
+un reto ya elegido; si una familia no tiene candidato auditable se omite en
+vez de rellenar con un marcador (lista vacía = datos insuficientes en la API).
+No consume BKT, Elo, FSRS ni el grafo de prerrequisitos R-506; la taxonomía
+`taxonomia-v1` solo aporta los prerrequisitos directos ya declarados del
+concepto primario (o los de la clasificación revisada si el primario no es
+canónico), sin bloquear ninguna elección libre.
+
+- `REVIEW` («Consolidación»): `study.review_at` vencido o de hoy, en orden
+  `review_at ASC, id ASC` (el más vencido primero). Código `repaso_vencido`;
+  factores `repaso_vencido=true`, `review_at=…`, `dias_vencido=…`.
+- `REINFORCE` («Refuerzo»): algún concepto objetivo (`concepto_objetivo`) o
+  reto presente en una observación vigente (`dificultad_observada`), y sin
+  aplicación autónoma vigente `pedagogia-v1` en ese reto. Orden: frecuencia
+  máxima de observación descendente, observación sí/no, primario objetivo,
+  cualquier concepto objetivo, nivel e id. Factores `concepto_objetivo=…`,
+  `observacion=<categoría>:frecuencia=…`, `sin_aplicacion_autonoma=true`.
+- `NEXT` («Siguiente desafío»): sin ejecuciones en la actividad de 60 días y
+  con señal suficiente: primario objetivo (`concepto_objetivo`) o algún
+  prerrequisito directo practicado (`prerrequisitos_practicados`, practicado
+  = presente en `Skill.practiced`). Orden: primario objetivo, nº de
+  prerrequisitos practicados, nivel e id. Factores `concepto_objetivo=…`,
+  `prerrequisito_practicado=…`, `sin_trabajo_reciente=true`; `evidence` vacía.
+
+Sin aleatoriedad: mismas entradas (ventanas de 60/30 días, vencimientos y
+preferencias ya vigentes) producen la misma lista y el mismo desempate
+(nivel, id). La fórmula ponderada experimental de ROADMAP §8.2
+(`0.35*necesidad + …`) **no** se adopta: sigue siendo propuesta sin calibrar,
+a comparar en R-609; `recomendaciones-v2` es la política versionada explícita
+que sustituye la heurística anterior (marcadores forzados por familia y la
+semilla fija «Enteros» como practicado, ambas retiradas).
 
 El dashboard y el detalle se calculan cada uno en una lectura repetible
 con la misma versión de reglas (`pedagogia-v1`). El detalle identifica la
@@ -474,6 +528,46 @@ Contrato técnico de la taxonomía (el pedagógico, en [learning-engine](learnin
   siguiente lectura. Sin frontend en este incremento; no toca dashboard,
   progreso ni repasos.
 
+### Evaluación comparada BKT en sombra (R-603)
+
+- **Clases**: `es.retolab.BktEvaluator` (núcleo puro, sin BD) y
+  `es.retolab.BktEvaluation` (servicio de lectura). La evaluación es
+  derivada y de solo lectura: sin migración, sin tablas nuevas y sin
+  escribir el snapshot de R-602 (probado: la tabla queda vacía tras
+  evaluar). Reutiliza la única definición SQL de elegibilidad
+  `BktShadow.ELIGIBLE` (visible para el paquete) y el orden
+  `(finished_at, session_id)`; sin concepto enumera los conceptos
+  elegibles válidos (≤150 caracteres, no blancos) ordenados y acotados a
+  200, con `totalConcepts`/`truncated` como en sombra; la petición
+  explícita se valida igual (`400` si el concepto no es válido).
+- **Anti-fuga y línea base**: cada observación se puntúa con la predicción
+  BKT del estado anterior a ella y con
+  `tasa-historica-previa-suavizada-v1` —`(aciertosPrevios+1)/(totalPrevios+2)`
+  solo del mismo concepto—; el resultado del intento nunca entra en su
+  propia predicción. Una actualización de probabilidad cero en la
+  secuencia propaga el rechazo de `Bkt.update` (fallo cerrado).
+- **Métricas y soporte**: Brier medio con valores emitidos; log loss medio
+  con recorte `[1e-15, 1−1e-15]` sobre la probabilidad del resultado
+  observado solo dentro del logaritmo. `MIN_SUPPORT=30` y ambas clases:
+  sin soporte, `metrics`/`globalMetrics` son `null` y el veredicto es
+  `INSUFFICIENT_SUPPORT` (el veredicto con soporte compara solo Brier).
+  Las 10 bandas por deciles publican siempre `n`/`correct` y suprimen
+  media y tasa con `n<30` en la banda.
+- **Lectura**: `GET /api/v1/learning/bkt/evaluation[?concept=…]` devuelve
+  `{mode: "shadow", calibrated: false, policyVersion: "bkt-v1", params,
+  baseline, minSupport, uncertaintyNote, concepts[{concept, n, correct,
+  meanModelPrediction, predictionStdDev, currentMastery, nextPrediction,
+  metrics|null, supported, verdict}], globalMetrics|null, globalSupported,
+  globalVerdict, calibrationBands[10], totalObservations, totalConcepts,
+  truncated}`. `predictionStdDev` es la dispersión descriptiva poblacional
+  de las predicciones previas emitidas, no un intervalo de confianza
+  (no hay ninguno en v1). No entra en la copia ni alimenta dashboard,
+  `pedagogia-v1`, progreso o repasos. Contrato pedagógico completo en
+  [learning-engine](learning-engine.md#evaluación-comparada-r-603-implementada-en-rama).
+- **Sintéticos**: `es.retolab.BktSynthetic` (semilla fija `60320261211`)
+  genera perfiles con fallos solo para el arnés de pruebas; no se cablea a
+  endpoints ni escribe en tablas de aprendizaje, y ningún resultado
+  sintético se presenta como calibración real.
 ### Grafo de prerrequisitos consultable (R-506)
 
 Contrato técnico (el pedagógico, en
@@ -515,6 +609,54 @@ Contrato técnico (el pedagógico, en
   deniega retos; solo `WorkspaceApi` consume el servicio (grep sobre
   `backend/src/main/java`: sin referencias desde catálogo, plan ni selección
   de problemas). Sin frontend en este incremento.
+### Prototipo Elo adaptativo en sombra (R-608)
+
+- **Núcleo**: `es.retolab.Elo` (puro, sin BD): `Params(initialRating, k,
+  difficultyByLevel)` con K finito y >0 y mapa exacto de niveles 1–5 con
+  dificultades finitas; `expected(R,D)`, `update(params,R,D,S)` con
+  `S∈{0,1}` y `replay` secuencial determinista. `E` satura a 0/1 en
+  double ante diferencias finitas extremas (documentado en
+  [learning-engine](learning-engine.md#prototipo-elo-adaptativo-en-modo-sombra-r-608-implementado-en-rama)).
+  Política `elo-v1` sin calibrar: K=32, rating inicial 1200, anclas por
+  nivel revisado 800/1000/1200/1400/1600 (el volumen nunca ancla).
+- **Elegibilidad (distinta de BKT)**: solo la primera candidata por
+  problema —`INCLUDED` + `AUTONOMOUS_SOLVED`/`ASSISTED_SOLVED` (S=1), en
+  orden `(finished_at, session_id)`— actualiza; esa primera candidata
+  consume la oportunidad aunque sea «sin ancla» (las siguientes son
+  posteriores ignoradas). `REVIEW` y todo `EXCLUDED` fuera: sin negativos
+  fiables en v1 (un fallo de compilación no es S=0).
+- **Persistencia**: migración aditiva `V11` crea `elo_anchor` (PK
+  `(problem_id, anchor_key, policy_version)`; nivel y D fijados en el
+  primer uso bajo la huella congelada de la observación —clave
+  preferente `classification_version` (liga el nivel), y solo sin ella
+  `reviewed_source`/`classification_source_version`—) y
+  `elo_shadow_snapshot` (PK `policy_version`; rating, aplicadas, última
+  aplicada, `params` jsonb, `computed_at`). Sin fila de ancla, el nivel
+  se deriva de `Catalog.reviewedLevel` (semántica
+  `REVIEWED_CLASSIFICATION` de `Catalog`, sin SQL divergente) solo si
+  lo congelado liga ese nivel: con `classification_version` presente se
+  exige igualdad con la versión vigente (las huellas de fuente solas no
+  ligan el nivel y quedan solo como fallback sin versión congelada);
+  sin coincidencia no se inventa dificultad. Si el nivel revisado
+  cambia **tras** fijar el ancla, el replay usa el ancla fijada para la
+  huella congelada: el historial no se reescribe. Si cambia **antes**
+  del primer uso (también solo el nivel, bajo la misma huella de
+  fuente), la oportunidad pasa a «sin ancla» en vez de derivar el nivel
+  equivocado.
+- **Copia y lectura**: ninguna de las dos tablas entra en la copia v3 y
+  `Backup` las descarta al borrar y al restaurar; tras restaurar v3 se
+  reconstruyen desde la pedagogía restaurada y las huellas congeladas
+  en las observaciones **si la clasificación revisada no cambió desde
+  la captura** (rating, conteos y anclas idénticos, probado en
+  PostgreSQL 17). Si cambió solo el nivel, la oportunidad histórica
+  queda «sin ancla» tras restaurar (fallo cerrado, nunca la D nueva). `GET /api/v1/learning/elo/shadow` devuelve
+  `{mode:"shadow", calibrated:false, policyVersion, params, rating,
+  counts{applied,posteriorIgnored,reviewIgnored,withoutAnchor,excluded},
+  bandSupport, problems[], totalProblems, truncated, computedAt}`;
+  problemas sin ancla = estimación insuficiente declarada por su conteo,
+  nunca con dificultad inventada; listado acotado a 200 (rating y
+  conteos cubren todo el historial); con 0 aplicadas no persiste
+  ninguna fila. Sin frontend; no toca dashboard, progreso ni plan.
 
 ## Flujos y fronteras de confianza
 

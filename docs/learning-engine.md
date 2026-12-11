@@ -301,59 +301,103 @@ pequeño es evidencia insuficiente para interpretar el número: el
 estado expone predicción y conteos y no se inventan intervalos de
 confianza en esta PR.
 
-## Grafo de prerrequisitos ejecutado (R-506, implementado en rama)
+## Prototipo Elo adaptativo en modo sombra (R-608, implementado en rama)
 
-`PrerequisiteGraph` expone en modo informativo el grafo canónico de la
-taxonomía inyectada (`Taxonomy.INSTANCE` en producción; cualquier taxonomía
-vía `Taxonomy.fromJson` en pruebas). No persiste nada ni migra esquema:
-todo se deriva del artefacto `taxonomia-v1` y de `learning_observation`.
+Núcleo puro `es.retolab.Elo` (sin BD ni aleatoriedad) con la formulación
+fijada arriba: `E=1/(1+10^((D−R)/400))` y `R'=R+K(S−E)`, calculada con la
+logística equivalente para no desbordar la exponencial. `expected` admite
+solo entradas finitas: con diferencia extrema la esperanza matemática en
+(0,1) no es representable y el resultado satura a 0 o 1 en double (nunca
+fuera de [0,1]); eso está documentado y probado, no oculto. `update` solo
+admite `S∈{0,1}` —un fallo de compilación nunca es un S=0 encubierto— y
+`replay` devuelve la serie de ratings posteriores en orden, sin efectos
+laterales.
 
-- **Relaciones (única fuente de aristas).** Los nodos son los 20 conceptos
-  canónicos (id, nombre, tramo), incluidos explícitamente los aislados
-  (nivel 0, sin prerrequisitos ni dependientes). Las únicas aristas en este
-  incremento son las de `prerequisites` de la taxonomía, con tipo
-  `SUGERENCIA_PEDAGOGICA` («A prepara para B»). Las clasificaciones
-  persistidas —revisadas o provisionales— no se convierten en aristas: no
-  hay tipo `REQUISITO_DECLARADO` y ningún conteo mezcla orígenes; cuando
-  R-502/lotes reales aporten aristas revisadas se añadirán con tipo propio.
-  El payload lo declara explícitamente (`source: "taxonomia"`,
-  `includesReviewedClassifications: false`) para que frente a R-502 nadie lea
-  este grafo como si ya incluyera aristas revisadas. La versión del grafo es
-  la versión de la taxonomía (`taxonomia-v1`).
-- **Recorridos deterministas.** Ordenación topológica de Kahn (O(V+E) sin
-  contar el desempate) con desempate documentado: FIFO por orden de
-  declaración en la taxonomía —la cola inicial de grado cero va en ese
-  orden y quien se libera entra al final recorriendo dependientes también
-  en orden de declaración—. Kahn por sí solo no fija el orden entre nodos
-  sin relación. Se exponen además el cierre transitivo de prerrequisitos,
-  los dependientes directos y el nivel por camino más largo desde una
-  fuente (0 si no hay prerrequisitos), para lectura por tramos.
-  `validateProposedEdges` es puro (no persiste ni muta el grafo): acepta
-  aristas candidatas id→id y devuelve códigos estables
-  (`concepto_desconocido:<texto>` —incluye el anexo provisional, no
-  canónico—, `auto_arista:<id>`, `arista_duplicada:<desde>-><hacia>`,
-  `ciclo:<ids en orden de declaración>`), evaluando ciclos sobre la unión
-  con las aristas vigentes. Como «adición» sobre esa unión, proponer una
-  arista ya vigente es idempotente (se funde, sin código de error);
-  `arista_duplicada` solo marca repeticiones dentro de la propia colección
-  candidata.
-- **Preparación ≠ relación.** Siguiendo a Doignon-Falmagne, que una
-  arista exista (conocimiento) no estima al estudiante (evidencia). Para
-  cada prerrequisito directo e indirecto, `readiness` clasifica su estado
-  de evidencia con la misma elegibilidad de aplicación que BKT
-  (`BktShadow.ELIGIBLE`, constante SQL única compartida): `CON_EVIDENCIA`
-  si hay ≥1 observación INCLUDED revisada con ese concepto primario
-  congelado en categoría `AUTONOMOUS_SOLVED`/`ASSISTED_SOLVED`;
-  `SIN_EVIDENCIA` si hay observaciones atribuibles por ese concepto
-  congelado (cualquier decisión/categoría) pero ninguna elegible —un
-  `REVIEW` mide retención y no cuenta como aplicación—; `SIN_DATOS` si no
-  hay ninguna observación atribuible. Lo desconocido es `SIN_DATOS`, nunca
-  falso. Un concepto pedido desconocido o del anexo es vocabulario inválido
-  (400 `concepto_no_canonico`), no «sin datos».
-- **Nada bloquea.** `blocksFreeChoice` es siempre `false`: ningún endpoint
-  deniega retos ni marca problemas como prohibidos, y ningún flujo
-  existente (catálogo, plan, selección) consulta este servicio. El grafo
-  ordena, valida y describe; usarlo para recomendar es R-507/R-609.
+**Parámetros `elo-v1` (hipótesis sin calibrar).** K=32, rating inicial
+1200 y anclas por nivel revisado 1–5 de 800/1000/1200/1400/1600: el
+espaciado uniforme de 200 puntos es la hipótesis inicial declarada y el
+nivel 3 queda anclado en el rating inicial (primer acierto de nivel 3:
+E=0.5, suma K/2=16). No hay datos poblacionales en un uso monousuario con
+que calibrar K, anclas ni dificultades por reto; cambiarlos exige una
+política nueva y versionada. El nivel sale de la clasificación
+**revisada**; el volumen nunca ancla.
+
+**Elegibilidad (distinta de BKT).** Solo la primera oportunidad
+candidata por problema actualiza: `decision='INCLUDED'` con categoría
+`AUTONOMOUS_SOLVED`/`ASSISTED_SOLVED` (S=1), en orden
+`finished_at, session_id`. Esa primera candidata consume la oportunidad
+del reto aunque no sea anclable: si no tiene ancla se cuenta como «sin
+ancla» y las siguientes del mismo reto son «posteriores ignoradas» (no
+una segunda ocasión sobre el mismo problema). `REVIEW` nunca actualiza —
+mide retención (R-604/FSRS)— y todo `EXCLUDED` nunca actualiza (sin
+negativos fiables en v1). Con los datos actuales solo habrá
+actualizaciones con S=1; el núcleo sí acepta S=0 explícito.
+
+**Anclas congeladas y snapshot.** La migración aditiva V11 crea
+`elo_anchor` —(problema, clave de huella, política)→ nivel y D fijados
+en el primer uso— y `elo_shadow_snapshot` —rating actual, nº de
+aplicadas, última aplicada, `params` jsonb y `computed_at`, por
+política—. La clave de huella se toma de la observación anclada
+prefiriendo su `classification_version` congelada (hash del JSON
+completo, nivel incluido: liga el nivel y no mezcla clasificaciones
+personales distintas bajo una misma fuente); solo sin ella se usa su
+`reviewed_source` y, en última instancia, su
+`classification_source_version`. Sin fila
+de ancla, el nivel se deriva de la clasificación revisada vigente
+(`Catalog.reviewedLevel`, la semántica exacta de `Catalog`: personal
+ligada a la huella actual o pedagogía semilla con `reviewed_source`
+igual a la huella actual) solo si lo congelado liga ese nivel: si la
+observación trae `classification_version` —en capturas reales REVIEWED
+siempre la trae— se exige igualdad con la versión vigente, porque
+`reviewed_source` y `classification_source_version` solo ligan la
+huella del enunciado, no el nivel; el OR por huella de fuente queda
+solo como fallback cuando la versión congelada falta. Sin esa
+coincidencia la oportunidad es «sin ancla» y no se inventa ninguna
+dificultad.
+
+La distinción temporal es la que manda. Si el nivel revisado cambia
+**después** de fijar el ancla —nueva revisión con otra huella, u otro
+nivel bajo la misma fuente—, el replay histórico sigue usando el ancla
+fijada para la huella congelada de cada observación: el historial no
+se reescribe. Si cambia **antes** del primer uso —incluido cambiar solo
+el nivel bajo la misma huella de enunciado entre la captura y la
+primera lectura sombra—, el ancla aún no existe y la versión congelada
+ya no coincide con la vigente: la oportunidad pasa a «sin ancla» en vez
+de derivar el nivel nuevo equivocado (fallo cerrado, probado).
+
+Ambas tablas son proyecciones reconstruibles fuera de la copia v3:
+`Backup` las descarta al borrar/restaurar (como el snapshot BKT) y tras
+restaurar se reconstruyen desde la pedagogía restaurada más las huellas
+congeladas en las observaciones restauradas **si la clasificación
+revisada no cambió desde la captura** (probado en PostgreSQL 17:
+rating, conteos, anclas y entradas aplicadas idénticos). Si entre la
+captura y la restauración cambió solo el nivel bajo la misma huella de
+fuente, la copia restaurada contiene la clasificación nueva mientras
+la observación congela la antigua: como el ancla no entra en la copia
+y aún no existía, no es re-derivable y la oportunidad histórica pasa a
+contar como «sin ancla» —nunca reaplica con la D nueva—. Nunca
+se lee el snapshot como verdad: cada lectura sombra replaya antes de
+responder, y con 0 aplicadas no persiste snapshot ni anclas (sin filas
+fantasma).
+
+**Lectura sombra.** `GET /api/v1/learning/elo/shadow` devuelve
+`{mode:"shadow", calibrated:false, policyVersion:"elo-v1", params,
+rating, counts, bandSupport, problems[], totalProblems, truncated,
+computedAt}`. `counts` desglosa aplicadas, posteriores ignoradas,
+repases ignoradas, sin ancla y excluidas sobre todo el historial. Los
+problemas sin ancla quedan declarados como estimación insuficiente con
+su conteo (`counts.withoutAnchor`), nunca con una dificultad inventada.
+Por problema aplicado se exponen D anclada, nivel, E esperado en su
+momento, S, si E caía en la banda hipótesis 0.60–0.80 (inclusive) y su
+referencia de sesión/observación; `bandSupport` cuenta cuántas aplicadas
+—de todo el historial, no solo de las listadas— caen en esa banda: es el
+soporte de una hipótesis, no evidencia de corrección ni de dominio. El
+listado se acota a 200 con `totalProblems`/`truncated` (el rating y los
+conteos siempre cubren todo). No toca dashboard, progreso ni plan, y no
+hay frontend en este incremento. Un rating con pocas aplicadas es un
+número sin interpretar: sin datos de uso el experimento es no
+concluyente y R-608 no queda HECHA (validar utilidad/activación es
+R-610/R-611).
 
 ## Evaluación y activación
 

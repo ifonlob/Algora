@@ -840,96 +840,78 @@ Secuencia reproducida en PostgreSQL desechable, con las cabeceras de escritura d
   **17/17**; batería completa `./mvnw -B test` → **180 pruebas,
   0 fallos, BUILD SUCCESS**.
 
-### Grafo de prerrequisitos consultable (R-506)
+### Prototipo Elo adaptativo en modo sombra (R-608)
 
-- 11 de diciembre de 2026, rama `feature/r-506-grafo-prerrequisitos` desde
-  `d4f0b26` (apilada: develop + R-204/R-501/taxonomía/R-602 BKT; sin push ni
-  PR: el agente principal conserva Git/PR). F-013–F-015, INV-06/13.
-  Skills `property-based-testing` y `test-driven-development` cargadas por la
-  herramienta nativa `skill` en esta sesión. El `pom.xml` no declara
-  librería PBT (jqwik/quickcheck) y no se añadió ninguna: la propiedad se
-  ejercita con un DAG fixture de oráculo literal, invariantes sobre la
-  taxonomía real y 120 DAGs generados con `Random` de semilla fija cuyo
-  cierre esperado se calcula por expansión hasta punto fijo (método distinto
-  del recorrido del servicio), como en R-602.
-- Contraste de base: en esta rama R-501 figura EN CURSO y R-502 PENDIENTE en
-  el ROADMAP (no «hechas»); por eso este incremento no deriva aristas de
-  clasificaciones persistidas. Las únicas aristas son las de la taxonomía,
-  tipo `SUGERENCIA_PEDAGOGICA`, versión `taxonomia-v1`; no hay tipo
-  `REQUISITO_DECLARADO` y una clasificación en BD (con `prerequisites`
-  propios) no crea aristas —probado en PostgreSQL sembrando una ficha con
-  `Grafos` como prerrequisito de `Arrays` y comprobando que el grafo
-  expuesto es exactamente el de la taxonomía—. Desempate documentado: Kahn
-  FIFO por orden de declaración. Sin migración ni persistencia nueva.
-- RED (TDD): `cd backend && ./mvnw -B test
-  -Dtest=PrerequisiteGraphTest,PrerequisiteGraphDbTest` falló en compilación
-  por ausencia de `PrerequisiteGraph`/`WorkspaceApi` cableado (funcionalidad
-  inexistente), antes de implementar.
-- GREEN dirigido, misma orden: **13/13** (`PrerequisiteGraphTest` 9: orden
-  topológico exacto del fixture con el desempate FIFO, validez y
-  determinismo entre llamadas sobre la taxonomía real, nodo aislado con
-  nivel 0, cierre transitivo literal (e→{a,b,c,d}), dependientes y niveles
-  por oráculo manual, aristas exactas, `validateProposedEdges` rechaza ciclo/
-  auto-arista/desconocidos del estilo del anexo/duplicadas sin mutar el
-  grafo, carga con ciclo o auto-arista rechazada, invariantes en 120 DAGs
-  con semilla; `PrerequisiteGraphDbTest` 4 en PostgreSQL 17.12 real vía
-  Testcontainers con Flyway V1–V10: grafo = taxonomía (20 nodos, versión,
-  sin arista desde la clasificación sembrada), readiness de Arrays con
-  `CON_EVIDENCIA` (INCLUDED+AUTONOMOUS en Bucles), `SIN_EVIDENCIA` (solo
-  REVIEW + EXCLUDED atribuible en Enteros, 0 elegibles de 2 atribuibles) y
-  `SIN_DATOS` (nada en Condicionales, indirecta a distancia 2), resolución
-  por id y por nombre, anexo/desconocido/blanco → `Api` 400
-  `concepto_no_canonico`, endpoints HTTP de ambos GET con ese 400).
-  La evidencia elegible reutiliza la única constante SQL `BktShadow.ELIGIBLE`
-  (ahora package-private, sin cambio semántico para BKT).
-- No-bloqueo por construcción: `grep PrerequisiteGraph` sobre
-  `backend/src/main/java` solo lo encuentra en su clase, en el comentario de
-  `BktShadow` y en los dos GET de `WorkspaceApi`; catálogo, plan y selección
-  de problemas no lo consultan y esta PR no los toca. Ambas respuestas
-  llevan `blocksFreeChoice=false` (probado por HTTP y en servicio).
+- 11 de diciembre de 2026, rama local `feature/r-608-elo-adaptativo`
+  desde `d4f0b26` (apilada sobre develop + R-204/R-501/R-502/BKT R-602;
+  PRs #27–#30 abiertas y no tocadas; sin push ni PR: el agente principal
+  conserva Git/PR según AGENTS.md §3.1). F-013–F-015, INV-06/13.
+  Skills `property-based-testing` y `test-driven-development` cargadas
+  por la herramienta nativa `skill` en esta sesión; el `pom.xml` no
+  declara librería PBT, así que las propiedades del núcleo se ejercitan
+  con bucles de rejilla y `Random` con semilla fija (patrón de
+  `BktTest`), sin añadir dependencias.
+- RED (TDD): `EloTest` falló en compilación por ausencia de `Elo`
+  y `EloShadowTest` por ausencia de `EloShadow`, antes de implementar.
+  Incidencia de camino: la primera versión de V11 usó `isfinite(double)`,
+  inexistente en PostgreSQL 17 (error Flyway 42883 en el test); se
+  sustituyó por comparación con los infinitos de double precision.
+- GREEN dirigido: `cd backend && ./mvnw -B -Dtest=EloTest,EloShadowTest test`
+  → **20/20** (`EloTest` 12: vector R=D ⇒ E=0.5, victoria +K/2 y derrota
+  −K/2; simetría y monotonías en rejilla con semilla; saturación 0/1
+  documentada ante diferencias finitas extremas; rechazo de S∉{0,1},
+  params no finitos, K≤0 y mapas sin cubrir exactamente 1–5; replay
+  determinista con oráculo clásico literal y sensible al orden;
+  banda hipótesis inclusiva 0.60–0.80. `EloShadowTest` 8 en PostgreSQL
+  17.12 real vía Testcontainers con Flyway V1–V11: solo la primera
+  oportunidad por problema actualiza con conteos exactos (2 aplicadas,
+  2 posteriores, 2 repases, 1 sin ancla, 1 excluida), ancla congelada
+  intacta tras cambiar el nivel revisado a 5, problema sin nivel
+  revisado contado «sin ancla» sin filas fantasma (ni ancla ni
+  snapshot), snapshot rancio borrado al dejar de aplicar, reconstrucción
+  idéntica de rating/conteos/anclas tras exportar/restaurar v3, listado
+  truncado a 200 con 201 aplicadas y endpoint HTTP en sombra).
 - Regresión completa: `cd backend && ./mvnw -B test` →
-  **193 pruebas, 0 fallos, 0 errores, BUILD SUCCESS**. `scripts/task check`
-  no se ejecutó en este incremento; sin frontend.
-- Límites: R-506 queda EN CURSO en rama, no HECHA —las aristas revisadas las
-  aportarán R-502/lotes reales con tipo propio separado, y recomendar con el
-  grafo es R-507/R-609—. La preparación es estimación derivada de evidencia
-  elegible, no dominio ni probabilidad; con las exclusiones reales
-  (concepto nulo en EXCLUDED) una observación no atribuible da `SIN_DATOS`
-  para ese concepto, nunca un falso negativo. `validateProposedEdges` no
-  tiene endpoint (validación pura para futuras ediciones del artefacto).
-
-### Corrección tras revisión independiente de R-506 (alcance y fixtures)
-
-- 11 de diciembre de 2026, misma rama, sobre `09109f7`; sin bloqueantes en la
-  revisión. (1) El payload del grafo declara ahora su origen y alcance
-  frente a R-502: `source: "taxonomia"` e
-  `includesReviewedClassifications: false` en `GraphReport`, fijados por el
-  test del endpoint y por las docs de [arquitectura](arquitectura.md) y
-  [learning-engine](learning-engine.md). (2) Fixture topológico con
-  declaración barajada (d, b, a, c, e: dependientes antes que su
-  prerrequisito a) con orden y niveles literales calculados a mano
-  (`a,b,c,d,e`; niveles 0,1,1,2,3): confirma que el desempate es el Kahn
-  FIFO documentado y no «devolver la declaración»; **el algoritmo ya era
-  correcto, sin cambios**. (3) Semántica de la arista ya vigente en
-  `validateProposedEdges` explicitada como adición idempotente (se funde en
-  la unión; `arista_duplicada` solo dentro de la colección candidata), con
-  test corto y sin cambiar ningún código estable existente. (4) Fidelidad de
-  siembra: la fila `EXCLUDED` del test DB usa ahora `concept=null` como la
-  captura real R-601 (la entrada anterior de esta misma verificación decía
-  «EXCLUDED atribuible… 2 atribuibles» para aquel sembrado ya corregido; con
-  la siembra fiel, `attributableObservations` de Enteros es 1 —solo la
-  REVIEW— y el estado sigue probado `SIN_EVIDENCIA` por esa REVIEW), y el
-  test de clasificación persistida reconstruye el servicio
-  (`new PrerequisiteGraph(db)`) **después** de sembrar la ficha antes de
-  afirmar que no crea aristas.
-- Ejecutado: `cd backend && ./mvnw -B test
-  -Dtest=PrerequisiteGraphTest,PrerequisiteGraphDbTest` → **14/14**;
-  batería completa `./mvnw -B test` → **194 pruebas, 0 fallos, 0 errores,
-  BUILD SUCCESS**.
-- El punto 5 del revisor (desacoplar `BktShadow.ELIGIBLE` con nombre/política
-  propia) queda fuera por decisión del agente principal: no existía nota
-  previa en docs sobre ese desacople, la constante compartida no se toca y
-  sigue siendo el único sitio del SQL de elegibilidad de aplicación.
+  **200 pruebas, 0 fallos, 0 errores, BUILD SUCCESS** (180 de la línea
+  base con R-602 + 20 nuevas). Sin frontend ni runner (sin consumo
+  visual ni ejecución de soluciones en este incremento).
+- Estado «no concluyente sin datos»: K=32, rating inicial 1200 y anclas
+  800/1000/1200/1400/1600 son hipótesis iniciales etiquetadas
+  `calibrated:false`; monousuario no hay datos poblacionales para
+  calibrar ni para validar utilidad/activación (R-610/R-611), así que
+  R-608 queda EN CURSO, no HECHA. Riesgo residual documentado: si la
+  clasificación revisada de un reto cambia de huella entre el primer
+  uso y una restauración, el ancla antigua no es re-derivable desde la
+  copia restaurada y esa oportunidad pasa a «sin ancla» en vez de
+  aplicar una dificultad equivocada.
+- Corrección tras revisión independiente (mismo día, bloqueante
+  confirmado): la derivación del ancla aceptaba coincidencia por
+  cualquiera de las tres huellas congeladas, pero solo
+  `classification_version` (hash del JSON completo, nivel incluido)
+  liga el nivel; las huellas de fuente solo ligan el enunciado, así que
+  un cambio de nivel entre la captura y el primer uso (o entre copia y
+  restore) anclaba perezosamente el nivel actual equivocado para
+  siempre. Ahora, si la observación trae `classification_version` se
+  exige igualdad con la vigente para derivar (el OR por fuente queda
+  solo como fallback sin versión congelada), y la clave de ancla
+  prefiere esa `classification_version` para no mezclar niveles bajo
+  una misma fuente. Fixtures: las observaciones sembradas que deben
+  anclar llevan ahora la versión real expuesto por
+  `Catalog.reviewedLevel(...).version()` (antes un literal
+  `hash-sintetico-…` que jamás coincidía y anclaba por la vía débil).
+  RED: los dos tests nuevos fallaron contra el código anterior
+  (anclaban el nivel 5 nuevo); tras la corrección,
+  `./mvnw -B -Dtest=EloTest,EloShadowTest test` → **22/22** y batería
+  completa `./mvnw -B test` → **202 pruebas, 0 fallos, BUILD SUCCESS**.
+  Tests nuevos: cambio de nivel antes del primer uso (misma huella de
+  fuente) → `withoutAnchor`, rating inicial, sin fila de ancla; restore
+  con cambio solo de nivel → la oportunidad histórica queda
+  «sin ancla» (fallo cerrado, nunca la D nueva). Se mantienen verdes el
+  cambio tras el primer uso (ancla ya creada se conserva) y la
+  reconstrucción idéntica tras restore **sin** cambios de clasificación:
+  la afirmación de reconstrucción idéntica queda así cualificada —vale
+  si la clasificación revisada no cambió desde la captura— en
+  learning-engine y arquitectura.
 
 ### Revisión de clasificaciones por lotes (R-502)
 

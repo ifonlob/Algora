@@ -317,9 +317,61 @@ de fuente, comparador y perfil registrado. Una ausencia de fuente en ambas
 ejecuciones es válida (por ejemplo, en un reto personal); un perfil sin
 registrar no permite verificar la compatibilidad. El plan combina
 repasos vencidos, observaciones, tiempo disponible, temas
-elegidos y prerrequisitos practicados. Si faltan retos apropiados ofrece
-«datos insuficientes». El plan incluye fundamentos y rutas temáticas que
-enlazan al índice de conceptos del catálogo.
+elegidos y prerrequisitos practicados. Si faltan retos apropiados, el
+recomendador omite la familia sin candidato auditable (ver abajo). El plan
+incluye fundamentos y rutas temáticas que enlazan al índice de conceptos del
+catálogo.
+
+### Recomendador explicable (`recomendaciones-v2`, R-507)
+
+`GET /dashboard` expone `suggestionPolicy` (`recomendaciones-v2`) junto a
+`ruleVersion` (`pedagogia-v1`, sin cambios) y cada `Suggestion` añade, tras
+los cinco componentes heredados (`kind`, `problemId`, `title`, `reason`,
+`evidence`), los campos aditivos `family`, `policyVersion`, `reasonCodes`,
+`concept` (concepto primario `concepts[0]` de la clasificación revisada) y
+`factors` (valores calculados, `clave=valor`). Es aditivo para Jackson y para
+el frontend actual: `frontend/src/types.ts`/`CatalogScreen.tsx` consumen solo
+los campos heredados e ignoran los nuevos y `suggestionPolicy` (limitación
+documentada: mostrar códigos/factores es R-509; con cero sugerencias el panel
+renderiza una lista vacía sin texto explícito de «datos insuficientes»). El
+texto `reason` se deriva de los códigos/factores de la elección elegida, no
+es independiente, y `evidence` enlaza solo ejecuciones ya existentes (máx. 3),
+nunca código ni notas.
+
+Base elegible común: reto de `Catalog.classifiedForLearning()` (clasificación
+revisada vigente), con muestra pública, no aparcado (`work != PARKED`), nivel
+1–2 (solo nivel 1 si `minutes < 15`) y concepto primario presente. Como
+máximo una sugerencia por familia y tres en total, en este orden, sin repetir
+un reto ya elegido; si una familia no tiene candidato auditable se omite en
+vez de rellenar con un marcador (lista vacía = datos insuficientes en la API).
+No consume BKT, Elo, FSRS ni el grafo de prerrequisitos R-506; la taxonomía
+`taxonomia-v1` solo aporta los prerrequisitos directos ya declarados del
+concepto primario (o los de la clasificación revisada si el primario no es
+canónico), sin bloquear ninguna elección libre.
+
+- `REVIEW` («Consolidación»): `study.review_at` vencido o de hoy, en orden
+  `review_at ASC, id ASC` (el más vencido primero). Código `repaso_vencido`;
+  factores `repaso_vencido=true`, `review_at=…`, `dias_vencido=…`.
+- `REINFORCE` («Refuerzo»): algún concepto objetivo (`concepto_objetivo`) o
+  reto presente en una observación vigente (`dificultad_observada`), y sin
+  aplicación autónoma vigente `pedagogia-v1` en ese reto. Orden: frecuencia
+  máxima de observación descendente, observación sí/no, primario objetivo,
+  cualquier concepto objetivo, nivel e id. Factores `concepto_objetivo=…`,
+  `observacion=<categoría>:frecuencia=…`, `sin_aplicacion_autonoma=true`.
+- `NEXT` («Siguiente desafío»): sin ejecuciones en la actividad de 60 días y
+  con señal suficiente: primario objetivo (`concepto_objetivo`) o algún
+  prerrequisito directo practicado (`prerrequisitos_practicados`, practicado
+  = presente en `Skill.practiced`). Orden: primario objetivo, nº de
+  prerrequisitos practicados, nivel e id. Factores `concepto_objetivo=…`,
+  `prerrequisito_practicado=…`, `sin_trabajo_reciente=true`; `evidence` vacía.
+
+Sin aleatoriedad: mismas entradas (ventanas de 60/30 días, vencimientos y
+preferencias ya vigentes) producen la misma lista y el mismo desempate
+(nivel, id). La fórmula ponderada experimental de ROADMAP §8.2
+(`0.35*necesidad + …`) **no** se adopta: sigue siendo propuesta sin calibrar,
+a comparar en R-609; `recomendaciones-v2` es la política versionada explícita
+que sustituye la heurística anterior (marcadores forzados por familia y la
+semilla fija «Enteros» como practicado, ambas retiradas).
 
 El dashboard y el detalle se calculan cada uno en una lectura repetible
 con la misma versión de reglas (`pedagogia-v1`). El detalle identifica la

@@ -839,3 +839,49 @@ Secuencia reproducida en PostgreSQL desechable, con las cabeceras de escritura d
   `cd backend && ./mvnw -B test -Dtest=BktTest,BktShadowTest` →
   **17/17**; batería completa `./mvnw -B test` → **180 pruebas,
   0 fallos, BUILD SUCCESS**.
+
+### Recomendador con razones explícitas (R-507)
+
+- 11 de diciembre de 2026, rama `feature/r-507-recomendador` desde
+  `origin/develop` @`e17756a` (incluye R-501/#28, R-502/#30, R-602/#29);
+  sin push ni PR: el agente principal conserva Git/PR. F-013–F-015,
+  INV-06/13 (sin inventar progreso; sin IA). Skills
+  `property-based-testing` y `test-driven-development` cargadas por la
+  herramienta `skill` en esta sesión. La implementación llegó sin
+  commitear tras un reinicio y se conservó tras auditarla contra ROADMAP
+  §8.2: no hubo RED previo para los tests añadidos (fijan por regresión el
+  comportamiento ya implementado y pasaron en su primera ejecución); el
+  `pom.xml` no gana dependencia PBT.
+- Auditoría del borrador: familias `REVIEW`/`REINFORCE`/`NEXT` presentes y
+  distinguibles (`family` + `kind` heredado), máximo una por familia y sin
+  repetir reto; `REVIEW` toma el vencimiento más antiguo; razones derivadas
+  de códigos/factores (`repaso_vencido`, `concepto_objetivo`,
+  `dificultad_observada`, `prerrequisitos_practicados`) sin la semilla fija
+  «Enteros» anterior; sin candidato auditable la familia se omite (nada de
+  marcadores forzados); desempates deterministas (nivel, id). La fórmula
+  ponderada experimental de §8.2 no se adopta (queda para R-609).
+- `RecommendationsTest` (13 pruebas, PostgreSQL 17.12 real vía
+  Testcontainers, Flyway V1–V10, datos sintéticos 907xxx): REVIEW con
+  código/evidencia/política, REINFORCE con objetivo + observación sin
+  aplicación autónoma, NEXT por prerrequisito taxonómico practicado, NEXT
+  ausente sin señal, no clasificado nunca sugerido aunque vencido, objetivo
+  alineado REINFORCE→NEXT sin duplicar, orden determinista (dos lecturas
+  iguales, máx. 3), autónomo no reforzado, JSON heredado + campos aditivos,
+  sin datos → lista vacía, vencido+objetivo solo como REVIEW (sin duplicar
+  entre familias), desempate NEXT por nivel e id, y `minutes < 15` excluye
+  el nivel 2 de toda familia.
+- Ejecutado en esta sesión:
+  `cd backend && ./mvnw -B test -Dtest=RecommendationsTest` →
+  **13/13, BUILD SUCCESS**; batería completa
+  `cd backend && ./mvnw -B test` → **202 pruebas, 0 fallos, 0 errores,
+  BUILD SUCCESS** (2 min 1 s). Sin fallos preexistentes observados.
+  `scripts/task check` y build de frontend no se ejecutaron en este
+  incremento.
+- Compatibilidad: los campos nuevos de `Suggestion` y `suggestionPolicy`
+  en `Dashboard` son aditivos en JSON; el frontend actual
+  (`types.ts`/`CatalogScreen.tsx`) consume solo los campos heredados e
+  ignora códigos/factores (el texto `reason` derivado sí se muestra).
+  Limitación residual: con cero sugerencias el panel renderiza una lista
+  vacía en vez de un texto explícito de «datos insuficientes»; la
+  visualización de razones es R-509. Contrato en
+  [arquitectura](arquitectura.md#recomendador-explicable-recomendaciones-v2-r-507).

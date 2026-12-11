@@ -6,6 +6,7 @@ import java.sql.SQLException;
 import java.text.Normalizer;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -68,6 +69,27 @@ class Catalog {
     record Page(List<Problem> items, int page, boolean more) {}
     record ClassificationEvidence(String status, String sourceVersion, String version,
                                   List<String> concepts, Integer level, String provenance) {}
+
+    /** Códigos estables de incidencia del inventario R-203, derivados solo de la BD local. */
+    static final String INC_SIN_FUENTE = "SIN_FUENTE_ACTUAL";
+    static final String INC_SIN_MUESTRAS = "SIN_MUESTRAS_PUBLICAS";
+    static final String INC_SIN_COMPROBAR = "SIN_COMPROBAR";
+    static final String INC_CLAS_PROVISIONAL = "CLASIFICACION_PROVISIONAL";
+    static final String INC_CLAS_OBSOLETA = "CLASIFICACION_OBSOLETA";
+    static final String INC_SIN_CLASIFICAR = "SIN_CLASIFICAR";
+    static final List<String> INCIDENCE_CODES = List.of(INC_SIN_FUENTE, INC_SIN_MUESTRAS, INC_SIN_COMPROBAR,
+            INC_CLAS_PROVISIONAL, INC_CLAS_OBSOLETA, INC_SIN_CLASIFICAR);
+    /** Estados de clasificación del inventario: REVIEWED, PROVISIONAL, STALE o UNCLASSIFIED. */
+    record InventoryEntry(int id, int volume, OffsetDateTime discoveredAt, OffsetDateTime checkedAt,
+                          boolean hasCurrentSource, boolean hasPublicSample, String classificationState,
+                          String sourceVersion, String reviewedSource, String classificationSourceVersion,
+                          List<String> incidences) {}
+    record InventorySummary(int discovered, int withCurrentSource, int withPublicSample, int classified, int reviewed,
+                            Map<String, Integer> incidences, Double sampleCoverage, Double didacticCoverage) {}
+    record VolumeCoverage(int volume, int discovered, int withCurrentSource, int withPublicSample, int classified, int reviewed,
+                          Map<String, Integer> incidences, Double sampleCoverage, Double didacticCoverage) {}
+    record CoverageInventory(OffsetDateTime countedAt, InventorySummary totals, List<VolumeCoverage> volumes,
+                             List<InventoryEntry> entries, int page, int size, boolean more) {}
 
     private final Db db;
     private final Practice practice;
@@ -181,6 +203,109 @@ class Catalog {
                 row.getInt("samples"), row.getInt("indexed"), row.getInt("with_concepts"),
                 row.getInt("classified"), row.getInt("reviewed"), List.of((Integer[]) row.getArray("volumes").getArray()),
                 List.of((String[]) row.getArray("concepts").getArray()), List.of((Integer[]) row.getArray("levels").getArray())));
+    }
+
+    /**
+     * Inventario de cobertura por ficha y volumen (R-203). Foto sobre la BD local:
+     * {@code countedAt} es el instante de esta consulta, no una medición en vivo del
+     * catálogo oficial. Reutiliza la semántica de {@link #coverage()} y de
+     * {@link #problemRow}: fuente actual, muestra de la versión vigente, clasificación
+     * revisada/provisional y pedagogía obsoleta. Sin red ni importación implícita.
+     */
+    CoverageInventory coverageInventory(int page, int size) {
+        if (page < 0 || page > 40000 || size < 1 || size > 100) {
+            throw Api.invalid("Revisa la paginación del inventario de cobertura.");
+        }
+        OffsetDateTime countedAt = OffsetDateTime.now();
+        // Una sola lectura ordenada por volumen e id: agregados y página comparten la misma foto.
+        // «classifiedLevel» replica coverage(): nivel presente en CLASSIFICATION vigente.
+        List<InventoryRow> all = db.sql.query("""
+                SELECT p.id,p.volume,p.discovered_at,p.checked_at,s.fingerprint,p.reviewed_source,
+                    st.classification_source_version,
+                    (st.classification IS NOT NULL AND s.fingerprint IS DISTINCT FROM st.classification_source_version) AS stale_personal,
+                    (s.fingerprint IS NOT NULL AND p.pedagogy IS NOT NULL
+                     AND s.fingerprint IS DISTINCT FROM p.reviewed_source) AS seed_stale,
+                    EXISTS(SELECT 1 FROM test_case t WHERE t.problem_id=p.id
+                        AND t.source_version=s.fingerprint) AS sample,
+                """ + CLASSIFICATION + " AS classification, (" + REVIEWED_CLASSIFICATION + ") IS NOT NULL AS reviewed, "
+                + STALE_STATEMENT_ESTIMATE + " AS stale_statement_estimate " + FROM + """
+                ORDER BY p.volume,p.id
+                """, (row, n) -> {
+            String fingerprint = row.getString("fingerprint");
+            boolean hasSource = fingerprint != null;
+            boolean hasSample = row.getBoolean("sample");
+            boolean reviewed = row.getBoolean("reviewed");
+            JsonNode classification = db.node(row, "classification");
+            boolean classified = classification != null && classification.hasNonNull("level");
+            boolean seedStale = row.getBoolean("seed_stale");
+            boolean stalePersonal = row.getBoolean("stale_personal");
+            // Misma condición que needsReview en problemRow: semilla, personal o estimación de enunciado obsoleta.
+            boolean staleStatementEstimate = row.getBoolean("stale_statement_estimate");
+            String state;
+            if (reviewed) {
+                state = "REVIEWED";
+            } else if (seedStale || stalePersonal || staleStatementEstimate) {
+                state = "STALE";
+            } else if (classified) {
+                state = "PROVISIONAL";
+            } else {
+                state = "UNCLASSIFIED";
+            }
+            var incidences = new ArrayList<String>();
+            if (!hasSource) incidences.add(INC_SIN_FUENTE);
+            if (hasSource && !hasSample) incidences.add(INC_SIN_MUESTRAS);
+            OffsetDateTime checkedAt = row.getObject("checked_at", OffsetDateTime.class);
+            if (checkedAt == null) incidences.add(INC_SIN_COMPROBAR);
+            switch (state) {
+                case "PROVISIONAL" -> incidences.add(INC_CLAS_PROVISIONAL);
+                case "STALE" -> incidences.add(INC_CLAS_OBSOLETA);
+                case "UNCLASSIFIED" -> incidences.add(INC_SIN_CLASIFICAR);
+                default -> { }
+            }
+            return new InventoryRow(new InventoryEntry(row.getInt("id"), row.getInt("volume"),
+                    row.getObject("discovered_at", OffsetDateTime.class), checkedAt,
+                    hasSource, hasSample, state, fingerprint, row.getString("reviewed_source"),
+                    row.getString("classification_source_version"), List.copyOf(incidences)), classified);
+        });
+        InventorySummary totals = summarize(all);
+        var byVolume = new LinkedHashMap<Integer, List<InventoryRow>>();
+        for (var row : all) byVolume.computeIfAbsent(row.entry().volume(), v -> new ArrayList<>()).add(row);
+        var volumes = new ArrayList<VolumeCoverage>();
+        for (var group : byVolume.entrySet()) {
+            var summary = summarize(group.getValue());
+            volumes.add(new VolumeCoverage(group.getKey(), summary.discovered(), summary.withCurrentSource(),
+                    summary.withPublicSample(), summary.classified(), summary.reviewed(), summary.incidences(),
+                    summary.sampleCoverage(), summary.didacticCoverage()));
+        }
+        long offset = (long) page * size;
+        int from = (int) Math.min(offset, all.size());
+        int to = (int) Math.min(offset + size, all.size());
+        var entries = all.subList(from, to).stream().map(InventoryRow::entry).toList();
+        return new CoverageInventory(countedAt, totals, List.copyOf(volumes), entries, page, size, to < all.size());
+    }
+
+    private record InventoryRow(InventoryEntry entry, boolean classifiedLevel) {}
+
+    private static InventorySummary summarize(List<InventoryRow> rows) {
+        var incidences = new LinkedHashMap<String, Integer>();
+        for (String code : INCIDENCE_CODES) incidences.put(code, 0);
+        int withSource = 0;
+        int withSample = 0;
+        int classified = 0;
+        int reviewed = 0;
+        for (var row : rows) {
+            var entry = row.entry();
+            if (entry.hasCurrentSource()) withSource++;
+            if (entry.hasPublicSample()) withSample++;
+            if (row.classifiedLevel()) classified++;
+            if ("REVIEWED".equals(entry.classificationState())) reviewed++;
+            for (String code : entry.incidences()) incidences.merge(code, 1, Integer::sum);
+        }
+        int discovered = rows.size();
+        Double sampleCoverage = discovered == 0 ? null : (double) withSample / discovered;
+        Double didacticCoverage = discovered == 0 ? null : (double) reviewed / discovered;
+        return new InventorySummary(discovered, withSource, withSample, classified, reviewed, incidences,
+                sampleCoverage, didacticCoverage);
     }
 
     List<Problem> classifiedForLearning() {

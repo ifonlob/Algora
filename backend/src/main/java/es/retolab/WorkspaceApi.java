@@ -84,6 +84,12 @@ class WorkspaceApi {
     @GetMapping("/catalog/coverage")
     Catalog.Coverage coverage() { return catalog.coverage(); }
 
+    @GetMapping("/catalog/coverage/inventory")
+    Catalog.CoverageInventory coverageInventory(@RequestParam(defaultValue = "0") int page,
+                                                @RequestParam(defaultValue = "30") int size) {
+        return catalog.coverageInventory(page, size);
+    }
+
     @GetMapping("/problems/{id}")
     Catalog.Detail detail(@PathVariable int id) { return catalog.detail(id); }
 

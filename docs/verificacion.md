@@ -265,6 +265,46 @@ No introducir credenciales ni código personal en registros. Si hay pruebas bloq
   vivo. La migración no puede reconstruir un título perdido por versiones
   anteriores. Pendiente de integración.
 
+### Inventario de cobertura por ficha y volumen (R-203)
+
+- 11 de diciembre de 2026, rama local `feature/r-203-inventario-cobertura`
+  sobre `e8794e4` (R-202, PR #24 aún no integrada). F-002/F-003, NF-003,
+  INV-03/06/07. Sin cambios de migración, de importación ni de frontend;
+  `GET /api/v1/catalog/coverage` y el record `Coverage` quedan intactos.
+  Contrato en [arquitectura](arquitectura.md#inventario-de-cobertura-por-ficha-y-volumen-r-203).
+- [Prueba reproducible](../backend/src/test/java/es/retolab/CatalogCoverageInventoryTest.java)
+  con PostgreSQL 17.12 desechable (Testcontainers) y Flyway V1–V7, solo datos
+  sintéticos. Fixtures multi-volumen: ficha completa (fuente actual, muestra
+  pública vigente, clasificación revisada vigente y comprobación → sin
+  incidencias y en los cuatro recuentos), sin muestra, provisional, obsoleta
+  (`reviewed_source` distinto de la huella actual), sin clasificar, sin fuente
+  actual y sin comprobar (`checked_at` nulo). Se comprueban agregados por
+  volumen y globales, exclusividad de la incidencia de clasificación por
+  ficha, BD vacía con `countedAt` y ratios nulos, paginación determinista sin
+  duplicados ni huecos, `countedAt` no anterior a la consulta y rechazo de
+  paginación inválida. Un test adicional contrasta los totales del inventario
+  con `Catalog.coverage()` sobre la misma foto (descubiertos, importados/con
+  fuente, con muestras, clasificadas y revisadas).
+- Revisión independiente (11 de diciembre de 2026): sin bloqueantes; el
+  hallazgo R203-1 alineó el estado `STALE` del inventario con `needsReview`
+  de `Catalog.problemRow`, que incluye además `stale_statement_estimate`
+  (estimación de enunciado sobre otra huella), reutilizando la expresión
+  `STALE_STATEMENT_ESTIMATE` del `SELECT` vigente. Caso nuevo en la batería:
+  ficha con estimación de enunciado obsoleta → `STALE`/`CLASIFICACION_OBSOLETA`
+  y conteo por volumen (**RED** antes del cambio: `UNCLASSIFIED`; **GREEN**
+  después).
+- Comandos reales ejecutados en `backend/`:
+  `./mvnw -B test -Dtest=CatalogCoverageInventoryTest` → **6 pruebas, 0 fallos**
+  (tras la alineación R203-1). Regresiones dirigidas
+  `./mvnw -B test -Dtest=ImporterPersistenceTest,CatalogTopicsTest`
+  → **7 pruebas (5 + 2), 0 fallos**; comando combinado
+  `CatalogCoverageInventoryTest,ImporterPersistenceTest,CatalogTopicsTest`
+  → **13 pruebas, 0 fallos**. Batería completa `./mvnw -B test` →
+  **130 pruebas, 0 fallos ni errores**. Sin recorrido de navegador (sin consumo
+  visual: R-206) y sin medición en vivo del catálogo oficial. El endpoint se
+  ejercita a nivel de servicio `Catalog` (patrón de la batería existente), no
+  vía MockMvc. Pendiente de integración tras #24.
+
 ### Comparador exacto, truncamientos y estados de veredicto (R-110)
 
 Evidencia de la [PR #12 integrada](https://github.com/ifonlob/Algora/pull/12).

@@ -884,3 +884,31 @@ Secuencia reproducida en PostgreSQL desechable, con las cabeceras de escritura d
   uso y una restauración, el ancla antigua no es re-derivable desde la
   copia restaurada y esa oportunidad pasa a «sin ancla» en vez de
   aplicar una dificultad equivocada.
+- Corrección tras revisión independiente (mismo día, bloqueante
+  confirmado): la derivación del ancla aceptaba coincidencia por
+  cualquiera de las tres huellas congeladas, pero solo
+  `classification_version` (hash del JSON completo, nivel incluido)
+  liga el nivel; las huellas de fuente solo ligan el enunciado, así que
+  un cambio de nivel entre la captura y el primer uso (o entre copia y
+  restore) anclaba perezosamente el nivel actual equivocado para
+  siempre. Ahora, si la observación trae `classification_version` se
+  exige igualdad con la vigente para derivar (el OR por fuente queda
+  solo como fallback sin versión congelada), y la clave de ancla
+  prefiere esa `classification_version` para no mezclar niveles bajo
+  una misma fuente. Fixtures: las observaciones sembradas que deben
+  anclar llevan ahora la versión real expuesto por
+  `Catalog.reviewedLevel(...).version()` (antes un literal
+  `hash-sintetico-…` que jamás coincidía y anclaba por la vía débil).
+  RED: los dos tests nuevos fallaron contra el código anterior
+  (anclaban el nivel 5 nuevo); tras la corrección,
+  `./mvnw -B -Dtest=EloTest,EloShadowTest test` → **22/22** y batería
+  completa `./mvnw -B test` → **202 pruebas, 0 fallos, BUILD SUCCESS**.
+  Tests nuevos: cambio de nivel antes del primer uso (misma huella de
+  fuente) → `withoutAnchor`, rating inicial, sin fila de ancla; restore
+  con cambio solo de nivel → la oportunidad histórica queda
+  «sin ancla» (fallo cerrado, nunca la D nueva). Se mantienen verdes el
+  cambio tras el primer uso (ancla ya creada se conserva) y la
+  reconstrucción idéntica tras restore **sin** cambios de clasificación:
+  la afirmación de reconstrucción idéntica queda así cualificada —vale
+  si la clasificación revisada no cambió desde la captura— en
+  learning-engine y arquitectura.

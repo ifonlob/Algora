@@ -470,21 +470,29 @@ Contrato técnico de la taxonomía (el pedagógico, en [learning-engine](learnin
   fiables en v1 (un fallo de compilación no es S=0).
 - **Persistencia**: migración aditiva `V11` crea `elo_anchor` (PK
   `(problem_id, anchor_key, policy_version)`; nivel y D fijados en el
-  primer uso bajo la huella congelada de la observación —
-  `reviewed_source`, o en su defecto `classification_source_version`/
-  `classification_version`—) y `elo_shadow_snapshot` (PK
-  `policy_version`; rating, aplicadas, última aplicada, `params` jsonb,
-  `computed_at`). Sin fila de ancla, el nivel se deriva de
-  `Catalog.reviewedLevel` (semántica `REVIEWED_CLASSIFICATION` de
-  `Catalog`, sin SQL divergente) solo si alguna huella congelada
-  coincide con la vigente; sin coincidencia no se inventa dificultad.
-  Si el nivel revisado cambia tras el primer uso, el replay usa el
-  ancla fijada para la huella congelada: el historial no se reescribe.
+  primer uso bajo la huella congelada de la observación —clave
+  preferente `classification_version` (liga el nivel), y solo sin ella
+  `reviewed_source`/`classification_source_version`—) y
+  `elo_shadow_snapshot` (PK `policy_version`; rating, aplicadas, última
+  aplicada, `params` jsonb, `computed_at`). Sin fila de ancla, el nivel
+  se deriva de `Catalog.reviewedLevel` (semántica
+  `REVIEWED_CLASSIFICATION` de `Catalog`, sin SQL divergente) solo si
+  lo congelado liga ese nivel: con `classification_version` presente se
+  exige igualdad con la versión vigente (las huellas de fuente solas no
+  ligan el nivel y quedan solo como fallback sin versión congelada);
+  sin coincidencia no se inventa dificultad. Si el nivel revisado
+  cambia **tras** fijar el ancla, el replay usa el ancla fijada para la
+  huella congelada: el historial no se reescribe. Si cambia **antes**
+  del primer uso (también solo el nivel, bajo la misma huella de
+  fuente), la oportunidad pasa a «sin ancla» en vez de derivar el nivel
+  equivocado.
 - **Copia y lectura**: ninguna de las dos tablas entra en la copia v3 y
   `Backup` las descarta al borrar y al restaurar; tras restaurar v3 se
   reconstruyen desde la pedagogía restaurada y las huellas congeladas
-  en las observaciones (rating, conteos y anclas idénticos, probado en
-  PostgreSQL 17). `GET /api/v1/learning/elo/shadow` devuelve
+  en las observaciones **si la clasificación revisada no cambió desde
+  la captura** (rating, conteos y anclas idénticos, probado en
+  PostgreSQL 17). Si cambió solo el nivel, la oportunidad histórica
+  queda «sin ancla» tras restaurar (fallo cerrado, nunca la D nueva). `GET /api/v1/learning/elo/shadow` devuelve
   `{mode:"shadow", calibrated:false, policyVersion, params, rating,
   counts{applied,posteriorIgnored,reviewIgnored,withoutAnchor,excluded},
   bandSupport, problems[], totalProblems, truncated, computedAt}`;

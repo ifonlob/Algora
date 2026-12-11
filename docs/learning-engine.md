@@ -321,30 +321,45 @@ actualizaciones con S=1; el núcleo sí acepta S=0 explícito.
 `elo_anchor` —(problema, clave de huella, política)→ nivel y D fijados
 en el primer uso— y `elo_shadow_snapshot` —rating actual, nº de
 aplicadas, última aplicada, `params` jsonb y `computed_at`, por
-política—. La clave de huella se toma de la observación anclada: su
-`reviewed_source` congelado si está presente y, si no, su
-`classification_source_version` o su `classification_version`. Sin fila
+política—. La clave de huella se toma de la observación anclada
+prefiriendo su `classification_version` congelada (hash del JSON
+completo, nivel incluido: liga el nivel y no mezcla clasificaciones
+personales distintas bajo una misma fuente); solo sin ella se usa su
+`reviewed_source` y, en última instancia, su
+`classification_source_version`. Sin fila
 de ancla, el nivel se deriva de la clasificación revisada vigente
 (`Catalog.reviewedLevel`, la semántica exacta de `Catalog`: personal
 ligada a la huella actual o pedagogía semilla con `reviewed_source`
-igual a la huella actual) solo si alguna huella congelada coincide con
-la vigente (huella del JSON, versión de fuente o `reviewed_source`);
-sin coincidencia la oportunidad es «sin ancla» y no se inventa ninguna
-dificultad. Si el nivel revisado cambia después —nueva revisión con
-otra huella, u otro nivel bajo la misma fuente—, el replay histórico
-sigue usando el ancla fijada para la huella congelada de cada
-observación: el historial no se reescribe.
+igual a la huella actual) solo si lo congelado liga ese nivel: si la
+observación trae `classification_version` —en capturas reales REVIEWED
+siempre la trae— se exige igualdad con la versión vigente, porque
+`reviewed_source` y `classification_source_version` solo ligan la
+huella del enunciado, no el nivel; el OR por huella de fuente queda
+solo como fallback cuando la versión congelada falta. Sin esa
+coincidencia la oportunidad es «sin ancla» y no se inventa ninguna
+dificultad.
+
+La distinción temporal es la que manda. Si el nivel revisado cambia
+**después** de fijar el ancla —nueva revisión con otra huella, u otro
+nivel bajo la misma fuente—, el replay histórico sigue usando el ancla
+fijada para la huella congelada de cada observación: el historial no
+se reescribe. Si cambia **antes** del primer uso —incluido cambiar solo
+el nivel bajo la misma huella de enunciado entre la captura y la
+primera lectura sombra—, el ancla aún no existe y la versión congelada
+ya no coincide con la vigente: la oportunidad pasa a «sin ancla» en vez
+de derivar el nivel nuevo equivocado (fallo cerrado, probado).
 
 Ambas tablas son proyecciones reconstruibles fuera de la copia v3:
 `Backup` las descarta al borrar/restaurar (como el snapshot BKT) y tras
 restaurar se reconstruyen desde la pedagogía restaurada más las huellas
-congeladas en las observaciones restauradas (probado en PostgreSQL 17:
-rating, conteos, anclas y entradas aplicadas idénticos). Límite honesto:
-si entre el primer uso y una restauración la clasificación revisada de
-un reto cambió de huella, la copia restaurada ya solo contiene la
-clasificación nueva, así que el ancla antigua no es re-derivable desde
-ella; en ese caso la oportunidad histórica pasa a contar como «sin
-ancla» en vez de aplicar una dificultad equivocada en silencio. Nunca
+congeladas en las observaciones restauradas **si la clasificación
+revisada no cambió desde la captura** (probado en PostgreSQL 17:
+rating, conteos, anclas y entradas aplicadas idénticos). Si entre la
+captura y la restauración cambió solo el nivel bajo la misma huella de
+fuente, la copia restaurada contiene la clasificación nueva mientras
+la observación congela la antigua: como el ancla no entra en la copia
+y aún no existía, no es re-derivable y la oportunidad histórica pasa a
+contar como «sin ancla» —nunca reaplica con la D nueva—. Nunca
 se lee el snapshot como verdad: cada lectura sombra replaya antes de
 responder, y con 0 aplicadas no persiste snapshot ni anclas (sin filas
 fantasma).

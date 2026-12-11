@@ -124,10 +124,27 @@ class EloShadowTest {
         return sessionId;
     }
 
-    /** Observación candidata anclable: INCLUDED resuelta con huellas del problema. */
+    /**
+     * Versión REAL de la clasificación revisada vigente del problema: la
+     * misma que calcula {@code Catalog} (hash del JSON de clasificación,
+     * nivel incluido). Solo con esta huella puede derivarse un ancla si
+     * la clasificación congelada está presente (corrección R-608).
+     */
+    private String realClassificationVersion(int problemId) {
+        var reviewed = catalog.reviewedLevel(problemId);
+        assertThat(reviewed).isNotNull();
+        return reviewed.version();
+    }
+
+    private void changeReviewedLevel(int problemId, int level) {
+        jdbc.update("UPDATE problem SET pedagogy=jsonb_set(pedagogy,'{level}',?::jsonb) WHERE id=?",
+                level + "", problemId);
+    }
+
+    /** Observación candidata anclable: INCLUDED resuelta con las huellas reales del problema. */
     private UUID anchoredObservation(int problemId, String source, OffsetDateTime finishedAt) {
         return observation(problemId, "INCLUDED", "AUTONOMOUS_SOLVED", "REVIEWED", "Bucles",
-                source, source, "hash-sintetico-" + problemId, finishedAt);
+                source, source, realClassificationVersion(problemId), finishedAt);
     }
 
     /** Oráculo independiente: fórmula clásica literal sobre los eventos aplicados. */
@@ -150,9 +167,9 @@ class EloShadowTest {
         var p2applied = anchoredObservation(608002, source2, BASE.plusDays(4));
         var p1applied = anchoredObservation(608001, source1, BASE);
         observation(608001, "INCLUDED", "ASSISTED_SOLVED", "REVIEWED", "Bucles",
-                source1, source1, "hash-sintetico-608001", BASE.plusDays(1)); // posterior ignorada
+                source1, source1, realClassificationVersion(608001), BASE.plusDays(1)); // posterior ignorada
         observation(608001, "INCLUDED", "REVIEW", "REVIEWED", "Bucles",
-                source1, source1, "hash-sintetico-608001", BASE.plusDays(2)); // repaso: nunca actualiza
+                source1, source1, realClassificationVersion(608001), BASE.plusDays(2)); // repaso: nunca actualiza
         observation(608001, "EXCLUDED", "INSUFFICIENT_EVIDENCE", "NONE", null,
                 null, null, null, BASE.plusDays(3)); // EXCLUDED: nunca (sin negativos v1)
         observation(608003, "INCLUDED", "AUTONOMOUS_SOLVED", "REVIEWED", "Bucles",
@@ -160,7 +177,7 @@ class EloShadowTest {
         observation(608003, "INCLUDED", "AUTONOMOUS_SOLVED", "REVIEWED", "Bucles",
                 fingerprint(699999), fingerprint(699999), "hash-ajeno", BASE.plusDays(6)); // posterior
         observation(608002, "INCLUDED", "REVIEW", "REVIEWED", "Bucles",
-                source2, source2, "hash-sintetico-608002", BASE.plusDays(7)); // repaso: nunca actualiza
+                source2, source2, realClassificationVersion(608002), BASE.plusDays(7)); // repaso: nunca actualiza
 
         var report = shadow.shadow();
 
@@ -244,7 +261,7 @@ class EloShadowTest {
 
         // Nueva revisión con otro nivel bajo la misma fuente: el historial
         // Elo ya fijado no se reescribe (replay usa el ancla congelada).
-        jdbc.update("UPDATE problem SET pedagogy=jsonb_set(pedagogy,'{level}','5'::jsonb) WHERE id=608011");
+        changeReviewedLevel(608011, 5);
 
         var after = shadow.shadow();
         assertThat(after.rating()).isEqualTo(ratingBefore);
@@ -252,6 +269,62 @@ class EloShadowTest {
         assertThat(after.problems().getFirst().difficulty()).isEqualTo(1000.0);
         assertThat(jdbc.queryForObject(
                 "SELECT level FROM elo_anchor WHERE problem_id=608011", Integer.class)).isEqualTo(2);
+    }
+
+    @Test
+    void levelChangeBeforeFirstUseIsWithoutAnchorAndCreatesNoAnchor() {
+        String source = reviewedProblem(608012, 2);
+        anchoredObservation(608012, source, BASE);
+        // Todavía no ha habido ninguna lectura sombra: no existe ancla.
+        assertThat(jdbc.queryForObject(
+                "SELECT count(*) FROM elo_anchor WHERE problem_id=608012", Integer.class)).isZero();
+
+        // Solo cambia el nivel (misma huella de enunciado/fuente): la
+        // classification_version congelada (nivel 2) ya no coincide con la
+        // vigente (nivel 5), así que no se deriva el nivel actual.
+        changeReviewedLevel(608012, 5);
+        assertThat(catalog.reviewedLevel(608012).level()).isEqualTo(5);
+
+        var report = shadow.shadow();
+        assertThat(report.rating()).isEqualTo(1200.0);
+        assertThat(report.counts().applied()).isZero();
+        assertThat(report.counts().withoutAnchor()).isEqualTo(1);
+        assertThat(report.problems()).isEmpty();
+        // Sin fila de ancla con el nivel nuevo ni snapshot fantasma.
+        assertThat(jdbc.queryForObject(
+                "SELECT count(*) FROM elo_anchor WHERE problem_id=608012", Integer.class)).isZero();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM elo_shadow_snapshot", Integer.class)).isZero();
+    }
+
+    @Test
+    void restoreWithLevelOnlyChangeLeavesHistoricalOpportunityWithoutAnchor() throws Exception {
+        String source = reviewedProblem(608013, 2);
+        anchoredObservation(608013, source, BASE);
+        // Sin lectura sombra previa: el ancla aún no existe (creación perezosa).
+        assertThat(jdbc.queryForObject(
+                "SELECT count(*) FROM elo_anchor WHERE problem_id=608013", Integer.class)).isZero();
+
+        // Solo cambia el nivel bajo la misma huella de fuente; la copia
+        // ya contiene la clasificación nueva, la observación la antigua.
+        changeReviewedLevel(608013, 5);
+        var copy = backup.export();
+        assertThat(copy.path("version").asInt()).isEqualTo(3);
+
+        var generation = jdbc.queryForObject("SELECT generation FROM workspace", UUID.class);
+        var empty = backup.delete(generation, "BORRAR");
+        backup.restore(empty.generation(), copy);
+        assertThat(catalog.reviewedLevel(608013).level()).isEqualTo(5);
+
+        // Fallo cerrado tras restaurar: la oportunidad histórica queda
+        // «sin ancla», nunca reaplica con la D del nivel nuevo.
+        var report = shadow.shadow();
+        assertThat(report.rating()).isEqualTo(1200.0);
+        assertThat(report.counts().applied()).isZero();
+        assertThat(report.counts().withoutAnchor()).isEqualTo(1);
+        assertThat(report.problems()).isEmpty();
+        assertThat(jdbc.queryForObject(
+                "SELECT count(*) FROM elo_anchor WHERE problem_id=608013", Integer.class)).isZero();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM elo_shadow_snapshot", Integer.class)).isZero();
     }
 
     @Test
@@ -279,7 +352,7 @@ class EloShadowTest {
     void reviewAndExcludedOnlyLeaveInitialRatingAndNoSnapshot() {
         String source = reviewedProblem(608031, 4);
         observation(608031, "INCLUDED", "REVIEW", "REVIEWED", "Bucles",
-                source, source, "hash-608031", BASE);
+                source, source, realClassificationVersion(608031), BASE);
         observation(608031, "EXCLUDED", "INSUFFICIENT_EVIDENCE", "PROVISIONAL", null,
                 null, null, null, BASE.plusDays(1));
 
@@ -314,7 +387,7 @@ class EloShadowTest {
         anchoredObservation(608051, source1, BASE);
         anchoredObservation(608052, source2, BASE.plusDays(1));
         observation(608051, "INCLUDED", "REVIEW", "REVIEWED", "Bucles",
-                source1, source1, "hash-608051", BASE.plusDays(2));
+                source1, source1, realClassificationVersion(608051), BASE.plusDays(2));
         var before = shadow.shadow();
 
         var copy = backup.export();

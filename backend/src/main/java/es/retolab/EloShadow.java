@@ -31,25 +31,34 @@ import org.springframework.stereotype.Service;
  * sale del nivel de su clasificación <b>revisada</b> (nunca provisional,
  * nunca del volumen), fijada en la tabla {@code elo_anchor} por
  * (problema, clave de huella congelada, política) en el primer uso. La
- * clave sale de la observación que se ancla: su {@code reviewed_source}
- * congelado si está presente; si no, su {@code classification_source_version}
- * y, en última instancia, su {@code classification_version}. Sin fila de
- * ancla aún, el nivel se deriva de la clasificación revisada vigente
- * ({@link Catalog#reviewedLevel}) solo si alguna huella congelada
- * coincide con la vigente (huella del JSON, versión de fuente evidenciable
- * o {@code reviewed_source}); si no hay coincidencia no se inventa
- * dificultad y la oportunidad cuenta como «sin ancla». Si el nivel
- * revisado cambia después (nueva revisión con otra huella o con otro
- * nivel bajo la misma fuente), el replay histórico sigue usando el ancla
- * ya fijada para la huella congelada de cada observación: el historial
- * no se reescribe.
+ * clave sale de la observación que se ancla prefiriendo su
+ * {@code classification_version} congelada (hash del JSON completo,
+ * nivel incluido: liga el nivel y no mezcla clasificaciones distintas
+ * bajo una misma fuente); solo sin ella se usa {@code reviewed_source}
+ * y, en última instancia, {@code classification_source_version}. Sin
+ * fila de ancla aún, el nivel se deriva de la clasificación revisada
+ * vigente ({@link Catalog#reviewedLevel}) solo si la huella congelada
+ * liga ese nivel: si la observación trae {@code classification_version}
+ * (en capturas reales REVIEWED siempre la trae) se exige igualdad con
+ * la versión vigente —la huella de fuente sola no liga el nivel—; el OR
+ * por versión de fuente/{@code reviewed_source} queda solo como fallback
+ * cuando la versión congelada falta. Si no hay coincidencia no se
+ * inventa dificultad y la oportunidad cuenta como «sin ancla». Si el
+ * nivel revisado cambia <b>después</b> de fijar el ancla, el replay
+ * histórico sigue usando el ancla ya fijada para la huella congelada de
+ * cada observación; si cambia <b>antes</b> del primer uso (o entre la
+ * copia y la restauración) y el ancla aún no existe, la oportunidad
+ * pasa a «sin ancla» en vez de aplicar el nivel nuevo equivocado.
  *
  * <p><b>Persistencia y sombra.</b> {@code elo_anchor} y
  * {@code elo_shadow_snapshot} (rating, aplicadas, última aplicada,
  * params, {@code computed_at}) son proyecciones reconstruibles: quedan
  * fuera de la copia v3 y {@code Backup} las descarta al borrar/restaurar;
  * tras restaurar se derivan de nuevo desde la pedagogía restaurada y las
- * huellas congeladas en las observaciones restauradas. {@link #shadow}
+ * huellas congeladas en las observaciones restauradas si la
+ * clasificación revisada no cambió desde la captura (si cambió solo el
+ * nivel bajo la misma huella de fuente, la oportunidad queda «sin
+ * ancla»: nunca una D equivocada). {@link #shadow}
  * recalcula (replaya + reproyecta) antes de responder, nunca lee el
  * snapshot como verdad; con 0 aplicadas no persiste snapshot ni anclas
  * (sin filas fantasma) y borra un snapshot previo. El listado por
@@ -238,10 +247,14 @@ class EloShadow {
         return new Anchor(row.getInt("level"), row.getDouble("difficulty"));
     }
 
-    /** Clave de ancla desde las huellas congeladas, o null si no hay ninguna usable. */
+    /**
+     * Clave de ancla desde las huellas congeladas, o null si no hay ninguna
+     * usable. Se prefiere {@code classification_version} (liga el nivel);
+     * sin ella, {@code reviewed_source} y por último la versión de fuente.
+     */
     private static String anchorKey(Observation observation) {
-        for (String candidate : List.of(observation.reviewedSource(),
-                observation.classificationSourceVersion(), observation.classificationVersion())) {
+        for (String candidate : List.of(observation.classificationVersion(),
+                observation.reviewedSource(), observation.classificationSourceVersion())) {
             if (candidate != null && !candidate.isBlank() && candidate.length() <= MAX_ANCHOR_KEY_LENGTH) {
                 return candidate;
             }
@@ -249,10 +262,20 @@ class EloShadow {
         return null;
     }
 
-    /** ¿Corresponde la clasificación revisada vigente a lo congelado en la observación? */
+    /**
+     * ¿Liga lo congelado el nivel de la clasificación revisada vigente?
+     * Solo {@code classification_version} (hash del JSON completo, nivel
+     * incluido) liga el nivel: si está presente se exige igualdad con la
+     * vigente. Las huellas de fuente solo ligan el enunciado, así que el
+     * OR por ellas queda únicamente como fallback cuando la versión
+     * congelada falta.
+     */
     private static boolean matchesFrozen(Observation observation, Catalog.ReviewedLevel current) {
-        return equalsIfPresent(observation.classificationVersion(), current.version())
-                || equalsIfPresent(observation.classificationSourceVersion(), current.sourceVersion())
+        String frozenVersion = observation.classificationVersion();
+        if (frozenVersion != null && !frozenVersion.isBlank()) {
+            return frozenVersion.equals(current.version());
+        }
+        return equalsIfPresent(observation.classificationSourceVersion(), current.sourceVersion())
                 || equalsIfPresent(observation.reviewedSource(), current.reviewedSource());
     }
 

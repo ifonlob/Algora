@@ -338,7 +338,7 @@ Roles: ai-engineer, research, backend, database, frontend, QA. Requisitos F-002,
 | R-605 | Prototipar FSRS con librería evaluada, reloj controlado y fallback; sin migración automática. | P2 / L | R-604 |
 | R-606 | Evaluar análisis estático Java/C/C++ para señales de estructuras y patrones, sin ejecución adicional. | P2 / L | R-501, M1 |
 | R-607 | Decisión de incorporación, rechazo o continuidad de cada experimento. | P2 / M | R-603, R-605, R-606 |
-| R-608 | Evaluar Elo monousuario con dificultades ancladas y parámetros explícitos; validar su utilidad antes de activarlo. | P3 / XL | R-601, R-502 |
+| R-608 | EN CURSO — implementada en `feature/r-608-elo-adaptativo` (apilada sobre R-601/R-502/BKT R-602, sin integrar): núcleo puro `Elo` (política `elo-v1`, K=32, rating inicial 1200 y anclas por nivel 800/1000/1200/1400/1600 sin calibrar), elegibilidad de primera oportunidad por problema solo `INCLUDED` autónoma/asistida con ancla revisada congelada (V11), snapshot fuera de la copia v3 y lectura sombra `GET /learning/elo/shadow`. No HECHA: falta validar su utilidad/activación, que exige datos (R-610/R-611). | P3 / XL | R-601, R-502 |
 | R-609 | Comparar el recomendador híbrido con las reglas vigentes y explicar cada sugerencia a partir de sus factores. | P2 / L | R-507, R-602, R-506, R-608, R-605 |
 | R-610 | Simular perfiles sintéticos y evaluar modelos con separación temporal y referencia determinista. | P2 / L | R-602, R-608, R-605, R-609 |
 | R-611 | Integrar resultados adaptativos con activación explícita, incertidumbre y accesibilidad. | P2 / L | R-509, R-603, R-609, R-610, R-607 |

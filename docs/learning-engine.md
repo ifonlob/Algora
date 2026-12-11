@@ -178,8 +178,24 @@ taxonomía. Por la misma razón, `validateClassification` **no se cablea todaví
 `Practice.updateStudy`: la UI captura conceptos y prerrequisitos como texto libre
 separado por comas y las escalas ya se exigen por Bean Validation (`level` 1–5 y enum
 `Confidence`) con los mismos valores declarados; cablearla ahora rechazaría etiquetas
-libres y del anexo sin una UI de vocabulario. Se cableará cuando R-502 revise lotes con
-procedencia y R-506 valide relaciones sin bloquear la libre elección.
+libres y del anexo sin una UI de vocabulario. R-502 sí la aplica, pero solo al
+promover clasificaciones revisadas con procedencia (véase la sección siguiente);
+R-506 validará relaciones sin bloquear la libre elección.
+
+### Revisión de clasificaciones (R-502)
+
+Promover una estimación provisional a revisada es un acto editorial del usuario
+(justificación obligatoria, procedencia y taxonomía validadas), **no una
+evidencia de aprendizaje**: no crea observaciones, méritos ni dominio. Solo
+habilita las capturas futuras —una sesión cerrada después de promover congela
+la nueva clasificación revisada (`concepts[0]` promovido como concepto
+primario)—, mientras que las observaciones ya capturadas quedan congeladas tal
+como estaban, incluidas las `EXCLUDED` por provisional: promover nunca las
+convierte en `INCLUDED`. Si después cambia la huella de la fuente, la
+clasificación promovida vuelve a `needsReview` (obsoleta, como cualquier
+pedagogía revisada) y las observaciones históricas tampoco se reescriben. El
+contrato completo (candidatas, orígenes, rechazo del anexo, idempotencia,
+lote) está en [arquitectura](arquitectura.md#revisión-de-clasificaciones-con-procedencia-r-502).
 
 ## Referencias y decisiones por experimento
 

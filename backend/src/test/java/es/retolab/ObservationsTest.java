@@ -335,7 +335,7 @@ class ObservationsTest {
 
     private JsonNode evidenceResponse(int problem, int page) throws Exception {
         var api = MockMvcBuilders.standaloneSetup(
-                new WorkspaceApi(catalog, practice, null, runs, learning, null, backup, null, null)).build();
+                new WorkspaceApi(catalog, practice, null, runs, learning, null, backup, null, null, null)).build();
         var response = api.perform(get("/api/v1/dashboard/evidence/{problemId}", problem).param("page", String.valueOf(page)))
                 .andExpect(status().isOk()).andReturn().getResponse();
         var evidence = (ObjectNode) json.readTree(response.getContentAsByteArray());

@@ -910,3 +910,144 @@ Secuencia reproducida en PostgreSQL desechable, con las cabeceras de escritura d
   `cd backend && ./mvnw -B test -Dtest=BktTest,BktShadowTest` →
   **17/17**; batería completa `./mvnw -B test` → **180 pruebas,
   0 fallos, BUILD SUCCESS**.
+
+### Grafo de prerrequisitos consultable (R-506)
+
+- 11 de diciembre de 2026, rama `feature/r-506-grafo-prerrequisitos` desde
+  `d4f0b26` (apilada: develop + R-204/R-501/taxonomía/R-602 BKT; sin push ni
+  PR: el agente principal conserva Git/PR). F-013–F-015, INV-06/13.
+  Skills `property-based-testing` y `test-driven-development` cargadas por la
+  herramienta nativa `skill` en esta sesión. El `pom.xml` no declara
+  librería PBT (jqwik/quickcheck) y no se añadió ninguna: la propiedad se
+  ejercita con un DAG fixture de oráculo literal, invariantes sobre la
+  taxonomía real y 120 DAGs generados con `Random` de semilla fija cuyo
+  cierre esperado se calcula por expansión hasta punto fijo (método distinto
+  del recorrido del servicio), como en R-602.
+- Contraste de base: en esta rama R-501 figura EN CURSO y R-502 PENDIENTE en
+  el ROADMAP (no «hechas»); por eso este incremento no deriva aristas de
+  clasificaciones persistidas. Las únicas aristas son las de la taxonomía,
+  tipo `SUGERENCIA_PEDAGOGICA`, versión `taxonomia-v1`; no hay tipo
+  `REQUISITO_DECLARADO` y una clasificación en BD (con `prerequisites`
+  propios) no crea aristas —probado en PostgreSQL sembrando una ficha con
+  `Grafos` como prerrequisito de `Arrays` y comprobando que el grafo
+  expuesto es exactamente el de la taxonomía—. Desempate documentado: Kahn
+  FIFO por orden de declaración. Sin migración ni persistencia nueva.
+- RED (TDD): `cd backend && ./mvnw -B test
+  -Dtest=PrerequisiteGraphTest,PrerequisiteGraphDbTest` falló en compilación
+  por ausencia de `PrerequisiteGraph`/`WorkspaceApi` cableado (funcionalidad
+  inexistente), antes de implementar.
+- GREEN dirigido, misma orden: **13/13** (`PrerequisiteGraphTest` 9: orden
+  topológico exacto del fixture con el desempate FIFO, validez y
+  determinismo entre llamadas sobre la taxonomía real, nodo aislado con
+  nivel 0, cierre transitivo literal (e→{a,b,c,d}), dependientes y niveles
+  por oráculo manual, aristas exactas, `validateProposedEdges` rechaza ciclo/
+  auto-arista/desconocidos del estilo del anexo/duplicadas sin mutar el
+  grafo, carga con ciclo o auto-arista rechazada, invariantes en 120 DAGs
+  con semilla; `PrerequisiteGraphDbTest` 4 en PostgreSQL 17.12 real vía
+  Testcontainers con Flyway V1–V10: grafo = taxonomía (20 nodos, versión,
+  sin arista desde la clasificación sembrada), readiness de Arrays con
+  `CON_EVIDENCIA` (INCLUDED+AUTONOMOUS en Bucles), `SIN_EVIDENCIA` (solo
+  REVIEW + EXCLUDED atribuible en Enteros, 0 elegibles de 2 atribuibles) y
+  `SIN_DATOS` (nada en Condicionales, indirecta a distancia 2), resolución
+  por id y por nombre, anexo/desconocido/blanco → `Api` 400
+  `concepto_no_canonico`, endpoints HTTP de ambos GET con ese 400).
+  La evidencia elegible reutiliza la única constante SQL `BktShadow.ELIGIBLE`
+  (ahora package-private, sin cambio semántico para BKT).
+- No-bloqueo por construcción: `grep PrerequisiteGraph` sobre
+  `backend/src/main/java` solo lo encuentra en su clase, en el comentario de
+  `BktShadow` y en los dos GET de `WorkspaceApi`; catálogo, plan y selección
+  de problemas no lo consultan y esta PR no los toca. Ambas respuestas
+  llevan `blocksFreeChoice=false` (probado por HTTP y en servicio).
+- Regresión completa: `cd backend && ./mvnw -B test` →
+  **193 pruebas, 0 fallos, 0 errores, BUILD SUCCESS**. `scripts/task check`
+  no se ejecutó en este incremento; sin frontend.
+- Límites: R-506 queda EN CURSO en rama, no HECHA —las aristas revisadas las
+  aportarán R-502/lotes reales con tipo propio separado, y recomendar con el
+  grafo es R-507/R-609—. La preparación es estimación derivada de evidencia
+  elegible, no dominio ni probabilidad; con las exclusiones reales
+  (concepto nulo en EXCLUDED) una observación no atribuible da `SIN_DATOS`
+  para ese concepto, nunca un falso negativo. `validateProposedEdges` no
+  tiene endpoint (validación pura para futuras ediciones del artefacto).
+
+### Corrección tras revisión independiente de R-506 (alcance y fixtures)
+
+- 11 de diciembre de 2026, misma rama, sobre `09109f7`; sin bloqueantes en la
+  revisión. (1) El payload del grafo declara ahora su origen y alcance
+  frente a R-502: `source: "taxonomia"` e
+  `includesReviewedClassifications: false` en `GraphReport`, fijados por el
+  test del endpoint y por las docs de [arquitectura](arquitectura.md) y
+  [learning-engine](learning-engine.md). (2) Fixture topológico con
+  declaración barajada (d, b, a, c, e: dependientes antes que su
+  prerrequisito a) con orden y niveles literales calculados a mano
+  (`a,b,c,d,e`; niveles 0,1,1,2,3): confirma que el desempate es el Kahn
+  FIFO documentado y no «devolver la declaración»; **el algoritmo ya era
+  correcto, sin cambios**. (3) Semántica de la arista ya vigente en
+  `validateProposedEdges` explicitada como adición idempotente (se funde en
+  la unión; `arista_duplicada` solo dentro de la colección candidata), con
+  test corto y sin cambiar ningún código estable existente. (4) Fidelidad de
+  siembra: la fila `EXCLUDED` del test DB usa ahora `concept=null` como la
+  captura real R-601 (la entrada anterior de esta misma verificación decía
+  «EXCLUDED atribuible… 2 atribuibles» para aquel sembrado ya corregido; con
+  la siembra fiel, `attributableObservations` de Enteros es 1 —solo la
+  REVIEW— y el estado sigue probado `SIN_EVIDENCIA` por esa REVIEW), y el
+  test de clasificación persistida reconstruye el servicio
+  (`new PrerequisiteGraph(db)`) **después** de sembrar la ficha antes de
+  afirmar que no crea aristas.
+- Ejecutado: `cd backend && ./mvnw -B test
+  -Dtest=PrerequisiteGraphTest,PrerequisiteGraphDbTest` → **14/14**;
+  batería completa `./mvnw -B test` → **194 pruebas, 0 fallos, 0 errores,
+  BUILD SUCCESS**.
+- El punto 5 del revisor (desacoplar `BktShadow.ELIGIBLE` con nombre/política
+  propia) queda fuera por decisión del agente principal: no existía nota
+  previa en docs sobre ese desacople, la constante compartida no se toca y
+  sigue siendo el único sitio del SQL de elegibilidad de aplicación.
+
+### Revisión de clasificaciones por lotes (R-502)
+
+- 11 de diciembre de 2026, `feature/r-502-revision-clasificaciones` desde
+  `eab518d` (base con R-501 `taxonomia-v1` y R-204). F-002/F-013–F-015,
+  INV-03/06/13. Sin migración V10: procedencia en el JSONB `pedagogy`,
+  historial en `classification_change` existente; formato de copia v3 intacto.
+- RED (TDD): `ClassificationReviewTest` no compilaba por no existir
+  `ClassificationReview`. GREEN tras implementar el servicio y los tres
+  endpoints (`GET /catalog/classification-candidates`,
+  `POST /problems/{id}/classification-review`,
+  `POST /catalog/classification-review-batches`).
+- `ClassificationReviewTest` (8 pruebas) sobre PostgreSQL 17 real vía
+  Testcontainers (Flyway V1–V9) y datos sintéticos desechables, sin red:
+  candidatas aplicables (enunciado y por categorías) con revisada vigente,
+  obsoleta por enunciado, sin fuente y semilla obsoleta excluidas, orden por
+  id y paginación; promoción `PROVISIONAL` desde estimación por enunciado con
+  procedencia completa (fuente, hash, `taxonomia-v1`, justificación recortada,
+  `reviewedAt`), `reviewed_source`=huella, fila en `classification_change`
+  (`previous` nulo correcto) y `Catalog` exponiéndola como revisada sin
+  `needsReview`; rechazos sin escritura (justificación vacía/excedida,
+  estimación obsoleta, «Intervalos» del anexo en `PROVISIONAL` y `MANUAL`,
+  nivel fuera de escala, manual ausente, sin fuente); `MANUAL` válido sin
+  estimación previa (ids normalizados a nombres, extras previos conservados,
+  `previous` = pedagogía anterior); idempotencia (segunda promoción
+  `ALREADY_REVIEWED`, una sola fila de historial); lote mixto
+  `PROMOTED`/`ALREADY_REVIEWED`/`REJECTED` sin abortar y validación de lote
+  (vacío, 51, duplicados → 400 sin escrituras); compatibilidad R-601 (sesión
+  cerrada antes de promover queda `EXCLUDED`/provisional congelada, la
+  posterior es `INCLUDED` con `concepts[0]` promovido, y al cambiar la huella
+  la clasificación vuelve a `needsReview` sin tocar lo capturado); endpoints
+  HTTP con `MockMvc` standalone (candidatas, promoción, `ALREADY_REVIEWED` y
+  lote duplicado → 400).
+- Comandos ejecutados en `backend/` el 2026-12-11:
+  `./mvnw -B test -Dtest=ClassificationReviewTest` → **8/8, BUILD SUCCESS**;
+  `./mvnw -B test` (batería completa, tras la guarda de concurrencia) →
+  **171 pruebas, 0 fallos, 0 errores, BUILD SUCCESS**. `scripts/task check`
+  no se ejecutó en este incremento (sin cambios de frontend).
+- Skills: `test-driven-development` y `property-based-testing` cargadas por
+  vía nativa (sin librería PBT en el proyecto: no se añadió dependencia; la
+  idempotencia se ejercita como propiedad con ejemplo). `postgres-pro` no
+  pudo cargarse por vía nativa ni existe en `.agents/skills/postgres-pro/`
+  del worktree: se aplicó el patrón JDBC/PostgreSQL vigente (sin JPA) y se
+  deja registrada la limitación.
+- Límites: sin frontend (queda como incremento posterior); no se ejecutó
+  ningún lote real de revisión sobre el catálogo, así que R-502 queda
+  EN CURSO y el criterio de cobertura M5 sigue abierto en el ROADMAP. La
+  concurrencia entre dos promociones simultáneas de la misma ficha se cubre
+  con guarda condicional de actualización, sin prueba concurrente dedicada.
+

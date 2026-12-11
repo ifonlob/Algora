@@ -1035,7 +1035,8 @@ Secuencia reproducida en PostgreSQL desechable, con las cabeceras de escritura d
   línea). Única desviación deliberada posterior, documentada: tres enlaces de
   `vercel-react-best-practices/AGENTS.md` apuntan a `./rules/<fichero>` en vez
   de `./<fichero>` (el ascendente enlaza mal y el escaneo de publicación exige
-  destinos versionados). Licencia de Impeccable (Apache-2.0) añadida a `.agents/licenses/`;
+  destinos versionados), y `.gitattributes` exime el whitespace de las copias
+  vendorizadas del `diff --check` del repo para no alterar sus bytes fijados. Licencia de Impeccable (Apache-2.0) añadida a `.agents/licenses/`;
   la de Jeffallan (MIT) ya estaba versionada; Vercel declara MIT en el
   frontmatter sin `LICENSE` en el árbol fijado.
 - **Registro y carga nativos**: `opencode api get /api/skill` para este

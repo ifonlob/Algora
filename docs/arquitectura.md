@@ -277,7 +277,9 @@ deshacer un cambio guardado en otra, incluida una revocación del permiso de IA.
 
 Al cerrar una sesión de repaso mediante `PUT /sessions/{id}`, hay que enviar el
 código y el lenguaje del editor de repaso. En una sesión ordinaria sigue siendo
-posible cerrar usando el borrador guardado.
+posible cerrar usando el borrador guardado. R-604 añade a ese cierre el campo
+opcional `reviewRating` (`AGAIN`/`HARD`/`GOOD`/`EASY`, solo en repasos):
+contrato completo en la sección de unidad y valoración del repaso.
 
 Precisión del cierre (R-508): un código vacío o solo con espacios se trata como
 ausente —en el repaso devuelve `400 entrada_invalida` con el mismo mensaje y la
@@ -521,6 +523,46 @@ Contrato técnico de la taxonomía (el pedagógico, en [learning-engine](learnin
   nunca con dificultad inventada; listado acotado a 200 (rating y
   conteos cubren todo el historial); con 0 aplicadas no persiste
   ninguna fila. Sin frontend; no toca dashboard, progreso ni plan.
+
+### Unidad y valoración del repaso (R-604)
+
+Decisión pedagógica en [learning-engine](learning-engine.md#unidad-y-valoración-del-repaso-r-604-decisión-en-rama):
+la unidad es el problema (su planteamiento) y la valoración es una
+autodeclaración de recuperación (`AGAIN`/`HARD`/`GOOD`/`EASY`), nunca
+derivada de duración, muestras o resultados, y no evidencia de dominio.
+
+- **Persistencia**: migración aditiva `V12` añade
+  `practice_session.review_rating text` nullable con
+  `CHECK (review_rating IN ('AGAIN','HARD','GOOD','EASY'))`; sin backfill
+  (las filas previas quedan `null`). La captura R-601 no cambia: la columna
+  no existe en `learning_observation`. La copia v3 transporta
+  `practice_session` con `to_jsonb(row)`, así que el campo viaja sin tocar
+  `Backup.TABLES`; las copias v1/v2 restauran con `null` (roundtrip probado
+  en PostgreSQL 17).
+- **Contrato de cierre**: `PUT /sessions/{id}` acepta el campo aditivo
+  opcional `reviewRating` en `EndSession` (el cliente actual no lo envía →
+  `null`; el constructor de cinco argumentos se conserva). `Session` expone
+  `reviewRating` como campo aditivo (enum o `null`). Semántica cerrada, en
+  este orden: (1) valoración mal formada (fuera del conjunto exacto en
+  mayúsculas) → `400 entrada_invalida` antes de cualquier efecto, también
+  en un cierre duplicado; (2) sesión ya cerrada con valoración bien formada
+  → devuelve la guardada sin cambiarla (no-op idempotente de R-508);
+  (3) sesión abierta no-repaso con valoración → `400`, sesión abierta, sin
+  revisión ni observación; (4) repaso con código en blanco → `400` de
+  R-508 sin guardar valoración; (5) repaso con valoración `null` →
+  permitido y persiste `null`; con valoración válida → persiste en la
+  misma actualización del cierre. La respuesta al iniciar un repaso sigue
+  con `reviewRating` `null` y sin revisión anterior.
+- **Núcleo y simulación puros, sin superficie nueva**: `es.retolab.Fsrs7`
+  (transcripción en `double` de `fsrs-rs` v7.0.0, 34 parámetros por defecto
+  recortados como `parameter_clipper_v7.rs`; `initState`, `retrievability`,
+  `nextState`, `intervalAtRetention`) y `es.retolab.ReviewSimulation`
+  (`memoria-sintetica-v1` frente a intervalos [2, 7, 21]: carga y retención
+  simuladas con semilla fija). Ninguna de las dos clases toca BD, reloj ni
+  `study.review_at`, no hay endpoint en este incremento y no sustituyen el
+  calendario vigente: son modo sombra para la evaluación de R-605, que debe
+  cerrar la paridad `f32` con el binario ascendente. Sin frontend: la UI no
+  pide todavía la valoración y el campo nuevo no rompe al cliente actual.
 
 ## Flujos y fronteras de confianza
 

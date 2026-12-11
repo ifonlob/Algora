@@ -70,13 +70,39 @@ class Learning {
         }
     }
 
+    /**
+     * R-604: valoración explícita del repaso, declarada por el usuario al
+     * cerrarlo. Describe la recuperación del planteamiento de ESTE problema
+     * (recuerdo y aplicación), nunca la duración, las muestras superadas ni
+     * un resultado de ejecución. No es evidencia de dominio: no alimenta
+     * pedagogia-v1 ni la captura R-601.
+     */
+    enum ReviewRating {
+        AGAIN(1), HARD(2), GOOD(3), EASY(4);
+        final int fsrsRating;
+
+        ReviewRating(int fsrsRating) { this.fsrsRating = fsrsRating; }
+
+        static ReviewRating parse(String value) {
+            return value == null ? null : valueOf(value);
+        }
+    }
+
     record Workspace(UUID generation, UUID preferencesVersion, Preferences preferences, List<String> skills) {}
     record StartSession(@Min(100) @Max(999999) int problemId, @NotNull @Size(max = 250) String goal,
                         @Min(5) @Max(180) int minutes, boolean review) {}
     record EndSession(@NotNull @Size(max = 4000) String reflection, boolean autonomous, boolean scheduleReview,
-                      @Size(max = 65536) String code, Language language) {}
+                      @Size(max = 65536) String code, Language language,
+                      @Size(max = 5) String reviewRating) {
+        /** Compatibilidad aditiva: el cliente actual no envía valoración. */
+        EndSession(String reflection, boolean autonomous, boolean scheduleReview,
+                   String code, Language language) {
+            this(reflection, autonomous, scheduleReview, code, language, null);
+        }
+    }
     record Session(UUID id, int problemId, UUID revisionId, String goal, int minutes, boolean review,
-                   String reflection, Boolean autonomous, OffsetDateTime startedAt, OffsetDateTime finishedAt) {}
+                   String reflection, Boolean autonomous, OffsetDateTime startedAt, OffsetDateTime finishedAt,
+                   ReviewRating reviewRating) {}
     record Skill(String name, String level, List<Integer> practiced, List<Integer> autonomous, List<Integer> reviewed) {}
     record TestEvidence(UUID testId, UUID attemptId, String origin, String outcome) {}
     record Evidence(UUID runId, int problemId, UUID revisionId, OffsetDateTime at, Language language,
@@ -173,10 +199,17 @@ class Learning {
 
     Session endSession(UUID id, UUID generation, EndSession input) {
         Db.checkedText(input.reflection(), 16000, "La reflexión");
+        // R-604: la valoración mal formada se rechaza siempre, antes de
+        // cualquier efecto (también en un cierre duplicado); nunca se deriva
+        // de duración, muestras ni resultados: solo vale la declarada.
+        ReviewRating rating = parseReviewRating(input.reviewRating());
         return db.write(generation, () -> {
             Session current = db.one("SELECT * FROM practice_session WHERE id=? FOR UPDATE", this::sessionRow, id);
             if (current == null) throw Api.missing("No existe la sesión.");
             if (current.finishedAt() != null) return current;
+            if (!current.review() && rating != null) {
+                throw Api.invalid("La valoración AGAIN/HARD/GOOD/EASY solo se registra al cerrar un repaso.");
+            }
             if (current.review() && (input.code() == null || input.code().isBlank() || input.language() == null)) {
                 throw Api.invalid("Cierra el repaso desde su editor para registrar el código y el lenguaje que practicaste.");
             }
@@ -194,9 +227,10 @@ class Learning {
             UUID revision = code == null ? null
                     : practice.addRevision(current.problemId(), language, code, "Cierre de sesión", "MANUAL", null).id();
             Session finished = db.one("""
-                    UPDATE practice_session SET finished_at=now(),revision_id=?,reflection=?,autonomous=?
+                    UPDATE practice_session SET finished_at=now(),revision_id=?,reflection=?,autonomous=?,review_rating=?
                     WHERE id=? RETURNING *
-                    """, this::sessionRow, revision, input.reflection(), input.autonomous(), id);
+                    """, this::sessionRow, revision, input.reflection(), input.autonomous(),
+                    rating == null ? null : rating.name(), id);
             if (input.scheduleReview()) {
                 int reviews = db.sql.queryForObject("""
                         SELECT count(*) FROM practice_session WHERE problem_id=? AND review AND finished_at IS NOT NULL
@@ -636,10 +670,20 @@ class Learning {
         return new Challenge(row.getInt("id"), row.getString("title"), row.getObject("review_at", LocalDate.class));
     }
 
+    private static ReviewRating parseReviewRating(String value) {
+        if (value == null) return null;
+        try {
+            return ReviewRating.valueOf(value);
+        } catch (IllegalArgumentException ignored) {
+            throw Api.invalid("La valoración del repaso debe ser AGAIN, HARD, GOOD o EASY.");
+        }
+    }
+
     private Session sessionRow(ResultSet row, int ignored) throws SQLException {
         return new Session(row.getObject("id", UUID.class), row.getInt("problem_id"), row.getObject("revision_id", UUID.class),
                 row.getString("goal"), row.getInt("minutes"), row.getBoolean("review"), row.getString("reflection"),
                 row.getObject("autonomous", Boolean.class), row.getObject("started_at", OffsetDateTime.class),
-                row.getObject("finished_at", OffsetDateTime.class));
+                row.getObject("finished_at", OffsetDateTime.class),
+                ReviewRating.parse(row.getString("review_rating")));
     }
 }

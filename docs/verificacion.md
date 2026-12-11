@@ -1033,3 +1033,69 @@ Secuencia reproducida en PostgreSQL desechable, con las cabeceras de escritura d
   concurrencia entre dos promociones simultáneas de la misma ficha se cubre
   con guarda condicional de actualización, sin prueba concurrente dedicada.
 
+### Unidad y valoración del repaso (R-604)
+
+- 11 de diciembre de 2026, `feature/r-604-unidad-repaso` (apilada: base
+  `origin/feature/r-608-elo-adaptativo` con el merge local de R-508 ya en la
+  historia; este incremento no lo incluye en su commit). F-013–F-015 en lo
+  tocante a seguimiento —sin sustituir `pedagogia-v1`—; sin cambios en
+  `study.review_at`, plan, dashboard ni captura R-601. Skills:
+  `test-driven-development` y `property-based-testing` cargadas por vía
+  nativa (sin librería PBT en el proyecto y sin dependencias nuevas: las
+  propiedades de determinismo/cotas del simulador se ejercitan con un
+  barrido de semillas); JDBC/PostgreSQL 17 vía Testcontainers, sin JPA.
+- RED (TDD): `Fsrs7Test`/`ReviewSimulationTest`/`ReviewRatingTest` no
+  compilaban por no existir `Fsrs7`/`ReviewSimulation` ni el campo
+  `reviewRating`; tras implementar, verde en el orden siguiente.
+- `Fsrs7Test` (8 pruebas, puro): vectores ascendentes de
+  `test_fsrs7_retrievability_does_not_depend_on_w20` (misma recuperabilidad
+  con w20=0.001 y w20=5.0) y `test_s90_fsrs7_hits_90_retrievability`
+  (estado (10, 5, 8): intervalo ≈12.7508 y retención ≈0.90, tolerancia
+  1e-3) de `inference_v7.rs` v7.0.0, más valores numéricos derivados de una
+  transcripción independiente en doble precisión (estados iniciales por
+  grado, curva en t=0/1/5/10/30 y `nextState` a 10 días por grado).
+  Limitación registrada: en este entorno no hay `cargo`/`rustc`
+  (`which cargo` sin resultado), así que el binario ascendente `f32` no se
+  ejecutó; la paridad binaria queda explícitamente para R-605 y R-604 no
+  se marca HECHA. La fuente sí fue verificable: clon de la etiqueta
+  `v7.0.0` de `fsrs-rs` (BSD-3-Clause) con `model_v7.rs`,
+  `inference_v7.rs`, `parameter_clipper_v7.rs` y constantes
+  `S_MIN/S_MAX/D_MIN/D_MAX` de `simulation.rs`.
+- `ReviewRatingTest` (9 pruebas) sobre PostgreSQL 17 real (Flyway V1–V12):
+  rating válido (`GOOD`) persiste en repaso y la observación R-601 sigue
+  siendo exactamente una; `null` cierra y persiste `null`; rating inválido
+  (`PERFECT`, `good`) → 400 sin cerrar, sin revisión ni observación;
+  rating en sesión no-repaso → 400 sin cerrar (semántica elegida:
+  rechazar, documentada en learning-engine/arquitectura); cierre duplicado
+  con otro rating válido no cambia el guardado; el JSON sin `reviewRating`
+  (cliente actual) deserializa a `null` y con `EASY` llega `EASY`; copia
+  v3 conserva `HARD` tras exportar/borrar/restaurar y la misma copia
+  degradada a v2 (sin `learning_observation` ni `review_rating`) restaura
+  la sesión con `null`; la simulación no altera un `study.review_at`
+  sembrado (2026-12-20).
+- Evaluación sintética (`memoria-sintetica-v1`, hipótesis declarada en
+  `ReviewSimulation` y en learning-engine; 40 ítems × 180 días, intervalos
+  [2, 7, 21], retención deseada 0.90): semilla 42 —fijos 400 repasos
+  (2.222/día), retención en repaso 0.7462, al horizonte 0.7986, `AGAIN`
+  27.00 %; FSRS-7 305 (1.694/día), 0.8779 / 0.8394, 12.13 %—. Semilla 1:
+  fijos 0.8109 / 0.8759 frente a FSRS-7 0.8725 / 0.8683 con 313 repasos;
+  semilla 7: 0.8322 / 0.8949 frente a 0.8711 / 0.8516 con 300. Con 200
+  ítems (semilla 42): fijos 2000 (11.111/día, 0.8016 / 0.8644, 19.70 %)
+  frente a FSRS-7 1507 (8.372/día, 0.8719 / 0.8515, 12.48 %). Lectura
+  honesta: bajo este modelo inventado FSRS-7 reduce carga y sube la
+  retención en el momento del repaso, con retención al horizonte según
+  semilla; no es evidencia sobre aprendizaje real ni sobre la UI, que
+  todavía no pide la valoración.
+- Comandos ejecutados el 2026-12-11 en `backend/`:
+  `./mvnw -B -Dtest=Fsrs7Test,ReviewSimulationTest test` → **13/13, BUILD
+  SUCCESS**; `./mvnw -B -Dtest=ReviewRatingTest,SessionsReviewTest,LearningObservationCaptureTest test`
+  → **29/29, BUILD SUCCESS** (PostgreSQL 17 real vía Testcontainers, sin
+  red: solo el clon de lectura de la etiqueta FSRS en `/tmp`); batería
+  completa `./mvnw -B test` → **240 pruebas, 0 fallos, 0 errores, BUILD
+  SUCCESS** (02:15 min). Frontend no ejecutado (sin `node_modules` en el
+  worktree; el cambio es aditivo y el cliente actual no envía el campo).
+  `git diff --check` limpio antes del commit.
+- Límites: sin endpoint de simulación (núcleo puro + tests, por diseño);
+  sin prompt en UI; sin paridad `f32` ejecutada contra Rust (R-605); el
+  modelo sintético no está calibrado. R-604 queda EN CURSO en rama.
+

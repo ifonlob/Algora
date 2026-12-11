@@ -1032,7 +1032,10 @@ Secuencia reproducida en PostgreSQL desechable, con las cabeceras de escritura d
 - **Integridad**: comparación automatizada de los 177 ficheros contra sus
   blobs SHA del árbol fijado: 0 diferencias tras restaurar los bytes exactos
   de `scripts/impeccable.cmd` (la extracción tar había alterado sus finales de
-  línea). Licencia de Impeccable (Apache-2.0) añadida a `.agents/licenses/`;
+  línea). Única desviación deliberada posterior, documentada: tres enlaces de
+  `vercel-react-best-practices/AGENTS.md` apuntan a `./rules/<fichero>` en vez
+  de `./<fichero>` (el ascendente enlaza mal y el escaneo de publicación exige
+  destinos versionados). Licencia de Impeccable (Apache-2.0) añadida a `.agents/licenses/`;
   la de Jeffallan (MIT) ya estaba versionada; Vercel declara MIT en el
   frontmatter sin `LICENSE` en el árbol fijado.
 - **Registro y carga nativos**: `opencode api get /api/skill` para este

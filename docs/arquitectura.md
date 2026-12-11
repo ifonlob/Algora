@@ -311,7 +311,9 @@ congelado por `Learning.endSession` en la misma transacción del cierre
 sin backfill —revisión y lenguaje exactos o nulos, fechas copiadas de la
 sesión, autonomía declarada, longitud de reflexión sin su texto, snapshot
 de clasificación (`REVIEWED`/`PROVISIONAL`/`STALE`/`NONE`, huellas y
-`reviewed_source`), `policy_version` `oportunidades-v1`, decisión
+`reviewed_source`; `STALE` espeja las tres condiciones de
+`Catalog.needsReview`, solo sin `REVIEWED` vigente, y nunca produce
+`INCLUDED`), `policy_version` `oportunidades-v1`, decisión
 (`INCLUDED`/`EXCLUDED`) y categoría separadas, códigos de razón estables y
 referencias acotadas del testigo de R-505 (solo ids y `outcome`). Índices
 de reconstrucción por `(problem_id, finished_at, session_id)` y

@@ -61,9 +61,13 @@ ejecución); `evidence` guarda solo `executionId`, `attemptId`, `testId` y
 `outcome` de ese testigo, o `[]` si no hubo.
 
 La clasificación se congela con el snapshot de `Catalog` vigente al cerrar:
-estado `REVIEWED`/`PROVISIONAL`/`STALE`/`NONE` (`STALE` cuando la revisada
-—personal o pedagógica— quedó obsoleta frente a la fuente vigente y no se
-aplica ninguna revisada), versión de fuente vigente, huella SHA-256 del
+estado `REVIEWED`/`PROVISIONAL`/`STALE`/`NONE` (`STALE`: la foto de
+clasificación no es aplicable por obsolescencia según las tres condiciones
+de `needsReview` de `Catalog` —pedagogía revisada contra la huella
+vigente, clasificación personal contra su versión de fuente y estimación
+de enunciado contra su huella—, solo cuando no aplica ninguna
+clasificación `REVIEWED` vigente; nunca produce `INCLUDED`), versión de
+fuente vigente, huella SHA-256 del
 JSON clasificado, procedencia y `reviewed_source` del reto. El concepto
 evaluado (`concept`) solo se rellena en observaciones `INCLUDED` y es el
 primero de la clasificación revisada; provisional, obsoleta o ausente nunca

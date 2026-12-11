@@ -315,6 +315,10 @@ el comparador `lf-exacto-v1`.
   ayuda por ausencia de consultas—. Riesgo residual: sin backfill, los
   experimentos M6 solo tienen observaciones desde V8; la concurrencia real
   con dos procesos backend queda fuera del alcance local monoproceso.
+- Revisión independiente (2026-12-11): sin bloqueantes; único hallazgo
+  R601-1, precisión documental del estado `STALE` —espeja las tres
+  condiciones de `Catalog.needsReview`, solo sin `REVIEWED` vigente y nunca
+  `INCLUDED`—, corregida sin cambiar la SQL de captura ni las reglas.
 
 ### Observaciones de 30 días y comparación compatible (R-504)
 

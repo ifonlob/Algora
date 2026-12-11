@@ -6,7 +6,10 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -20,6 +23,8 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 class Learning {
     private static final String RULE_VERSION = "pedagogia-v1";
+    /** R-507: política del recomendador (reglas explicables, sin ranking probabilístico). */
+    static final String SUGGESTION_POLICY = "recomendaciones-v2";
     private static final String OBSERVATION_POLICY = "oportunidades-v1";
     private static final int EVIDENCE_PAGE_SIZE = 30;
     private static final Set<String> EVIDENCE_OUTCOMES = Set.of("MATCH", "DIFFERENT", "OBSERVED", "COMPILE_ERROR",
@@ -108,11 +113,23 @@ class Learning {
     record Evidence(UUID runId, int problemId, UUID revisionId, OffsetDateTime at, Language language,
                     String sourceVersion, String comparator, String profileVersion, TestEvidence test) {}
     record Observation(String category, String label, int frequency, String confidence, List<Evidence> attempts) {}
-    record Suggestion(String kind, Integer problemId, String title, String reason, List<Evidence> evidence) {}
+    /**
+     * Sugerencia auditable (R-507). Los cinco primeros componentes son el contrato
+     * heredado; los aditivos son {@code family} (REVIEW/REINFORCE/NEXT),
+     * {@code policyVersion} ({@code recomendaciones-v2}), {@code reasonCodes}
+     * (códigos estables que dispararon la regla), {@code concept} (concepto
+     * primario {@code concepts[0]} de la clasificación revisada) y
+     * {@code factors} (valores calculados de esos códigos). El texto
+     * {@code reason} se deriva de los códigos/factores, no es independiente.
+     */
+    record Suggestion(String kind, Integer problemId, String title, String reason, List<Evidence> evidence,
+                      String family, String policyVersion, List<String> reasonCodes, String concept,
+                      List<String> factors) {}
     record Challenge(int id, String title, LocalDate reviewAt) {}
     record Weekly(int executions, int hints, int reflections, int reviews, int corrections) {}
     record Dashboard(Challenge resume, List<Challenge> reviews, List<Suggestion> suggestions, List<Skill> skills,
-                     List<Observation> observations, Session active, Weekly week, String ruleVersion) {}
+                     List<Observation> observations, Session active, Weekly week, String ruleVersion,
+                     String suggestionPolicy) {}
     record PracticeAnchor(UUID sessionId, OffsetDateTime finishedAt) {}
     record SessionTrace(UUID sessionId, UUID revisionId, Language language, OffsetDateTime startedAt,
                         OffsetDateTime finishedAt, boolean review, String reason, Evidence witness, PracticeAnchor priorPractice) {}
@@ -131,6 +148,7 @@ class Learning {
     private record WitnessCapture(UUID runId, UUID attemptId, UUID testId, String outcome) {}
     private record ClassificationCapture(boolean stale, String reviewedSource) {}
     private record Activity(Catalog.Problem problem, List<Evidence> runs, Set<Integer> autonomous, Set<Integer> reviewed) {}
+    private record Eligible(Activity activity, String primary, List<String> concepts) {}
     private record SessionEvidence(int problemId, boolean subsequentReview) {}
     private record CorrectionCases(UUID before, UUID after) {}
 
@@ -414,7 +432,16 @@ class Learning {
         }));
         List<Skill> skills = skillNames.stream().map(name -> skill(name, activity)).toList();
         var observations = observations(prefs);
-        var suggestions = suggestions(activity, due, observations, skills, prefs, recent);
+        Map<Integer, LocalDate> dueDates = new LinkedHashMap<>();
+        db.sql.query("""
+                SELECT problem_id,review_at FROM study
+                WHERE review_at<=CURRENT_DATE ORDER BY review_at,problem_id
+                """, (row, n) -> {
+            Integer problemId = row.getInt(1);
+            dueDates.put(problemId, row.getObject(2, LocalDate.class));
+            return problemId;
+        });
+        var suggestions = suggestions(activity, due, dueDates, observations, skills, prefs);
         Weekly week = db.one("""
                 SELECT
                   (SELECT count(*) FROM execution WHERE created_at>now()-interval '7 days') AS executions,
@@ -426,7 +453,8 @@ class Learning {
                 """ + CASE_RELATIONS + " WHERE " + CORRECTION_MATCH
                 + " AND EXISTS (SELECT 1 " + CORRECTION_WITNESS + ")) AS corrections",
                 (r, n) -> new Weekly(r.getInt(1), r.getInt(2), r.getInt(3), r.getInt(4), r.getInt(5)));
-        return new Dashboard(resume, due, suggestions, skills, observations, activeSession(), week, RULE_VERSION);
+        return new Dashboard(resume, due, suggestions, skills, observations, activeSession(), week, RULE_VERSION,
+                SUGGESTION_POLICY);
     }
 
     private List<Evidence> activityEvidence() {
@@ -592,59 +620,250 @@ class Learning {
     private record PatternEvidence(String category, ObservedCode code, Evidence evidence) {}
     private static boolean space(String value) { return value == null || value.isBlank(); }
 
-    private List<Suggestion> suggestions(List<Activity> items, List<Challenge> due, List<Observation> observations,
-                                         List<Skill> skills, Preferences prefs, List<Evidence> recent) {
+    /**
+     * Recomendador determinista R-507, política {@code recomendaciones-v2}.
+     *
+     * <p>No cambia qué cuenta como evidencia: reutiliza {@code pedagogia-v1}
+     * (ventana de 60 días, sesión con testigo MATCH, reflexión ≥25 y autonomía
+     * declarada vía {@link #evidenceSessions()}; observaciones de 30 días vía
+     * {@link #observations(Preferences)}; actividad de 60 días vía
+     * {@link #activityEvidence()}) y no consume BKT, Elo, FSRS ni el grafo de
+     * prerrequisitos R-506: la taxonomía se usa solo como información declarada
+     * de preparación ({@code Taxonomy.INSTANCE}), sin bloquear retos.
+     *
+     * <p>Base elegible común: reto con clasificación revisada vigente (los
+     * {@code Activity} ya proceden de {@code Catalog.classifiedForLearning()}),
+     * con muestra pública, no aparcado ({@code work != PARKED}), nivel 1–2
+     * (nivel 1 si {@code minutes < 15}, criterio temporal heredado) y concepto
+     * primario {@code concepts[0]} presente. Un reto sin clasificar revisada
+     * nunca entra. Como máximo una sugerencia por familia y tres en total
+     * (límite heredado como máximo, no como relleno exacto): si una familia no
+     * tiene candidato auditable, se omite en vez de inventar un reto.
+     *
+     * <p>Familias, en este orden de prioridad (un reto ya elegido no se repite):
+     * <ul>
+     *   <li>{@code REVIEW} (Consolidación): {@code study.review_at} vencido o de
+     *       hoy, en el orden de la consulta de vencidos ({@code review_at ASC,
+     *       id ASC}); código {@code repaso_vencido}.</li>
+     *   <li>{@code REINFORCE} (Refuerzo): algún concepto del reto es objetivo del
+     *       usuario ({@code concepto_objetivo}) o el reto aparece en los intentos
+     *       de una observación vigente ({@code dificultad_observada}), y el reto
+     *       no tiene aplicación autónoma vigente {@code pedagogia-v1}. Orden:
+     *       frecuencia máxima de observación descendente, observación sí/no,
+     *       primario objetivo, cualquier concepto objetivo, nivel e id.</li>
+     *   <li>{@code NEXT} (Siguiente desafío): sin trabajo reciente (sin
+     *       ejecuciones en la actividad de 60 días) y con señal suficiente: el
+     *       concepto primario es objetivo ({@code concepto_objetivo}) o al menos
+     *       un prerrequisito directo de ese primario —taxonomía
+     *       {@code taxonomia-v1}, o los prerrequisitos declarados en la revisada
+     *       si el concepto no es canónico— está practicado, es decir, aparece en
+     *       {@code Skill.practiced} ({@code prerrequisitos_practicados}). Orden:
+     *       primario objetivo, nº de prerrequisitos practicados, nivel e id.
+     *       Sin señal, no hay sugerencia NEXT.</li>
+     * </ul>
+     * {@code reason} se construye desde los códigos y factores de la elección;
+     * {@code evidence} enlaza intentos ya existentes (actividad u observación),
+     * nunca código ni notas. Sin aleatoriedad ni {@code now()} fuera de las
+     * ventanas y vencimientos ya existentes: mismas entradas, mismo orden.
+     */
+    private List<Suggestion> suggestions(List<Activity> items, List<Challenge> due, Map<Integer, LocalDate> dueDates,
+                                         List<Observation> observations, List<Skill> skills, Preferences prefs) {
+        int maxLevel = prefs.minutes() != null && prefs.minutes() < 15 ? 1 : 2;
+        Set<String> goalConcepts = prefs.concepts() == null ? Set.of() : new HashSet<>(prefs.concepts());
+        Set<String> practicedConcepts = new HashSet<>();
+        skills.forEach(skill -> {
+            if (!skill.practiced().isEmpty()) practicedConcepts.add(skill.name());
+        });
+        Map<Integer, List<Observation>> observationsByProblem = new HashMap<>();
+        observations.forEach(observation -> observation.attempts().forEach(attempt ->
+                observationsByProblem.computeIfAbsent(attempt.problemId(), ignored -> new ArrayList<>())
+                        .add(observation)));
+        List<Eligible> eligible = items.stream()
+                .filter(a -> a.problem().hasSample() && a.problem().work() != Practice.Work.PARKED)
+                .filter(a -> level(a) >= 1 && level(a) <= maxLevel)
+                .map(a -> new Eligible(a, primaryConcept(a.problem()), conceptsOf(a.problem())))
+                .filter(e -> e.primary() != null)
+                .toList();
         var selected = new HashSet<Integer>();
         var result = new ArrayList<Suggestion>();
-        Set<String> practiced = new HashSet<>(List.of("Enteros"));
-        skills.stream().filter(s -> !s.practiced().isEmpty()).forEach(s -> practiced.add(s.name()));
-        var eligible = items.stream().filter(a -> a.problem().hasSample() && a.problem().work() != Practice.Work.PARKED)
-                .filter(a -> prefs.concepts().isEmpty() || prefs.concepts().stream().anyMatch(c -> contains(a.problem(), c)))
-                .filter(a -> level(a) <= (prefs.minutes() < 15 ? 1 : 2))
-                .filter(a -> prerequisites(a, practiced)).toList();
-        Activity reinforcement = observations.stream().flatMap(o -> o.attempts().stream())
-                .flatMap(e -> eligible.stream().filter(a -> a.problem().id() == e.problemId()))
-                .findFirst().orElseGet(() -> fresh(eligible, selected, 1));
-        add(result, selected, "Refuerzo", reinforcement, reinforcement != null && !reinforcement.runs().isEmpty()
-                ? "Vuelve a una revisión reciente y reproduce el primer fallo con una prueba pequeña."
-                : "Empieza con un formato corto de entrada y salida para afianzar la rutina.");
-        Activity consolidation = due.stream().flatMap(d -> eligible.stream().filter(a -> a.problem().id() == d.id()))
-                .filter(a -> !selected.contains(a.problem().id())).findFirst()
-                .orElseGet(() -> fresh(eligible, selected, 1));
-        add(result, selected, "Consolidación", consolidation, consolidation != null && consolidation.problem().reviewDue()
-                ? "El intervalo que programaste ya venció. Intenta resolverlo antes de recuperar tu código."
-                : "Repite la rutina con otro reto inicial y explica qué espera cada línea del ejemplo.");
-        int nextLevel = recent.isEmpty() ? 1 : 2;
-        Activity challenge = fresh(eligible, selected, nextLevel);
-        add(result, selected, "Siguiente desafío", challenge, nextLevel == 1
-                ? "Ejercicio de fundamentos para empezar a reunir evidencia."
-                : "Reto sin intento reciente que encaja con los prerrequisitos practicados.");
+
+        Map<Integer, Integer> dueOrder = new HashMap<>();
+        for (int i = 0; i < due.size(); i++) dueOrder.put(due.get(i).id(), i);
+        eligible.stream()
+                .filter(e -> dueOrder.containsKey(e.activity().problem().id()))
+                .sorted(Comparator.comparingInt((Eligible e) -> dueOrder.get(e.activity().problem().id()))
+                        .thenComparingInt(e -> e.activity().problem().id()))
+                .findFirst()
+                .ifPresent(chosen -> {
+                    int id = chosen.activity().problem().id();
+                    LocalDate reviewAt = dueDates.get(id);
+                    long daysOverdue = reviewAt == null ? 0 : ChronoUnit.DAYS.between(reviewAt, LocalDate.now());
+                    var factors = new ArrayList<String>();
+                    factors.add("repaso_vencido=true");
+                    if (reviewAt != null) factors.add("review_at=" + reviewAt);
+                    factors.add("dias_vencido=" + daysOverdue);
+                    String reason = "Repaso vencido" + (reviewAt == null ? "" : " el " + reviewAt)
+                            + " (hace " + daysOverdue + " día(s)): intenta resolverlo antes de recuperar tu código.";
+                    selected.add(id);
+                    result.add(suggestion("REVIEW", chosen, List.of("repaso_vencido"), factors, reason,
+                            chosen.activity().runs().stream().limit(3).toList()));
+                });
+
+        Comparator<Eligible> reinforceOrder = Comparator
+                .comparingInt((Eligible e) -> observationFrequency(e, observationsByProblem)).reversed()
+                .thenComparing(Comparator.comparingInt(
+                        (Eligible e) -> observationsByProblem.containsKey(e.activity().problem().id()) ? 1 : 0)
+                        .reversed())
+                .thenComparing(Comparator.comparingInt(
+                        (Eligible e) -> goalConcepts.contains(e.primary()) ? 1 : 0).reversed())
+                .thenComparing(Comparator.comparingInt(
+                        (Eligible e) -> e.concepts().stream().anyMatch(goalConcepts::contains) ? 1 : 0).reversed())
+                .thenComparingInt(e -> level(e.activity()))
+                .thenComparingInt(e -> e.activity().problem().id());
+        eligible.stream()
+                .filter(e -> !selected.contains(e.activity().problem().id()))
+                .filter(e -> !e.activity().autonomous().contains(e.activity().problem().id()))
+                .filter(e -> e.concepts().stream().anyMatch(goalConcepts::contains)
+                        || observationsByProblem.containsKey(e.activity().problem().id()))
+                .sorted(reinforceOrder)
+                .findFirst()
+                .ifPresent(chosen -> {
+                    int id = chosen.activity().problem().id();
+                    List<String> matchedGoals = chosen.concepts().stream().filter(goalConcepts::contains).toList();
+                    List<Observation> own = observationsByProblem.getOrDefault(id, List.of());
+                    var codes = new ArrayList<String>();
+                    var factors = new ArrayList<String>();
+                    var reasons = new ArrayList<String>();
+                    if (!matchedGoals.isEmpty()) {
+                        codes.add("concepto_objetivo");
+                        matchedGoals.forEach(concept -> factors.add("concepto_objetivo=" + concept));
+                        reasons.add("Tu concepto objetivo " + String.join(", ", matchedGoals)
+                                + " aún no tiene aplicación autónoma vigente en este reto.");
+                    }
+                    if (!own.isEmpty()) {
+                        codes.add("dificultad_observada");
+                        own.stream().map(Observation::category).distinct().sorted().forEach(category -> {
+                            int frequency = own.stream().filter(o -> o.category().equals(category))
+                                    .mapToInt(Observation::frequency).max().orElse(0);
+                            factors.add("observacion=" + category + ":frecuencia=" + frequency);
+                        });
+                        reasons.add("Se observó dificultad reciente de "
+                                + String.join(", ", own.stream().map(Observation::category).distinct().sorted()
+                                        .map(Learning::categoryLabel).toList()) + " en este reto.");
+                    }
+                    factors.add("sin_aplicacion_autonoma=true");
+                    Map<UUID, Evidence> evidence = new LinkedHashMap<>();
+                    own.forEach(observation -> observation.attempts().stream()
+                            .filter(attempt -> attempt.problemId() == id)
+                            .forEach(attempt -> evidence.putIfAbsent(attempt.runId(), attempt)));
+                    chosen.activity().runs().forEach(run -> evidence.putIfAbsent(run.runId(), run));
+                    selected.add(id);
+                    result.add(suggestion("REINFORCE", chosen, codes, factors, String.join(" ", reasons),
+                            evidence.values().stream().limit(3).toList()));
+                });
+
+        Map<Integer, List<String>> practisedPrerequisites = new HashMap<>();
+        eligible.forEach(e -> practisedPrerequisites.put(e.activity().problem().id(),
+                prerequisiteNames(e).stream().filter(practicedConcepts::contains).toList()));
+        Comparator<Eligible> nextOrder = Comparator
+                .comparingInt((Eligible e) -> goalConcepts.contains(e.primary()) ? 1 : 0).reversed()
+                .thenComparing(Comparator.comparingInt(
+                        (Eligible e) -> practisedPrerequisites.getOrDefault(
+                                e.activity().problem().id(), List.of()).size()).reversed())
+                .thenComparingInt(e -> level(e.activity()))
+                .thenComparingInt(e -> e.activity().problem().id());
+        eligible.stream()
+                .filter(e -> !selected.contains(e.activity().problem().id()))
+                .filter(e -> e.activity().runs().isEmpty())
+                .filter(e -> goalConcepts.contains(e.primary())
+                        || !practisedPrerequisites.getOrDefault(e.activity().problem().id(), List.of()).isEmpty())
+                .sorted(nextOrder)
+                .findFirst()
+                .ifPresent(chosen -> {
+                    int id = chosen.activity().problem().id();
+                    boolean primaryGoal = goalConcepts.contains(chosen.primary());
+                    List<String> practised = practisedPrerequisites.getOrDefault(id, List.of());
+                    var codes = new ArrayList<String>();
+                    var factors = new ArrayList<String>();
+                    var reasons = new ArrayList<String>();
+                    if (primaryGoal) {
+                        codes.add("concepto_objetivo");
+                        factors.add("concepto_objetivo=" + chosen.primary());
+                        reasons.add("El concepto primario " + chosen.primary()
+                                + " es un objetivo tuyo y este reto no tiene trabajo reciente (últimos 60 días).");
+                    }
+                    if (!practised.isEmpty()) {
+                        codes.add("prerrequisitos_practicados");
+                        practised.forEach(p -> factors.add("prerrequisito_practicado=" + p));
+                        reasons.add("Sus prerrequisitos ya practicados incluyen " + String.join(", ", practised) + ".");
+                    }
+                    factors.add("sin_trabajo_reciente=true");
+                    selected.add(id);
+                    result.add(suggestion("NEXT", chosen, codes, factors, String.join(" ", reasons), List.of()));
+                });
         return result;
     }
 
-    private static Activity fresh(List<Activity> eligible, Set<Integer> selected, int level) {
-        return eligible.stream().filter(a -> a.runs().isEmpty() && !selected.contains(a.problem().id()) && level(a) == level)
-                .findFirst().orElse(null);
+    private static Suggestion suggestion(String family, Eligible chosen, List<String> reasonCodes,
+                                         List<String> factors, String reason, List<Evidence> evidence) {
+        String kind = switch (family) {
+            case "REVIEW" -> "Consolidación";
+            case "REINFORCE" -> "Refuerzo";
+            default -> "Siguiente desafío";
+        };
+        var problem = chosen.activity().problem();
+        return new Suggestion(kind, problem.id(), problem.title(), reason, List.copyOf(evidence), family,
+                SUGGESTION_POLICY, List.copyOf(reasonCodes), chosen.primary(), List.copyOf(factors));
     }
 
-    private static boolean prerequisites(Activity activity, Set<String> practiced) {
-        for (JsonNode node : activity.problem().classification().path("prerequisites")) {
-            if (!practiced.contains(node.asText())) return false;
+    private static int observationFrequency(Eligible candidate,
+                                            Map<Integer, List<Observation>> observationsByProblem) {
+        return observationsByProblem.getOrDefault(candidate.activity().problem().id(), List.of()).stream()
+                .mapToInt(Observation::frequency).max().orElse(0);
+    }
+
+    private static String categoryLabel(String category) {
+        return switch (category) {
+            case "compilacion" -> "compilación";
+            case "ejecucion" -> "ejecución";
+            case "formato" -> "formato";
+            default -> "límites";
+        };
+    }
+
+    private static List<String> conceptsOf(Catalog.Problem problem) {
+        if (problem.classification() == null) return List.of();
+        return problem.classification().path("concepts").valueStream().map(JsonNode::asText)
+                .filter(text -> !text.isBlank()).toList();
+    }
+
+    private static String primaryConcept(Catalog.Problem problem) {
+        List<String> concepts = conceptsOf(problem);
+        return concepts.isEmpty() ? null : concepts.getFirst();
+    }
+
+    /**
+     * Prerrequisitos directos del concepto primario según la taxonomía
+     * {@code taxonomia-v1}; si el primario no es canónico, los declarados en la
+     * clasificación revisada del reto. Solo información de preparación: no
+     * bloquea ninguna familia por sí mismo.
+     */
+    private static List<String> prerequisiteNames(Eligible candidate) {
+        String primary = candidate.primary();
+        var concept = Taxonomy.INSTANCE.conceptByName(primary)
+                .or(() -> Taxonomy.INSTANCE.conceptById(primary));
+        var names = new ArrayList<String>();
+        if (concept.isPresent()) {
+            concept.get().prerequisites().forEach(prerequisiteId ->
+                    Taxonomy.INSTANCE.conceptById(prerequisiteId).ifPresent(c -> names.add(c.name())));
+        } else if (candidate.activity().problem().classification() != null) {
+            candidate.activity().problem().classification().path("prerequisites").valueStream()
+                    .map(JsonNode::asText).filter(text -> !text.isBlank()).forEach(names::add);
         }
-        return true;
+        return names.stream().distinct().toList();
     }
 
     private static int level(Activity a) { return a.problem().classification().path("level").asInt(); }
-
-    private static void add(List<Suggestion> list, Set<Integer> selected, String kind, Activity chosen, String reason) {
-        if (chosen == null) {
-            list.add(new Suggestion(kind, null, null, "Datos insuficientes para sugerir un reto con estos filtros.", List.of()));
-        } else {
-            selected.add(chosen.problem().id());
-            list.add(new Suggestion(kind, chosen.problem().id(), chosen.problem().title(), reason,
-                    chosen.runs().stream().limit(3).toList()));
-        }
-    }
 
     private static boolean contains(Catalog.Problem p, String name) {
         for (JsonNode concept : p.classification().path("concepts")) {

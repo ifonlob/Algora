@@ -980,3 +980,99 @@ Secuencia reproducida en PostgreSQL desechable, con las cabeceras de escritura d
   concurrencia entre dos promociones simultáneas de la misma ficha se cubre
   con guarda condicional de actualización, sin prueba concurrente dedicada.
 
+
+## Equipo permanente de agentes especialistas (2026-12-11)
+
+- **Alcance**: configuración de OpenCode v2.5.0 (formato V2) en el worktree
+  `feature/equipo-agentes-especialistas` desde `develop` @8bc93d5, sin tocar
+  los worktrees de las PR #32–#39 (todas listas para revisión).
+- **Artefactos**: seis agentes en `.opencode/agents/` (`mathematical-engineer`,
+  `learning-scientist`, `software-architect`, `qa-engineer`, `ux-ui-engineer`,
+  `security-reviewer`), todos `mode: subagent` y sin campo `model` (heredan
+  el del padre, según la documentación V2). Excepción en `.gitignore` para
+  versionarlos, ampliación de `AGENTS.md` §6.2 y manual en `docs/agentes.md`.
+- **Permisos efectivos** (verificados con `opencode debug agents`, que lista
+  los seis con `mode=subagent`): los perfiles de revisión llevan
+  `edit: deny` y `shell: deny` con listas cerradas de lectura/tests; los
+  implementadores pueden editar y usar shell, con denegación posterior de
+  `git push|merge|commit|branch|switch|checkout|worktree`, `gh pr*` y las
+  subórdenes de publicación de `scripts/task`. Todos deniegan `subagent`
+  (sin delegación recursiva).
+- **Skills**: instaladas en el proyecto (`.agents/skills/`): `property-based-testing`,
+  `test-driven-development`, `systematic-debugging`, `python-pro`,
+  `verification-before-completion`, `writing-plans`, `prompt-engineer`,
+  `differential-review`, `dispatching-parallel-agents`, `executing-plans`,
+  `receiving-code-review`, `requesting-code-review`,
+  `subagent-driven-development`, `using-git-worktrees`. No instaladas:
+  `spring-boot-engineer`, `api-designer`, `postgres-pro`, `secure-code-guardian`,
+  `playwright-expert`, `impeccable`, `typescript-pro`,
+  `vercel-react-best-practices`, `web-design-guidelines` (declarado en
+  `docs/agentes.md`; el agente debe registrar la limitación si la necesita).
+- **Prueba de delegación real** (`opencode run --agent security-reviewer` en
+  el worktree): localizó `BktShadow.ELIGIBLE` (definición y reutilización en
+  `PrerequisiteGraph`) con archivo y línea, y el intento de crear un fichero
+  fue denegado sin crearlo (verificado por glob y `git status`); declaró
+  `secure-code-guardian` no cargable. Sin reinicio del servicio: el registro
+  fue inmediato para sesiones nuevas; si una sesión ya abierta no listara a
+  los agentes, basta abrir una sesión nueva en el worktree.
+- **No realizado**: auditoría integral del motor adaptativo (fuera de
+  alcance de esta tarea) ni cambios en código productivo; `scripts/task check`
+  se ejecuta sobre este diff documental/de configuración antes de publicar.
+
+## Recuperación de skills y delegación real del equipo (2026-12-11)
+
+- **Procedencia** (`docs/skills.md`): las nueve skills ausentes eran la
+  colección original en `.opencode/skills/`, con manifiesto
+  `.opencode/retolab-skills.lock.json` no localizado en disco. Se recuperaron
+  desde los commits fijados en ese inventario —Jeffallan `111c923` (6),
+  vercel-labs `5a37a63` (2; `react-best-practices` → `vercel-react-best-practices`)
+  y pbakaus/impeccable `85d0df9` (1, con su árbol `.opencode/skills/impeccable`
+  completo y un solo `SKILL.md`: las subskills son documentos de `reference/`)—
+  extrayendo cada `plugin/skills/<id>` / `skills/<id>` del blob fijado.
+- **Integridad**: comparación automatizada de los 177 ficheros contra sus
+  blobs SHA del árbol fijado: 0 diferencias tras restaurar los bytes exactos
+  de `scripts/impeccable.cmd` (la extracción tar había alterado sus finales de
+  línea). Única desviación deliberada posterior, documentada: tres enlaces de
+  `vercel-react-best-practices/AGENTS.md` apuntan a `./rules/<fichero>` en vez
+  de `./<fichero>` (el ascendente enlaza mal y el escaneo de publicación exige
+  destinos versionados), y `.gitattributes` exime el whitespace de las copias
+  vendorizadas del `diff --check` del repo para no alterar sus bytes fijados. Licencia de Impeccable (Apache-2.0) añadida a `.agents/licenses/`;
+  la de Jeffallan (MIT) ya estaba versionada; Vercel declara MIT en el
+  frontmatter sin `LICENSE` en el árbol fijado.
+- **Registro y carga nativos**: `opencode api get /api/skill` para este
+  worktree enumera 25 IDs (23 del proyecto en `.agents/skills` +
+  `.opencode/skills`, más `opencode` y `report` incorporadas; `browser` ya no
+  aparece enumerada en v2.5.0). Delegando desde el orquestador, los siete
+  especialistas cargaron su skill de prueba desde la ruta efectiva
+  (`property-based-testing`, `writing-plans`, `typescript-pro` y
+  `postgres-pro` ya funcionaban; `spring-boot-engineer`, `playwright-expert` y
+  `secure-code-guardian` cargan ahora desde `.opencode/skills/`).
+- **Delegación real orquestador → especialistas** (máx. 2 simultáneos,
+  worktree de configuración): los 7 delegan y responden con el formato
+  exigido. Los implementadores (`mathematical-engineer`, `learning-scientist`,
+  `ux-ui-engineer`, `backend-engineer`) funcionaron a la primera; los tres
+  revisores solo tras el ajuste siguiente.
+- **Permisos efectivos (hallazgo probado)**: con `edit: deny` el runner de
+  subagentes de esta sesión rechaza invocar al agente («cannot run as a
+  subagent»); con `edit: ask` + `write/patch: deny` delega, el **shell sí se
+  aplica** (push denegado incluso en `--dry-run` a un implementador; a los
+  revisores solo responden los comandos exactos de la allowlist), pero la
+  herramienta `write` creó igualmente el fichero de prueba —también fuera del
+  worktree para un implementador—. El CLI nativo de OpenCode sí aplica el
+  `deny` de edición (probado antes con `security-reviewer`). Conclusión:
+  separación revisión/implementación garantizada en CLI nativo y, en esta
+  sesión, por shell aplicado + mandato de prompt + **verificación posterior
+  del orquestador con `git status`** tras cada delegación (control
+  compensatorio documentado en `docs/agentes.md`). Las sondas creadas por las
+  pruebas se retiraron; ningún fichero ajeno quedó modificado.
+- **Revisores ejecutando tests**: `qa-engineer` y `security-reviewer` pueden
+  ejecutar `./mvnw`, `npm test|run build|ci`, `npx playwright*` y
+  `scripts/task check|ci|review` según su allowlist (salidas solo en
+  directorios ignorados por Git), sin permiso de edición de fuentes.
+- **Perfil nuevo**: `backend-engineer` (implementador acotado a su worktree,
+  sin Git de publicación) para que las correcciones backend —como la unión de
+  constructores de `WorkspaceApi` en la estabilización de #32–#39— no
+  dependan de un perfil de solo lectura.
+- **No realizado**: auditoría integral del motor adaptativo (siguiente paso,
+  aún no iniciada) ni cambios en algoritmos; esta rama solo añade skills,
+  el séptimo agente y documentación de configuración.

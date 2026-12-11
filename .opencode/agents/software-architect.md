@@ -7,6 +7,12 @@ permissions:
     effect: deny
   - action: edit
     resource: "*"
+    effect: ask
+  - action: write
+    resource: "*"
+    effect: deny
+  - action: patch
+    resource: "*"
     effect: deny
   - action: shell
     resource: "*"
@@ -29,6 +35,15 @@ permissions:
   - action: shell
     resource: "./mvnw*"
     effect: allow
+  - action: shell
+    resource: "git diff --output*"
+    effect: deny
+  - action: shell
+    resource: "git log --output*"
+    effect: deny
+  - action: shell
+    resource: "git show --output*"
+    effect: deny
   - action: webfetch
     resource: "*"
     effect: deny

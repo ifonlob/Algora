@@ -41,6 +41,15 @@ permissions:
   - action: shell
     resource: "bash scripts/task ready*"
     effect: deny
+  - action: edit
+    resource: "../**"
+    effect: deny
+  - action: shell
+    resource: "cd ../*"
+    effect: deny
+  - action: shell
+    resource: "cd .."
+    effect: deny
   - action: webfetch
     resource: "*"
     effect: allow

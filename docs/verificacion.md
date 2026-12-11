@@ -1018,3 +1018,57 @@ Secuencia reproducida en PostgreSQL desechable, con las cabeceras de escritura d
 - **No realizado**: auditoría integral del motor adaptativo (fuera de
   alcance de esta tarea) ni cambios en código productivo; `scripts/task check`
   se ejecuta sobre este diff documental/de configuración antes de publicar.
+
+## Recuperación de skills y delegación real del equipo (2026-12-11)
+
+- **Procedencia** (`docs/skills.md`): las nueve skills ausentes eran la
+  colección original en `.opencode/skills/`, con manifiesto
+  `.opencode/retolab-skills.lock.json` no localizado en disco. Se recuperaron
+  desde los commits fijados en ese inventario —Jeffallan `111c923` (6),
+  vercel-labs `5a37a63` (2; `react-best-practices` → `vercel-react-best-practices`)
+  y pbakaus/impeccable `85d0df9` (1, con su árbol `.opencode/skills/impeccable`
+  completo y un solo `SKILL.md`: las subskills son documentos de `reference/`)—
+  extrayendo cada `plugin/skills/<id>` / `skills/<id>` del blob fijado.
+- **Integridad**: comparación automatizada de los 177 ficheros contra sus
+  blobs SHA del árbol fijado: 0 diferencias tras restaurar los bytes exactos
+  de `scripts/impeccable.cmd` (la extracción tar había alterado sus finales de
+  línea). Licencia de Impeccable (Apache-2.0) añadida a `.agents/licenses/`;
+  la de Jeffallan (MIT) ya estaba versionada; Vercel declara MIT en el
+  frontmatter sin `LICENSE` en el árbol fijado.
+- **Registro y carga nativos**: `opencode api get /api/skill` para este
+  worktree enumera 25 IDs (23 del proyecto en `.agents/skills` +
+  `.opencode/skills`, más `opencode` y `report` incorporadas; `browser` ya no
+  aparece enumerada en v2.5.0). Delegando desde el orquestador, los siete
+  especialistas cargaron su skill de prueba desde la ruta efectiva
+  (`property-based-testing`, `writing-plans`, `typescript-pro` y
+  `postgres-pro` ya funcionaban; `spring-boot-engineer`, `playwright-expert` y
+  `secure-code-guardian` cargan ahora desde `.opencode/skills/`).
+- **Delegación real orquestador → especialistas** (máx. 2 simultáneos,
+  worktree de configuración): los 7 delegan y responden con el formato
+  exigido. Los implementadores (`mathematical-engineer`, `learning-scientist`,
+  `ux-ui-engineer`, `backend-engineer`) funcionaron a la primera; los tres
+  revisores solo tras el ajuste siguiente.
+- **Permisos efectivos (hallazgo probado)**: con `edit: deny` el runner de
+  subagentes de esta sesión rechaza invocar al agente («cannot run as a
+  subagent»); con `edit: ask` + `write/patch: deny` delega, el **shell sí se
+  aplica** (push denegado incluso en `--dry-run` a un implementador; a los
+  revisores solo responden los comandos exactos de la allowlist), pero la
+  herramienta `write` creó igualmente el fichero de prueba —también fuera del
+  worktree para un implementador—. El CLI nativo de OpenCode sí aplica el
+  `deny` de edición (probado antes con `security-reviewer`). Conclusión:
+  separación revisión/implementación garantizada en CLI nativo y, en esta
+  sesión, por shell aplicado + mandato de prompt + **verificación posterior
+  del orquestador con `git status`** tras cada delegación (control
+  compensatorio documentado en `docs/agentes.md`). Las sondas creadas por las
+  pruebas se retiraron; ningún fichero ajeno quedó modificado.
+- **Revisores ejecutando tests**: `qa-engineer` y `security-reviewer` pueden
+  ejecutar `./mvnw`, `npm test|run build|ci`, `npx playwright*` y
+  `scripts/task check|ci|review` según su allowlist (salidas solo en
+  directorios ignorados por Git), sin permiso de edición de fuentes.
+- **Perfil nuevo**: `backend-engineer` (implementador acotado a su worktree,
+  sin Git de publicación) para que las correcciones backend —como la unión de
+  constructores de `WorkspaceApi` en la estabilización de #32–#39— no
+  dependan de un perfil de solo lectura.
+- **No realizado**: auditoría integral del motor adaptativo (siguiente paso,
+  aún no iniciada) ni cambios en algoritmos; esta rama solo añade skills,
+  el séptimo agente y documentación de configuración.

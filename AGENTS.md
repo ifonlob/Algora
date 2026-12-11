@@ -205,7 +205,7 @@ Consulta la configuración real y `ROADMAP.md`, apartado 15. Los roles del roadm
 
 #### Equipo permanente de especialistas
 
-Existen seis subagentes personalizados en `.opencode/agents/` (formato V2: `description`, `mode: subagent` y permisos por acción; sin campo `model`, heredan el del orquestador). Su contrato completo —invocación, permisos efectivos, skills y auditorías coordinadas— está en [docs/agentes.md](docs/agentes.md).
+Existen siete subagentes personalizados en `.opencode/agents/` (formato V2: `description`, `mode: subagent` y permisos por acción; sin campo `model`, heredan el del orquestador). Su contrato completo —invocación, permisos efectivos, skills y auditorías coordinadas— está en [docs/agentes.md](docs/agentes.md).
 
 | Agente | Úsalo para | Perfil |
 |---|---|---|
@@ -215,8 +215,9 @@ Existen seis subagentes personalizados en `.opencode/agents/` (formato V2: `desc
 | `qa-engineer` | Verificación independiente, PostgreSQL real, concurrencia, regresiones | Solo lectura (ejecuta tests, no edita) |
 | `ux-ui-engineer` | Inicio/Progreso/Plan/práctica, visualización honesta, accesibilidad | Implementador (mismos límites) |
 | `security-reviewer` | Runner/aislamiento, privacidad, copias, modo sombra sin efectos | Solo lectura |
+| `backend-engineer` | Java/Spring Boot/JDBC/Flyway/PostgreSQL, DTOs, migraciones, contratos `/api/v1`, integración entre ramas | Implementador (mismos límites) |
 
-Reglas de selección: el orquestador elige por la naturaleza de la tarea (matemáticas → `mathematical-engineer`; criterio pedagógico → `learning-scientist`; fronteras y contratos → `software-architect`; evidencia → `qa-engineer`; interfaz → `ux-ui-engineer`; seguridad → `security-reviewer`), como máximo dos simultáneos, sin archivos comunes, separando implementador y revisor. Los perfiles de solo lectura separan revisión e implementación por permisos efectivos (`edit: deny`), no solo por prompt. Ningún especialista hace push, merge, commits ni PR: el orquestador conserva el flujo Git de §3.1. Cada informe sigue el formato obligatorio de `docs/agentes.md` (agente, commit, alcance, skills, hallazgos P0–P3 con evidencia, reproducción, impacto, corrección mínima, pruebas, limitaciones y veredicto); un hallazgo sin evidencia es hipótesis hasta contrastarlo.
+Reglas de selección: el orquestador elige por la naturaleza de la tarea (matemáticas → `mathematical-engineer`; criterio pedagógico → `learning-scientist`; fronteras y contratos → `software-architect`; evidencia → `qa-engineer`; interfaz → `ux-ui-engineer`; seguridad → `security-reviewer`), como máximo dos simultáneos, sin archivos comunes, separando implementador y revisor. Los perfiles de solo lectura separan revisión e implementación por permisos efectivos, no solo por prompt: en el CLI nativo de OpenCode el `deny` de edición se aplica, y en el runner de subagentes de esta sesión manda el control compensatorio —tras cada delegación el orquestador verifica `git status` en el worktree (y su directorio padre para implementadores) y retira cualquier cambio no encargado antes de aceptar el informe; el shell sí está aplicado por permisos en ambos mecanismos (véase [docs/agentes.md](docs/agentes.md#permisos-efectivos-en-el-runner-de-subagentes-de-esta-sesión)). Ningún especialista hace push, merge, commits ni PR: el orquestador conserva el flujo Git de §3.1. Cada informe sigue el formato obligatorio de `docs/agentes.md` (agente, commit, alcance, skills, hallazgos P0–P3 con evidencia, reproducción, impacto, corrección mínima, pruebas, limitaciones y veredicto); un hallazgo sin evidencia es hipótesis hasta contrastarlo.
 
 ## 7. Flujo de trabajo por incremento
 

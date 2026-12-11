@@ -2,10 +2,13 @@
 description: Revisor de seguridad para el runner aislado con Bubblewrap/cgroups, límites de recursos, privacidad y consentimiento con proveedores de IA, exportación/restauración/eliminación de datos y garantía de que el modo sombra no altera el comportamiento productivo. Perfil de auditoría: solo lectura
 mode: subagent
 permissions:
-  - action: subagent
+  - action: edit
+    resource: "*"
+    effect: ask
+  - action: write
     resource: "*"
     effect: deny
-  - action: edit
+  - action: patch
     resource: "*"
     effect: deny
   - action: shell
@@ -35,6 +38,15 @@ permissions:
   - action: shell
     resource: "./mvnw -B verify*"
     effect: allow
+  - action: shell
+    resource: "git diff --output*"
+    effect: deny
+  - action: shell
+    resource: "git log --output*"
+    effect: deny
+  - action: shell
+    resource: "git show --output*"
+    effect: deny
   - action: webfetch
     resource: "*"
     effect: deny

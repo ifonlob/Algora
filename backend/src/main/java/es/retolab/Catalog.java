@@ -331,6 +331,31 @@ class Catalog {
         return snapshot;
     }
 
+    /**
+     * Clasificación revisada vigente anclable para Elo (R-608): nivel 1–5
+     * con la semántica exacta de {@code REVIEWED_CLASSIFICATION} de esta
+     * clase (personal ligada a la huella actual o pedagogía semilla con
+     * {@code reviewed_source} igual a la huella actual y nivel). Devuelve
+     * {@code null} si el problema no existe o su clasificación vigente no
+     * es revisada con nivel: una provisional nunca ancla. Expone además
+     * la huella del JSON revisado, la versión de fuente evidenciable y
+     * la {@code reviewed_source} vigente para contrastarlas con las
+     * huellas congeladas en una observación.
+     */
+    record ReviewedLevel(int level, String version, String sourceVersion, String reviewedSource) {}
+
+    ReviewedLevel reviewedLevel(int problemId) {
+        return db.one(SELECT + " WHERE p.id=?", (row, n) -> {
+            if (!row.getBoolean("reviewed")) return null;
+            JsonNode classification = db.node(row, "classification");
+            if (classification == null || !classification.path("level").isIntegralNumber()) return null;
+            int level = classification.path("level").asInt(0);
+            if (level < 1 || level > 5) return null;
+            return new ReviewedLevel(level, Db.hash(classification.toString()),
+                    evidenceSource(row.getString("fingerprint")), row.getString("reviewed_source"));
+        }, problemId);
+    }
+
     static String evidenceSource(String sourceVersion) {
         if (sourceVersion == null || SOURCE_HASH.matcher(sourceVersion).matches()) return sourceVersion;
         return "sha256:" + Db.hash(sourceVersion);

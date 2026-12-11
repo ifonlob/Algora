@@ -11,6 +11,10 @@
 !.opencode/commands/review-pr.md
 !.opencode/commands/fix-ci.md
 !.opencode/commands/release.md
+!.opencode/agents/
+!.opencode/agents/*.md
+!.opencode/skills/
+!.opencode/skills/**
 opencode.json
 .retolab/
 .retolab-setup-backups/

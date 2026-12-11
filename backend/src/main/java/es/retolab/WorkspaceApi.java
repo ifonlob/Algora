@@ -28,11 +28,14 @@ class WorkspaceApi {
     private final ChatProvider chatProvider;
     private final ClassificationReview classificationReview;
     private final BktShadow bktShadow;
+    private final BktEvaluation bktEvaluation;
+    private final EloShadow eloShadow;
     private final PrerequisiteGraph prerequisiteGraph;
 
     WorkspaceApi(Catalog catalog, Practice practice, Importer importer, Runs runs, Learning learning, Tutor tutor,
                  Backup backup, CodeRunner runner, ChatProvider chatProvider, ClassificationReview classificationReview,
-                 BktShadow bktShadow, PrerequisiteGraph prerequisiteGraph) {
+                 BktShadow bktShadow, BktEvaluation bktEvaluation, PrerequisiteGraph prerequisiteGraph) {
+                 BktShadow bktShadow, EloShadow eloShadow, PrerequisiteGraph prerequisiteGraph) {
         this.catalog = catalog;
         this.practice = practice;
         this.importer = importer;
@@ -44,6 +47,8 @@ class WorkspaceApi {
         this.chatProvider = chatProvider;
         this.classificationReview = classificationReview;
         this.bktShadow = bktShadow;
+        this.bktEvaluation = bktEvaluation;
+        this.eloShadow = eloShadow;
         this.prerequisiteGraph = prerequisiteGraph;
     }
 
@@ -226,8 +231,17 @@ class WorkspaceApi {
         return bktShadow.shadow(concept);
     }
 
+    // Evaluación derivada en sombra (R-603): solo lectura, sin persistencia;
+    // compara predicciones previas al intento contra la tasa histórica previa.
+    @GetMapping("/learning/bkt/evaluation")
+    BktEvaluation.Report bktEvaluation(@RequestParam(required = false) String concept) {
+        return bktEvaluation.evaluate(concept);
+    }
+
     // Grafo de prerrequisitos (R-506): solo lectura e informativo. Ningún flujo
     // lo consulta para bloquear la libre elección de retos.
+    // Modo sombra (R-608): lectura del prototipo Elo sin calibrar; no alimenta
+    // dashboard, progreso ni plan.
     @GetMapping("/learning/graph")
     PrerequisiteGraph.GraphReport prerequisiteGraph() {
         return prerequisiteGraph.graph();
@@ -236,6 +250,11 @@ class WorkspaceApi {
     @GetMapping("/learning/graph/readiness")
     PrerequisiteGraph.ReadinessReport prerequisiteReadiness(@RequestParam String concept) {
         return prerequisiteGraph.readiness(concept);
+    }
+
+    @GetMapping("/learning/elo/shadow")
+    EloShadow.ShadowReport eloShadow() {
+        return eloShadow.shadow();
     }
 
     @PostMapping("/sessions")

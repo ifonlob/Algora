@@ -839,3 +839,61 @@ Secuencia reproducida en PostgreSQL desechable, con las cabeceras de escritura d
   `cd backend && ./mvnw -B test -Dtest=BktTest,BktShadowTest` →
   **17/17**; batería completa `./mvnw -B test` → **180 pruebas,
   0 fallos, BUILD SUCCESS**.
+
+### Grafo de prerrequisitos consultable (R-506)
+
+- 11 de diciembre de 2026, rama `feature/r-506-grafo-prerrequisitos` desde
+  `d4f0b26` (apilada: develop + R-204/R-501/taxonomía/R-602 BKT; sin push ni
+  PR: el agente principal conserva Git/PR). F-013–F-015, INV-06/13.
+  Skills `property-based-testing` y `test-driven-development` cargadas por la
+  herramienta nativa `skill` en esta sesión. El `pom.xml` no declara
+  librería PBT (jqwik/quickcheck) y no se añadió ninguna: la propiedad se
+  ejercita con un DAG fixture de oráculo literal, invariantes sobre la
+  taxonomía real y 120 DAGs generados con `Random` de semilla fija cuyo
+  cierre esperado se calcula por expansión hasta punto fijo (método distinto
+  del recorrido del servicio), como en R-602.
+- Contraste de base: en esta rama R-501 figura EN CURSO y R-502 PENDIENTE en
+  el ROADMAP (no «hechas»); por eso este incremento no deriva aristas de
+  clasificaciones persistidas. Las únicas aristas son las de la taxonomía,
+  tipo `SUGERENCIA_PEDAGOGICA`, versión `taxonomia-v1`; no hay tipo
+  `REQUISITO_DECLARADO` y una clasificación en BD (con `prerequisites`
+  propios) no crea aristas —probado en PostgreSQL sembrando una ficha con
+  `Grafos` como prerrequisito de `Arrays` y comprobando que el grafo
+  expuesto es exactamente el de la taxonomía—. Desempate documentado: Kahn
+  FIFO por orden de declaración. Sin migración ni persistencia nueva.
+- RED (TDD): `cd backend && ./mvnw -B test
+  -Dtest=PrerequisiteGraphTest,PrerequisiteGraphDbTest` falló en compilación
+  por ausencia de `PrerequisiteGraph`/`WorkspaceApi` cableado (funcionalidad
+  inexistente), antes de implementar.
+- GREEN dirigido, misma orden: **13/13** (`PrerequisiteGraphTest` 9: orden
+  topológico exacto del fixture con el desempate FIFO, validez y
+  determinismo entre llamadas sobre la taxonomía real, nodo aislado con
+  nivel 0, cierre transitivo literal (e→{a,b,c,d}), dependientes y niveles
+  por oráculo manual, aristas exactas, `validateProposedEdges` rechaza ciclo/
+  auto-arista/desconocidos del estilo del anexo/duplicadas sin mutar el
+  grafo, carga con ciclo o auto-arista rechazada, invariantes en 120 DAGs
+  con semilla; `PrerequisiteGraphDbTest` 4 en PostgreSQL 17.12 real vía
+  Testcontainers con Flyway V1–V10: grafo = taxonomía (20 nodos, versión,
+  sin arista desde la clasificación sembrada), readiness de Arrays con
+  `CON_EVIDENCIA` (INCLUDED+AUTONOMOUS en Bucles), `SIN_EVIDENCIA` (solo
+  REVIEW + EXCLUDED atribuible en Enteros, 0 elegibles de 2 atribuibles) y
+  `SIN_DATOS` (nada en Condicionales, indirecta a distancia 2), resolución
+  por id y por nombre, anexo/desconocido/blanco → `Api` 400
+  `concepto_no_canonico`, endpoints HTTP de ambos GET con ese 400).
+  La evidencia elegible reutiliza la única constante SQL `BktShadow.ELIGIBLE`
+  (ahora package-private, sin cambio semántico para BKT).
+- No-bloqueo por construcción: `grep PrerequisiteGraph` sobre
+  `backend/src/main/java` solo lo encuentra en su clase, en el comentario de
+  `BktShadow` y en los dos GET de `WorkspaceApi`; catálogo, plan y selección
+  de problemas no lo consultan y esta PR no los toca. Ambas respuestas
+  llevan `blocksFreeChoice=false` (probado por HTTP y en servicio).
+- Regresión completa: `cd backend && ./mvnw -B test` →
+  **193 pruebas, 0 fallos, 0 errores, BUILD SUCCESS**. `scripts/task check`
+  no se ejecutó en este incremento; sin frontend.
+- Límites: R-506 queda EN CURSO en rama, no HECHA —las aristas revisadas las
+  aportarán R-502/lotes reales con tipo propio separado, y recomendar con el
+  grafo es R-507/R-609—. La preparación es estimación derivada de evidencia
+  elegible, no dominio ni probabilidad; con las exclusiones reales
+  (concepto nulo en EXCLUDED) una observación no atribuible da `SIN_DATOS`
+  para ese concepto, nunca un falso negativo. `validateProposedEdges` no
+  tiene endpoint (validación pura para futuras ediciones del artefacto).

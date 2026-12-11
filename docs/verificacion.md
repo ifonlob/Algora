@@ -722,3 +722,33 @@ Secuencia reproducida en PostgreSQL desechable, con las cabeceras de escritura d
 - `scripts/task check`: 16 pruebas Maven, tipos, build y sintaxis. No se
   usaron proveedores externos ni datos personales. La
   campaña de cuotas, latencia y respuestas del proveedor sigue en R-405.
+
+### Lotes revisables de muestras (R-204)
+
+- 11 de diciembre de 2026, `feature/r-204-lotes-muestras` desde `2cf3184`.
+  F-002/F-003/F-008, NF-003, INV-03/06/07, E2E-05. Migración V9 aditiva
+  (`BATCH` + `batch_ids` en `import_job`); sin cambios en la copia v3.
+- `ImporterBatchTest` (5 pruebas) + regresión `ImporterPersistenceTest`
+  (5) sobre PostgreSQL 17 real con los dobles DNS/HTTP existentes, sin red
+  real: lote mixto (preparada, omitida sin petición, sin muestra, fallo 404
+  con conservación intacta de la ficha previa), correspondencia de la
+  muestra persistida con la huella vigente, reejecución sin red ni
+  duplicados, validaciones sin crear jobs (vacío, 51 ids, duplicados,
+  fuera de rango, nulo en la lista), solo omitidas → DONE y un único fallo
+  → FAILED. El frontend renderiza `errors` como strings
+  (`CatalogScreen`), formato conservado (`#<id> <CODIGO>: <detalle>`).
+- Ejecutado por el agente principal el 2026-12-11:
+  `./mvnw -B test -Dtest=ImporterBatchTest,ImporterPersistenceTest` →
+  10/10, `BUILD SUCCESS` (con el método `importBatch` completado tras la
+  interrupción de la sesión de implementación).
+- Batería completa en la continuación de la misma rama (2026-12-11):
+  `cd backend && ./mvnw -B test` → **151 pruebas, 0 fallos, 0 errores**,
+  `BUILD SUCCESS` (incluye `ImporterBatchTest` 5/5 e
+  `ImporterPersistenceTest` 5/5 sobre PostgreSQL 17.12 real vía
+  Testcontainers, con Flyway V1–V9). `scripts/task check` no se ejecutó en
+  este incremento.
+- Límites: los ids del lote son explícitos (sin planificación automática);
+  no se ejecutó ningún lote contra el catálogo oficial, así que el criterio
+  de cierre M2 de lotes con cobertura real sigue abierto en el ROADMAP.
+  Skills no disponibles por carga nativa: se continuó con el patrón JDBC y
+  los dobles existentes, registrándolo aquí.

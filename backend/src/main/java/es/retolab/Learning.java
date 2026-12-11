@@ -149,6 +149,22 @@ class Learning {
     private record ClassificationCapture(boolean stale, String reviewedSource) {}
     private record Activity(Catalog.Problem problem, List<Evidence> runs, Set<Integer> autonomous, Set<Integer> reviewed) {}
     private record Eligible(Activity activity, String primary, List<String> concepts) {}
+    /** Resultado interno de v2 (R-507): sugerencias elegidas y, por familia, el pool ordenado del que salieron. */
+    private record SuggestionComputation(List<Suggestion> suggestions, List<Eligible> reviewPool,
+                                         List<Eligible> reinforcePool, List<Eligible> nextPool) {}
+    /**
+     * Candidato de la foto híbrida (R-609): el pool ya ordenado por v2 dentro de
+     * su familia ({@code baseOrder} = puesto en ese pool), con la fecha de
+     * repaso vigente (futura incluida, no solo vencidos) y la última actividad
+     * de la ventana de 60 días de R-507 (nula si no hubo ejecuciones en ella).
+     */
+    record HybridSource(int problemId, String title, String family, String primaryConcept,
+                        LocalDate reviewAt, OffsetDateTime lastActivityAt, int baseOrder) {}
+    /** Foto de datos del comparador sombra R-609: pools v2, sugerencias v2 elegidas y preferencias. */
+    record HybridSnapshot(List<HybridSource> candidates, List<Suggestion> v2Suggestions,
+                          Preferences preferences, OffsetDateTime computedAt) {}
+    private record ActivityData(Challenge resume, List<Challenge> due, Map<Integer, LocalDate> dueDates,
+                                List<Activity> activity, List<Skill> skills, List<Observation> observations) {}
     private record SessionEvidence(int problemId, boolean subsequentReview) {}
     private record CorrectionCases(UUID before, UUID after) {}
 
@@ -408,6 +424,30 @@ class Learning {
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     Dashboard dashboard() {
         Preferences prefs = workspace().preferences();
+        var data = activityData(prefs);
+        var suggestions = suggestions(data.activity(), data.due(), data.dueDates(), data.observations(), data.skills(), prefs);
+        Weekly week = db.one("""
+                SELECT
+                  (SELECT count(*) FROM execution WHERE created_at>now()-interval '7 days') AS executions,
+                  (SELECT count(*) FROM tutoring WHERE state='DONE' AND created_at>now()-interval '7 days') AS hints,
+                  (SELECT count(*) FROM practice_session WHERE finished_at>now()-interval '7 days'
+                     AND btrim(reflection)<>'') AS reflections,
+                  (SELECT count(*) FROM practice_session WHERE review AND finished_at>now()-interval '7 days') AS reviews,
+                  (SELECT count(DISTINCT e.problem_id)
+                """ + CASE_RELATIONS + " WHERE " + CORRECTION_MATCH
+                + " AND EXISTS (SELECT 1 " + CORRECTION_WITNESS + ")) AS corrections",
+                (r, n) -> new Weekly(r.getInt(1), r.getInt(2), r.getInt(3), r.getInt(4), r.getInt(5)));
+        return new Dashboard(data.resume(), data.due(), suggestions, data.skills(), data.observations(), activeSession(), week, RULE_VERSION,
+                SUGGESTION_POLICY);
+    }
+
+    /**
+     * Foto de actividad común de {@link #dashboard()} y de la comparativa
+     * híbrida en sombra (R-609): las mismas consultas y reglas vigentes, para
+     * que ambas comparaciones lean la misma foto de datos. Extraída sin
+     * cambiar ninguna consulta.
+     */
+    private ActivityData activityData(Preferences prefs) {
         var classified = catalog.classifiedForLearning();
         Challenge resume = db.one("""
                 SELECT p.id,p.title,st.review_at FROM draft d JOIN problem p ON p.id=d.problem_id
@@ -441,20 +481,50 @@ class Learning {
             dueDates.put(problemId, row.getObject(2, LocalDate.class));
             return problemId;
         });
-        var suggestions = suggestions(activity, due, dueDates, observations, skills, prefs);
-        Weekly week = db.one("""
-                SELECT
-                  (SELECT count(*) FROM execution WHERE created_at>now()-interval '7 days') AS executions,
-                  (SELECT count(*) FROM tutoring WHERE state='DONE' AND created_at>now()-interval '7 days') AS hints,
-                  (SELECT count(*) FROM practice_session WHERE finished_at>now()-interval '7 days'
-                     AND btrim(reflection)<>'') AS reflections,
-                  (SELECT count(*) FROM practice_session WHERE review AND finished_at>now()-interval '7 days') AS reviews,
-                  (SELECT count(DISTINCT e.problem_id)
-                """ + CASE_RELATIONS + " WHERE " + CORRECTION_MATCH
-                + " AND EXISTS (SELECT 1 " + CORRECTION_WITNESS + ")) AS corrections",
-                (r, n) -> new Weekly(r.getInt(1), r.getInt(2), r.getInt(3), r.getInt(4), r.getInt(5)));
-        return new Dashboard(resume, due, suggestions, skills, observations, activeSession(), week, RULE_VERSION,
-                SUGGESTION_POLICY);
+        return new ActivityData(resume, due, dueDates, activity, skills, observations);
+    }
+
+    /**
+     * Foto para la comparativa híbrida en sombra (R-609): los pools por
+     * familia ya ordenados por {@code recomendaciones-v2} (el primer elemento
+     * de cada pool es, por construcción, la sugerencia v2 de esa familia) más
+     * las sugerencias v2 elegidas. Solo lectura: no escribe nada y no altera
+     * {@link #dashboard()} ni las reglas {@code pedagogia-v1}. La fecha de
+     * repaso de cada candidato es la vigente en {@code study} (incluidas las
+     * futuras, que v2 no lista como vencidas) y la última actividad es la de
+     * la ventana de 60 días ya usada por v2.
+     */
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    HybridSnapshot hybridSnapshot(OffsetDateTime computedAt) {
+        if (computedAt == null) {
+            throw new IllegalArgumentException("La foto híbrida en sombra exige un computedAt explícito.");
+        }
+        Preferences prefs = workspace().preferences();
+        var data = activityData(prefs);
+        var computation = computeSuggestions(data.activity(), data.due(), data.dueDates(), data.observations(), data.skills(), prefs);
+        Map<Integer, LocalDate> reviewDates = new HashMap<>();
+        db.sql.query("SELECT problem_id,review_at FROM study WHERE review_at IS NOT NULL ORDER BY problem_id",
+                (row, n) -> {
+                    reviewDates.put(row.getInt(1), row.getObject(2, LocalDate.class));
+                    return null;
+                });
+        var candidates = new ArrayList<HybridSource>();
+        addPool(candidates, Hybrid.FAMILY_REVIEW, computation.reviewPool(), reviewDates);
+        addPool(candidates, Hybrid.FAMILY_REINFORCE, computation.reinforcePool(), reviewDates);
+        addPool(candidates, Hybrid.FAMILY_NEXT, computation.nextPool(), reviewDates);
+        return new HybridSnapshot(List.copyOf(candidates), computation.suggestions(), prefs, computedAt);
+    }
+
+    private static void addPool(List<HybridSource> candidates, String family, List<Eligible> pool,
+                                Map<Integer, LocalDate> reviewDates) {
+        for (int i = 0; i < pool.size(); i++) {
+            Eligible eligible = pool.get(i);
+            var problem = eligible.activity().problem();
+            OffsetDateTime lastActivity = eligible.activity().runs().stream()
+                    .map(Evidence::at).filter(java.util.Objects::nonNull).max(OffsetDateTime::compareTo).orElse(null);
+            candidates.add(new HybridSource(problem.id(), problem.title(), family, eligible.primary(),
+                    reviewDates.get(problem.id()), lastActivity, i));
+        }
     }
 
     private List<Evidence> activityEvidence() {
@@ -668,6 +738,14 @@ class Learning {
      */
     private List<Suggestion> suggestions(List<Activity> items, List<Challenge> due, Map<Integer, LocalDate> dueDates,
                                          List<Observation> observations, List<Skill> skills, Preferences prefs) {
+        return computeSuggestions(items, due, dueDates, observations, skills, prefs).suggestions();
+    }
+
+    // R-609: mismo cálculo que suggestions() (sin cambiar predicados ni orden),
+    // capturando además el pool ordenado de cada familia para la comparativa
+    // sombra: el primer elemento de cada pool es la sugerencia v2 elegida.
+    private SuggestionComputation computeSuggestions(List<Activity> items, List<Challenge> due, Map<Integer, LocalDate> dueDates,
+                                         List<Observation> observations, List<Skill> skills, Preferences prefs) {
         int maxLevel = prefs.minutes() != null && prefs.minutes() < 15 ? 1 : 2;
         Set<String> goalConcepts = prefs.concepts() == null ? Set.of() : new HashSet<>(prefs.concepts());
         Set<String> practicedConcepts = new HashSet<>();
@@ -689,10 +767,12 @@ class Learning {
 
         Map<Integer, Integer> dueOrder = new HashMap<>();
         for (int i = 0; i < due.size(); i++) dueOrder.put(due.get(i).id(), i);
-        eligible.stream()
+        var reviewPool = eligible.stream()
                 .filter(e -> dueOrder.containsKey(e.activity().problem().id()))
                 .sorted(Comparator.comparingInt((Eligible e) -> dueOrder.get(e.activity().problem().id()))
                         .thenComparingInt(e -> e.activity().problem().id()))
+                .toList();
+        reviewPool.stream()
                 .findFirst()
                 .ifPresent(chosen -> {
                     int id = chosen.activity().problem().id();
@@ -720,12 +800,14 @@ class Learning {
                         (Eligible e) -> e.concepts().stream().anyMatch(goalConcepts::contains) ? 1 : 0).reversed())
                 .thenComparingInt(e -> level(e.activity()))
                 .thenComparingInt(e -> e.activity().problem().id());
-        eligible.stream()
+        var reinforcePool = eligible.stream()
                 .filter(e -> !selected.contains(e.activity().problem().id()))
                 .filter(e -> !e.activity().autonomous().contains(e.activity().problem().id()))
                 .filter(e -> e.concepts().stream().anyMatch(goalConcepts::contains)
                         || observationsByProblem.containsKey(e.activity().problem().id()))
                 .sorted(reinforceOrder)
+                .toList();
+        reinforcePool.stream()
                 .findFirst()
                 .ifPresent(chosen -> {
                     int id = chosen.activity().problem().id();
@@ -772,12 +854,14 @@ class Learning {
                                 e.activity().problem().id(), List.of()).size()).reversed())
                 .thenComparingInt(e -> level(e.activity()))
                 .thenComparingInt(e -> e.activity().problem().id());
-        eligible.stream()
+        var nextPool = eligible.stream()
                 .filter(e -> !selected.contains(e.activity().problem().id()))
                 .filter(e -> e.activity().runs().isEmpty())
                 .filter(e -> goalConcepts.contains(e.primary())
                         || !practisedPrerequisites.getOrDefault(e.activity().problem().id(), List.of()).isEmpty())
                 .sorted(nextOrder)
+                .toList();
+        nextPool.stream()
                 .findFirst()
                 .ifPresent(chosen -> {
                     int id = chosen.activity().problem().id();
@@ -801,7 +885,7 @@ class Learning {
                     selected.add(id);
                     result.add(suggestion("NEXT", chosen, codes, factors, String.join(" ", reasons), List.of()));
                 });
-        return result;
+        return new SuggestionComputation(List.copyOf(result), reviewPool, reinforcePool, nextPool);
     }
 
     private static Suggestion suggestion(String family, Eligible chosen, List<String> reasonCodes,

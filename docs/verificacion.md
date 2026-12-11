@@ -1206,3 +1206,59 @@ Secuencia reproducida en PostgreSQL desechable, con las cabeceras de escritura d
   vacía en vez de un texto explícito de «datos insuficientes»; la
   visualización de razones es R-509. Contrato en
   [arquitectura](arquitectura.md#recomendador-explicable-recomendaciones-v2-r-507).
+
+### Recomendador híbrido en sombra (R-609)
+
+- 11 de diciembre de 2026, rama `feature/r-609-recomendador-hibrido`
+  apilada sobre R-605 (`3633fc9`), merge R-507 (`329b2c9`) y arreglo de
+  aridad (`0a1f4b3`), sin push ni PR: el agente principal conserva Git/PR.
+  Sin migración nueva y sin dependencias nuevas. Skills
+  `property-based-testing` y `test-driven-development` cargadas por la
+  herramienta `skill` en esta sesión; el `pom.xml` no gana dependencia
+  PBT (las propiedades del núcleo se comprueban con los 32 subconjuntos
+  de factores contra un oráculo manual y un barrido de semilla fija,
+  sin añadir jqwik). Hubo RED previo: `HybridTest` se escribió antes que
+  `Hybrid` y falló por símbolo ausente (compilación), y pasó tras la
+  implementación mínima del núcleo (12/12).
+- Qué se comprobó: núcleo puro `Hybrid` (`hibrido-v1`) — pesos que suman
+  1 y factor de grafo diferido sin peso; renormalización sobre subconjuntos
+  (denominador = pesos presentes); ausente (`null`, sin score, ruta base
+  `personalizacion: AUSENTE`) ≠ cero observado (presente, con su peso);
+  determinismo bajo permutación y desempate por orden base de v2 e id;
+  diversidad por concepto primario; categorías REVIEW/REINFORCE/NEXT sin
+  mezclarse y con orden de familia fijo; mapeos exactos de cercanía a la
+  banda Elo 0.60–0.80, urgencia de repaso (horizonte 90 días) y novedad
+  (ventana de 60 días de R-507); rechazo de factores fuera de [0,1].
+  Integración sobre PostgreSQL 17 real vía Testcontainers (Flyway hasta
+  V13, fixtures 609xxx): el endpoint compara el top híbrido con la
+  sugerencia `recomendaciones-v2` de la misma familia sobre la misma foto
+  (en el fixture, REINFORCE diverge: v2 elige por id y el híbrido reordena
+  al candidato sin maestría BKT, renormizando sin el peso de necesidad);
+  `repaso` usa primero `study.review_at` y solo sin fecha vigente la
+  propuesta FSRS (vencida ⇒ 1.0; a 45 días ⇒ 0.5); sin factores de modelo
+  la necesidad y el repaso son `null` y no cero, con la adecuación anclada
+  por el nivel revisado vigente; BD vacía ⇒ las tres familias declaradas,
+  vacías y sin error. Tras la comparativa, `study` y las sugerencias del
+  dashboard quedan intactos (la lectura solo puede reproyectar los
+  snapshots derivados de BKT/Elo/FSRS, como ya hacen esos servicios).
+- Comandos ejecutados el 2026-12-11 en `backend/`:
+  `./mvnw -B -Dtest=HybridTest test` → **12/12, BUILD SUCCESS** (tras el
+  RED inicial por símbolo ausente);
+  `./mvnw -B -Dtest=HybridTest,HybridShadowTest test` →
+  **16/16, BUILD SUCCESS**;
+  `./mvnw -B -Dtest=RecommendationsTest,BktShadowTest,EloShadowTest,FsrsShadowTest,ObservationsTest,ClassificationReviewTest test`
+  → **84/84, BUILD SUCCESS** (el refactor que captura los pools de v2 no
+  altera su comportamiento);
+  `./mvnw -B test` (batería completa) → **287 pruebas, 0 fallos,
+  0 errores, BUILD SUCCESS** (2 min 39 s; 16 nuevas: 12 puras + 4 de
+  integración). Frontend no ejecutado (sin cambios de frontend).
+- Límites honestos: pesos de §8.2 sin calibrar (hipótesis `hibrido-v1`);
+  sin datos reales suficientes para necesidad/repaso en la mayoría de
+  candidatos, la comparación es mecánica y **no concluyente** —deciden
+  R-610 (perfiles sintéticos y evaluación temporal) y R-607
+  (incorporación)—; el factor de grafo (R-506) sigue diferido por no estar
+  en esta base apilada, con su hueco de peso declarado y sin renormalizar
+  contra él; la adecuación usa el nivel revisado vigente para la D (no la
+  fila histórica `elo_anchor`) y el rating Elo aunque no haya aplicadas
+  (rating inicial de la política), documentado en el contrato. R-609 queda
+  EN CURSO en rama: falta integración y la evaluación de R-610.

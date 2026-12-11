@@ -1,0 +1,210 @@
+package es.retolab;
+
+import java.time.LocalDate;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import org.springframework.stereotype.Service;
+
+/**
+ * Comparativa sombra del recomendador híbrido (R-609, política
+ * {@code hibrido-v1}) contra las reglas vigentes
+ * ({@code recomendaciones-v2}, R-507). Solo lectura: no persiste rankings
+ * (sin migración), no escribe {@code study} ni el dashboard y no cambia qué
+ * se sugiere. Reutiliza las lecturas sombra existentes de cada modelo; las
+ * únicas escrituras derivadas posibles son las que esos propios servicios ya
+ * hacen al leer (reproyectar sus snapshots), nunca una nueva.
+ *
+ * <p><b>Foto única de datos.</b> Los pools por familia y las sugerencias v2
+ * salen de la misma lectura repetible que el dashboard
+ * ({@link Learning#hybridSnapshot}), con el mismo universo elegible y el
+ * mismo orden base de v2 dentro de cada familia. El híbrido solo reordena
+ * dentro de cada categoría (REVIEW antes que REINFORCE/NEXT, como en v2);
+ * la sugerencia v2 de la familia es el primer elemento de su pool por
+ * construcción y se devuelve al lado del top híbrido para comparar.
+ *
+ * <p><b>Qué dato alimenta cada factor y por qué no se solapan</b> (un mismo
+ * dato no cuenta dos veces; cada factor usa una sola fuente por candidato):
+ * <ul>
+ *   <li>{@code necesidad} ← maestría BKT ({@code BktShadow}) del concepto
+ *       primario: {@code 1 − mastery}. AUSENTE si el concepto no tiene
+ *       observaciones elegibles BKT (conteo 0; la maestría inicial nunca se
+ *       disfraza de evidencia). No interviene en ningún otro factor.</li>
+ *   <li>{@code adecuacion} ← rating Elo global ({@code EloShadow}) frente a
+ *       la dificultad anclada por nivel revisado vigente del reto
+ *       ({@code Catalog.reviewedLevel} → {@code Elo.INITIAL_V1}), mapeada con
+ *       {@link Hybrid#bandCloseness} a la banda hipótesis 0.60–0.80.
+ *       AUSENTE sin nivel revisado vigente (sin ancla). Usar el nivel
+ *       vigente —y no la fila histórica {@code elo_anchor}— es deliberado:
+ *       la adecuación juzga el reto futuro, no el aplicado en su día; la
+ *       maestría BKT por concepto y el rating Elo global son constructos
+ *       distintos aunque deriven del mismo historial de resueltos.</li>
+ *   <li>{@code repaso} ← una sola fecha por candidato: primero la vigente
+ *       {@code study.review_at}; solo si falta, la propuesta FSRS
+ *       ({@code FsrsShadow}) de ese problema. Mapeo
+ *       {@link Hybrid#reviewUrgency}. AUSENTE sin ninguna de las dos. La
+ *       fecha vigente manda porque es el calendario operativo; la propuesta
+ *       en sombra solo rellena su ausencia en {@code hibrido-v1}.</li>
+ *   <li>{@code novedad} ← última ejecución de la actividad de 60 días de
+ *       R-507 para ese reto (o ninguna en la ventana), mapeada con
+ *       {@link Hybrid#novelty}. No usa sesiones ni maestría: es actividad.</li>
+ *   <li>{@code objetivo} ← preferencias: 1 si el primario está entre los
+ *       conceptos objetivo declarados, 0 si no (cero observado).
+ *       AUSENTE solo en el núcleo puro si el llamante no aporta preferencias;
+ *       aquí las preferencias siempre existen (posiblemente vacías).</li>
+ * </ul>
+ *
+ * <p><b>Reloj controlado.</b> {@code computedAt} entra por parámetro (la
+ * respuesta lo declara); ningún {@code now()} escondido en el cálculo de
+ * factores. Las lecturas de actividad de v2 (60/30 días) conservan sus
+ * propias ventanas SQL vigentes, igual que el dashboard.
+ *
+ * <p><b>Grafo diferido.</b> El factor de preparación de prerrequisitos
+ * ({@code grafo_prerrequisitos}, R-506) no está en {@code hibrido-v1}: su
+ * código vive en {@code develop} y no en esta base apilada. Se declara en
+ * {@code deferredFactors} y no renormaliza contra ningún peso fantasma.
+ */
+@Service
+class HybridShadow {
+    static final String MODE = "shadow";
+    static final int MAX_PER_FAMILY = 200;
+
+    record Weights(double necesidad, double adecuacion, double repaso, double novedad, double objetivo) {}
+
+    static final Weights WEIGHTS = new Weights(Hybrid.WEIGHT_NECESIDAD, Hybrid.WEIGHT_ADECUACION,
+            Hybrid.WEIGHT_REPASO, Hybrid.WEIGHT_NOVEDAD, Hybrid.WEIGHT_OBJETIVO);
+
+    record FamilyComparison(String family, List<Hybrid.ScoredCandidate> hybrid,
+                            Learning.Suggestion v2Suggestion, int totalCandidates, boolean truncated) {
+        FamilyComparison {
+            hybrid = List.copyOf(hybrid);
+        }
+    }
+
+    record ShadowReport(String mode, boolean calibrated, String policyVersion, Weights weights,
+                        List<String> deferredFactors, List<FamilyComparison> families,
+                        OffsetDateTime computedAt) {
+        ShadowReport {
+            deferredFactors = List.copyOf(deferredFactors);
+            families = List.copyOf(families);
+        }
+    }
+
+    private final Learning learning;
+    private final Catalog catalog;
+    private final BktShadow bktShadow;
+    private final EloShadow eloShadow;
+    private final FsrsShadow fsrsShadow;
+
+    HybridShadow(Learning learning, Catalog catalog, BktShadow bktShadow, EloShadow eloShadow, FsrsShadow fsrsShadow) {
+        this.learning = learning;
+        this.catalog = catalog;
+        this.bktShadow = bktShadow;
+        this.eloShadow = eloShadow;
+        this.fsrsShadow = fsrsShadow;
+    }
+
+    /**
+     * Compara, sobre la misma foto, el ranking híbrido (factores explicados
+     * por candidato) con la elección de {@code recomendaciones-v2} por
+     * familia. Categorías en orden REVIEW, REINFORCE, NEXT (las tres se
+     * devuelven siempre, vacías si no hay candidatos, para que la ausencia
+     * sea explícita). Acotado a {@link #MAX_PER_FAMILY} por familia con
+     * {@code totalCandidates}/{@code truncated}.
+     */
+    ShadowReport shadow(OffsetDateTime computedAt) {
+        if (computedAt == null) {
+            throw new IllegalArgumentException("La comparativa híbrida en sombra exige un computedAt explícito.");
+        }
+        var snapshot = learning.hybridSnapshot(computedAt);
+        LocalDate today = computedAt.withOffsetSameInstant(ZoneOffset.UTC).toLocalDate();
+        Set<String> goalConcepts = snapshot.preferences().concepts() == null
+                ? Set.of() : new HashSet<>(snapshot.preferences().concepts());
+
+        // Una lectura por modelo dueño, reutilizando sus servicios sombra.
+        double eloRating = eloShadow.shadow().rating();
+        Map<String, Double> necesidadByConcept = new HashMap<>();
+        for (Learning.HybridSource source : snapshot.candidates()) {
+            necesidadByConcept.computeIfAbsent(source.primaryConcept(), concept -> necesidad(concept));
+        }
+        Map<Integer, FsrsShadow.ProblemShadow> fsrsByProblem = new HashMap<>();
+        for (Learning.HybridSource source : snapshot.candidates()) {
+            // FSRS solo se consulta donde falta la fecha vigente: es el fallback
+            // documentado y evita reproyectar snapshots sin necesidad.
+            if (source.reviewAt() == null) {
+                fsrsByProblem.computeIfAbsent(source.problemId(),
+                        problemId -> fsrsShadow.recompute(problemId, computedAt));
+            }
+        }
+
+        Map<String, List<Hybrid.Candidate>> candidatesByFamily = new LinkedHashMap<>();
+        for (String family : Hybrid.FAMILY_ORDER) {
+            candidatesByFamily.put(family, new ArrayList<>());
+        }
+        for (Learning.HybridSource source : snapshot.candidates()) {
+            candidatesByFamily.get(source.family()).add(toCandidate(source, today, eloRating,
+                    necesidadByConcept.get(source.primaryConcept()), goalConcepts,
+                    fsrsByProblem.get(source.problemId())));
+        }
+
+        var families = new ArrayList<FamilyComparison>();
+        for (String family : Hybrid.FAMILY_ORDER) {
+            var ranked = Hybrid.rankFamily(candidatesByFamily.get(family));
+            var listed = ranked.size() > MAX_PER_FAMILY ? ranked.subList(0, MAX_PER_FAMILY) : ranked;
+            Learning.Suggestion v2 = snapshot.v2Suggestions().stream()
+                    .filter(suggestion -> family.equals(suggestion.family()))
+                    .findFirst().orElse(null);
+            families.add(new FamilyComparison(family, listed, v2, ranked.size(), ranked.size() > listed.size()));
+        }
+        return new ShadowReport(MODE, false, Hybrid.VERSION, WEIGHTS,
+                List.of(Hybrid.DEFERRED_GRAPH_FACTOR), families, computedAt);
+    }
+
+    private Hybrid.Candidate toCandidate(Learning.HybridSource source, LocalDate today, double eloRating,
+                                         Double necesidad, Set<String> goalConcepts,
+                                         FsrsShadow.ProblemShadow fsrs) {
+        Double adecuacion = adecuacion(source.problemId(), eloRating);
+        LocalDate effectiveDue = source.reviewAt();
+        if (effectiveDue == null && fsrs != null && FsrsShadow.STATUS_CON_PROPUESTA.equals(fsrs.status())) {
+            effectiveDue = fsrs.proposedReviewAt();
+        }
+        Double repaso = effectiveDue == null ? null : Hybrid.reviewUrgency(today, effectiveDue);
+        double novedad = Hybrid.novelty(source.lastActivityAt(), today);
+        double objetivo = goalConcepts.contains(source.primaryConcept()) ? 1.0 : 0.0;
+        return new Hybrid.Candidate(source.problemId(), source.title(), source.family(),
+                source.primaryConcept(), source.baseOrder(), necesidad, adecuacion, repaso, novedad, objetivo);
+    }
+
+    /** 1 − maestría BKT del concepto; AUSENTE (null) si no hay observaciones elegibles BKT. */
+    private Double necesidad(String concept) {
+        if (concept == null || concept.isBlank() || concept.length() > Catalog.MAX_CONCEPT_LENGTH) {
+            return null;
+        }
+        BktShadow.State state = bktShadow.recompute(concept);
+        if (state.observations() == 0) {
+            return null;
+        }
+        double value = 1.0 - state.mastery();
+        return Double.isFinite(value) && value >= 0.0 && value <= 1.0 ? value : null;
+    }
+
+    /**
+     * Cercanía a la banda hipótesis 0.60–0.80 de la esperanza Elo con la D
+     * anclada por el nivel revisado vigente del reto. AUSENTE (null) sin
+     * nivel revisado vigente: una provisional nunca ancla ni aquí.
+     */
+    private Double adecuacion(int problemId, double eloRating) {
+        Catalog.ReviewedLevel reviewed = catalog.reviewedLevel(problemId);
+        if (reviewed == null) {
+            return null;
+        }
+        double difficulty = Elo.INITIAL_V1.difficultyForLevel(reviewed.level());
+        return Hybrid.bandCloseness(Elo.expected(eloRating, difficulty));
+    }
+}

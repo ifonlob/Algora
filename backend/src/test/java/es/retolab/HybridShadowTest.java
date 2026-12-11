@@ -1,0 +1,347 @@
+package es.retolab;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.offset;
+import static org.hamcrest.Matchers.nullValue;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.SerializationFeature;
+import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+import java.time.LocalDate;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.http.converter.json.MappingJackson2HttpMessageConverter;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import org.springframework.transaction.support.TransactionTemplate;
+import org.testcontainers.containers.PostgreSQLContainer;
+import org.testcontainers.junit.jupiter.Container;
+import org.testcontainers.junit.jupiter.Testcontainers;
+
+/**
+ * Comparativa híbrida en sombra (R-609) sobre PostgreSQL 17 real
+ * (Testcontainers, Flyway hasta V13): mismo pool que v2 por familia, top
+ * híbrido con factores explicados junto a la elección de
+ * {@code recomendaciones-v2}, factores de modelo ausentes como {@code null}
+ * (nunca 0), y cero escrituras en {@code study} ni en el dashboard.
+ */
+@Testcontainers
+class HybridShadowTest {
+
+    @Container
+    static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:17")
+            .withDatabaseName("testdb")
+            .withUsername("test")
+            .withPassword("test");
+
+    private static JdbcTemplate jdbc;
+    private static Db dbWrapper;
+    private static Practice practice;
+    private static Catalog catalog;
+    private static Learning learning;
+    private static BktShadow bktShadow;
+    private static EloShadow eloShadow;
+    private static FsrsShadow fsrsShadow;
+    private static HybridShadow hybrid;
+
+    @BeforeAll
+    static void setupDatabase() {
+        postgres.start();
+        DriverManagerDataSource dataSource = new DriverManagerDataSource(
+                postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword());
+        jdbc = new JdbcTemplate(dataSource);
+        var json = new ObjectMapper();
+        var transactionTemplate = new TransactionTemplate(new DataSourceTransactionManager(dataSource));
+        org.flywaydb.core.Flyway.configure()
+                .dataSource(postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword())
+                .locations("classpath:db/migration").load().migrate();
+        dbWrapper = new Db(jdbc, json, transactionTemplate);
+        practice = new Practice(dbWrapper);
+        catalog = new Catalog(dbWrapper, practice);
+        learning = new Learning(dbWrapper, catalog, practice);
+        bktShadow = new BktShadow(dbWrapper);
+        eloShadow = new EloShadow(dbWrapper, catalog);
+        fsrsShadow = new FsrsShadow(dbWrapper);
+        hybrid = new HybridShadow(learning, catalog, bktShadow, eloShadow, fsrsShadow);
+    }
+
+    @AfterAll
+    static void teardown() {
+        if (postgres != null) postgres.stop();
+    }
+
+    @BeforeEach
+    void cleanup() {
+        jdbc.update("DELETE FROM bkt_shadow_snapshot");
+        jdbc.update("DELETE FROM elo_shadow_snapshot");
+        jdbc.update("DELETE FROM elo_anchor");
+        jdbc.update("DELETE FROM fsrs_shadow_snapshot");
+        jdbc.update("DELETE FROM learning_observation WHERE problem_id BETWEEN 609000 AND 609999");
+        jdbc.update("DELETE FROM practice_session WHERE problem_id BETWEEN 609000 AND 609999");
+        jdbc.update("DELETE FROM execution_case WHERE problem_id BETWEEN 609000 AND 609999");
+        jdbc.update("DELETE FROM execution WHERE problem_id BETWEEN 609000 AND 609999");
+        jdbc.update("DELETE FROM revision WHERE problem_id BETWEEN 609000 AND 609999");
+        jdbc.update("DELETE FROM draft WHERE problem_id BETWEEN 609000 AND 609999");
+        jdbc.update("DELETE FROM study WHERE problem_id BETWEEN 609000 AND 609999");
+        jdbc.update("DELETE FROM test_case WHERE problem_id BETWEEN 609000 AND 609999");
+        jdbc.update("DELETE FROM problem_source WHERE problem_id BETWEEN 609000 AND 609999");
+        jdbc.update("DELETE FROM problem WHERE id BETWEEN 609000 AND 609999");
+        jdbc.update("UPDATE workspace SET settings='{}'::jsonb");
+    }
+
+    private static String fingerprint(int id) {
+        return String.format("%064d", id);
+    }
+
+    private void preferences(List<String> concepts) throws Exception {
+        jdbc.update("UPDATE workspace SET settings=?::jsonb", new ObjectMapper().writeValueAsString(Map.of(
+                "goal", "", "minutes", 25, "concepts", concepts,
+                "intervals", List.of(2, 7, 21), "allowAi", false, "dismissed", List.of())));
+    }
+
+    /** Problema con clasificación revisada vigente (reviewed_source = huella actual) y muestra pública. */
+    private void classified(int id, List<String> concepts, int level) throws Exception {
+        String conceptsJson = new ObjectMapper().writeValueAsString(concepts);
+        String pedagogy = "{\"level\":" + level + ",\"concepts\":" + conceptsJson
+                + ",\"prerequisites\":[]}";
+        jdbc.update("""
+                INSERT INTO problem(id,title,personal_only,reviewed_source,pedagogy)
+                VALUES (?, ?, false, ?, ?::jsonb)
+                """, id, "Reto sintético " + id, fingerprint(id), pedagogy);
+        jdbc.update("""
+                INSERT INTO problem_source(problem_id,fingerprint,current,metadata)
+                VALUES (?, ?, true, '{}'::jsonb)
+                """, id, fingerprint(id));
+        jdbc.update("""
+                INSERT INTO test_case(problem_id,origin,name,stdin,expected,source_version,validation)
+                VALUES (?,'PUBLIC','Muestra sintética','entrada','salida',?,'Fixture sintética')
+                """, id, fingerprint(id));
+    }
+
+    /** Observación INCLUDED resuelta anclable (BKT + Elo) con la versión real de la revisada vigente. */
+    private void observation(int problemId, String concept, OffsetDateTime finishedAt) {
+        UUID sessionId = UUID.randomUUID();
+        String version = catalog.reviewedLevel(problemId).version();
+        jdbc.update("""
+                INSERT INTO practice_session(id,problem_id,goal,minutes,review,reflection,autonomous,started_at,finished_at)
+                VALUES (?,?,'',25,false,'reflexión sintética',true,?,?)
+                """, sessionId, problemId, finishedAt.minusHours(1), finishedAt);
+        jdbc.update("""
+                INSERT INTO learning_observation(session_id,problem_id,started_at,finished_at,is_review,
+                    reflection_length,concept,classification_status,classification_source_version,
+                    classification_version,reviewed_source,policy_version,decision,category,reasons,evidence)
+                VALUES (?,?,?, ?,false,10,?,'REVIEWED',?,?,?, 'oportunidades-v1','INCLUDED','AUTONOMOUS_SOLVED','["ok"]'::jsonb,'[]'::jsonb)
+                """, sessionId, problemId, finishedAt.minusHours(1), finishedAt, concept,
+                fingerprint(problemId), version, fingerprint(problemId));
+    }
+
+    private void ratedReview(int problemId, OffsetDateTime finishedAt, String rating) {
+        jdbc.update("""
+                INSERT INTO practice_session(problem_id,goal,minutes,review,reflection,autonomous,started_at,finished_at,review_rating)
+                VALUES (?,'' ,25,true,'reflexión sintética',true,?,?,?)
+                """, problemId, finishedAt.minusHours(1), finishedAt, rating);
+    }
+
+    private void studyReviewAt(int problemId, LocalDate reviewAt) {
+        jdbc.update("""
+                INSERT INTO study(problem_id,version,work,favorite,notes,review_at,private_statement)
+                VALUES (?,gen_random_uuid(),'REVIEW',false,'',?,'')
+                """, problemId, reviewAt);
+    }
+
+    private static Hybrid.FactorContribution factor(Hybrid.ScoredCandidate candidate, String name) {
+        return candidate.factors().stream().filter(f -> f.name().equals(name)).findFirst().orElseThrow();
+    }
+
+    private static double expectedMasteryAfterCorrects(int corrects) {
+        double p = 0.30;
+        for (int i = 0; i < corrects; i++) {
+            double q = p * (1 - 0.10) / (p * (1 - 0.10) + (1 - p) * 0.20);
+            p = q + (1 - q) * 0.15;
+        }
+        return p;
+    }
+
+    @Test
+    void hybridDiffersFromV2WithinReinforceAndExplainsAbsentFactors() throws Exception {
+        var now = OffsetDateTime.now(ZoneOffset.UTC);
+        classified(609201, List.of("Bucles"), 1);
+        classified(609202, List.of("Arrays"), 1);
+        preferences(List.of("Bucles", "Arrays"));
+        // Maestría BKT de Bucles tras 3 aciertos elegibles; Arrays sin observaciones (AUSENTE, no 0).
+        observation(609201, "Bucles", now.minusDays(20));
+        observation(609201, "Bucles", now.minusDays(19));
+        observation(609201, "Bucles", now.minusDays(18));
+
+        var dashboardBefore = learning.dashboard();
+        assertThat(dashboardBefore.suggestions()).extracting(Learning.Suggestion::problemId)
+                .containsExactly(609201, 609202);
+
+        var report = hybrid.shadow(now);
+
+        assertThat(report.mode()).isEqualTo("shadow");
+        assertThat(report.calibrated()).isFalse();
+        assertThat(report.policyVersion()).isEqualTo("hibrido-v1");
+        assertThat(report.weights().necesidad()).isEqualTo(Hybrid.WEIGHT_NECESIDAD);
+        assertThat(report.deferredFactors()).containsExactly("grafo_prerrequisitos");
+        assertThat(report.families()).extracting(HybridShadow.FamilyComparison::family)
+                .containsExactly("REVIEW", "REINFORCE", "NEXT");
+
+        var review = report.families().get(0);
+        assertThat(review.hybrid()).isEmpty();
+        assertThat(review.v2Suggestion()).isNull();
+        assertThat(review.totalCandidates()).isZero();
+
+        var reinforce = report.families().get(1);
+        assertThat(reinforce.totalCandidates()).isEqualTo(2);
+        assertThat(reinforce.v2Suggestion()).satisfies(suggestion -> {
+            assertThat(suggestion.problemId()).isEqualTo(609201);
+            assertThat(suggestion.family()).isEqualTo("REINFORCE");
+            assertThat(suggestion.policyVersion()).isEqualTo("recomendaciones-v2");
+            assertThat(suggestion.reasonCodes()).containsExactly("concepto_objetivo");
+        });
+        // v2 desempata por id (609201); el híbrido reordena dentro de la familia:
+        // Arrays no tiene necesidad BKT (ausente) y renormiza sin arrastrar una maestría alta.
+        assertThat(reinforce.hybrid()).extracting(Hybrid.ScoredCandidate::problemId)
+                .containsExactly(609202, 609201);
+        var top = reinforce.hybrid().get(0);
+        assertThat(top.score()).isGreaterThan(reinforce.hybrid().get(1).score());
+        assertThat(factor(top, "necesidad").present()).isFalse();
+        assertThat(factor(top, "necesidad").value()).isNull();
+        assertThat(factor(top, "repaso").present()).isFalse();
+        assertThat(factor(top, "repaso").value()).isNull();
+        assertThat(factor(top, "adecuacion").present()).isTrue();
+        assertThat(factor(top, "adecuacion").value()).isBetween(0.0, 1.0);
+        assertThat(factor(top, "novedad").value()).isEqualTo(1.0);
+        assertThat(factor(top, "objetivo").value()).isEqualTo(1.0);
+        assertThat(top.availableWeight()).isCloseTo(0.45, offset(1e-12));
+        assertThat(top.personalizacion()).isEqualTo(Hybrid.PERSONALIZACION_PRESENTE);
+
+        var second = reinforce.hybrid().get(1);
+        assertThat(factor(second, "necesidad").present()).isTrue();
+        assertThat(factor(second, "necesidad").value())
+                .isCloseTo(1.0 - expectedMasteryAfterCorrects(3), offset(1e-12));
+        assertThat(second.availableWeight()).isCloseTo(0.80, offset(1e-12));
+
+        // NEXT conserva a su único candidato (el primero lo tomó REINFORCE en v2).
+        var next = report.families().get(2);
+        assertThat(next.hybrid()).extracting(Hybrid.ScoredCandidate::problemId).containsExactly(609202);
+        assertThat(next.v2Suggestion().problemId()).isEqualTo(609202);
+
+        // Sombra pura: ni study ni el dashboard cambian tras la comparativa.
+        assertThat(learning.dashboard().suggestions()).isEqualTo(dashboardBefore.suggestions());
+        assertThat(jdbc.queryForObject(
+                "SELECT count(*) FROM study WHERE problem_id BETWEEN 609000 AND 609999", Integer.class)).isZero();
+    }
+
+    @Test
+    void repasoUsesVigenteDateFirstAndFsrsProposalOnlyAsFallback() throws Exception {
+        var now = OffsetDateTime.now(ZoneOffset.UTC);
+        LocalDate today = now.withOffsetSameInstant(ZoneOffset.UTC).toLocalDate();
+        classified(609301, List.of("Bucles"), 1);
+        classified(609302, List.of("Arrays"), 1);
+        preferences(List.of("Bucles", "Arrays"));
+        // 609301: sin fecha vigente, con valoración de repaso hace 30 días (propuesta FSRS vencida).
+        ratedReview(609301, now.minusDays(30), "GOOD");
+        // 609302: fecha vigente dentro de 45 días (manda sobre cualquier propuesta).
+        studyReviewAt(609302, today.plusDays(45));
+
+        var report = hybrid.shadow(now);
+        var reinforce = report.families().get(1);
+        var byId = reinforce.hybrid().stream()
+                .collect(java.util.stream.Collectors.toMap(Hybrid.ScoredCandidate::problemId, c -> c));
+
+        assertThat(factor(byId.get(609301), "repaso").present()).isTrue();
+        assertThat(factor(byId.get(609301), "repaso").value()).isEqualTo(1.0);
+        assertThat(factor(byId.get(609302), "repaso").value()).isCloseTo(0.5, offset(1e-12));
+
+        // FSRS jamás escribió la programación vigente.
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM study WHERE problem_id=609301",
+                Integer.class)).isZero();
+        assertThat(jdbc.queryForObject("SELECT review_at FROM study WHERE problem_id=609302",
+                LocalDate.class)).isEqualTo(today.plusDays(45));
+    }
+
+    @Test
+    void absentModelFactorsAreNullNotZeroAndHttpComparesWithV2() throws Exception {
+        var now = OffsetDateTime.now(ZoneOffset.UTC);
+        classified(609401, List.of("Bucles"), 1);
+        preferences(List.of("Bucles"));
+
+        var report = hybrid.shadow(now);
+        var reinforce = report.families().get(1);
+        assertThat(reinforce.hybrid()).singleElement().satisfies(candidate -> {
+            assertThat(candidate.problemId()).isEqualTo(609401);
+            assertThat(factor(candidate, "necesidad").present()).isFalse();
+            assertThat(factor(candidate, "necesidad").value()).isNull();
+            assertThat(factor(candidate, "repaso").present()).isFalse();
+            assertThat(factor(candidate, "repaso").value()).isNull();
+            // Sin ancla Elo aplicada pero con nivel revisado: la adecuación sí tiene ancla.
+            assertThat(factor(candidate, "adecuacion").present()).isTrue();
+            assertThat(candidate.availableWeight()).isCloseTo(0.45, offset(1e-12));
+        });
+        assertThat(reinforce.v2Suggestion().problemId()).isEqualTo(609401);
+
+        var api = new WorkspaceApi(catalog, practice, null, null, learning, null,
+                null, null, null, null, bktShadow, eloShadow, fsrsShadow, hybrid);
+        var jsonMapper = new ObjectMapper().registerModule(new JavaTimeModule())
+                .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
+        var mvc = MockMvcBuilders.standaloneSetup(api).setControllerAdvice(new ApiErrors())
+                .setMessageConverters(new MappingJackson2HttpMessageConverter(jsonMapper)).build();
+
+        mvc.perform(get("/api/v1/learning/hybrid/shadow"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.mode").value("shadow"))
+                .andExpect(jsonPath("$.calibrated").value(false))
+                .andExpect(jsonPath("$.policyVersion").value("hibrido-v1"))
+                .andExpect(jsonPath("$.weights.necesidad").value(0.35))
+                .andExpect(jsonPath("$.weights.adecuacion").value(0.25))
+                .andExpect(jsonPath("$.weights.repaso").value(0.20))
+                .andExpect(jsonPath("$.deferredFactors[0]").value("grafo_prerrequisitos"))
+                .andExpect(jsonPath("$.families[0].family").value("REVIEW"))
+                .andExpect(jsonPath("$.families[0].hybrid").isEmpty())
+                .andExpect(jsonPath("$.families[0].v2Suggestion").value(nullValue()))
+                .andExpect(jsonPath("$.families[1].v2Suggestion.problemId").value(609401))
+                .andExpect(jsonPath("$.families[1].v2Suggestion.policyVersion").value("recomendaciones-v2"))
+                .andExpect(jsonPath("$.families[1].v2Suggestion.reasonCodes[0]").value("concepto_objetivo"))
+                .andExpect(jsonPath("$.families[1].hybrid[0].problemId").value(609401))
+                .andExpect(jsonPath("$.families[1].hybrid[0].personalizacion").value("PRESENTE"))
+                .andExpect(jsonPath("$.families[1].hybrid[0].availableWeight").exists())
+                .andExpect(jsonPath("$.families[1].hybrid[0].factors[0].name").value("necesidad"))
+                .andExpect(jsonPath("$.families[1].hybrid[0].factors[0].value").value(nullValue()))
+                .andExpect(jsonPath("$.families[1].hybrid[0].factors[0].present").value(false))
+                .andExpect(jsonPath("$.families[1].hybrid[0].factors[0].weight").value(0.35))
+                .andExpect(jsonPath("$.families[1].hybrid[0].factors[2].name").value("repaso"))
+                .andExpect(jsonPath("$.families[1].hybrid[0].factors[2].value").value(nullValue()));
+
+        assertThat(jdbc.queryForObject(
+                "SELECT count(*) FROM study WHERE problem_id BETWEEN 609000 AND 609999", Integer.class)).isZero();
+    }
+
+    @Test
+    void emptyDatabaseReturnsDeclaredFamiliesWithoutCandidatesOrError() {
+        var report = hybrid.shadow(OffsetDateTime.now(ZoneOffset.UTC));
+
+        assertThat(report.families()).extracting(HybridShadow.FamilyComparison::family)
+                .containsExactly("REVIEW", "REINFORCE", "NEXT");
+        assertThat(report.families()).allSatisfy(family -> {
+            assertThat(family.hybrid()).isEmpty();
+            assertThat(family.v2Suggestion()).isNull();
+            assertThat(family.totalCandidates()).isZero();
+            assertThat(family.truncated()).isFalse();
+        });
+        assertThat(learning.dashboard().suggestions()).isEmpty();
+    }
+}

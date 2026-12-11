@@ -1098,4 +1098,3 @@ Secuencia reproducida en PostgreSQL desechable, con las cabeceras de escritura d
 - Límites: sin endpoint de simulación (núcleo puro + tests, por diseño);
   sin prompt en UI; sin paridad `f32` ejecutada contra Rust (R-605); el
   modelo sintético no está calibrado. R-604 queda EN CURSO en rama.
-

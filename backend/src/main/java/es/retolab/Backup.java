@@ -128,6 +128,9 @@ class Backup {
                     """);
             db.sql.update("DELETE FROM source_cache");
             db.sql.update("DELETE FROM import_job");
+            // R-602: la proyección BKT en sombra no entra en la copia v3; se descarta
+            // y se reconstruye replayando las observaciones restauradas.
+            db.sql.update("DELETE FROM bkt_shadow_snapshot");
             db.sql.update("UPDATE workspace SET generation=gen_random_uuid(),settings=?::jsonb", db.encode(restored));
             return learning.workspace();
         });
@@ -138,6 +141,7 @@ class Backup {
         return db.replace(generation, () -> {
             requireIdle();
             PERSONAL.forEach(table -> db.sql.update("DELETE FROM " + table));
+            db.sql.update("DELETE FROM bkt_shadow_snapshot");
             db.sql.update("DELETE FROM test_case WHERE origin<>'PUBLIC'");
             db.sql.update("DELETE FROM problem WHERE personal_only");
             db.sql.update("UPDATE workspace SET generation=gen_random_uuid(),settings='{}'");

@@ -249,6 +249,58 @@ lote) está en [arquitectura](arquitectura.md#revisión-de-clasificaciones-con-p
   decisiones registradas con selección aleatoria; el historial libre de
   Algora no permite ese contrafactual.
 
+## Prototipo BKT en modo sombra (R-602, implementado en rama)
+
+Núcleo puro `es.retolab.Bkt` (sin BD ni aleatoriedad) con la formulación
+exacta anterior: predicción `p(1-S)+(1-p)G`; acierto
+`q=p(1-S)/(p(1-S)+(1-p)G)` y fallo `q=pS/(pS+(1-p)(1-G))`; posterior
+`p'=q+(1-q)T`. Parámetros finitos en [0,1] (se rechazan al construir);
+un resultado de probabilidad cero (denominador 0 o `q` no finito) se
+rechaza al actualizar, sin tocar el estado. `replay` devuelve la serie
+de estados posteriores en orden, sin efectos laterales. La política es
+`bkt-v1` y sus parámetros por defecto son el vector sintético de
+referencia (0.30, 0.15, 0.20, 0.10): predicción 0.41, tras acierto
+0.709756, tras fallo 0.193220 (tolerancia ≤1e-6 en pruebas). Son
+valores de prueba, etiquetados «sin calibrar» en código y en la API;
+la calibración con datos es R-603.
+
+**Elegibilidad (una observación almacenada no es elegible para todos los
+modelos).** La serie por concepto se construye solo desde
+`learning_observation` con `decision='INCLUDED'`,
+`classification_status='REVIEWED'`, concepto no nulo (defensa ante una
+copia artesanal; la captura V8 ya lo garantiza) y categoría
+`AUTONOMOUS_SOLVED` o `ASSISTED_SOLVED` (outcome correcto), orden
+`finished_at ASC, session_id ASC`, agrupada por el concepto congelado.
+`REVIEW` se excluye —mide retención, dominio de R-604/FSRS, no
+aplicación nueva— y todo `EXCLUDED` se excluye: en la política v1 no
+existen negativos fiables (un fallo de compilación o sin testigo nunca
+es un «fallo» BKT). Consecuencia: con los datos actuales solo habrá
+actualizaciones por acierto; el `replay` puro sí acepta acierto/fallo
+explícitos para futuros negativos evaluables.
+
+**Persistencia y sombra.** La migración V10 añade `bkt_shadow_snapshot`
+—mastery, nº de observaciones aplicadas y de aciertos, última
+observación (`finished_at`/`session_id` del último aplicado), `params`
+jsonb y `computed_at`, por (concepto, `policy_version`)—. Es una
+proyección reconstruible —mera caché—: `recompute(concept)` replaya
+desde las observaciones y hace upsert solo si hay observaciones
+elegibles; con n=0 no persiste nada (devuelve el estado inicial en
+memoria) y borra un snapshot previo. Si no hay snapshot se recalcula,
+nunca se lee como verdad: como siempre se recalcula antes de responder,
+un snapshot rancio por una carrera con restore/delete se autocorrige en
+la siguiente lectura. No entra en la copia v3 (igual que un índice) y se
+descarta al borrar/restaurar: restaurando una copia v3, el estado se
+reconstruye idéntico replayando las observaciones restauradas (probado
+en PostgreSQL 17). `GET /api/v1/learning/bkt/shadow?concept=…` (sin
+concepto, todos los calculables con snapshot o elegibles, acotado a
+200) devuelve mastery, predicción del siguiente intento, conteos,
+política y parámetros, con marca explícita `mode: shadow` y
+`calibrated: false`. No modifica dashboard, `pedagogia-v1`, progreso
+ni fechas de repaso, y no hay frontend en este incremento. Un conteo
+pequeño es evidencia insuficiente para interpretar el número: el
+estado expone predicción y conteos y no se inventan intervalos de
+confianza en esta PR.
+
 ## Evaluación y activación
 
 Ejecutar inicialmente en modo sombra, sin escribir en los indicadores de

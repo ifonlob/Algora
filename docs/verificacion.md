@@ -793,51 +793,49 @@ Secuencia reproducida en PostgreSQL desechable, con las cabeceras de escritura d
   Skills no disponibles por carga nativa: se continuó con el patrón JDBC y
   los dobles existentes, registrándolo aquí.
 
-### Revisión de clasificaciones por lotes (R-502)
+### Prototipo BKT en modo sombra (R-602)
 
-- 11 de diciembre de 2026, `feature/r-502-revision-clasificaciones` desde
-  `eab518d` (base con R-501 `taxonomia-v1` y R-204). F-002/F-013–F-015,
-  INV-03/06/13. Sin migración V10: procedencia en el JSONB `pedagogy`,
-  historial en `classification_change` existente; formato de copia v3 intacto.
-- RED (TDD): `ClassificationReviewTest` no compilaba por no existir
-  `ClassificationReview`. GREEN tras implementar el servicio y los tres
-  endpoints (`GET /catalog/classification-candidates`,
-  `POST /problems/{id}/classification-review`,
-  `POST /catalog/classification-review-batches`).
-- `ClassificationReviewTest` (8 pruebas) sobre PostgreSQL 17 real vía
-  Testcontainers (Flyway V1–V9) y datos sintéticos desechables, sin red:
-  candidatas aplicables (enunciado y por categorías) con revisada vigente,
-  obsoleta por enunciado, sin fuente y semilla obsoleta excluidas, orden por
-  id y paginación; promoción `PROVISIONAL` desde estimación por enunciado con
-  procedencia completa (fuente, hash, `taxonomia-v1`, justificación recortada,
-  `reviewedAt`), `reviewed_source`=huella, fila en `classification_change`
-  (`previous` nulo correcto) y `Catalog` exponiéndola como revisada sin
-  `needsReview`; rechazos sin escritura (justificación vacía/excedida,
-  estimación obsoleta, «Intervalos» del anexo en `PROVISIONAL` y `MANUAL`,
-  nivel fuera de escala, manual ausente, sin fuente); `MANUAL` válido sin
-  estimación previa (ids normalizados a nombres, extras previos conservados,
-  `previous` = pedagogía anterior); idempotencia (segunda promoción
-  `ALREADY_REVIEWED`, una sola fila de historial); lote mixto
-  `PROMOTED`/`ALREADY_REVIEWED`/`REJECTED` sin abortar y validación de lote
-  (vacío, 51, duplicados → 400 sin escrituras); compatibilidad R-601 (sesión
-  cerrada antes de promover queda `EXCLUDED`/provisional congelada, la
-  posterior es `INCLUDED` con `concepts[0]` promovido, y al cambiar la huella
-  la clasificación vuelve a `needsReview` sin tocar lo capturado); endpoints
-  HTTP con `MockMvc` standalone (candidatas, promoción, `ALREADY_REVIEWED` y
-  lote duplicado → 400).
-- Comandos ejecutados en `backend/` el 2026-12-11:
-  `./mvnw -B test -Dtest=ClassificationReviewTest` → **8/8, BUILD SUCCESS**;
-  `./mvnw -B test` (batería completa, tras la guarda de concurrencia) →
-  **171 pruebas, 0 fallos, 0 errores, BUILD SUCCESS**. `scripts/task check`
-  no se ejecutó en este incremento (sin cambios de frontend).
-- Skills: `test-driven-development` y `property-based-testing` cargadas por
-  vía nativa (sin librería PBT en el proyecto: no se añadió dependencia; la
-  idempotencia se ejercita como propiedad con ejemplo). `postgres-pro` no
-  pudo cargarse por vía nativa ni existe en `.agents/skills/postgres-pro/`
-  del worktree: se aplicó el patrón JDBC/PostgreSQL vigente (sin JPA) y se
-  deja registrada la limitación.
-- Límites: sin frontend (queda como incremento posterior); no se ejecutó
-  ningún lote real de revisión sobre el catálogo, así que R-502 queda
-  EN CURSO y el criterio de cobertura M5 sigue abierto en el ROADMAP. La
-  concurrencia entre dos promociones simultáneas de la misma ficha se cubre
-  con guarda condicional de actualización, sin prueba concurrente dedicada.
+- 11 de diciembre de 2026, rama `feature/r-602-bkt` desde `eab518d`
+  (apilada sobre R-501/R-204; sin push ni PR: el agente principal conserva
+  Git/PR). F-014/F-015, INV-06/13. Skills `property-based-testing` y
+  `test-driven-development` cargadas por la herramienta nativa `skill`
+  en esta sesión (sin la limitación registrada en R-204). El `pom.xml` no
+  declara librería PBT (jqwik/quickcheck): las propiedades se ejercitan
+  con bucles de rejilla y un `Random` con semilla fija, sin añadir
+  dependencias.
+- RED (TDD): `cd backend && ./mvnw -B test -Dtest=BktTest,BktShadowTest`
+  falló en compilación por ausencia de `Bkt`/`BktShadow` (funcionalidad
+  inexistente), antes de implementar.
+- GREEN dirigido, misma orden: **14/14** (`BktTest` 8: vector sintético
+  exacto (0.30,0.15,0.20,0.10) → predicción 0.41, acierto 0.709756,
+  fallo 0.193220 con tolerancia ≤1e-6; rechazo de parámetros no finitos
+  o fuera de [0,1] y de probabilidad cero; rango [0,1] y predicción en
+  rango en 3000 secuencias aleatorias con semilla; solo aciertos no
+  decreciente con G+S≤1; solo fallos no creciente cuando el primer paso
+  desciende —condición explícita, contada—; determinismo del `replay` y
+  orden relevante salvo T=0; `BktShadowTest` 6 en PostgreSQL 17.12 real
+  vía Testcontainers con Flyway V1–V10: ignora REVIEW y EXCLUDED con
+  conteo exacto, orden `(finished_at, session_id)`, snapshot con
+  params/política, recompute idéntico tras borrar el snapshot y
+  reconstrucción idéntica tras exportar/restaurar v3, endpoint HTTP).
+- Regresión completa: `cd backend && ./mvnw -B test` →
+  **177 pruebas, 0 fallos, 0 errores, BUILD SUCCESS**.
+- Estado «no concluyente» (el exigido por la evaluación de
+  learning-engine): no hay calibración con datos reales ni comparación
+  contra las reglas vigentes; los parámetros `bkt-v1` son el vector
+  sintético de referencia, etiquetados «sin calibrar». Con la
+  elegibilidad v1 (solo resueltos INCLUDED) no existen negativos
+  evaluables, así que solo se ejercitan actualizaciones por acierto
+  contra datos almacenados. Nada de esto acredita mejora pedagógica;
+  queda para R-603/R-610. `scripts/task check` no se ejecutó.
+- Corrección tras revisión independiente (mismo día): la lectura ya no
+  persiste snapshots con n=0 (ni contamina el listado), el snapshot es
+  caché autocorregible al recalcular, la elegibilidad exige además
+  `classification_status='REVIEWED'` y concepto no nulo, el listado
+  filtra conceptos degenerados y snapshots con `observations=0`, y la
+  respuesta sin concepto gana `totalConcepts`/`truncated`. Ancla
+  independiente de 3 aciertos por aritmética literal en el test (sin
+  `Bkt.replay` como oráculo) y matriz de bordes p∈{0,1}.
+  `cd backend && ./mvnw -B test -Dtest=BktTest,BktShadowTest` →
+  **17/17**; batería completa `./mvnw -B test` → **180 pruebas,
+  0 fallos, BUILD SUCCESS**.

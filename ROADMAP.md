@@ -332,7 +332,7 @@ Roles: ai-engineer, research, backend, database, frontend, QA. Requisitos F-002,
 | ID | Tarea | Prioridad / esfuerzo | Dependencias |
 |---|---|---|---|
 | R-601 | Definir e implementar la captura trazable de oportunidades, elegibilidad versionada y reproducción cronológica. Implementada en `feature/r-601-evidencias-aprendizaje` (captura `oportunidades-v1` en modo sombra, copia v3, sin backfill); pendiente de integración tras la PR #23 de R-505 — no integrada, no HECHA. | P2 / M | R-107, R-503, R-505 |
-| R-602 | Prototipar BKT con parámetros versionados, pruebas matemáticas y cálculo en modo sombra. | P2 / L | R-601, R-502 |
+| R-602 | EN CURSO — implementada en `feature/r-602-bkt` (apilada sobre R-501/R-204, sin integrar): núcleo puro `Bkt` (política `bkt-v1`, vector sintético sin calibrar), elegibilidad solo `INCLUDED`+`AUTONOMOUS_SOLVED`/`ASSISTED_SOLVED`, snapshot V10 reconstruible fuera de la copia v3 y lectura sombra `GET /learning/bkt/shadow`. No HECHA: falta la comparación y calibración de R-603. | P2 / L | R-601, R-502 |
 | R-603 | Comparar BKT con las reglas vigentes; estudiar calibración y representación de incertidumbre. | P2 / L | R-602 |
 | R-604 | Definir unidad y valoración de repaso; evaluar FSRS frente a intervalos configurables. | P2 / L | R-508, R-601 |
 | R-605 | Prototipar FSRS con librería evaluada, reloj controlado y fallback; sin migración automática. | P2 / L | R-604 |

@@ -263,7 +263,7 @@ incluyen `code`, `detail` y `diagnosticId`; `409` indica desactualización,
 | `/dashboard/evidence/{problemId}?page=0` | Procedencia de los indicadores del reto; 30 sesiones cerradas por página. Reto ausente: `404`; página inválida: `400`. |
 | `/learning-observations[?problemId=…]` | Observaciones adaptativas capturadas al cerrar sesiones (R-601, `oportunidades-v1`); orden `finished_at ASC, session_id ASC`. Sin código, reflexiones ni notas. Modo sombra: no alimenta el dashboard. |
 | `/learning/bkt/shadow[?concept=…]` | Prototipo BKT en sombra (R-602, `bkt-v1` sin calibrar): mastery y predicción por concepto con conteos, política y parámetros; recalcula replayando observaciones elegibles. No alimenta dashboard ni progreso. |
-| `/learning/graph` | Grafo de prerrequisitos (R-506, solo lectura): nodos de la taxonomía versionada con tramo y nivel, aristas tipadas `SUGERENCIA_PEDAGOGICA`, orden topológico determinista y `blocksFreeChoice=false`. Sin persistencia. |
+| `/learning/graph` | Grafo de prerrequisitos (R-506, solo lectura): nodos de la taxonomía versionada con tramo y nivel, aristas tipadas `SUGERENCIA_PEDAGOGICA`, orden topológico determinista, `source="taxonomia"`, `includesReviewedClassifications=false` y `blocksFreeChoice=false`. Sin persistencia. |
 | `/learning/graph/readiness?concept=<id\|nombre>` | Estado de evidencia por prerrequisito directo e indirecto (R-506): `CON_EVIDENCIA`/`SIN_EVIDENCIA`/`SIN_DATOS` derivados de `learning_observation`; concepto no canónico → `400 concepto_no_canonico`. Nunca bloquea la elección de retos. |
 | `/backup`, `/personal-data/deletion` | Exportar, restaurar una copia íntegra y borrar datos con confirmación. |
 
@@ -477,7 +477,10 @@ Contrato técnico (el pedagógico, en
   estables (`concepto_desconocido:`, `auto_arista:`, `arista_duplicada:`,
   `ciclo:`) y evalúa ciclos sobre la unión con las aristas vigentes.
 - **Lecturas**: `GET /api/v1/learning/graph` devuelve `{version,
-  blocksFreeChoice: false, tieBreak, nodes[], edges[], topologicalOrder}`;
+  source: "taxonomia", includesReviewedClassifications: false,
+  blocksFreeChoice: false, tieBreak, nodes[], edges[], topologicalOrder}`
+  (el payload declara su origen y alcance frente a R-502: solo taxonomía,
+  sin clasificaciones revisadas incorporadas);
   `GET /api/v1/learning/graph/readiness?concept=<id|nombre>` devuelve el
   concepto (id, nombre, tramo, nivel) y, por prerrequisito en orden
   topológico, `{conceptId, conceptName, direct, distance, evidenceState,

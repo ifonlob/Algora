@@ -42,6 +42,21 @@ class PrerequisiteGraphTest {
         return new PrerequisiteGraph(Taxonomy.fromJson(fixtureJson("")));
     }
 
+    /** Mismo DAG que el fixture, pero con dependientes declarados antes que sus prerrequisitos. */
+    private static String shuffledFixtureJson() {
+        return """
+                {"version":"taxonomia-v1",\
+                "scales":{"level":{"min":1,"max":5},\
+                "confidence":{"values":[{"value":"ALTA"}]}},\
+                "concepts":[%s,%s,%s,%s,%s],"provisionalVocabulary":[]}\
+                """
+                .formatted(concept("d", "Concepto D", "\"b\",\"c\""),
+                        concept("b", "Concepto B", "\"a\""),
+                        concept("a", "Concepto A", ""),
+                        concept("c", "Concepto C", "\"a\""),
+                        concept("e", "Concepto E", "\"d\""));
+    }
+
     @Test
     void topologicalOrderIsValidDeterministicAndUsesDeclarationFifoTieBreak() {
         var graph = fixture();
@@ -56,6 +71,30 @@ class PrerequisiteGraphTest {
         assertThat(graph.graph().topologicalOrder()).isEqualTo(graph.graph().topologicalOrder());
     }
 
+    /**
+     * Declaración barajada (d, b, a, c, e): un dependiente (d, b) se declara
+     * antes que su prerrequisito (a). Oráculo calculado a mano para Kahn FIFO:
+     * grado cero inicial solo a → [a]; al emitir a se liberan b y c en ese
+     * orden de declaración entre dependientes → [a, b, c]; al emitir c se
+     * libera d → [a, b, c, d]; luego e. Distinto del orden de declaración.
+     */
+    @Test
+    void shuffledDeclarationStillYieldsFifoKahnOrderNotDeclarationOrder() {
+        var graph = new PrerequisiteGraph(Taxonomy.fromJson(shuffledFixtureJson()));
+        var report = graph.graph();
+        assertThat(report.nodes()).extracting(PrerequisiteGraph.Node::id)
+                .containsExactly("d", "b", "a", "c", "e");
+        assertThat(report.topologicalOrder()).containsExactly("a", "b", "c", "d", "e");
+        Map<String, Integer> levels = report.nodes().stream()
+                .collect(Collectors.toMap(PrerequisiteGraph.Node::id, PrerequisiteGraph.Node::level));
+        assertThat(levels).containsExactlyInAnyOrderEntriesOf(
+                Map.of("a", 0, "b", 1, "c", 1, "d", 2, "e", 3));
+        assertThat(graph.transitivePrerequisites("e")).containsExactly("a", "b", "c", "d");
+        // Alcance explícito del payload frente a R-502.
+        assertThat(report.source()).isEqualTo("taxonomia");
+        assertThat(report.includesReviewedClassifications()).isFalse();
+    }
+
     @Test
     void topologicalOrderRespectsEveryEdgeOfTheRealTaxonomy() {
         var report = new PrerequisiteGraph(Taxonomy.INSTANCE).graph();
@@ -65,6 +104,8 @@ class PrerequisiteGraphTest {
         }
         assertThat(report.topologicalOrder()).hasSize(20);
         assertThat(report.version()).isEqualTo("taxonomia-v1");
+        assertThat(report.source()).isEqualTo("taxonomia");
+        assertThat(report.includesReviewedClassifications()).isFalse();
         assertThat(report.blocksFreeChoice()).isFalse();
         for (var edge : report.edges()) {
             assertThat(position.get(edge.fromId())).as("prerrequisito antes que dependiente: %s", edge)
@@ -139,6 +180,11 @@ class PrerequisiteGraphTest {
                 .containsExactly("arista_duplicada:aislado->a");
         // Una propuesta válida no devuelve códigos y no construye nada persistente.
         assertThat(graph.validateProposedEdges(List.of(new PrerequisiteGraph.ProposedEdge("aislado", "a"))))
+                .isEmpty();
+        // Adición idempotente: proponer una arista ya vigente (a->b) se funde en
+        // la unión, no es error ni arista_duplicada (esa es solo dentro de la
+        // colección candidata); el grafo no cambia.
+        assertThat(graph.validateProposedEdges(List.of(new PrerequisiteGraph.ProposedEdge("a", "b"))))
                 .isEmpty();
         assertThat(graph.graph().edges()).extracting(e -> e.fromId() + "->" + e.toId())
                 .doesNotContain("aislado->a");

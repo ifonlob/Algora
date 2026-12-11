@@ -897,3 +897,36 @@ Secuencia reproducida en PostgreSQL desechable, con las cabeceras de escritura d
   (concepto nulo en EXCLUDED) una observación no atribuible da `SIN_DATOS`
   para ese concepto, nunca un falso negativo. `validateProposedEdges` no
   tiene endpoint (validación pura para futuras ediciones del artefacto).
+
+### Corrección tras revisión independiente de R-506 (alcance y fixtures)
+
+- 11 de diciembre de 2026, misma rama, sobre `09109f7`; sin bloqueantes en la
+  revisión. (1) El payload del grafo declara ahora su origen y alcance
+  frente a R-502: `source: "taxonomia"` e
+  `includesReviewedClassifications: false` en `GraphReport`, fijados por el
+  test del endpoint y por las docs de [arquitectura](arquitectura.md) y
+  [learning-engine](learning-engine.md). (2) Fixture topológico con
+  declaración barajada (d, b, a, c, e: dependientes antes que su
+  prerrequisito a) con orden y niveles literales calculados a mano
+  (`a,b,c,d,e`; niveles 0,1,1,2,3): confirma que el desempate es el Kahn
+  FIFO documentado y no «devolver la declaración»; **el algoritmo ya era
+  correcto, sin cambios**. (3) Semántica de la arista ya vigente en
+  `validateProposedEdges` explicitada como adición idempotente (se funde en
+  la unión; `arista_duplicada` solo dentro de la colección candidata), con
+  test corto y sin cambiar ningún código estable existente. (4) Fidelidad de
+  siembra: la fila `EXCLUDED` del test DB usa ahora `concept=null` como la
+  captura real R-601 (la entrada anterior de esta misma verificación decía
+  «EXCLUDED atribuible… 2 atribuibles» para aquel sembrado ya corregido; con
+  la siembra fiel, `attributableObservations` de Enteros es 1 —solo la
+  REVIEW— y el estado sigue probado `SIN_EVIDENCIA` por esa REVIEW), y el
+  test de clasificación persistida reconstruye el servicio
+  (`new PrerequisiteGraph(db)`) **después** de sembrar la ficha antes de
+  afirmar que no crea aristas.
+- Ejecutado: `cd backend && ./mvnw -B test
+  -Dtest=PrerequisiteGraphTest,PrerequisiteGraphDbTest` → **14/14**;
+  batería completa `./mvnw -B test` → **194 pruebas, 0 fallos, 0 errores,
+  BUILD SUCCESS**.
+- El punto 5 del revisor (desacoplar `BktShadow.ELIGIBLE` con nombre/política
+  propia) queda fuera por decisión del agente principal: no existía nota
+  previa en docs sobre ese desacople, la constante compartida no se toca y
+  sigue siendo el único sitio del SQL de elegibilidad de aplicación.

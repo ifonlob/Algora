@@ -22,8 +22,10 @@ import org.springframework.stereotype.Service;
  * {@link EdgeType#SUGERENCIA_PEDAGOGICA} («A prepara para B»). Las
  * clasificaciones persistidas —revisadas o provisionales— no se convierten
  * aquí en aristas: en este incremento no hay tipo {@code REQUISITO_DECLARADO}
- * y ningún conteo mezcla ambos orígenes. La versión del grafo es la de la
- * taxonomía ({@code taxonomia-v1}).
+ * y ningún conteo mezcla ambos orígenes. El payload lo declara explícitamente
+ * ({@code source="taxonomia"}, {@code includesReviewedClassifications=false})
+ * para que frente a R-502 nadie lea este grafo como si ya incluyera aristas
+ * revisadas. La versión del grafo es la de la taxonomía ({@code taxonomia-v1}).
  *
  * <p>Los recorridos son deterministas: ordenación topológica de Kahn con
  * desempate FIFO por orden de declaración en la taxonomía (la cola inicial de
@@ -52,6 +54,10 @@ import org.springframework.stereotype.Service;
  */
 @Service
 class PrerequisiteGraph {
+    /** Origen único de nodos y aristas en este incremento (véase la clase). */
+    static final String SOURCE = "taxonomia";
+    static final boolean INCLUDES_REVIEWED_CLASSIFICATIONS = false;
+
     static final String TIE_BREAK =
             "Kahn FIFO con desempate por orden de declaración en la taxonomía";
 
@@ -74,7 +80,8 @@ class PrerequisiteGraph {
 
     record Edge(String fromId, String toId, EdgeType type) {}
 
-    record GraphReport(String version, boolean blocksFreeChoice, String tieBreak,
+    record GraphReport(String version, String source, boolean includesReviewedClassifications,
+                       boolean blocksFreeChoice, String tieBreak,
                        List<Node> nodes, List<Edge> edges, List<String> topologicalOrder) {
         GraphReport {
             nodes = List.copyOf(nodes);
@@ -166,7 +173,8 @@ class PrerequisiteGraph {
     }
 
     GraphReport graph() {
-        return new GraphReport(taxonomyVersion(), false, TIE_BREAK, nodes, edges, topologicalOrder);
+        return new GraphReport(taxonomyVersion(), SOURCE, INCLUDES_REVIEWED_CLASSIFICATIONS,
+                false, TIE_BREAK, nodes, edges, topologicalOrder);
     }
 
     String taxonomyVersion() {
@@ -204,6 +212,13 @@ class PrerequisiteGraph {
      * es canónico), {@code auto_arista:<id>},
      * {@code arista_duplicada:<desde>-><hacia>} y {@code ciclo:<ids en orden de
      * declaración>} (nodos que Kahn no pudo emitir). Lista vacía = propuesta válida.
+     *
+     * <p>Semántica de «adiciones»: las candidatas se validan como una unión con
+     * las aristas vigentes, así que proponer una arista que ya existe es
+     * idempotente (unión de conjuntos: no aporta nada y no es un código de
+     * error); {@code arista_duplicada} solo marca repeticiones dentro de la
+     * propia colección candidata. Sin códigos nuevos: los estables existentes
+     * conservan su significado.
      */
     List<String> validateProposedEdges(Collection<ProposedEdge> candidates) {
         if (candidates == null) {
@@ -237,7 +252,8 @@ class PrerequisiteGraph {
             }
             accepted.add(candidate);
         }
-        // Ciclo sobre la unión de las vigentes y las candidatas aceptadas,
+        // Ciclo sobre la unión de las vigentes y las candidatas aceptadas
+        // (una candidata ya vigente se funde en la unión: adición idempotente),
         // con el mismo Kahn FIFO por declaración que la carga de la taxonomía.
         Map<String, Integer> indegree = new LinkedHashMap<>();
         Map<String, List<String>> dependents = new HashMap<>();

@@ -300,7 +300,10 @@ todo se deriva del artefacto `taxonomia-v1` y de `learning_observation`.
   persistidas —revisadas o provisionales— no se convierten en aristas: no
   hay tipo `REQUISITO_DECLARADO` y ningún conteo mezcla orígenes; cuando
   R-502/lotes reales aporten aristas revisadas se añadirán con tipo propio.
-  La versión del grafo es la versión de la taxonomía (`taxonomia-v1`).
+  El payload lo declara explícitamente (`source: "taxonomia"`,
+  `includesReviewedClassifications: false`) para que frente a R-502 nadie lea
+  este grafo como si ya incluyera aristas revisadas. La versión del grafo es
+  la versión de la taxonomía (`taxonomia-v1`).
 - **Recorridos deterministas.** Ordenación topológica de Kahn (O(V+E) sin
   contar el desempate) con desempate documentado: FIFO por orden de
   declaración en la taxonomía —la cola inicial de grado cero va en ese
@@ -314,7 +317,10 @@ todo se deriva del artefacto `taxonomia-v1` y de `learning_observation`.
   (`concepto_desconocido:<texto>` —incluye el anexo provisional, no
   canónico—, `auto_arista:<id>`, `arista_duplicada:<desde>-><hacia>`,
   `ciclo:<ids en orden de declaración>`), evaluando ciclos sobre la unión
-  con las aristas vigentes.
+  con las aristas vigentes. Como «adición» sobre esa unión, proponer una
+  arista ya vigente es idempotente (se funde, sin código de error);
+  `arista_duplicada` solo marca repeticiones dentro de la propia colección
+  candidata.
 - **Preparación ≠ relación.** Siguiendo a Doignon-Falmagne, que una
   arista exista (conocimiento) no estima al estudiante (evidencia). Para
   cada prerrequisito directo e indirecto, `readiness` clasifica su estado

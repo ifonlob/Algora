@@ -116,8 +116,13 @@ class PrerequisiteGraphDbTest {
                     '{"concepts":["Arrays"],"prerequisites":["Grafos"],"level":3,"confidence":"MEDIA"}'::jsonb)
                 """);
 
-        var report = graph.graph();
+        // El grafo se (re)construye DESPUÉS de sembrar la ficha: ni siquiera un
+        // servicio recién creado a partir de esa BD convierte su clasificación
+        // en arista.
+        var report = new PrerequisiteGraph(db).graph();
         assertThat(report.version()).isEqualTo("taxonomia-v1");
+        assertThat(report.source()).isEqualTo("taxonomia");
+        assertThat(report.includesReviewedClassifications()).isFalse();
         assertThat(report.blocksFreeChoice()).isFalse();
         assertThat(report.nodes()).hasSize(20);
         assertThat(report.nodes()).extracting(PrerequisiteGraph.Node::id)
@@ -137,10 +142,12 @@ class PrerequisiteGraphDbTest {
         problem(506002);
         // Bucles: aplicación elegible (INCLUDED + AUTONOMOUS_SOLVED + REVIEWED).
         observation(506002, "Bucles", "INCLUDED", "AUTONOMOUS_SOLVED", "REVIEWED");
-        // Enteros: solo REVIEW (retención, no aplicación) y una EXCLUDED atribuible
-        // por el concepto congelado; ninguna cuenta como aplicación.
+        // Enteros: solo REVIEW (retención, no aplicación) y una EXCLUDED con
+        // concept=null, como la captura real de R-601 (concepto solo en
+        // INCLUDED); ninguna cuenta como aplicación y solo la REVIEW es
+        // atribuible por el concepto congelado.
         observation(506002, "Enteros", "INCLUDED", "REVIEW", "REVIEWED");
-        observation(506002, "Enteros", "EXCLUDED", "INSUFFICIENT_EVIDENCE", "PROVISIONAL");
+        observation(506002, null, "EXCLUDED", "INSUFFICIENT_EVIDENCE", "PROVISIONAL");
         // Condicionales: sin ninguna observación atribuible.
 
         var report = graph.readiness("Arrays");
@@ -160,7 +167,9 @@ class PrerequisiteGraphDbTest {
         assertThat(byId.get("enteros").evidenceState())
                 .isEqualTo(PrerequisiteGraph.EvidenceState.SIN_EVIDENCIA);
         assertThat(byId.get("enteros").eligibleObservations()).isZero();
-        assertThat(byId.get("enteros").attributableObservations()).isEqualTo(2);
+        // Atribuible solo la REVIEW (la EXCLUDED lleva concept=null, como en la
+        // captura real); aun así basta para SIN_EVIDENCIA sin ser CON_EVIDENCIA.
+        assertThat(byId.get("enteros").attributableObservations()).isEqualTo(1);
         assertThat(byId.get("enteros").direct()).isTrue();
 
         assertThat(byId.get("condicionales").evidenceState())
@@ -203,6 +212,8 @@ class PrerequisiteGraphDbTest {
         mvc.perform(get("/api/v1/learning/graph"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.version").value("taxonomia-v1"))
+                .andExpect(jsonPath("$.source").value("taxonomia"))
+                .andExpect(jsonPath("$.includesReviewedClassifications").value(false))
                 .andExpect(jsonPath("$.blocksFreeChoice").value(false))
                 .andExpect(jsonPath("$.nodes.length()").value(20))
                 .andExpect(jsonPath("$.edges.length()").value(taxonomyEdges().size()))

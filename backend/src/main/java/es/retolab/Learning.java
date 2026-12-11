@@ -57,9 +57,9 @@ class Learning {
             FROM execution e JOIN revision er ON er.id=e.revision_id
             JOIN execution_case c ON c.execution_id=e.id JOIN test_case t ON t.id=c.test_id
             """;
-    static final List<String> SKILLS = List.of("Entrada y salida", "Enteros", "Condicionales", "Bucles", "Aritmética",
-            "Arrays", "Cadenas", "Colecciones", "Map y Set", "Tipos y desbordamientos", "Recursión",
-            "Búsqueda", "Ordenación", "Complejidad");
+    // R-501: los 14 nombres core y su orden proceden de la taxonomía versionada
+    // (taxonomia-v1); salida idéntica a la lista literal anterior.
+    static final List<String> SKILLS = Taxonomy.INSTANCE.coreSkillNames();
 
     record Preferences(@NotNull @Size(max = 250) String goal, @NotNull @Min(5) @Max(180) Integer minutes,
                        @NotNull @Size(max = 10) List<@NotBlank @Size(max = 60) String> concepts,

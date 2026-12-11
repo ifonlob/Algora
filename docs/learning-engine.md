@@ -121,6 +121,66 @@ borrado y comprobación de destino vacío; v1/v2 siguen siendo legibles.
 La adquisición de evidencia nueva no modifica fechas ni estados anteriores.
 No se necesita un servicio adicional ni se transmite código a un proveedor.
 
+### Taxonomía pedagógica `taxonomia-v1` (R-501)
+
+La fuente canónica para clasificaciones nuevas es
+[`taxonomia-v1.json`](../backend/src/main/resources/taxonomia-v1.json), cargada al arrancar
+por `Taxonomy` en `backend/`. Si el recurso falta, la versión no es «taxonomia-v1» o el
+grafo no es válido (ids o nombres duplicados tras normalizar, prerrequisitos inexistentes
+o autorreferidos, ciclo), la carga falla de forma cerrada con
+`IllegalStateException`: no se arranca con una taxonomía a medias ni se sustituye en
+silencio. Son 20 conceptos canónicos, cada uno con `id` slug único (p. ej.
+`tipos-y-desbordamientos`), `name` único, `tramo`, `definition`, `examples` y
+`nonExamples`: los 14 `coreSkill` que ya usaba `Learning.SKILLS` (Entrada y salida,
+Enteros, Condicionales, Bucles, Aritmética, Arrays, Cadenas, Colecciones, Map y Set,
+Tipos y desbordamientos, Recursión, Búsqueda, Ordenación, Complejidad) y 6 promovidos por
+aparecer como concepto —no solo como texto libre— en las estimaciones por enunciado y en
+la ruta orientativa §8.1: Sumas prefijas y Dos punteros (Eficiencia inicial), Divisibilidad
+(Profundización, teoría de números), Algoritmos voraces, Grafos y Programación dinámica
+(Estrategias). `Learning.SKILLS` se deriva ahora de los nombres `coreSkill` en orden
+declarado, con salida idéntica a la lista literal anterior.
+
+En `prerequisites` de cada concepto van **ids**: un id A en B es la arista A→B («A prepara
+para B»). La carga ejecuta la ordenación topológica de Kahn (desempate por orden de
+declaración) y rechaza cualquier ciclo; lo desconocido no bloquea la libre elección de
+retos: el grafo ordena y valida relaciones, no impone recorridos.
+
+Escalas, según los datos reales (`catalogo-inicial.json`, 10 revisadas;
+`catalogo-estimaciones-enunciado.json`, 12 provisionales):
+
+- `level`: entero **1–5**. En los datos se observan 1–2 en las revisadas y 2–5 en las
+  estimaciones; el 0 de `CatalogTopics` es un centinela interno de «sin nivel suficiente»,
+  no un nivel clasificable. Semántica por valor (idea básica → estrategia compuesta →
+  exigente) en el propio JSON.
+- `confidence`: enum exacto **`BAJA`/`MEDIA`/`ALTA`**, el mismo de `Practice.Confidence`:
+  `ALTA` = revisada leyendo enunciado y muestras; `MEDIA` = enunciado leído con una
+  alternativa plausible (valor de las estimaciones por enunciado); `BAJA` = inferencia sin
+  leer el enunciado completo (categorías oficiales), nunca sustenta por sí sola dominio.
+
+El vocabulario que solo aparece en estimaciones provisionales (17 textos: p. ej.
+«Intervalos», «Recorridos», «Geometría» como conceptos y «Bucles simples»,
+«Enteros de 64 bits» o «Conteo de frecuencias» como prerrequisitos libres) vive en el
+`provisionalVocabulary` del mismo artefacto, como anexo separado con procedencia por
+ficha. No es canónico: `Taxonomy.validateClassification` lo rechaza como desconocido en
+clasificaciones nuevas revisadas, y su promoción es trabajo de revisión de fichas (R-502),
+no una decisión silenciosa de R-501. La validación acepta nombres canónicos o ids, exige
+`concepts` no vacío, `level` en escala y `confidence` en el enum, e ignora campos extra;
+devuelve códigos estables (`nivel_fuera_de_escala`, `sin_conceptos`,
+`concepto_desconocido:…`, `prerrequisito_desconocido:…`, `confianza_fuera_de_enum:…`).
+
+Compatibilidad: la taxonomía gobierna clasificaciones **nuevas**. No reescribe
+clasificaciones guardadas en BD ni las estimaciones provisionales existentes, y no altera
+las observaciones congeladas de R-601: estas conservan el nombre del concepto primario
+(`concepts[0]` de la clasificación revisada al cerrar) y su huella tal como se capturaron;
+un renombrado futuro en `taxonomia-v2` no los reescribe. Tampoco toca `needsReview`
+(`Catalog`): la obsolescencia sigue dependiendo de las huellas de fuente, no de la
+taxonomía. Por la misma razón, `validateClassification` **no se cablea todavía** en
+`Practice.updateStudy`: la UI captura conceptos y prerrequisitos como texto libre
+separado por comas y las escalas ya se exigen por Bean Validation (`level` 1–5 y enum
+`Confidence`) con los mismos valores declarados; cablearla ahora rechazaría etiquetas
+libres y del anexo sin una UI de vocabulario. Se cableará cuando R-502 revise lotes con
+procedencia y R-506 valide relaciones sin bloquear la libre elección.
+
 ## Referencias y decisiones por experimento
 
 - **BKT clásico:** [Corbett y Anderson](https://doi.org/10.1007/BF01099821)

@@ -379,6 +379,42 @@ rechaza la restauración; si la restauración gana, el guardado con la
 generación anterior se rechaza. Los valores predeterminados explícitos se
 tratan igual que el estado de preferencias sin inicializar.
 
+### Taxonomía pedagógica versionada `taxonomia-v1` (R-501)
+
+Contrato técnico de la taxonomía (el pedagógico, en [learning-engine](learning-engine.md#taxonomía-pedagógica-taxonomia-v1-r-501)):
+
+- **Artefacto**: `backend/src/main/resources/taxonomia-v1.json`, recurso classpath en
+  tiempo de ejecución (sin red ni BD). Raíz con `version` = `taxonomia-v1`, `scales`
+  (`level{min,max}` y `confidence.values[]` con criterio), `concepts[]` e
+  `provisionalVocabulary[]` (anexo separado, no canónico).
+- **Clase**: `es.retolab.Taxonomy` (`backend/.../Taxonomy.java`). `INSTANCE` carga el
+  recurso una vez en el arranque; `fromJson(String)` es la factoría de validación que
+  comparten carga y pruebas. Concepto: `id` slug único, `name` único también tras
+  normalizar (trim, minúsculas, sin diacríticos), `tramo`, `definition`, `examples`,
+  `nonExamples`, `coreSkill` y `prerequisites` como lista de **ids** de conceptos
+  declarados (sin autorreferencias). El grafo prerrequisito→concepto se valida con la
+  ordenación de Kahn en la carga: un ciclo impide arrancar. Cualquier recurso ausente,
+  versión distinta o grafo inválido lanza `IllegalStateException` (fallo cerrado).
+- **Escalas declaradas**: `level` entero 1–5 y `confidence` ∈ {`BAJA`, `MEDIA`, `ALTA`},
+  las mismas que ya imponían `Practice.Classification` (`@Min(1)@Max(5)`) y
+  `Practice.Confidence`.
+- **Validación**: `Taxonomy.validateClassification(JsonNode)` devuelve códigos estables
+  vacíos si la clasificación tiene la forma real de los datos (`level` en escala,
+  `concepts` no vacío de nombres canónicos o ids, `prerequisites` opcional de nombres
+  canónicos o ids, `confidence` en el enum; campos extra ignorados) y, si no,
+  `clasificacion_no_objeto`, `nivel_fuera_de_escala`, `sin_conceptos`,
+  `prerrequisitos_no_lista`, `concepto_desconocido:<texto>`,
+  `prerrequisito_desconocido:<texto>` o `confianza_fuera_de_enum:<texto>`. El anexo
+  provisional no pasa esta validación como canónico.
+- **Consumo actual y límites**: `Learning.SKILLS` deriva de `coreSkillNames()` (14
+  nombres, mismo orden y salida que la lista literal anterior). `validateClassification`
+  no se cablea en `Practice.updateStudy` en R-501: la UI edita conceptos como texto
+  libre y las escalas ya se exigen por Bean Validation; cablearla exigiría UI de
+  vocabulario y tratamiento del anexo, en R-502/R-506. La taxonomía no modifica
+  clasificaciones persistidas, `Catalog.needsReview` ni las observaciones R-601
+  (congelan nombre y huella de su momento); sin migración: no hay cambios de esquema
+  ni del formato de copia.
+
 ## Flujos y fronteras de confianza
 
 ```mermaid

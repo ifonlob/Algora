@@ -281,7 +281,7 @@ Roles: ai-engineer, backend, frontend, security y QA. Requisitos F-012, F-016, N
 
 | ID | Tarea | Prioridad / esfuerzo | Dependencias | Estado inicial |
 |---|---|---|---|---|
-| R-501 | Definir taxonomía revisable de conceptos, dificultad, prerrequisitos y confianza. | P1 / M | R-201, R-203 | PENDIENTE |
+| R-501 | Definir taxonomía revisable de conceptos, dificultad, prerrequisitos y confianza. | P1 / M | R-201, R-203 | EN CURSO — implementada en `feature/r-501-taxonomia` ([verificación local](docs/verificacion.md#taxonomía-pedagógica-versionada-r-501)); pendiente de integración |
 | R-502 | Revisar lotes de fichas y registrar justificación/procedencia; separar etiquetas provisionales. | P1 / L | R-501, R-204 | PENDIENTE |
 | R-503 | Auditar reglas de 60 días y autonomía/consolidación; deduplicación y fechas. | P1 / M | M1, M0 | HECHA para la regla cronológica — [PR #8 integrada](https://github.com/ifonlob/Algora/pull/8), [regresión](docs/verificacion.md#cronología-de-repasos-r-503) |
 | R-504 | Auditar observaciones de 30 días y comparación de revisiones/pruebas compatibles. | P1 / M | R-104, R-110 | HECHA — [PR #16 integrada](https://github.com/ifonlob/Algora/pull/16) y [verificación en PostgreSQL](docs/verificacion.md#observaciones-de-30-días-y-comparación-compatible-r-504) |
@@ -306,6 +306,8 @@ Esta secuencia es orientativa, no universal ni equivalente a volúmenes oficiale
 | Profundización | Caminos mínimos, estructuras avanzadas, combinatoria, teoría de números y DP avanzada, según objetivos. |
 
 Cada habilidad necesita definición, ejemplos, no-ejemplos, relaciones revisadas y criterios de aplicación. No deducir uso de un algoritmo exclusivamente por nombre de una clase o palabra clave. La IA puede proponer etiquetas, no publicarlas automáticamente como revisadas.
+
+**Precisión operativa de la taxonomía (R-501).** La secuencia anterior es orientativa; la fuente canónica machine-readable es [`taxonomia-v1.json`](backend/src/main/resources/taxonomia-v1.json) (20 conceptos: los 14 `coreSkill` que ya derivaba `Learning.SKILLS`, sin cambio de salida, más 6 promovidos por aparecer como concepto en estimaciones y en esta tabla: Sumas prefijas, Dos punteros, Divisibilidad, Algoritmos voraces, Grafos y Programación dinámica). Cada concepto lleva `id` slug único, nombre único, tramo, definición, ejemplos y no-ejemplos; `prerequisites` son ids (arista A→B: «A prepara para B») y el grafo se valida acíclico con Kahn al cargar. Las escalas son las observadas en los datos: `level` entero 1–5 (el 0 de `CatalogTopics` es centinela interno, no nivel clasificable) y `confidence` ∈ {`BAJA`, `MEDIA`, `ALTA`}. El vocabulario solo provisional de las estimaciones (17 textos) queda en un anexo separado, nunca como concepto canónico en silencio. La taxonomía gobierna clasificaciones nuevas: no reescribe clasificaciones guardadas ni congela retroactivamente observaciones R-601, y no altera `needsReview`. Contrato completo en [arquitectura](docs/arquitectura.md#taxonomía-pedagógica-versionada-taxonomia-v1-r-501) y en [learning-engine](docs/learning-engine.md#taxonomía-pedagógica-taxonomia-v1-r-501).
 
 ### 8.2 Recomendador inicial
 

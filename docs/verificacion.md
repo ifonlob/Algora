@@ -305,6 +305,46 @@ No introducir credenciales ni código personal en registros. Si hay pruebas bloq
   ejercita a nivel de servicio `Catalog` (patrón de la batería existente), no
   vía MockMvc. Pendiente de integración tras #24.
 
+### Taxonomía pedagógica versionada (R-501)
+
+- 11 de diciembre de 2026, rama local `feature/r-501-taxonomia` sobre `2cf3184`.
+  F-002/F-003 en su parte de clasificación, NF-003; no toca `needsReview` ni la
+  captura R-601. Tras un reinicio del servidor se recuperó el trabajo sin commitear
+  (`Taxonomy.java`, `taxonomia-v1.json`, `TaxonomyTest.java`, derivación de
+  `Learning.SKILLS`), se revisó contra el encargo y se completó la documentación; un
+  test que comparaba `Learning.SKILLS` solo consigo misma se reforzó con la lista
+  literal exacta de 14 nombres anterior a R-501.
+- [Taxonomía](../backend/src/main/resources/taxonomia-v1.json): 20 conceptos canónicos
+  (14 `coreSkill` + Sumas prefijas, Dos punteros, Divisibilidad, Algoritmos voraces,
+  Grafos y Programación dinámica promovidos por aparecer como concepto en las
+  estimaciones y en la ruta §8.1), ids y nombres únicos, prerrequisitos como ids.
+  Anexo `provisionalVocabulary` separado con 17 textos que solo aparecen en datos
+  provisionales. Escalas según los datos reales: `level` 1–5 (revisadas 1–2,
+  estimaciones 2–5; el 0 de `CatalogTopics` queda fuera como centinela) y
+  `confidence` `BAJA`/`MEDIA`/`ALTA`.
+- [Prueba reproducible](../backend/src/test/java/es/retolab/TaxonomyTest.java) (sin
+  BD ni red): carga y versión, unicidad de ids/nombres normalizados, campos
+  obligatorios, prerrequisitos existentes y sin autorreferencia, Kahn acíclico que
+  cubre los 20 conceptos, rechazo de ciclo y de autoarista mutando el grafo en
+  memoria, conceptos revisados canónicos, provisionales canónicos o en el anexo,
+  escalas observadas dentro de las declaradas, identidad exacta de
+  `Learning.SKILLS` (derivada, mismos 14 nombres en orden) y
+  `validateClassification` (acepta la forma revisada real; rechaza concepto o
+  prerrequisito desconocido, nivel fuera de escala, confianza fuera del enum y
+  lista de conceptos vacía). Decisión registrada: `validateClassification` no se
+  cablea en `Practice.updateStudy` en R-501 (UI de texto libre; escalas ya exigidas
+  por Bean Validation), a resolver con la revisión de lotes de R-502 y el grafo de
+  R-506.
+- Comandos reales ejecutados en `backend/`: `./mvnw -B -Dtest=TaxonomyTest test` →
+  **12 pruebas, 0 fallos**; `./mvnw -B test` → **158 pruebas, 0 fallos ni errores**
+  (PostgreSQL 17 desechable vía Testcontainers en la batería de persistencia; sin
+  red real ni datos personales). Sin cambios de migración ni de frontend; sin
+  recorrido de navegador (no hay consumo visual nuevo). Skills: no consta en esta
+  rama qué cargó la sesión interrumpida por el reinicio; la reanudación fue revisión
+  y verificación directas, sin skills adicionales, limitación que queda registrada.
+  Pendiente de integración; no se declara HECHA porque la cobertura M5 exige además
+  clasificaciones revisadas reales (R-502).
+
 ### Comparador exacto, truncamientos y estados de veredicto (R-110)
 
 Evidencia de la [PR #12 integrada](https://github.com/ifonlob/Algora/pull/12).

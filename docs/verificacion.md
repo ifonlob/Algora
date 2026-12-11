@@ -840,6 +840,96 @@ Secuencia reproducida en PostgreSQL desechable, con las cabeceras de escritura d
   **17/17**; batería completa `./mvnw -B test` → **180 pruebas,
   0 fallos, BUILD SUCCESS**.
 
+### Evaluación comparada BKT en sombra (R-603)
+
+- 11 de diciembre de 2026, rama `feature/r-603-comparacion-bkt` sobre
+  `origin/develop` @`e17756a` (R-602 integrada vía PR #29; sin push ni PR:
+  el agente principal conserva Git/PR). F-014/F-015, INV-06/13. Skills
+  `property-based-testing` y `test-driven-development` cargadas por la
+  herramienta nativa `skill` en esta sesión. El `pom.xml` no declara
+  librería PBT (jqwik/quickcheck): las propiedades se ejercitan con un
+  `Random` con semilla fija (200 secuencias) y valores extremos a mano,
+  sin añadir dependencias (mismo patrón que R-602).
+- Auditoría del borrador sin commitear (19/19 dirigidos ya verificados por
+  el principal y repetidos aquí): conservados `BktEvaluator`,
+  `BktEvaluation`, `BktSynthetic`, el endpoint
+  `GET /api/v1/learning/bkt/evaluation`, la elegibilidad compartida
+  `BktShadow.ELIGIBLE` (única definición SQL) y los ajustes de
+  constructores en pruebas. Corregido tras una prueba nueva en rojo: el
+  log loss recortaba la predicción y calculaba `1−(1−ε)`, que en binario
+  se desvía 2·10⁻⁴ del `−ln(ε)` documentado con predicciones 0/1; ahora
+  recorta la probabilidad del resultado observado. Sin negativos fiables
+  en v1, la evaluación sobre datos almacenados es
+  `INSUFFICIENT_SUPPORT` aunque n≥30: estado **no concluyente sin datos
+  reales**, no una calibración.
+- Dirigido: `cd backend && ./mvnw -B test
+  -Dtest=BktEvaluatorTest,BktEvaluationTest,BktShadowTest` →
+  **21/21** (`BktEvaluatorTest` 9: anti-fuga frente al oráculo con fuga y
+  en bucle con semilla, métricas a mano, extremos 0/1 finitos y acotados
+  con el recorte, bandas con supresión sin soporte pero recuentos siempre
+  visibles, una sola clase nunca soportada, generador sintético
+  determinista y sensible a la semilla, modelo mejor que la línea base en
+  el conjunto sintético y peor en el perfil plano; `BktEvaluationTest` 4
+  en PostgreSQL 17 real vía Testcontainers con Flyway V1–V10: elegibilidad
+  exacta —REVIEW/EXCLUDED/provisional fuera de todo conteo—, solo aciertos
+  no concluyente con 40 observaciones y sin escritura del snapshot,
+  concepto desconocido en estado inicial, endpoint HTTP;
+  `BktShadowTest` 8 sin regresión).
+- Batería completa: `cd backend && ./mvnw -B test` → **202 pruebas,
+  0 fallos, 0 errores, BUILD SUCCESS** (PostgreSQL 17 vía Testcontainers).
+  `scripts/task check` no se ejecutó en este incremento.
+- Límites: sin datos reales (sintéticos solo en pruebas, nunca
+  presentados como calibración), sin intervalo de confianza inventado (la
+  incertidumbre v1 son conteos, marca de soporte, dispersión descriptiva
+  y `uncertaintyNote`), sin activar BKT en indicadores; la decisión de
+  incorporación es R-607 y el simulador completo es R-610.
+### Grafo de prerrequisitos consultable (R-506)
+
+- 11 de diciembre de 2026, rama `feature/r-506-grafo-prerrequisitos` desde
+  `d4f0b26` (apilada: develop + R-204/R-501/taxonomía/R-602 BKT; sin push ni
+  PR: el agente principal conserva Git/PR). F-013–F-015, INV-06/13.
+  Skills `property-based-testing` y `test-driven-development` cargadas por la
+  herramienta nativa `skill` en esta sesión. El `pom.xml` no declara
+  librería PBT (jqwik/quickcheck) y no se añadió ninguna: la propiedad se
+  ejercita con un DAG fixture de oráculo literal, invariantes sobre la
+  taxonomía real y 120 DAGs generados con `Random` de semilla fija cuyo
+  cierre esperado se calcula por expansión hasta punto fijo (método distinto
+  del recorrido del servicio), como en R-602.
+- Contraste de base: en esta rama R-501 figura EN CURSO y R-502 PENDIENTE en
+  el ROADMAP (no «hechas»); por eso este incremento no deriva aristas de
+  clasificaciones persistidas. Las únicas aristas son las de la taxonomía,
+  tipo `SUGERENCIA_PEDAGOGICA`, versión `taxonomia-v1`; no hay tipo
+  `REQUISITO_DECLARADO` y una clasificación en BD (con `prerequisites`
+  propios) no crea aristas —probado en PostgreSQL sembrando una ficha con
+  `Grafos` como prerrequisito de `Arrays` y comprobando que el grafo
+  expuesto es exactamente el de la taxonomía—. Desempate documentado: Kahn
+  FIFO por orden de declaración. Sin migración ni persistencia nueva.
+- RED (TDD): `cd backend && ./mvnw -B test
+  -Dtest=PrerequisiteGraphTest,PrerequisiteGraphDbTest` falló en compilación
+  por ausencia de `PrerequisiteGraph`/`WorkspaceApi` cableado (funcionalidad
+  inexistente), antes de implementar.
+- GREEN dirigido, misma orden: **13/13** (`PrerequisiteGraphTest` 9: orden
+  topológico exacto del fixture con el desempate FIFO, validez y
+  determinismo entre llamadas sobre la taxonomía real, nodo aislado con
+  nivel 0, cierre transitivo literal (e→{a,b,c,d}), dependientes y niveles
+  por oráculo manual, aristas exactas, `validateProposedEdges` rechaza ciclo/
+  auto-arista/desconocidos del estilo del anexo/duplicadas sin mutar el
+  grafo, carga con ciclo o auto-arista rechazada, invariantes en 120 DAGs
+  con semilla; `PrerequisiteGraphDbTest` 4 en PostgreSQL 17.12 real vía
+  Testcontainers con Flyway V1–V10: grafo = taxonomía (20 nodos, versión,
+  sin arista desde la clasificación sembrada), readiness de Arrays con
+  `CON_EVIDENCIA` (INCLUDED+AUTONOMOUS en Bucles), `SIN_EVIDENCIA` (solo
+  REVIEW + EXCLUDED atribuible en Enteros, 0 elegibles de 2 atribuibles) y
+  `SIN_DATOS` (nada en Condicionales, indirecta a distancia 2), resolución
+  por id y por nombre, anexo/desconocido/blanco → `Api` 400
+  `concepto_no_canonico`, endpoints HTTP de ambos GET con ese 400).
+  La evidencia elegible reutiliza la única constante SQL `BktShadow.ELIGIBLE`
+  (ahora package-private, sin cambio semántico para BKT).
+- No-bloqueo por construcción: `grep PrerequisiteGraph` sobre
+  `backend/src/main/java` solo lo encuentra en su clase, en el comentario de
+  `BktShadow` y en los dos GET de `WorkspaceApi`; catálogo, plan y selección
+  de problemas no lo consultan y esta PR no los toca. Ambas respuestas
+  llevan `blocksFreeChoice=false` (probado por HTTP y en servicio).
 ### Prototipo Elo adaptativo en modo sombra (R-608)
 
 - 11 de diciembre de 2026, rama local `feature/r-608-elo-adaptativo`

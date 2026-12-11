@@ -613,11 +613,11 @@ es de pesos o de diseño, no de este contrato.
 
 **Factor de grafo diferido.** La preparación de prerrequisitos
 (`grafo_prerrequisitos`, R-506) queda fuera de `hibrido-v1` en este
-incremento: el grafo vive en `develop` (merge #31) y no en esta base
-apilada, así que no se le asigna peso ni se renormaliza contra un factor
-fantasma; el hueco se declara en el payload (`deferredFactors`). Cuando
-la base lo contenga, incorporar el factor exige una política nueva
-versionada, no un peso colado en `hibrido-v1`.
+incremento por decisión de alcance, aunque el grafo ya está en esta base
+(merge #31 vía `develop`): no se le asigna peso ni se renormaliza contra
+un factor fantasma; el hueco se declara en el payload (`deferredFactors`).
+Incorporar el factor exige una política nueva versionada, no un peso
+colado en `hibrido-v1`.
 
 **Estado honesto.** Con los datos actuales (monousuario, pocos retos
 clasificados y escasas observaciones elegibles) la mayoría de candidatos

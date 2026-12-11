@@ -66,8 +66,8 @@ import org.springframework.stereotype.Service;
  * propias ventanas SQL vigentes, igual que el dashboard.
  *
  * <p><b>Grafo diferido.</b> El factor de preparación de prerrequisitos
- * ({@code grafo_prerrequisitos}, R-506) no está en {@code hibrido-v1}: su
- * código vive en {@code develop} y no en esta base apilada. Se declara en
+ * ({@code grafo_prerrequisitos}, R-506) no está en {@code hibrido-v1} por
+ * decisión de alcance, aunque el grafo ya está en esta base. Se declara en
  * {@code deferredFactors} y no renormaliza contra ningún peso fantasma.
  */
 @Service

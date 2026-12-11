@@ -71,8 +71,8 @@ import java.util.Set;
  *
  * <p><b>Factor de grafo diferido.</b> {@link #DEFERRED_GRAPH_FACTOR}
  * ({@code grafo_prerrequisitos}, preparación de prerrequisitos de R-506)
- * queda fuera de {@code hibrido-v1}: el código del grafo vive en
- * {@code develop} pero no en esta base apilada. No se le asigna peso ni se
+ * queda fuera de {@code hibrido-v1} por decisión de alcance, aunque el
+ * código del grafo ya está en esta base. No se le asigna peso ni se
  * renormaliza contra él: es un hueco declarado, no un 0.
  */
 final class Hybrid {

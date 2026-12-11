@@ -426,9 +426,9 @@ los conceptos primarios repetidos tras las alternativas (diversidad por
 concepto). La semántica exacta de cada factor, su condición de ausencia y
 la fuente única que lo alimenta (sin doble cómputo) están en
 [learning-engine](learning-engine.md#recomendador-híbrido-en-sombra-r-609-implementado-en-rama).
-El factor de grafo (`grafo_prerrequisitos`, R-506) queda diferido y declarado
-en `deferredFactors`, sin peso: su código vive en `develop` y no en esta base
-apilada. La lectura reutiliza los servicios sombra BKT/Elo/FSRS (sus
+El factor de grafo (`grafo_prerrequisitos`, R-506) queda diferido por decisión
+de alcance y declarado en `deferredFactors`, sin peso, aunque su código ya
+está en esta base (merge #31 vía `develop`). La lectura reutiliza los servicios sombra BKT/Elo/FSRS (sus
 snapshots derivados pueden reproyectarse al leer, como ya hacen); jamás
 escribe `study`, el dashboard ni un ranking propio. Sin datos reales
 suficientes la comparación es mecánica/no concluyente (R-610/R-607 deciden).

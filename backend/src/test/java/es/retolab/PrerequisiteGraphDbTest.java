@@ -206,7 +206,7 @@ class PrerequisiteGraphDbTest {
         var catalog = new Catalog(db, practice);
         var learning = new Learning(db, catalog, practice);
         var api = new WorkspaceApi(catalog, practice, null, null, learning, null,
-                new Backup(db, learning), null, null, null, graph);
+                new Backup(db, learning), null, null, null, null, graph);
         var mvc = MockMvcBuilders.standaloneSetup(api).setControllerAdvice(new ApiErrors()).build();
 
         mvc.perform(get("/api/v1/learning/graph"))

@@ -26,10 +26,12 @@ class WorkspaceApi {
     private final Backup backup;
     private final CodeRunner runner;
     private final ChatProvider chatProvider;
+    private final ClassificationReview classificationReview;
     private final BktShadow bktShadow;
 
     WorkspaceApi(Catalog catalog, Practice practice, Importer importer, Runs runs, Learning learning, Tutor tutor,
-                 Backup backup, CodeRunner runner, ChatProvider chatProvider, BktShadow bktShadow) {
+                 Backup backup, CodeRunner runner, ChatProvider chatProvider, ClassificationReview classificationReview,
+                 BktShadow bktShadow) {
         this.catalog = catalog;
         this.practice = practice;
         this.importer = importer;
@@ -39,6 +41,7 @@ class WorkspaceApi {
         this.backup = backup;
         this.runner = runner;
         this.chatProvider = chatProvider;
+        this.classificationReview = classificationReview;
         this.bktShadow = bktShadow;
     }
 

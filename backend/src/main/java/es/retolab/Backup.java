@@ -128,13 +128,15 @@ class Backup {
                     """);
             db.sql.update("DELETE FROM source_cache");
             db.sql.update("DELETE FROM import_job");
-            // R-602/R-608: las proyecciones en sombra (BKT y Elo) no entran en
-            // la copia v3; se descartan y se reconstruyen replayando las
-            // observaciones restauradas (las anclas Elo, desde la pedagogía
-            // restaurada y las huellas congeladas en las observaciones).
+            // R-602/R-608/R-605: las proyecciones en sombra (BKT, Elo y FSRS)
+            // no entran en la copia v3; se descartan y se reconstruyen
+            // replayando las observaciones restauradas (las anclas Elo, desde
+            // la pedagogía restaurada y las huellas congeladas en las
+            // observaciones; FSRS, desde las sesiones restauradas).
             db.sql.update("DELETE FROM bkt_shadow_snapshot");
             db.sql.update("DELETE FROM elo_shadow_snapshot");
             db.sql.update("DELETE FROM elo_anchor");
+            db.sql.update("DELETE FROM fsrs_shadow_snapshot");
             db.sql.update("UPDATE workspace SET generation=gen_random_uuid(),settings=?::jsonb", db.encode(restored));
             return learning.workspace();
         });
@@ -148,6 +150,7 @@ class Backup {
             db.sql.update("DELETE FROM bkt_shadow_snapshot");
             db.sql.update("DELETE FROM elo_shadow_snapshot");
             db.sql.update("DELETE FROM elo_anchor");
+            db.sql.update("DELETE FROM fsrs_shadow_snapshot");
             db.sql.update("DELETE FROM test_case WHERE origin<>'PUBLIC'");
             db.sql.update("DELETE FROM problem WHERE personal_only");
             db.sql.update("UPDATE workspace SET generation=gen_random_uuid(),settings='{}'");

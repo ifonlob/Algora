@@ -1298,6 +1298,68 @@ Secuencia reproducida en PostgreSQL desechable, con las cabeceras de escritura d
   sin prompt en UI; sin paridad `f32` ejecutada contra Rust (R-605); el
   modelo sintético no está calibrado. R-604 queda EN CURSO en rama.
 
+### Prototipo FSRS en sombra (R-605)
+
+- 11 de diciembre de 2026, `feature/r-605-fsrs` apilada sobre
+  `origin/feature/r-604-unidad-repaso` (@05b9f33; migraciones V1–V12, esta
+  entrega añade V13). F-013–F-015 en lo tocante a seguimiento —sin sustituir
+  `pedagogia-v1` ni escribir `study.review_at`—; invariantes de revisión
+  exacta, copia v3 y modo sombra de BKT/Elo. Skills
+  `test-driven-development` y `property-based-testing` cargadas por vía
+  nativa; sin librería PBT en el proyecto y sin dependencias nuevas (ni de
+  runtime ni de test): las propiedades se ejercitan con un barrido
+  determinista de semilla fija sobre el replay puro.
+- RED (TDD): `FsrsShadowReplayTest`/`FsrsShadowTest` no compilaban por no
+  existir `FsrsShadow` ni la migración V13; tras implementar, verde en el
+  orden siguiente. Primer intento dirigido: 17/18 —el fallo era del harness
+  MockMvc standalone, que serializaba `LocalDate` como array `[2026,5,7]` al
+  no traer el JavaTimeModule de la app—; corregido registrando el mismo
+  módulo/formato ISO en el test, sin tocar producción por ese motivo.
+- Semántica fijada y probada: replay por problema desde sesiones de repaso
+  cerradas con valoración explícita, orden `finished_at ASC, id ASC`; mapeo
+  `AGAIN=1, HARD=2, GOOD=3, EASY=4` (el de la librería); primera valoración
+  `initState`, siguientes `nextState` con días calendario UTC entre cierres
+  valorados (mismo día UTC = 0, mínimo 0); propuesta = último cierre valorado
+  + `max(1, round(intervalo))` a retención 0.90 provisional (`fsrs-v1`);
+  `computedAt` siempre por parámetro (reloj fijo en tests; el endpoint lo
+  declara con la fecha del servidor). Cadena conocida GOOD→GOOD→GOOD
+  (2026-01-01, +10, +30 días) contra oráculo independiente: segunda
+  transcripción en Python de las fórmulas de fsrs-rs v7.0.0 validada contra
+  los vectores ya fijados de `Fsrs7Test` (intervalo 12.7508019449 para el
+  estado (10, 5, 8)), con bisección propia para el intervalo —el test no
+  llama al SUT para el esperado—: estado final (31.52660748712204,
+  3.4650395775094553, 598.6594126369916), intervalo 96 días, propuesta
+  2026-05-07 frente a `review_at` 2026-02-10 (delta 86), sin escribirlo.
+- Guarda anti-NaN: `isUsableState` rechaza no finitos y fuera de
+  [0.0001, 36500]×[1, 10] (p. ej. estabilidad 1e308) y el replay devuelve
+  `ESTADO_NO_FINITO` sin propuesta ni snapshot; barrido de propiedad con
+  200 secuencias de semilla fija (longitudes 0–12, saltos 0–30 días) y cadena
+  extrema de 120 `EASY` anuales siempre finitos y acotados; segunda línea en
+  los `CHECK` de rango/finitud de V13 (probado con un INSERT `Infinity`
+  rechazado).
+- `FsrsShadowTest` (9 pruebas) sobre PostgreSQL 17 real vía Testcontainers
+  (Flyway hasta V13): cadena con oráculo y snapshot persistido
+  (parámetros, retención, `computedAt` fijo); valoraciones parciales no
+  cuentan sesiones sin rating ni cambian el intervalo entre cierres
+  valorados; sin valoraciones → `SIN_VALORACIONES`, sin propuesta y sin fila
+  fantasma (y borrado de un snapshot previo al quedar a cero); mismo instante
+  con desempate por id y 0 días; reconstrucción idéntica tras
+  exportar/borrar/restaurar la copia v3 (la tabla no entra en la copia y se
+  descarta en delete/restore); listado acotado a 200 con
+  `totalProblems`/`truncated` sobre 201 problemas; endpoint HTTP
+  (200 con/sin `problemId`, fallback honesto, 404 problema ausente, 400
+  parámetro mal formado) sin escribir nunca `study.review_at`.
+- Comandos ejecutados el 2026-12-11 en `backend/`:
+  `./mvnw -B -Dtest=FsrsShadowReplayTest,FsrsShadowTest test` →
+  **18/18, BUILD SUCCESS**; `./mvnw -B test` (batería completa) →
+  **258 pruebas, 0 fallos, 0 errores, BUILD SUCCESS** (2:12 min; 240 previas
+  + 18 nuevas). Frontend no ejecutado (sin cambios de frontend en este
+  incremento). `which cargo rustc` sin resultado en este entorno.
+- Límites: la paridad binaria `f32` contra el binario ascendente de
+  `fsrs-rs` v7.0.0 sigue pendiente por falta de `cargo`/`rustc` (declarado,
+  igual que en R-604); sin activación en plan ni fechas, sin endpoint de
+  escritura y sin UI. R-605 queda EN CURSO en rama: la decisión de
+  incorporación es R-607.
 ## Equipo permanente de agentes especialistas (2026-12-11)
 
 - **Alcance**: configuración de OpenCode v2.5.0 (formato V2) en el worktree

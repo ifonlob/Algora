@@ -577,6 +577,80 @@ número sin interpretar: sin datos de uso el experimento es no
 concluyente y R-608 no queda HECHA (validar utilidad/activación es
 R-610/R-611).
 
+## Prototipo FSRS en sombra (R-605, implementado en rama)
+
+Sobre las valoraciones explícitas que R-604 ya almacena, `es.retolab.FsrsShadow`
+prototipa FSRS-7 (política `fsrs-v1`, sin calibrar) en modo sombra, con el
+patrón de los snapshots de BKT (R-602) y Elo (R-608). La «librería evaluada»
+es la transcripción fijada en R-604 (`fsrs-rs` v7.0.0, BSD-3-Clause): no se
+añaden bindings nativos ni otra implementación.
+
+**Semántica exacta de replay.** Por problema se reconstruye el estado desde
+las sesiones de repaso cerradas **con valoración explícita** (`review=true`,
+`finished_at` y `review_rating` no nulos), en orden determinista
+`finished_at ASC, id ASC` (desempate por UUID de sesión). Mapeo de grados: el
+de la propia librería —`AGAIN=1, HARD=2, GOOD=3, EASY=4`—, fijado en
+`Learning.ReviewRating.fsrsRating`. Primera valoración → `initState`;
+siguientes → `nextState` con los días transcurridos entre cierres valorados:
+diferencia en **días calendario UTC** entre fechas de cierre, entera con
+mínimo 0. Dos repasos valorados el mismo día UTC transcurren 0 días (el
+segundo se aplica con retención a t=0); esta es la granularidad de
+`study.review_at` (una fecha) y la de `ReviewSimulation`. No se deriva ningún
+grado de tiempo, muestras ni resultados, y una sesión cerrada sin valoración
+no cuenta ni altera el intervalo entre cierres valorados. La propuesta es la
+fecha UTC del último cierre valorado más `max(1, round(intervalo a retención
+objetivo))` días —el redondeo ya usado por el simulador—, con retención
+objetivo **0.90 provisional** versionada en la política. El reloj es
+controlado: `computedAt` entra siempre por parámetro (en el replay puro y en
+el servicio; ningún `now()` escondido en el núcleo) y el endpoint declara el
+corte como la fecha actual del servidor en su respuesta. La propuesta se
+ancla en el último cierre valorado, nunca en `computedAt`.
+
+**Fallback honesto y comparación.** Sin ninguna valoración el estado es
+`SIN_VALORACIONES`: no hay propuesta, intervalo ni fecha inventada (visible
+al consultar un problema existente sin valoraciones; el listado sin
+parámetro solo incluye problemas calculables). Con valoraciones, la lectura
+devuelve siempre la propuesta junto al `study.review_at` vigente y el
+`deltaDays` entre ambas (nulo si falta alguna de las dos), sin escribir
+ninguna: es solo lectura sombra y jamás toca la programación vigente.
+
+**Guarda anti-NaN.** Señalada en la revisión de R-604: la curva de olvido de
+`Fsrs7` solo acota la estabilidad por abajo, y con una estabilidad finita
+enorme `weight2` puede desbordar a Infinity y producir NaN. En el uso desde
+servicio, antes de serializar o proponer se exige un estado usable —
+componentes finitos, estabilidades en [0.0001, 36500] y dificultad en
+[1, 10], las cotas internas del núcleo— y un intervalo finito en
+[0, 36500]; si no se cumple, el problema queda `ESTADO_NO_FINITO`, sin
+propuesta ni snapshot. Es una desviación deliberada respecto al ascendente:
+se rechaza en vez de recortar en silencio, porque recortar fabricaría una
+propuesta desde un estado inventado. La tabla V13 refuerza la guarda con
+`CHECK` de rango y finitud en PostgreSQL.
+
+**Persistencia derivada.** La migración aditiva V13 crea
+`fsrs_shadow_snapshot` por (problema, política): estabilidades y dificultad
+serializadas, conteo de valoraciones, última valoración (instante, sesión y
+grado), retención objetivo, parámetros usados (los 34 efectivos) y
+`computedAt` —sin default de pared—. Es una proyección reconstruible fuera
+de la copia v3 (como los snapshots BKT/Elo): `Backup` la descarta al borrar
+y al restaurar, y tras restaurar se reconstruye idéntica replayando
+`practice_session` (probado en PostgreSQL 17). La lectura recalcula antes de
+responder —el snapshot nunca es la verdad— y con 0 valoraciones no persiste
+filas fantasma (borra un snapshot previo que hubiera quedado rancio).
+
+**Qué se prototipa y qué sigue diferido.** Prototipo en sombra completo:
+replay con oráculo independiente paso a paso (segunda transcripción de las
+fórmulas en el test, validada contra los vectores de `Fsrs7Test`, sin llamar
+al SUT para el esperado), reloj fijo inyectado, fallback, guarda de finitud,
+snapshot V13 reconstruible tras exportar/restaurar v3 y endpoint de solo
+lectura `GET /api/v1/learning/fsrs/shadow` (`mode:"shadow"`,
+`calibrated:false`, lista acotada a 200). Diferido y declarado: la **paridad
+binaria f32 contra el binario ascendente sigue pendiente** —en este entorno
+no hay `cargo` ni `rustc` para ejecutar `fsrs-rs` v7.0.0, igual que en
+R-604—; tampoco hay activación en el plan ni en `study.review_at`, ni
+endpoint de escritura, ni UI (la valoración ya se captura por API desde
+R-604). La decisión de incorporación, rechazo o continuidad es R-607; con los
+datos monousuario actuales el experimento es no concluyente.
+
 ## Unidad y valoración del repaso (R-604, decisión en rama)
 
 **Unidad de repaso: el problema, no el concepto.** Lo que se vuelve a

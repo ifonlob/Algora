@@ -50,7 +50,7 @@ class StaticSignalsEndpointTest {
         Db dbWrapper = new Db(jdbc, new ObjectMapper(),
                 new TransactionTemplate(new DataSourceTransactionManager(dataSource)));
         var api = new WorkspaceApi(null, new Practice(dbWrapper), null, null, null, null,
-                null, null, null, null, null, null, null, null);
+                null, null, null, null, null, null, null, null, null);
         mvc = MockMvcBuilders.standaloneSetup(api).setControllerAdvice(new ApiErrors()).build();
     }
 

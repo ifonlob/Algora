@@ -33,12 +33,13 @@ class WorkspaceApi {
     private final BktEvaluation bktEvaluation;
     private final EloShadow eloShadow;
     private final FsrsShadow fsrsShadow;
+    private final HybridShadow hybridShadow;
     private final PrerequisiteGraph prerequisiteGraph;
 
     WorkspaceApi(Catalog catalog, Practice practice, Importer importer, Runs runs, Learning learning, Tutor tutor,
                  Backup backup, CodeRunner runner, ChatProvider chatProvider, ClassificationReview classificationReview,
                  BktShadow bktShadow, BktEvaluation bktEvaluation, EloShadow eloShadow, FsrsShadow fsrsShadow,
-                 PrerequisiteGraph prerequisiteGraph) {
+                 HybridShadow hybridShadow, PrerequisiteGraph prerequisiteGraph) {
         this.catalog = catalog;
         this.practice = practice;
         this.importer = importer;
@@ -53,6 +54,7 @@ class WorkspaceApi {
         this.bktEvaluation = bktEvaluation;
         this.eloShadow = eloShadow;
         this.fsrsShadow = fsrsShadow;
+        this.hybridShadow = hybridShadow;
         this.prerequisiteGraph = prerequisiteGraph;
     }
 
@@ -277,6 +279,14 @@ class WorkspaceApi {
     @GetMapping("/learning/fsrs/shadow")
     FsrsShadow.ShadowReport fsrsShadow(@RequestParam(required = false) Integer problemId) {
         return fsrsShadow.shadow(problemId, OffsetDateTime.now(ZoneOffset.UTC));
+    }
+
+    // Modo sombra (R-609): ranking híbrido hibrido-v1 con factores explicados
+    // junto a la elección de recomendaciones-v2 sobre la misma foto; jamás
+    // escribe study ni cambia el dashboard. Corte declarado: fecha del servidor.
+    @GetMapping("/learning/hybrid/shadow")
+    HybridShadow.ShadowReport hybridShadow() {
+        return hybridShadow.shadow(OffsetDateTime.now(ZoneOffset.UTC));
     }
 
     @PostMapping("/sessions")

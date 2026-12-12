@@ -736,6 +736,73 @@ cualquier activación quedan para R-605. La UI aún no pide la valoración:
 capturarla en pantalla es un incremento visual posterior (R-611), fuera de
 esta decisión.
 
+## Recomendador híbrido en sombra (R-609, implementado en rama)
+
+Comparativa en sombra (`hibrido-v1`) de la fórmula ponderada experimental
+de ROADMAP §8.2 contra las reglas vigentes `recomendaciones-v2` (R-507),
+con cada candidato explicado por sus factores. No sustituye a v2: no
+cambia el dashboard, no persiste rankings (sin migración) y no escribe
+`study`. El contrato HTTP está en
+[arquitectura](arquitectura.md#recomendador-híbrido-en-sombra-hibrido-v1-r-609);
+aquí quedan la semántica de los factores y las decisiones de ranking.
+
+**Núcleo puro y renormalización.** `Hybrid` (sin BD) recibe candidatos ya
+elegibles —el mismo universo y los mismos pools por familia de v2— con
+factores ya calculados, y ordena dentro de cada categoría. Pesos de §8.2
+como hipótesis versionada sin calibrar: necesidad 0.35, adecuación 0.25,
+repaso 0.20, novedad 0.10, objetivo 0.10 (suman 1). El score renormaliza
+solo sobre los presentes: `score = Σ(w·f)/Σ(w)`; el payload expone el
+denominador (`availableWeight`). Factor ausente (`value: null`,
+`present: false`) no entra ni en numerador ni en denominador; un cero
+observado sí entra con su peso. Sin ningún factor presente no se inventa
+score: ruta base con `score: null`, `availableWeight: 0` y
+`personalizacion: "AUSENTE"`, ordenada por el orden de v2 dentro de la
+familia (`baseOrder`, que es el desempate estable declarado) y por id.
+REVIEW se lista antes que REINFORCE/NEXT, como en v2; las categorías nunca
+se mezclan (`rankFamily` las separa y rechaza mezclas). Dentro de la
+familia manda el score descendente (los sin score, al final en orden base)
+y después se difieren los retos cuyo concepto primario ya apareció:
+no hay dos retos del mismo concepto seguidos si existe alternativa. Las
+posiciones empatadas se resuelven por `baseOrder` e id, de forma
+determinista e independiente del orden de entrada. No hay replay
+contrafactual posible: el historial libre no registra selección aleatoria
+(véase la referencia a Li y cols. arriba), así que la comparación es
+mecánica sobre la misma foto, no una estimación de impacto.
+
+| Factor | Semántica exacta (valor presente) | AUSENTE cuando | Única fuente que lo alimenta |
+|---|---|---|---|
+| `necesidad` | `1 − maestría BKT` (`bkt-v1`) del concepto primario | El concepto no tiene observaciones elegibles BKT (conteo 0; nunca la maestría inicial maquillada) | `BktShadow` (concepto primario `concepts[0]`) |
+| `adecuacion` | Cercanía de la esperanza Elo (`elo-v1`, rating global) a la banda hipótesis 0.60–0.80: 1 dentro (inclusive), 0 en 0 y 1, lineal entre medias | Sin ancla: no hay nivel revisado vigente 1–5 del que derivar la D (una provisional nunca ancla) | `EloShadow` (rating) + `Catalog.reviewedLevel` (D por nivel) |
+| `repaso` | Urgencia de una sola fecha: 1 si vencida o de hoy; `1 − días/90` en el futuro, suelo 0 a 90 días | Sin fecha vigente `study.review_at` y sin propuesta FSRS con propuesta | `study.review_at`; solo en su ausencia, `FsrsShadow` |
+| `novedad` | Sin trabajo reciente: 1 sin ejecuciones en la ventana de 60 días de R-507; 0 si la última es de hoy; `díasDesdeLaÚltima/60` entre medias | En el servicio no se da (la actividad de 60 días siempre es observable por reto); en el núcleo, si el llamante no lo aporta | Actividad de 60 días de `Learning` (`Activity.runs`) |
+| `objetivo` | 1 si el primario está entre los conceptos objetivo de preferencias; 0 si no | En el servicio no se da (las preferencias existen, posiblemente vacías: 0 es cero observado); en el núcleo, si no se aporta | Preferencias del workspace |
+
+**Sin doble cómputo.** Cada factor usa una sola fuente por candidato y
+ningún dato crudo alimenta dos factores: la maestría BKT solo entra en
+`necesidad` (no como novedad ni como necesidad negativa en otro factor),
+la actividad solo en `novedad`, las preferencias solo en `objetivo`, y el
+`repaso` usa una única fecha (la vigente manda; la propuesta FSRS solo
+rellena su ausencia, sin sumar dos señales de la misma urgencia). La
+matización honesta: BKT y Elo derivan del mismo historial de resueltos,
+pero miden constructos distintos (maestría por concepto frente a
+esperanza global contra la D de este reto); si una futura evaluación
+(R-610) encuentra que eso duplica evidencia en la práctica, la corrección
+es de pesos o de diseño, no de este contrato.
+
+**Factor de grafo diferido.** La preparación de prerrequisitos
+(`grafo_prerrequisitos`, R-506) queda fuera de `hibrido-v1` en este
+incremento por decisión de alcance, aunque el grafo ya está en esta base
+(merge #31 vía `develop`): no se le asigna peso ni se renormaliza contra
+un factor fantasma; el hueco se declara en el payload (`deferredFactors`).
+Incorporar el factor exige una política nueva versionada, no un peso
+colado en `hibrido-v1`.
+
+**Estado honesto.** Con los datos actuales (monousuario, pocos retos
+clasificados y escasas observaciones elegibles) la mayoría de candidatos
+carece de necesidad/repaso y la comparación es mecánica y no
+concluyente: el endpoint existe para que R-610 evalúe perfiles sintéticos
+y R-607 decida, no para afirmar que el híbrido mejora a v2.
+
 ## Evaluación y activación
 
 Ejecutar inicialmente en modo sombra, sin escribir en los indicadores de

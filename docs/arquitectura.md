@@ -399,6 +399,44 @@ a comparar en R-609; `recomendaciones-v2` es la política versionada explícita
 que sustituye la heurística anterior (marcadores forzados por familia y la
 semilla fija «Enteros» como practicado, ambas retiradas).
 
+### Recomendador híbrido en sombra (`hibrido-v1`, R-609)
+
+Comparativa de solo lectura, sin persistencia nueva (sin migración) y sin
+cambiar el dashboard: `GET /api/v1/learning/hybrid/shadow` devuelve
+`{mode:"shadow", calibrated:false, policyVersion:"hibrido-v1", weights,
+deferredFactors, families[REVIEW, REINFORCE, NEXT], computedAt}`. Cada
+familia trae el ranking híbrido (acotado a 200, con `totalCandidates` y
+`truncated`) y, al lado, la `v2Suggestion` que `recomendaciones-v2` elige hoy
+para esa misma categoría sobre la misma foto de datos (null si v2 omite la
+familia), con sus `reasonCodes`. Las tres familias se devuelven siempre, sin
+mezclar categorías: el híbrido solo reordena dentro de cada categoría y no
+cambia qué se sugiere. La foto (pools ordenados por v2, sugerencias v2 y
+preferencias) sale de una única lectura repetible de `Learning`
+compartida con el dashboard; el pool de cada familia es el de v2 tras la
+exclusión secuencial de los retos ya elegidos en familias anteriores, y su
+primer elemento es por construcción la sugerencia v2.
+
+El núcleo puro `Hybrid` puntúa con la media ponderada de la propuesta de
+ROADMAP §8.2 (necesidad 0.35, adecuación 0.25, repaso 0.20, novedad 0.10,
+objetivo 0.10) **como hipótesis `hibrido-v1` sin calibrar**, renormalizando
+solo sobre los factores presentes (`score = Σ(w·f)/Σ(w)`; el payload expone
+`availableWeight`, el denominador). Cada factor llega como `value` en [0,1]
+o `null` si ausente, con `weight` y `present`: ausente ≠ cero observado. Sin
+ningún factor presente no hay score: `score: null`,
+`availableWeight: 0`, `personalizacion: "AUSENTE"` (ruta base en orden v2);
+con algún factor presente, `personalizacion: "PRESENTE"`. Desempate:
+score descendente, orden base de v2 (`baseOrder`) e id; después se difieren
+los conceptos primarios repetidos tras las alternativas (diversidad por
+concepto). La semántica exacta de cada factor, su condición de ausencia y
+la fuente única que lo alimenta (sin doble cómputo) están en
+[learning-engine](learning-engine.md#recomendador-híbrido-en-sombra-r-609-implementado-en-rama).
+El factor de grafo (`grafo_prerrequisitos`, R-506) queda diferido por decisión
+de alcance y declarado en `deferredFactors`, sin peso, aunque su código ya
+está en esta base (merge #31 vía `develop`). La lectura reutiliza los servicios sombra BKT/Elo/FSRS (sus
+snapshots derivados pueden reproyectarse al leer, como ya hacen); jamás
+escribe `study`, el dashboard ni un ranking propio. Sin datos reales
+suficientes la comparación es mecánica/no concluyente (R-610/R-607 deciden).
+
 El dashboard y el detalle se calculan cada uno en una lectura repetible
 con la misma versión de reglas (`pedagogia-v1`). El detalle identifica la
 clasificación revisada utilizada (fuente, huella SHA-256 del JSON de

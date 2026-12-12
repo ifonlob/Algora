@@ -56,6 +56,8 @@ class Job:
 class Sandbox:
     def __init__(self, artifact_root: Path | None = None):
         self.jdk = Path(os.environ.get("RETOLAB_SANDBOX_JDK", "/usr/lib/jvm/java-17-openjdk-amd64")).resolve()
+        configured7 = os.environ.get("RETOLAB_SANDBOX_JDK7", "")
+        self.jdk7 = Path(configured7).resolve() if configured7 else None
         self.config = Path("/etc/java-17-openjdk")
         self.lib = Path("/usr/lib") / TRIPLET
         root = artifact_root if artifact_root is not None else Path(os.environ["XDG_RUNTIME_DIR"])
@@ -127,10 +129,22 @@ class Sandbox:
 
     def tools(self, language):
         if language == "JAVA":
+            if self.jdk7 is not None:
+                version = re.search(r'^JAVA_VERSION="(1\.7\.[^"]+)"$',
+                                    (self.jdk7 / "release").read_text(), re.MULTILINE)
+                if not version or not (self.jdk7 / "bin" / "javac").is_file() or not (self.jdk7 / "bin" / "java").is_file():
+                    raise ValueError("RETOLAB_SANDBOX_JDK7 no es un JDK 7 completo.")
+                # Sin ejecutar el binario fuera de la caja: la versión sale del
+                # fichero release y la sonda verify() acredita el probe dentro.
+                return (f"OpenJDK {version[1]} · javac/java 1.7 reales · -source/-target 7 "
+                        f"· compatible con el juez (verificado)"), [
+                    "--ro-bind", str(self.jdk7), "/jdk7",
+                    "--setenv", "RETOLAB_JAVA7", "1",
+                ]
             release = re.search(r'^JAVA_VERSION="(17\.[^"]+)"$', (self.jdk / "release").read_text(), re.MULTILINE)
             if not release:
                 raise ValueError("Configura un OpenJDK 17 para las soluciones.")
-            return f"OpenJDK {release[1]} · javac --release 7", [
+            return f"OpenJDK {release[1]} · javac --release 7 (bytecode/API 7, JVM moderna) · aproximada", [
                 "--ro-bind", str(self.jdk), "/jdk",
                 "--ro-bind-try", str(self.config), str(self.config),
             ]
@@ -149,7 +163,8 @@ class Sandbox:
         programs = f"/usr/libexec/gcc/{TRIPLET}/{major}"
         mounts.extend(("--ro-bind-try", programs, programs))
         library = " -lm" if language == "C" else ""
-        return f"{driver} {version} · -std={standard} -O2{library}", mounts
+        return (f"{driver} {version} · -std={standard} -O2{library} "
+                f"· aproximada (versión oficial no publicada)"), mounts
 
     def verify(self):
         for language, code in PROBES.items():

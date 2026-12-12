@@ -108,6 +108,12 @@ export interface Official {
   reference: string;
   provenance: 'DECLARADO';
 }
+/** Texto de compatibilidad con el juez derivado del perfil realmente usado en esa ejecución. */
+export function profileCompatibility(compiler: string): string {
+  if (compiler.includes('1.7 reales')) return 'Compatible con el juez oficial (JDK 7 real)';
+  if (compiler.includes('--release 7')) return 'Aproximada: sintaxis/API/bytecode 7 sobre JVM moderna';
+  return 'Aproximada: estándar fijado; la versión oficial del juez no está publicada';
+}
 export interface RunnerProfile {
   engine: string;
   compiler: string;

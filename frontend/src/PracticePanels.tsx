@@ -6,6 +6,7 @@ import type {
   Attempt, Classification, Language, Official, Origin, ProblemDetail, Revision, Run, RunDetail, Scheme, Services, Study,
   TestCase, TutorAction, TutorReview, Verdict, Workspace,
 } from './types';
+import { profileCompatibility } from './types';
 import { Chip, CodeDiff, Empty, LoadState, Notice, Pagination, dateInput, levels, originName, outcomeName,
   runName, schemeName, timestamp, workName } from './ui';
 
@@ -214,7 +215,7 @@ export function Results({ run, selected, matchesEditor, onCancel, failure, onRet
         {run.run.failure && <Notice error>{run.run.failure}</Notice>}
         {run.cases.map(attempt => <AttemptView key={attempt.attemptId} attempt={attempt} invisibles={invisibles}/>)}
         {run.run.profile && <details className="execution-profile"><summary>Perfil y comparador de esta ejecución</summary>
-          <p>{run.run.profile.compiler} · {run.run.profile.memoryMib} MiB · {run.run.profile.wallSeconds} s de pared por prueba · {run.run.profile.outputBytes / 1024} KiB de salida.</p>
+          <p>{run.run.profile.compiler} · {profileCompatibility(run.run.profile.compiler)} · {run.run.profile.memoryMib} MiB · {run.run.profile.wallSeconds} s de pared por prueba · {run.run.profile.outputBytes / 1024} KiB de salida.</p>
           <p><code>{run.run.comparator}</code>: solo se normaliza CRLF a LF. Los espacios y el salto final cuentan. La comparación no admite tolerancias ni validadores de respuestas alternativas.</p>
         </details>}
       </>}

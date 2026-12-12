@@ -473,6 +473,7 @@ Registrar valores reales; no fijar resultados objetivo hasta M0, salvo garantía
 | Incompatibilidad de copias por renombrado | Alto | R-005, R-107; conservar `RETOLAB_*` y formatos hasta migración explícita. |
 | Diseño genérico o regresiones por rediseño | Medio/alto | M3, `DESIGN.md`, capturas y pruebas. |
 | Exposición remota prematura | Crítico | M8 diferido; no publicar puertos como solución. |
+| Concentración en `WorkspaceApi` (340 líneas, 50 endpoints, constructor de 16 dependencias; origen de los conflictos repetidos al integrar ramas sombra) | Medio/alto | Deuda registrada (2026-12-12): no refactorizar hasta completar la auditoría integral; evaluación de separación por dominios en [auditoría integral](docs/auditoria-integral.md), sin cambio de contratos HTTP. |
 
 ## 15. Orquestación de agentes y skills
 

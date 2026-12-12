@@ -1492,3 +1492,21 @@ Secuencia reproducida en PostgreSQL desechable, con las cabeceras de escritura d
 - **No realizado**: auditoría integral del motor adaptativo (siguiente paso,
   aún no iniciada) ni cambios en algoritmos; esta rama solo añade skills,
   el séptimo agente y documentación de configuración.
+
+## Estabilización secuencial de PR #35–#39 y evaluación de WorkspaceApi (2026-12-12)
+
+- **Secuencia**: #35 (258 tests), #36 (268), #37 (280), #38 (298) y #39 (314),
+  cada una con fusión del `develop`/padre estabilizado, unión semántica de
+  `WorkspaceApi` (inventario de rutas sin pérdidas verificado por diff),
+  revisión de todas las instanciaciones (sin fragmentos duplicados),
+  dirigidas + `scripts/task check` completo y CI Gate en verde sobre el HEAD
+  publicado; las cinco quedan listas para revisión. La revisión independiente
+  del merge de #35 (`software-architect`, vía CLI nativo) concluyó APTO.
+- **Deuda**: concentración de `WorkspaceApi` (340 líneas, 50 endpoints, 16
+  dependencias) registrada en `ROADMAP.md` §14; evaluación de separación por
+  dominios de `software-architect` y `qa-engineer` (alternativa B en ocho
+  controladores, condicionada a un contrato HTTP automatizado previo) en
+  `docs/auditoria-integral.md`. Sin refactorización ejecutada.
+- **Pendiente**: merges humanos de #35–#39 en el orden documentado en la
+  auditoría integral; al integrar #36 habrá que fusionar `develop` en la rama
+  de #39 (suma `BktEvaluation` + `signals`) antes de su merge.

@@ -577,6 +577,91 @@ número sin interpretar: sin datos de uso el experimento es no
 concluyente y R-608 no queda HECHA (validar utilidad/activación es
 R-610/R-611).
 
+## Unidad y valoración del repaso (R-604, decisión en rama)
+
+**Unidad de repaso: el problema, no el concepto.** Lo que se vuelve a
+presentar y se valora es el planteamiento de un reto concreto —su idea
+central, estructura e invariante—, porque es eso lo que el repaso de R-508
+vuelve a pedir con el código oculto al inicio. La transferencia a un
+concepto no se declara en el repaso: se observa en otro reto distinto
+(aplicación autónoma y consolidación de `pedagogia-v1`, F-014/F-015, siguen
+siendo las únicas fuentes de esos indicadores). Un concepto con varios
+retos repasados tiene, por tanto, varias unidades de repaso independientes;
+ningún grado agregado por concepto se deriva de ellas en este incremento.
+
+**Valoración explícita al cerrar el repaso.** Al cerrar una sesión de
+repaso el usuario puede declarar, mirando atrás a cómo recuperó el
+planteamiento al abordarlo (antes de consultar la solución anterior, si la
+consultó para reconstruirlo), una de cuatro calificaciones. Cada grado
+afirma algo sobre el recuerdo y la aplicación de ESTE planteamiento, y
+nada sobre tiempo empleado, muestras superadas, compilaciones ni veredicto
+oficial:
+
+| Grado | Qué afirma (recuerdo/aplicación de este problema) | Qué NO afirma |
+|---|---|---|
+| `AGAIN` | No recuperé el planteamiento por mí mismo: la idea central hubo que reconstruirla de cero o consultando la solución anterior. | No afirma que el código final no funcione ni compile, ni que «no sepa el concepto». |
+| `HARD` | Recuperé la idea central, pero con huecos o un esfuerzo alto: dudé o tropecé en pasos clave; la recuperación es frágil. | No afirma dominio parcial certificado: es recuerdo esforzado de este reto. |
+| `GOOD` | Recuperé el planteamiento completo y lo apliqué con esfuerzo ordinario, con tropiezos menores que no cambian la idea. Es el repaso «normal conseguido». | No afirma rapidez ni resultado de muestras: puede haber costado tiempo y aun así ser `GOOD`. |
+| `EASY` | Recuperación inmediata y fluida, con confianza para explicar/aplicar ya el planteamiento sin tropiezo relevante. | No afirma transferencia a variantes ni dominio del concepto. |
+
+Reglas de captura, cerradas en esta decisión:
+
+- La valoración es **opcional**: `null` cierra el repaso igual (la UI puede
+  no pedirla y el cierre nunca se bloquea por no darla). Jamás se deriva de
+  duración, muestras, resultados ni consultas al tutor (§7.4/§13.1: el
+  tiempo y las muestras no son la calificación).
+- Solo existe en sesiones de repaso cerradas con código y lenguaje (el
+  código en blanco sigue siendo 400 de R-508, sin valoración guardada). En
+  una sesión no-repaso, una valoración presente se **rechaza con 400** y la
+  sesión queda abierta —semántica elegida frente a ignorarla en silencio:
+  declarar un grado de repaso fuera de un repaso es un error del contrato,
+  no un dato descartable—.
+- Una valoración mal formada se rechaza siempre con 400 antes de cualquier
+  efecto. Un cierre duplicado con valoración bien formada es el no-op
+  idempotente de R-508: devuelve la sesión guardada y no cambia el grado.
+- Es un **hecho de la sesión**, no evidencia de dominio: la observación
+  R-601 del mismo cierre sigue siendo `REVIEW`/`INSUFFICIENT_EVIDENCE` sin
+  rating, y ni `pedagogia-v1` ni BKT/Elo la consumen. Quien la lea en el
+  futuro (R-605) debe tratarla como autodeclaración de memoria por reto, con
+  su fecha de cierre UTC en la sesión.
+- Persistencia aditiva: migración `V12` añade `practice_session.review_rating`
+  nullable con `CHECK IN ('AGAIN','HARD','GOOD','EASY')`; las filas previas
+  quedan `null` sin backfill. La copia v3 ya transportaba `practice_session`
+  con `to_jsonb(row)`, así que el campo viaja solo; las copias v1/v2 siguen
+  restaurando con `null` (probado en PostgreSQL 17).
+
+**Evaluación frente a intervalos configurables (modo sombra puro).**
+`ReviewSimulation` (política `revision-simulacion-v1`, sin BD, sin reloj de
+pared, sin endpoint) compara, para perfiles sintéticos con semilla fija,
+la política vigente —intervalos de preferencias del usuario, p. ej.
+[2, 7, 21] con el último repetido e ignorando la calificación— frente al
+núcleo FSRS-7 puro (`Fsrs7`, transcripción en `double` de `fsrs-rs` v7.0.0
+`model_v7.rs`/`inference_v7.rs`/`parameter_clipper_v7.rs`, BSD-3-Clause, 34
+parámetros versionados por defecto, objetivo de retención provisional
+0.90). El modelo de memoria sintético es `memoria-sintetica-v1`, hipótesis
+versionada y sin calibrar, declarada en el código: estabilidad inicial
+uniforme en [7, 21) días por ítem (flujo propio `semilla + índice`),
+retención verdadera `exp(−t/estabilidad)`, sorteo del recuerdo con esa
+probabilidad (sin recuerdo `AGAIN`; con recuerdo y retención < 0.55
+`HARD`; si no, `EASY` con p=0.25 y `GOOD` en caso contrario) y factores de
+actualización ×0.5 (suelo 2) / ×1.8 / ×3.0 / ×4.5 (techo 365). Bajo esa
+hipótesis —y solo bajo ella— para 40 ítems, horizonte 180 días, intervalos
+[2, 7, 21] y semilla 42: fijos 400 repasos (2.22/día), retención media en el
+repaso 0.746 y al horizonte 0.799, `AGAIN` 27.0 %; FSRS-7 305 repasos
+(1.69/día), retención en el repaso 0.878 y al horizonte 0.839, `AGAIN`
+12.1 %. Con 200 ítems (semilla 42): fijos 2000 repasos (11.11/día, 0.802 /
+0.864, 19.7 % `AGAIN`); FSRS-7 1507 (8.37/día, 0.872 / 0.852, 12.5 %). En
+las semillas 1 y 7 la retención al horizonte de FSRS-7 fue ligeramente
+menor que la de fijos pese a menor carga: el resultado es condicional al
+modelo inventado, no evidencia sobre estudiantes, y no autoriza a tocar
+`study.review_at` ni el plan. La paridad binaria `f32` con la referencia
+Rust (vectores ascendentes `test_fsrs7_retrievability_does_not_depend_on_w20`
+y `test_s90_fsrs7_hits_90_retrievability`, citados en `Fsrs7Test`; sin
+`cargo`/`rustc` en este entorno para ejecutar el binario ascendente) y
+cualquier activación quedan para R-605. La UI aún no pide la valoración:
+capturarla en pantalla es un incremento visual posterior (R-611), fuera de
+esta decisión.
+
 ## Evaluación y activación
 
 Ejecutar inicialmente en modo sombra, sin escribir en los indicadores de

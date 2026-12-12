@@ -164,6 +164,16 @@ class WorkspaceApi {
     @GetMapping("/problems/{id}/revisions/{revisionId}")
     Practice.Revision revision(@PathVariable int id, @PathVariable UUID revisionId) { return practice.revision(id, revisionId); }
 
+    // Señales estáticas léxicas (R-606, señales-v1): solo lectura sobre una
+    // revisión ya almacenada; no recibe código por HTTP, no ejecuta nada y
+    // sus propuestas nunca alimentan clasificaciones ni indicadores.
+    @GetMapping("/problems/{id}/revisions/{revisionId}/signals")
+    StaticSignals.RevisionReport revisionSignals(@PathVariable int id, @PathVariable UUID revisionId) {
+        var revision = practice.revision(id, revisionId);
+        return new StaticSignals.RevisionReport(revision.id(), id, revision.language(),
+                StaticSignals.analyze(revision.code(), revision.language()));
+    }
+
     @PostMapping("/problems/{id}/revisions")
     @ResponseStatus(HttpStatus.CREATED)
     Practice.Revision milestone(@PathVariable int id, @RequestHeader(Api.WORKSPACE) UUID workspace,

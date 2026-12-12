@@ -264,6 +264,7 @@ incluyen `code`, `detail` y `diagnosticId`; `409` indica desactualización,
 | `/dashboard/evidence/{problemId}?page=0` | Procedencia de los indicadores del reto; 30 sesiones cerradas por página. Reto ausente: `404`; página inválida: `400`. |
 | `/learning-observations[?problemId=…]` | Observaciones adaptativas capturadas al cerrar sesiones (R-601, `oportunidades-v1`); orden `finished_at ASC, session_id ASC`. Sin código, reflexiones ni notas. Modo sombra: no alimenta el dashboard. |
 | `/learning/bkt/shadow[?concept=…]` | Prototipo BKT en sombra (R-602, `bkt-v1` sin calibrar): mastery y predicción por concepto con conteos, política y parámetros; recalcula replayando observaciones elegibles. No alimenta dashboard ni progreso. |
+| `/problems/{id}/revisions/{revisionId}/signals` | Señales estáticas léxicas de una revisión almacenada (R-606, `señales-v1`): solo lectura, sin código en la solicitud ni en la respuesta; propuestas siempre `propuesta`. No ejecuta nada ni escribe clasificaciones ni indicadores. |
 | `/learning/bkt/evaluation[?concept=…]` | Evaluación comparada derivada de solo lectura (R-603): Brier/log loss de predicciones previas al intento contra la tasa histórica previa suavizada, por concepto y global, con bandas de calibración por deciles; sin soporte (n≥30 y ambas clases) devuelve `metrics: null` y veredicto `INSUFFICIENT_SUPPORT`. No persiste nada ni toca dashboard/progreso. |
 | `/learning/graph` | Grafo de prerrequisitos (R-506, solo lectura): nodos de la taxonomía versionada con tramo y nivel, aristas tipadas `SUGERENCIA_PEDAGOGICA`, orden topológico determinista, `source="taxonomia"`, `includesReviewedClassifications=false` y `blocksFreeChoice=false`. Sin persistencia. |
 | `/learning/graph/readiness?concept=<id\|nombre>` | Estado de evidencia por prerrequisito directo e indirecto (R-506): `CON_EVIDENCIA`/`SIN_EVIDENCIA`/`SIN_DATOS` derivados de `learning_observation`; concepto no canónico → `400 concepto_no_canonico`. Nunca bloquea la elección de retos. |
@@ -531,6 +532,27 @@ Contrato técnico de la taxonomía (el pedagógico, en [learning-engine](learnin
   siguiente lectura. Sin frontend en este incremento; no toca dashboard,
   progreso ni repasos.
 
+### Señales estáticas léxicas (R-606)
+
+- **Núcleo**: `es.retolab.StaticSignals` (puro, sin BD/red/ejecución ni
+  dependencias de parsing): limpia comentarios y literales —y en C/C++
+  las directivas del preprocesador— y cuenta patrones léxicos sobre
+  tokens (bucles, condicionales, consola por lenguaje, recursión directa
+  con `main` aparte, Map/Set/List, arrays y `sort` neutro), con el
+  patrón exacto de cada señal en su javadoc y la tabla de mapeo a
+  conceptos de `taxonomia-v1` como propuestas `status: "propuesta"`
+  (sin nivel ni confianza) en
+  [learning-engine](learning-engine.md#señales-estáticas-léxicas-r-606-señales-v1-implementado-en-rama),
+  incluidos sus falsos positivos/negativos conocidos.
+- **Lectura**: `GET /api/v1/problems/{id}/revisions/{revisionId}/signals`
+  reutiliza `Practice.revision(id, revisionId)` (404 si la revisión no
+  es de ese reto) y devuelve `{revisionId, problemId, language,
+  analysis{policyVersion, language, braceBalanced, signals[],
+  proposals[]}}` sin el código fuente. No se acepta código arbitrario
+  por HTTP —analizar por revisión almacenada no abre superficie nueva—,
+  no hay persistencia ni migración, y el resultado no alimenta
+  clasificaciones, dashboard ni observaciones. Sin frontend; la
+  decisión de incorporación es R-607.
 ### Evaluación comparada BKT en sombra (R-603)
 
 - **Clases**: `es.retolab.BktEvaluator` (núcleo puro, sin BD) y

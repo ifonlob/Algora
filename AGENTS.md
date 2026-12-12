@@ -353,11 +353,11 @@ Usa los contratos efectivos de `/api/v1`, no rutas imaginadas desde `SPEC.md`. M
 
 | Lenguaje | Perfil | Archivo y entrada |
 |---|---|---|
-| Java | OpenJDK 17, `javac --release 7` | `solution.java`, clase `solution` sin paquete. |
-| C | GCC, C17 | `solution.c`, función `main`. |
-| C++ | G++, C++11 | `solution.cpp`, función `main`. |
+| Java | OpenJDK 7 real si `RETOLAB_SANDBOX_JDK7` apunta a un JDK 7 completo (p. ej. Azul Zulu 7.0.352, SHA-256 verificado), con `javac -source/-target 7` y la misma JVM 7; en su defecto, OpenJDK 17 con `javac --release 7` (bytecode/API 7 sobre JVM moderna) | `solution.java`, clase `solution` sin paquete. |
+| C | GCC, C17 (aproximación: el juez no publica estándar ni versión) | `solution.c`, función `main`. |
+| C++ | G++, C++11 (`-std=c++11`, como publica el juez) | `solution.cpp`, función `main`. |
 
-Confirma los perfiles y comandos reales antes de cambiarlos. `--release 7` no reproduce una JVM 7; las mediciones del runner no son las del juez. Los perfiles solo se anuncian como disponibles tras una compilación y ejecución reales de comprobación.
+Confirma los perfiles y comandos reales antes de cambiarlos. Sin JDK 7 real, `--release 7` no reproduce una JVM 7: difieren el compilador, las APIs enlazadas y el comportamiento en ejecución; las mediciones del runner tampoco son las del juez (que publica plataforma Intel de 32 bits, frente al x86-64 local). Los perfiles solo se anuncian como disponibles tras una compilación y ejecución reales de comprobación, y la cadena del perfil distingue compatibilidad verificada de aproximada.
 
 La base usa un servicio Python separado con Bubblewrap y cgroups v2. Consulta `ARCHITECTURE.md` apartado 9 y el contrato específico antes de modificar aislamiento. Si no se pueden aplicar los límites o el aislamiento necesario, rechaza la ejecución con diagnóstico de infraestructura; nunca uses ejecución directa, desactives controles ni amplíes privilegios como solución rápida. Realiza las comprobaciones con programas de prueba y datos desechables, en el entorno autorizado.
 

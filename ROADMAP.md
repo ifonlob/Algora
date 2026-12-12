@@ -133,6 +133,7 @@ M2, M3 y M4 pueden avanzar en paralelo después de M1 si no comparten archivos o
 | R-109 | Revisar consentimiento de tutor, contexto y aplicación de diffs obsoletos. | P1; P0 si envío sin permiso / M | M0 | HECHA — [consentimiento, contexto y propuesta obsoleta comprobados](docs/verificacion.md#contexto-y-consentimiento-del-tutor-r-109) |
 | R-110 | Comprobar comparador exacto, truncamientos, errores y estados de veredicto. | P1 / M | R-104 | HECHA — [comparación y estados comprobados](docs/verificacion.md#comparador-exacto-truncamientos-y-estados-de-veredicto-r-110) |
 | R-111 | Recuperación de trabajos tras reinicio y registros operativos acotados. | P1 / M | R-103, R-104 | HECHA — [reinicio comprobado en host real y PostgreSQL](docs/verificacion.md#reinicio-de-trabajos-y-registros-operativos-r-111) |
+| R-112 | Compatibilidad con el entorno oficial de Acepta el Reto: perfil Java 7 real aislado si hay un JDK 7 verificable, C++11 explícito y metadatos de perfil honestos. | P1 / M | R-102 | EN CURSO — implementada en `feature/r-compat-entorno-oficial`: JDK 7 real opcional (`RETOLAB_SANDBOX_JDK7`, Azul Zulu 1.7.0_352 con SHA-256 verificado) dentro de la misma caja Bubblewrap/cgroups, con fallback `--release 7` etiquetado aproximado; C/C++ con versión de GCC fijada por el entorno y compatibilidad aproximada declarada (el juez no publica versión ni estándar C). Pendiente de evidencia final y PR. |
 
 ### Criterios de cierre M1
 

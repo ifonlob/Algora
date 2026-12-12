@@ -77,7 +77,7 @@ class TutorTest {
         when(provider.info()).thenReturn(new AIProvider.Info(
                 true, "Prueba", "modelo", null, true, providerVersion, false, null));
         when(learning.workspace()).thenReturn(new Learning.Workspace(generation, UUID.randomUUID(),
-                new Learning.Preferences("", 25, List.of(), List.of(2), true, List.of()), List.of()));
+                new Learning.Preferences("", 25, List.of(), List.of(2), true, List.of(), "hibrido-v2"), List.of()));
 
         new Tutor(db, practice, catalog, runs, learning, provider).ask(595, generation,
                 new Tutor.Ask(Tutor.Action.REVIEW, 3, "", null, revisionId, runId, true,

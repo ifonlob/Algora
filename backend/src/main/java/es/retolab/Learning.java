@@ -69,9 +69,13 @@ class Learning {
     record Preferences(@NotNull @Size(max = 250) String goal, @NotNull @Min(5) @Max(180) Integer minutes,
                        @NotNull @Size(max = 10) List<@NotBlank @Size(max = 60) String> concepts,
                        @NotNull @Size(min = 1, max = 8) List<@NotNull @Min(1) @Max(365) Integer> intervals,
-                       boolean allowAi, @NotNull @Size(max = 20) List<@Size(max = 32) String> dismissed) {
+                       boolean allowAi, @NotNull @Size(max = 20) List<@Size(max = 32) String> dismissed,
+                       @Pattern(regexp = "hibrido-v2|recomendaciones-v2") String recommender) {
+        public Preferences {
+            if (recommender == null) recommender = "hibrido-v2";
+        }
         static Preferences defaults() {
-            return new Preferences("", 25, List.of(), List.of(2, 7, 21), false, List.of());
+            return new Preferences("", 25, List.of(), List.of(2, 7, 21), false, List.of(), "hibrido-v2");
         }
     }
 

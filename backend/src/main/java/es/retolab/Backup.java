@@ -94,7 +94,7 @@ class Backup {
             throw Api.invalid("Las preferencias de la copia no son válidas.");
         }
         Learning.Preferences restored = new Learning.Preferences(preferences.goal(), preferences.minutes(),
-                preferences.concepts(), preferences.intervals(), false, preferences.dismissed());
+                preferences.concepts(), preferences.intervals(), false, preferences.dismissed(), preferences.recommender());
         return db.replace(generation, () -> {
             requireIdle();
             if (!Learning.Preferences.defaults().equals(learning.workspace().preferences())

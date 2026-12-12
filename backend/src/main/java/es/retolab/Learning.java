@@ -99,7 +99,7 @@ class Learning {
     record Suggestion(String kind, Integer problemId, String title, String reason, List<Evidence> evidence,
                       String family, String policyVersion, List<String> reasonCodes, String concept,
                       List<String> factors) {}
-    record Challenge(int id, String title) {}
+    record Challenge(int id, String title, LocalDate reviewAt) {}
     record Weekly(int executions, int hints, int reflections, int reviews, int corrections) {}
     record Dashboard(Challenge resume, List<Challenge> reviews, List<Suggestion> suggestions, List<Skill> skills,
                      List<Observation> observations, Session active, Weekly week, String ruleVersion,
@@ -195,15 +195,16 @@ class Learning {
             Session current = db.one("SELECT * FROM practice_session WHERE id=? FOR UPDATE", this::sessionRow, id);
             if (current == null) throw Api.missing("No existe la sesión.");
             if (current.finishedAt() != null) return current;
-            if (current.review() && (input.code() == null || input.language() == null)) {
+            if (current.review() && (input.code() == null || input.code().isBlank() || input.language() == null)) {
                 throw Api.invalid("Cierra el repaso desde su editor para registrar el código y el lenguaje que practicaste.");
             }
             Language language = Language.orJava(input.language());
             String code = input.code();
-            if (code == null) {
+            if (code == null || code.isBlank()) {
+                code = null;
                 Practice.Draft draft = input.language() == null ? practice.latestDraft(current.problemId())
                         : practice.draft(current.problemId(), language);
-                if (draft != null) {
+                if (draft != null && draft.code() != null && !draft.code().isBlank()) {
                     code = draft.code();
                     language = draft.language();
                 }
@@ -375,10 +376,11 @@ class Learning {
         Preferences prefs = workspace().preferences();
         var classified = catalog.classifiedForLearning();
         Challenge resume = db.one("""
-                SELECT p.id,p.title FROM draft d JOIN problem p ON p.id=d.problem_id ORDER BY d.updated_at DESC LIMIT 1
+                SELECT p.id,p.title,st.review_at FROM draft d JOIN problem p ON p.id=d.problem_id
+                LEFT JOIN study st ON st.problem_id=p.id ORDER BY d.updated_at DESC LIMIT 1
                 """, this::challenge);
         List<Challenge> due = db.sql.query("""
-                SELECT p.id,p.title FROM study st JOIN problem p ON p.id=st.problem_id
+                SELECT p.id,p.title,st.review_at FROM study st JOIN problem p ON p.id=st.problem_id
                 WHERE st.review_at<=CURRENT_DATE ORDER BY st.review_at,p.id LIMIT 40
                 """, this::challenge);
         var recent = activityEvidence();
@@ -850,7 +852,7 @@ class Learning {
     }
 
     private Challenge challenge(ResultSet row, int ignored) throws SQLException {
-        return new Challenge(row.getInt("id"), row.getString("title"));
+        return new Challenge(row.getInt("id"), row.getString("title"), row.getObject("review_at", LocalDate.class));
     }
 
     private Session sessionRow(ResultSet row, int ignored) throws SQLException {

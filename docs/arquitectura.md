@@ -282,6 +282,24 @@ Al cerrar una sesión de repaso mediante `PUT /sessions/{id}`, hay que enviar el
 código y el lenguaje del editor de repaso. En una sesión ordinaria sigue siendo
 posible cerrar usando el borrador guardado.
 
+Precisión del cierre (R-508): un código vacío o solo con espacios se trata como
+ausente —en el repaso devuelve `400 entrada_invalida` con el mismo mensaje y la
+sesión permanece abierta, sin crear revisión ni observación; en la sesión
+ordinaria se usa el borrador guardado en lugar de crear una revisión vacía—.
+El cierre repetido de una sesión ya cerrada sigue devolviendo esa sesión sin
+efectos (sin revisión, sin reprogramación y sin segunda observación R-601), y
+la respuesta al iniciar un repaso no incluye la revisión anterior (`revisionId`
+nulo y ningún campo de código en `Session`). La reflexión sigue siendo opcional
+al cerrar (F-013); `pedagogia-v1` exige ≥25 caracteres tras `btrim` solo para
+acreditar aplicación autónoma, y ese motivo se expone en la evidencia del reto
+(`REFLECTION_TOO_SHORT`), no como rechazo del cierre. Campo aditivo del
+dashboard: `Challenge.reviewAt` expone `study.review_at` ya almacenada en
+`resume` y en `reviews` (vencidos, ordenados por esa fecha); no cambia los
+intervalos ni el criterio de vencimiento (`review_at <= CURRENT_DATE`).
+El detalle de la ficha (`GET /problems/{id}`) sigue incluyendo los borradores
+en la respuesta aunque la vista de repaso no los muestre: ocultarlos en el
+transporte exigiría un contrato nuevo y queda fuera de este incremento.
+
 La API acepta `JAVA`, `C` y `CPP`, con `JAVA` por defecto al guardar código
 sin indicar lenguaje. La ficha incluye `drafts` por lenguaje y conserva `draft`
 para los clientes de Java. Los borradores anteriores se migran a Java.

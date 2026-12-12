@@ -1574,3 +1574,28 @@ Secuencia reproducida en PostgreSQL desechable, con las cabeceras de escritura d
 - **Pendiente**: merges humanos de #35–#39 en el orden documentado en la
   auditoría integral; al integrar #36 habrá que fusionar `develop` en la rama
   de #39 (suma `BktEvaluation` + `signals`) antes de su merge.
+
+## Consolidación del motor adaptativo en develop (2026-12-12)
+
+- **Integración secuencial completada** con autorización del propietario:
+  #35 (608→R-508, merge `24256be`), #36 (R-606, `a6a9ca2`), #37 (R-604,
+  `c2deacd`), #38 (R-605, `4bfc56c`) y #39 (R-609, `6839edc`), verificando el
+  CI Gate de `develop` tras cada merge (verde en los cinco). Antes de #39 se
+  fusionó el `develop` vigente en su rama, incorporando el endpoint `signals`
+  de R-606 sin perder ninguna operación: inventario final de **51 endpoints**
+  (diff de rutas contra `develop` pre-#39: solo se añaden
+  `/learning/fsrs/shadow` y `/learning/hybrid/shadow`).
+- **Verificación sobre el `develop` definitivo** (`6839edc`, worktree fresco):
+  `scripts/task check` completo en verde (**331 tests**). Migraciones:
+  en fresco las aplica la suite (V1–V13 vía Testcontainers); sobre base
+  existente se aplicaron V1–V11 en PostgreSQL 17 desechable, se insertaron
+  filas (problema 100 y workspace) y V12/V13 se aplicaron después sin perder
+  datos (columna `review_rating` y tablas snapshot presentes).
+- **Componentes en `develop`**: BKT+evaluación (R-602/R-603), grafo (R-506),
+  Elo (R-608), FSRS (R-604/R-605) y híbrido (R-609), todos en sombra y sin
+  activación en dashboard; el recomendador visible sigue siendo
+  `recomendaciones-v2` (R-507). Detalle y carencias en
+  `docs/handoff-motor-adaptativo.md`.
+- **Documentación**: filas R-507/R-508 y R-603–R-609 del ROADMAP actualizadas
+  a «integrada en develop, pendiente de auditoría integral» (sin marcar
+  HECHA); deuda de `WorkspaceApi` ya registrada. Sin cambios de código.

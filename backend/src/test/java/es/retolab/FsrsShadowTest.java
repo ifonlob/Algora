@@ -338,7 +338,7 @@ class FsrsShadowTest {
 
         var api = new WorkspaceApi(catalog, practice, null, null, learning, null,
                 backup, null, null, null, new BktShadow(dbWrapper),
-                new EloShadow(dbWrapper, catalog), shadow, null, null);
+                null, new EloShadow(dbWrapper, catalog), shadow, null, null);
         // El standalone no trae el JavaTimeModule de la app real: se registra el
         // mismo formato ISO para las fechas (LocalDate) que emite Spring Boot.
         var jsonMapper = new ObjectMapper().registerModule(new JavaTimeModule())

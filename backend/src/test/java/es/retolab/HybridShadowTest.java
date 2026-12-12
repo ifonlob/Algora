@@ -295,7 +295,7 @@ class HybridShadowTest {
         assertThat(reinforce.v2Suggestion().problemId()).isEqualTo(609401);
 
         var api = new WorkspaceApi(catalog, practice, null, null, learning, null,
-                null, null, null, null, bktShadow, eloShadow, fsrsShadow, hybrid, null);
+                null, null, null, null, bktShadow, null, eloShadow, fsrsShadow, hybrid, null);
         var jsonMapper = new ObjectMapper().registerModule(new JavaTimeModule())
                 .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
         var mvc = MockMvcBuilders.standaloneSetup(api).setControllerAdvice(new ApiErrors())

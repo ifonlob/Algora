@@ -12,7 +12,7 @@ import java.util.Random;
 import org.junit.jupiter.api.Test;
 
 /**
- * Núcleo puro del ranking híbrido en sombra (R-609, {@code hibrido-v1}):
+ * Núcleo puro del ranking híbrido en sombra (R-609, {@code hibrido-v2}):
  * renormalización sobre factores presentes, ausente ≠ cero, ruta base sin
  * factores, diversidad por concepto, categorías separadas y determinismo.
  * Sin BD: los factores llegan ya calculados por el servicio sombra.
@@ -30,9 +30,9 @@ class HybridTest {
     void declaredWeightsSumToOneAndGraphFactorIsDeferredWithoutWeight() {
         assertThat(Hybrid.WEIGHT_NECESIDAD + Hybrid.WEIGHT_ADECUACION + Hybrid.WEIGHT_REPASO
                 + Hybrid.WEIGHT_NOVEDAD + Hybrid.WEIGHT_OBJETIVO).isCloseTo(1.0, offset(1e-12));
-        assertThat(Hybrid.VERSION).isEqualTo("hibrido-v1");
+        assertThat(Hybrid.VERSION).isEqualTo("hibrido-v2");
         // R-506 (grafo) no está en esta base apilada: factor diferido, sin peso fantasma.
-        assertThat(Hybrid.DEFERRED_GRAPH_FACTOR).isEqualTo("grafo_prerrequisitos");
+        assertThat(Hybrid.GRAPH_FACTOR).isEqualTo("grafo_prerrequisitos");
         var scored = Hybrid.score(candidate(1, "NEXT", "Bucles", 0, 0.5, null, null, null, null));
         assertThat(scored.factors()).extracting(Hybrid.FactorContribution::name)
                 .containsExactly("necesidad", "adecuacion", "repaso", "novedad", "objetivo");

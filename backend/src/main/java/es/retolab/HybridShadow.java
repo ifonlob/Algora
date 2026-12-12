@@ -50,7 +50,7 @@ import org.springframework.stereotype.Service;
  *       ({@code FsrsShadow}) de ese problema. Mapeo
  *       {@link Hybrid#reviewUrgency}. AUSENTE sin ninguna de las dos. La
  *       fecha vigente manda porque es el calendario operativo; la propuesta
- *       en sombra solo rellena su ausencia en {@code hibrido-v1}.</li>
+ *       en sombra solo rellena su ausencia en {@code hibrido-v2}.</li>
  *   <li>{@code novedad} ← última ejecución de la actividad de 60 días de
  *       R-507 para ese reto (o ninguna en la ventana), mapeada con
  *       {@link Hybrid#novelty}. No usa sesiones ni maestría: es actividad.</li>
@@ -66,7 +66,7 @@ import org.springframework.stereotype.Service;
  * propias ventanas SQL vigentes, igual que el dashboard.
  *
  * <p><b>Grafo diferido.</b> El factor de preparación de prerrequisitos
- * ({@code grafo_prerrequisitos}, R-506) no está en {@code hibrido-v1} por
+ * ({@code grafo_prerrequisitos}, R-506) no está en {@code hibrido-v2} por
  * decisión de alcance, aunque el grafo ya está en esta base. Se declara en
  * {@code deferredFactors} y no renormaliza contra ningún peso fantasma.
  */
@@ -75,13 +75,13 @@ class HybridShadow {
     static final String MODE = "shadow";
     static final int MAX_PER_FAMILY = 200;
 
-    record Weights(double necesidad, double adecuacion, double repaso, double novedad, double objetivo) {}
+    record Weights(double necesidad, double adecuacion, double repaso, double novedad, double objetivo, double grafoPrerrequisitos) {}
 
     static final Weights WEIGHTS = new Weights(Hybrid.WEIGHT_NECESIDAD, Hybrid.WEIGHT_ADECUACION,
-            Hybrid.WEIGHT_REPASO, Hybrid.WEIGHT_NOVEDAD, Hybrid.WEIGHT_OBJETIVO);
+            Hybrid.WEIGHT_REPASO, Hybrid.WEIGHT_NOVEDAD, Hybrid.WEIGHT_OBJETIVO, Hybrid.WEIGHT_GRAPH);
 
     record FamilyComparison(String family, List<Hybrid.ScoredCandidate> hybrid,
-                            Learning.Suggestion v2Suggestion, int totalCandidates, boolean truncated) {
+                            Learning.Suggestion v2Suggestion, int totalCandidates, boolean truncated, boolean coldStart) {
         FamilyComparison {
             hybrid = List.copyOf(hybrid);
         }
@@ -96,18 +96,23 @@ class HybridShadow {
         }
     }
 
+    private final Db db;
     private final Learning learning;
     private final Catalog catalog;
     private final BktShadow bktShadow;
     private final EloShadow eloShadow;
     private final FsrsShadow fsrsShadow;
+    private final PrerequisiteGraph graph;
 
-    HybridShadow(Learning learning, Catalog catalog, BktShadow bktShadow, EloShadow eloShadow, FsrsShadow fsrsShadow) {
+    HybridShadow(Db db, Learning learning, Catalog catalog, BktShadow bktShadow, EloShadow eloShadow, FsrsShadow fsrsShadow,
+                 PrerequisiteGraph graph) {
+        this.db = db;
         this.learning = learning;
         this.catalog = catalog;
         this.bktShadow = bktShadow;
         this.eloShadow = eloShadow;
         this.fsrsShadow = fsrsShadow;
+        this.graph = graph;
     }
 
     /**
@@ -122,13 +127,24 @@ class HybridShadow {
         if (computedAt == null) {
             throw new IllegalArgumentException("La comparativa híbrida en sombra exige un computedAt explícito.");
         }
+        return db.transaction(() -> {
+            db.sql.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
+            var effective = db.sql.queryForObject("SELECT transaction_timestamp()",
+                    (rs, n) -> rs.getObject(1, OffsetDateTime.class)).withOffsetSameInstant(ZoneOffset.UTC);
+            var report = compute(effective);
+            return report;
+        });
+    }
+
+    private ShadowReport compute(OffsetDateTime computedAt) {
         var snapshot = learning.hybridSnapshot(computedAt);
         LocalDate today = computedAt.withOffsetSameInstant(ZoneOffset.UTC).toLocalDate();
         Set<String> goalConcepts = snapshot.preferences().concepts() == null
                 ? Set.of() : new HashSet<>(snapshot.preferences().concepts());
 
         // Una lectura por modelo dueño, reutilizando sus servicios sombra.
-        double eloRating = eloShadow.shadow().rating();
+        var elo = eloShadow.shadow();
+        Double eloRating = elo.counts().applied() == 0 ? null : elo.rating();
         Map<String, Double> necesidadByConcept = new HashMap<>();
         for (Learning.HybridSource source : snapshot.candidates()) {
             necesidadByConcept.computeIfAbsent(source.primaryConcept(), concept -> necesidad(concept));
@@ -147,10 +163,14 @@ class HybridShadow {
         for (String family : Hybrid.FAMILY_ORDER) {
             candidatesByFamily.put(family, new ArrayList<>());
         }
+        Map<String, java.util.Optional<Double>> readiness = new HashMap<>();
         for (Learning.HybridSource source : snapshot.candidates()) {
+            Double preparation = Hybrid.FAMILY_NEXT.equals(source.family()) && !snapshot.coldStart()
+                    ? readiness.computeIfAbsent(source.primaryConcept(), key -> java.util.Optional.ofNullable(preparation(key))).orElse(null)
+                    : null;
             candidatesByFamily.get(source.family()).add(toCandidate(source, today, eloRating,
                     necesidadByConcept.get(source.primaryConcept()), goalConcepts,
-                    fsrsByProblem.get(source.problemId())));
+                    fsrsByProblem.get(source.problemId()), snapshot.coldStart(), preparation));
         }
 
         var families = new ArrayList<FamilyComparison>();
@@ -160,28 +180,42 @@ class HybridShadow {
             Learning.Suggestion v2 = snapshot.v2Suggestions().stream()
                     .filter(suggestion -> family.equals(suggestion.family()))
                     .findFirst().orElse(null);
-            families.add(new FamilyComparison(family, listed, v2, ranked.size(), ranked.size() > listed.size()));
+            families.add(new FamilyComparison(family, listed, v2, ranked.size(), ranked.size() > listed.size(), snapshot.coldStart()));
         }
         return new ShadowReport(MODE, false, Hybrid.VERSION, WEIGHTS,
-                List.of(Hybrid.DEFERRED_GRAPH_FACTOR), families, computedAt);
+                List.of(), families, computedAt);
     }
 
-    private Hybrid.Candidate toCandidate(Learning.HybridSource source, LocalDate today, double eloRating,
+    private Hybrid.Candidate toCandidate(Learning.HybridSource source, LocalDate today, Double eloRating,
                                          Double necesidad, Set<String> goalConcepts,
-                                         FsrsShadow.ProblemShadow fsrs) {
-        Double adecuacion = adecuacion(source.problemId(), eloRating);
+                                         FsrsShadow.ProblemShadow fsrs, boolean coldStart, Double preparation) {
+        if (coldStart) {
+            return new Hybrid.Candidate(source.problemId(), source.title(), source.family(),
+                    source.primaryConcept(), source.baseOrder(), null, null, null, null, null, null, true);
+        }
+        Double adecuacion = eloRating == null ? null : adecuacion(source.problemId(), eloRating);
         LocalDate effectiveDue = source.reviewAt();
         if (effectiveDue == null && fsrs != null && FsrsShadow.STATUS_CON_PROPUESTA.equals(fsrs.status())) {
             effectiveDue = fsrs.proposedReviewAt();
         }
         Double repaso = effectiveDue == null ? null : Hybrid.reviewUrgency(today, effectiveDue);
-        double novedad = Hybrid.novelty(source.lastActivityAt(), today);
-        double objetivo = goalConcepts.contains(source.primaryConcept()) ? 1.0 : 0.0;
+        Double novedad = coldStart ? null : Hybrid.novelty(source.lastActivityAt(), today);
+        Double objetivo = goalConcepts.isEmpty() ? null : (goalConcepts.contains(source.primaryConcept()) ? 1.0 : 0.0);
         return new Hybrid.Candidate(source.problemId(), source.title(), source.family(),
-                source.primaryConcept(), source.baseOrder(), necesidad, adecuacion, repaso, novedad, objetivo);
+                source.primaryConcept(), source.baseOrder(), necesidad, adecuacion, repaso, novedad, objetivo, preparation, true);
     }
 
     /** 1 − maestría BKT del concepto; AUSENTE (null) si no hay observaciones elegibles BKT. */
+    private Double preparation(String concept) {
+        if (Taxonomy.INSTANCE.conceptByName(concept).isEmpty()) return null;
+        var direct = graph.readiness(concept).prerequisites().stream()
+                .filter(PrerequisiteGraph.PrerequisiteReadiness::direct).toList();
+        if (direct.isEmpty() || direct.stream().anyMatch(p ->
+                p.evidenceState() == PrerequisiteGraph.EvidenceState.SIN_DATOS)) return null;
+        return (double) direct.stream().filter(p ->
+                p.evidenceState() == PrerequisiteGraph.EvidenceState.CON_EVIDENCIA).count() / direct.size();
+    }
+
     private Double necesidad(String concept) {
         if (concept == null || concept.isBlank() || concept.length() > Catalog.MAX_CONCEPT_LENGTH) {
             return null;

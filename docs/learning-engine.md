@@ -821,3 +821,11 @@ recuperación o transferencia posterior; si no hay datos, el experimento es
 no concluyente. La presentación sigue el [contrato visual](../DESIGN.md#17-progreso-y-aprendizaje):
 estimaciones separadas del progreso observado, opción de desactivación,
 alternativa textual para el grafo y respeto del modo sin pistas.
+
+## Captura persistente para evaluación (R-610, `decisiones-adaptativas-v1`)
+
+Consultar `GET /learning/hybrid/shadow` no registra ninguna impresión. Solo la acción explícita «Guardar comparativa» (PUT con el identificador elegido por el cliente) persiste el informe sombra completo —candidatos conservados por familia (hasta 200/familia), factores, puntuaciones, abstenciones por factor ausente y la elección v2— junto a las versiones de híbrido, baseline, BKT, Elo, FSRS, taxonomía y captura (`adaptive_decision`, V14). La foto se calcula en una única transacción REPEATABLE READ y `decided_at` es el instante de esa foto.
+
+Elegir practicar desde la comparativa guardada crea la sesión normal y la vincula (`adaptive_choice`, una por decisión); los reintentos devuelven la misma sesión abierta o un conflicto si ya se cerró con otra elección. Un trigger valida en BD que la sesión corresponde a una opción ofrecida (familia, reto, no-repaso/repaso y hora) también en restauración. Ambas tablas son inmutables por trigger y viajan en la copia v4; v1–v3 siguen aceptándose y una copia sin capturas se exporta como v3. Borrar/restaurar respeta las referencias o las elimina junto a las sesiones.
+
+El seguimiento distingue: sin elección o sesión abierta = `PENDING`; sesión cerrada sin testigo elegible ni valoración = `UNKNOWN` (nunca negativo); observación elegible resuelta = `POSITIVE` con su `observationId`; valoración `AGAIN` = `NEGATIVE` exclusivamente como recuerdo declarado (`DECLARED_RECALL`), sin crear observación de resolución. La evaluación (`GET /learning/experiment/evaluation`) solo empareja decisiones cuyo seguimiento es anterior al corte y declara `INSUFFICIENT` sin al menos 30 pares informativos (exactamente un top coincide con lo practicado); elegir un candidato que no es top de ninguna política no discrimina. En arranque en frío los candidatos NEXT son una cohorte separada (`hibrido-v2:cold-start`) sin baseline v2 emparejada. Todo sigue en sombra: `recomendaciones-v2` no cambia.

@@ -5,12 +5,12 @@ import { api, ApiError, message, useRemote } from './api';
 import { ImportCenter } from './CatalogScreen';
 import { languageIds, languages } from './languages';
 import type { Display } from './App';
-import type { Coverage, Dashboard, Language, Preferences, Services, Session, Workspace } from './types';
+import type { Coverage, Dashboard, HybridComparison, Language, Preferences, ReviewRating, Services, Session, Workspace } from './types';
 import { Chip, Empty, LoadState, Notice, ProblemLink, Title, timestamp } from './ui';
 
 type SettingsProps = { workspace: Workspace; onWorkspace: (workspace: Workspace) => void };
 
-export function Progress({ workspace, onWorkspace }: SettingsProps) {
+export function Progress({ workspace, onWorkspace, blind }: SettingsProps & { blind: boolean }) {
   const data = useRemote<Dashboard>('/dashboard');
   const [error, setError] = useState('');
   const dashboard = data.value;
@@ -56,8 +56,85 @@ export function Progress({ workspace, onWorkspace }: SettingsProps) {
             </div><button className="button" onClick={() => void dismiss(item.category)}>Descartar</button>
           </li>)}</ul>}
       </section>
+      {!blind && <AdaptiveComparison key={workspace.generation} generation={workspace.generation}/>}
     </>}
   </>;
+}
+
+const familyLabels = { REVIEW: 'Repaso', REINFORCE: 'Refuerzo', NEXT: 'Reto siguiente' };
+const factorLabels: Record<string, string> = {
+  necesidad: 'Necesidad estimada (BKT)', adecuacion: 'Adecuación de dificultad (Elo)',
+  repaso: 'Urgencia de repaso', novedad: 'Novedad', objetivo: 'Objetivo personal',
+  grafo_prerrequisitos: 'Evidencia en prerrequisitos directos',
+};
+
+function AdaptiveComparison({ generation }: { generation: string }) {
+  const [open, setOpen] = useState(false);
+  const remote = useRemote<HybridComparison>(open ? '/learning/hybrid/shadow' : null);
+  const [capture, setCapture] = useState<{ id: string; report: HybridComparison }>();
+  const [captureId, setCaptureId] = useState<string>();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const report = capture?.report ?? remote.value;
+  async function saveComparison() {
+    const id = captureId ?? crypto.randomUUID();
+    setCaptureId(id);
+    setBusy(true); setError('');
+    try {
+      setCapture(await api(`/learning/experiment/decisions/${id}`, { method: 'PUT', generation, data: {} }));
+    } catch (issue) { setError(message(issue)); }
+    finally { setBusy(false); }
+  }
+  async function choose(family: string, source: 'BASELINE' | 'HYBRID', problemId: number) {
+    if (!capture) return;
+    setBusy(true); setError('');
+    try {
+      const session = await api<Session>(`/learning/experiment/decisions/${capture.id}/choice`, {
+        method: 'PUT', generation, data: { family, source, problemId },
+      });
+      window.location.hash = `/reto/${session.problemId}${session.review ? '?repaso=1' : ''}`;
+    } catch (issue) { setError(message(issue)); }
+    finally { setBusy(false); }
+  }
+  return <section className="panel settings-panel">
+    <h2>Comparación experimental</h2>
+    <p>Las sugerencias habituales siguen activas. La comparación no cambia el progreso ni las fechas de repaso.</p>
+    <button className="button" type="button" aria-expanded={open} onClick={() => setOpen(value => !value)}>
+      {open ? 'Ocultar comparación' : 'Consultar comparación'}
+    </button>
+    {open && (!report
+      ? <LoadState error={remote.loading ? undefined : remote.error} retry={remote.reload}/>
+      : <>
+        <p>Política {report.policyVersion} · estimaciones sin calibrar · {timestamp(report.computedAt)}</p>
+        {!capture ? <button className="button" type="button" disabled={busy} onClick={() => void saveComparison()}>
+          Guardar comparativa para evaluación
+        </button> : <p>Comparativa guardada. Si eliges practicar desde aquí, la sesión quedará vinculada a la evaluación local.</p>}
+        {error && <Notice error>{error}</Notice>}
+        {report.families.map(family => <section key={family.family}>
+          <h3>{familyLabels[family.family]}</h3>
+          <p>Vigente: {family.v2Suggestion?.title ?? 'Sin sugerencia'}</p>
+          {capture && family.v2Suggestion?.problemId != null && <button className="button" type="button" disabled={busy}
+            onClick={() => void choose(family.family, 'BASELINE', family.v2Suggestion!.problemId!)}>Practicar sugerencia vigente</button>}
+          {!family.hybrid.length ? <p>Sin candidatos experimentales.</p> : <ol>
+            {family.hybrid.map(candidate => <li key={candidate.problemId}>
+              <details>
+                <summary>#{candidate.problemId} · {candidate.title}</summary>
+                <p>{candidate.score === null ? 'Sin señales para personalizar.' :
+                  'El orden combina las señales disponibles y favorece la variedad de conceptos.'}</p>
+                <ul>{candidate.factors.filter(factor => factor.present && factor.value !== null).map(factor =>
+                  <li key={factor.name}>{factorLabels[factor.name] ?? factor.name}: {factor.value?.toLocaleString('es', {
+                    maximumFractionDigits: 2,
+                  })} de 1</li>)}</ul>
+                {capture ? <button className="button" type="button" disabled={busy}
+                  onClick={() => void choose(family.family, 'HYBRID', candidate.problemId)}>Practicar reto #{candidate.problemId}</button>
+                  : <ProblemLink id={candidate.problemId}>Abrir reto #{candidate.problemId}</ProblemLink>}
+              </details>
+            </li>)}
+          </ol>}
+          {family.truncated && <p>Se muestran {family.hybrid.length} de {family.totalCandidates} candidatos.</p>}
+        </section>)}
+      </>)}
+  </section>;
 }
 
 export function Plan({ workspace, onWorkspace }: SettingsProps) {
@@ -132,19 +209,28 @@ export function Plan({ workspace, onWorkspace }: SettingsProps) {
   </>;
 }
 
+const reviewRatings: ReadonlyArray<{ value: ReviewRating; label: string }> = [
+  { value: 'AGAIN', label: 'No pude recordar el enfoque' },
+  { value: 'HARD', label: 'Lo recordé con dificultad' },
+  { value: 'GOOD', label: 'Lo recordé con algo de esfuerzo' },
+  { value: 'EASY', label: 'Lo recordé con facilidad' },
+];
+
 export function SessionFinish({ session, workspace, solution, onFinish }: {
   session: Session; workspace: Workspace; solution?: () => { code: string; language: Language }; onFinish: () => void;
 }) {
   const [reflection, setReflection] = useState('');
   const [autonomous, setAutonomous] = useState(false);
   const [schedule, setSchedule] = useState(true);
+  const [rating, setRating] = useState<ReviewRating | ''>('');
   const [error, setError] = useState('');
   const [sending, setSending] = useState(false);
   async function finish() {
     setSending(true); setError('');
     try {
       await api(`/sessions/${session.id}`, { method: 'PUT', generation: workspace.generation,
-         data: { reflection, autonomous, scheduleReview: schedule, ...solution?.() } });
+         data: { reflection, autonomous, scheduleReview: schedule, ...solution?.(),
+           ...(session.review && rating ? { reviewRating: rating } : {}) } });
       onFinish();
     } catch (issue) { setError(message(issue)); }
     finally { setSending(false); }
@@ -155,6 +241,13 @@ export function SessionFinish({ session, workspace, solution, onFinish }: {
         placeholder="¿Qué aprendí, qué error corregí y qué quiero practicar?"/></label>
       <label className="check"><input type="checkbox" checked={autonomous} onChange={e => setAutonomous(e.target.checked)}/> Puedo volver a explicar y aplicar el enfoque por mi cuenta</label>
       <label className="check"><input type="checkbox" checked={schedule} onChange={e => setSchedule(e.target.checked)}/> Programar el próximo repaso</label>
+      {session.review && <label>¿Cómo recordaste el enfoque? (opcional)
+        <select value={rating} onChange={e => setRating(reviewRatings.find(option => option.value === e.target.value)?.value ?? '')}>
+          <option value="">Sin valorar</option>
+          {reviewRatings.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
+        </select>
+        <span className="muted">Esta valoración alimenta una estimación experimental y no cambia tu calendario por sí sola.</span>
+      </label>}
       <button className="button primary" disabled={sending}>Cerrar sesión</button>
       {error && <Notice error>{error}</Notice>}
     </form>

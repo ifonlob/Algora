@@ -13,8 +13,8 @@ import org.springframework.stereotype.Service;
 class Backup {
     private static final List<String> TABLES = List.of("problem", "problem_source", "test_case", "draft", "revision",
             "study", "classification_change", "execution", "execution_case", "official_result", "tutoring", "practice_session",
-            "learning_observation");
-    private static final List<String> PERSONAL = List.of("learning_observation", "tutoring", "official_result", "execution_case", "execution",
+            "learning_observation", "adaptive_decision", "adaptive_choice");
+    private static final List<String> PERSONAL = List.of("adaptive_choice", "adaptive_decision", "learning_observation", "tutoring", "official_result", "execution_case", "execution",
             "practice_session", "classification_change", "revision", "study", "draft");
     private static final String PROBLEM_COLUMNS =
             "id,title,discovered_at,stats,pedagogy,reviewed_source,starter,checked_at,personal_only,catalog_topics";
@@ -32,11 +32,13 @@ class Backup {
     ObjectNode export() {
         return db.transaction(() -> {
             db.sql.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
-            var backup = db.json.createObjectNode().put("format", FORMAT).put("version", 3)
+            int version = hasRows("adaptive_decision") ? 4 : 3;
+            var backup = db.json.createObjectNode().put("format", FORMAT).put("version", version)
                     .put("exportedAt", OffsetDateTime.now().toString());
             backup.set("settings", db.json.valueToTree(learning.workspace().preferences()));
             ObjectNode rows = backup.putObject("tables");
             for (String table : TABLES) {
+                if (!includes(version, table)) continue;
                 String source = table.equals("problem") ? "(SELECT " + PROBLEM_COLUMNS + " FROM problem)" : table;
                 String row = table.equals("tutoring") ? "to_jsonb(row) - 'provider_version'" : "to_jsonb(row)";
                 String agg = table.equals("learning_observation")
@@ -53,13 +55,13 @@ class Backup {
     Learning.Workspace restore(UUID generation, JsonNode backup) {
         JsonNode rows = backup.path("tables");
         int version = backup.path("version").asInt(-1);
-        int expectedTables = version == 3 ? TABLES.size() : TABLES.size() - 1;
-        if (!FORMAT.equals(backup.path("format").asText()) || (version != 1 && version != 2 && version != 3)
+        long expectedTables = TABLES.stream().filter(table -> includes(version, table)).count();
+        if (!FORMAT.equals(backup.path("format").asText()) || (version < 1 || version > 4)
                 || !rows.isObject() || rows.size() != expectedTables) {
-            throw Api.invalid("Selecciona una copia de Algora (formato 3 o 2) o de RetoLab (formato 1).");
+            throw Api.invalid("Selecciona una copia de Algora (formatos 2–4) o de RetoLab (formato 1).");
         }
         for (String table : TABLES) {
-            if (version < 3 && table.equals("learning_observation")) continue;
+            if (!includes(version, table)) continue;
             JsonNode contents = rows.path(table);
             if (!contents.isArray() || contents.size() > 20000 || !contents.valueStream().allMatch(JsonNode::isObject)) {
                 throw Api.invalid("La copia no está completa o supera el límite de registros.");
@@ -106,7 +108,7 @@ class Backup {
             db.sql.update("DELETE FROM problem_source");
             db.sql.update("DELETE FROM problem");
             for (String table : TABLES) {
-                if (version < 3 && table.equals("learning_observation")) continue;
+                if (!includes(version, table)) continue;
                 String columns = table.equals("problem") ? "(" + PROBLEM_COLUMNS + ")" : "";
                 String selection = table.equals("problem") ? PROBLEM_COLUMNS : "record.*";
                 db.sql.update("INSERT INTO " + table + columns + " SELECT " + selection
@@ -156,6 +158,14 @@ class Backup {
             db.sql.update("UPDATE workspace SET generation=gen_random_uuid(),settings='{}'");
             return learning.workspace();
         });
+    }
+
+    private static boolean includes(int version, String table) {
+        return switch (table) {
+            case "adaptive_decision", "adaptive_choice" -> version >= 4;
+            case "learning_observation" -> version >= 3;
+            default -> true;
+        };
     }
 
     private boolean hasRows(String table) {

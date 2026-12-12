@@ -1599,3 +1599,12 @@ Secuencia reproducida en PostgreSQL desechable, con las cabeceras de escritura d
 - **Documentación**: filas R-507/R-508 y R-603–R-609 del ROADMAP actualizadas
   a «integrada en develop, pendiente de auditoría integral» (sin marcar
   HECHA); deuda de `WorkspaceApi` ya registrada. Sin cambios de código.
+
+## Verificación del motor adaptativo (2026-12-12, `feature/r-609-senales`)
+
+- Revisión independiente matemática y de persistencia: corregidos fuga de corte en la foto híbrida (transacción única REPEATABLE READ con `computedAt` de la foto), soporte de ranking por pares informativos, FSRS temporal por instante de evento (no de disponibilidad) con guarda de estado usable, métricas suprimidas sin soporte, cohorte cold-start separada, captura concurrente sin devolver vacío, reintento de elección cerrada como conflicto y versión única `hibrido-v2`.
+- `scripts/task check` completo: **342 tests** en verde (PostgreSQL 17/Testcontainers, Flyway V1–V14) y build web correcto.
+- Migración V14 sobre base existente desechable (V1–V13 + datos, luego V14): datos conservados y tablas creadas; en fresco la aplica la suite.
+- Navegador real (Playwright/Chromium, instancia desechable): usuario sin historial ve candidatos cold-start sin señales inventadas; `GET /learning/hybrid/shadow` no creó decisiones (0 filas) y la captura explícita creó 1; practicar desde el híbrido abrió el reto con sesión vinculada `NEXT/HYBRID`; el modo sin pistas oculta la comparación. Captura en `/tmp/opencode/adaptive-cold.png` (fuera del repo).
+- Copias: formato v4 con capturas y restauración íntegra (incluido rechazo de elecciones que no corresponden a la decisión) probados en `HybridShadowTest`; v1–v3 cubiertos por `RestorationTest`.
+- Sin eficacia demostrada: los escenarios nuevos son sintéticos o mecánicos; `recomendaciones-v2` sigue siendo el recomendador productivo.

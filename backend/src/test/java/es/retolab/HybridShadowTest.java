@@ -2,6 +2,7 @@ package es.retolab;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.offset;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.hamcrest.Matchers.nullValue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -62,7 +63,8 @@ class HybridShadowTest {
         DriverManagerDataSource dataSource = new DriverManagerDataSource(
                 postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword());
         jdbc = new JdbcTemplate(dataSource);
-        var json = new ObjectMapper();
+        var json = new ObjectMapper().registerModule(new JavaTimeModule())
+                .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
         var transactionTemplate = new TransactionTemplate(new DataSourceTransactionManager(dataSource));
         org.flywaydb.core.Flyway.configure()
                 .dataSource(postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword())
@@ -74,7 +76,7 @@ class HybridShadowTest {
         bktShadow = new BktShadow(dbWrapper);
         eloShadow = new EloShadow(dbWrapper, catalog);
         fsrsShadow = new FsrsShadow(dbWrapper);
-        hybrid = new HybridShadow(learning, catalog, bktShadow, eloShadow, fsrsShadow);
+        hybrid = new HybridShadow(dbWrapper, learning, catalog, bktShadow, eloShadow, fsrsShadow, new PrerequisiteGraph(dbWrapper));
     }
 
     @AfterAll
@@ -84,6 +86,8 @@ class HybridShadowTest {
 
     @BeforeEach
     void cleanup() {
+        jdbc.update("DELETE FROM adaptive_choice");
+        jdbc.update("DELETE FROM adaptive_decision");
         jdbc.update("DELETE FROM bkt_shadow_snapshot");
         jdbc.update("DELETE FROM elo_shadow_snapshot");
         jdbc.update("DELETE FROM elo_anchor");
@@ -193,9 +197,9 @@ class HybridShadowTest {
 
         assertThat(report.mode()).isEqualTo("shadow");
         assertThat(report.calibrated()).isFalse();
-        assertThat(report.policyVersion()).isEqualTo("hibrido-v1");
+        assertThat(report.policyVersion()).isEqualTo("hibrido-v2");
         assertThat(report.weights().necesidad()).isEqualTo(Hybrid.WEIGHT_NECESIDAD);
-        assertThat(report.deferredFactors()).containsExactly("grafo_prerrequisitos");
+        assertThat(report.deferredFactors()).isEmpty();
         assertThat(report.families()).extracting(HybridShadow.FamilyComparison::family)
                 .containsExactly("REVIEW", "REINFORCE", "NEXT");
 
@@ -275,6 +279,33 @@ class HybridShadowTest {
     }
 
     @Test
+    void nextUsesDirectPrerequisiteEvidenceOnlyWhenAllAreObserved() throws Exception {
+        var now = OffsetDateTime.now(ZoneOffset.UTC);
+        classified(609411, List.of("Bucles"), 1);
+        classified(609412, List.of("Arrays"), 2);
+        classified(609413, List.of("Enteros"), 1);
+        classified(609414, List.of("Arrays"), 2);
+        preferences(List.of("Arrays"));
+        observation(609411, "Bucles", now.minusDays(2));
+        var before = hybrid.shadow(now).families().get(2).hybrid();
+        assertThat(before).singleElement().satisfies(c ->
+                assertThat(factor(c, "grafo_prerrequisitos").value()).isNull());
+        observation(609413, "Enteros", now.minusDays(1));
+        var after = hybrid.shadow(now).families().get(2).hybrid();
+        assertThat(after).singleElement().satisfies(c ->
+                assertThat(factor(c, "grafo_prerrequisitos").value()).isEqualTo(1.0));
+    }
+
+    @Test
+    void coldStartDoesNotInventPersonalSignals() throws Exception {
+        classified(609401, List.of("Bucles"), 1);
+        preferences(List.of());
+        var report = hybrid.shadow(OffsetDateTime.now(ZoneOffset.UTC));
+        var candidates = report.families().stream().flatMap(f -> f.hybrid().stream()).toList();
+        assertThat(candidates).isNotEmpty().allSatisfy(c -> assertThat(c.score()).isNull());
+    }
+
+    @Test
     void absentModelFactorsAreNullNotZeroAndHttpComparesWithV2() throws Exception {
         var now = OffsetDateTime.now(ZoneOffset.UTC);
         classified(609401, List.of("Bucles"), 1);
@@ -288,9 +319,9 @@ class HybridShadowTest {
             assertThat(factor(candidate, "necesidad").value()).isNull();
             assertThat(factor(candidate, "repaso").present()).isFalse();
             assertThat(factor(candidate, "repaso").value()).isNull();
-            // Sin ancla Elo aplicada pero con nivel revisado: la adecuación sí tiene ancla.
-            assertThat(factor(candidate, "adecuacion").present()).isTrue();
-            assertThat(candidate.availableWeight()).isCloseTo(0.45, offset(1e-12));
+            // Un nivel revisado no sustituye el historial del estudiante.
+            assertThat(factor(candidate, "adecuacion").value()).isNull();
+            assertThat(candidate.availableWeight()).isCloseTo(0.20, offset(1e-12));
         });
         assertThat(reinforce.v2Suggestion().problemId()).isEqualTo(609401);
 
@@ -305,11 +336,12 @@ class HybridShadowTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.mode").value("shadow"))
                 .andExpect(jsonPath("$.calibrated").value(false))
-                .andExpect(jsonPath("$.policyVersion").value("hibrido-v1"))
+                .andExpect(jsonPath("$.policyVersion").value("hibrido-v2"))
                 .andExpect(jsonPath("$.weights.necesidad").value(0.35))
                 .andExpect(jsonPath("$.weights.adecuacion").value(0.25))
                 .andExpect(jsonPath("$.weights.repaso").value(0.20))
-                .andExpect(jsonPath("$.deferredFactors[0]").value("grafo_prerrequisitos"))
+                .andExpect(jsonPath("$.deferredFactors").isEmpty())
+                .andExpect(jsonPath("$.weights.grafoPrerrequisitos").value(0.10))
                 .andExpect(jsonPath("$.families[0].family").value("REVIEW"))
                 .andExpect(jsonPath("$.families[0].hybrid").isEmpty())
                 .andExpect(jsonPath("$.families[0].v2Suggestion").value(nullValue()))
@@ -328,6 +360,74 @@ class HybridShadowTest {
 
         assertThat(jdbc.queryForObject(
                 "SELECT count(*) FROM study WHERE problem_id BETWEEN 609000 AND 609999", Integer.class)).isZero();
+    }
+
+    @Test
+    void explicitCaptureAndChoiceAreImmutableAndSurviveBackup() throws Exception {
+        classified(609501, List.of("Bucles"), 1);
+        preferences(List.of("Bucles"));
+        var generation = learning.workspace().generation();
+        var decisions = new AdaptiveDecisions(dbWrapper, learning, hybrid);
+        var id = UUID.randomUUID();
+        var from = OffsetDateTime.now(ZoneOffset.UTC).minusMinutes(1);
+        hybrid.shadow(OffsetDateTime.now(ZoneOffset.UTC));
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM adaptive_decision", Integer.class)).isZero();
+        var saved = decisions.capture(generation, id);
+        assertThat(decisions.followUp(id).outcome()).isEqualTo(AdaptiveDecisions.Outcome.PENDING);
+        assertThatThrownBy(() -> jdbc.update("UPDATE adaptive_decision SET decided_at=now() WHERE id=?", id))
+                .isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class);
+        preferences(List.of());
+        assertThat(decisions.capture(generation, id)).isEqualTo(saved);
+        assertThatThrownBy(() -> decisions.start(generation, id,
+                new AdaptiveDecisions.Selection("REINFORCE", AdaptiveDecisions.Source.HYBRID, 609502)))
+                .isInstanceOf(Api.class);
+        var choice = new AdaptiveDecisions.Selection("REINFORCE", AdaptiveDecisions.Source.BASELINE, 609501);
+        var session = decisions.start(generation, id, choice);
+        assertThat(decisions.start(generation, id, choice).id()).isEqualTo(session.id());
+        assertThat(decisions.followUp(id).outcome()).isEqualTo(AdaptiveDecisions.Outcome.PENDING);
+        var chosenAt = jdbc.queryForObject("SELECT chosen_at FROM adaptive_choice WHERE decision_id=?",
+                OffsetDateTime.class, id);
+        assertThat(decisions.evaluate(from, chosenAt).stream().filter(r -> r.family().equals("REINFORCE")))
+                .singleElement().satisfies(r -> assertThat(r.pending()).isEqualTo(1));
+        assertThat(decisions.evaluate(from, OffsetDateTime.now(ZoneOffset.UTC).plusSeconds(1)).stream()
+                .filter(r -> r.family().equals("REINFORCE"))).singleElement().satisfies(r -> assertThat(r.paired()).isEqualTo(1));
+        learning.endSession(session.id(), generation, new Learning.EndSession("", false, false, null, null));
+        assertThat(decisions.followUp(id)).isEqualTo(new AdaptiveDecisions.FollowUp(session.id(), null,
+                AdaptiveDecisions.Outcome.UNKNOWN, null));
+        assertThatThrownBy(() -> decisions.start(generation, id, choice))
+                .isInstanceOf(Api.class);
+        var backup = new Backup(dbWrapper, learning);
+        var copy = backup.export();
+        assertThat(copy.path("version").asInt()).isEqualTo(4);
+        assertThat(copy.path("tables").path("adaptive_decision").get(0).path("model_versions").path("fsrs").asText())
+                .isEqualTo(FsrsShadow.VERSION);
+        var empty = backup.delete(generation, "BORRAR");
+        assertThat(backup.export().path("version").asInt()).isEqualTo(3);
+        var invalidCopy = copy.deepCopy();
+        ((com.fasterxml.jackson.databind.node.ObjectNode) invalidCopy.path("tables").path("adaptive_choice").get(0))
+                .put("family", "REVIEW");
+        assertThatThrownBy(() -> backup.restore(empty.generation(), invalidCopy))
+                .isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class);
+        var restored = backup.restore(empty.generation(), copy);
+        assertThat(decisions.capture(restored.generation(), id)).isEqualTo(saved);
+        assertThat(decisions.followUp(id).sessionId()).isEqualTo(session.id());
+        assertThat(decisions.followUp(id).outcome()).isEqualTo(AdaptiveDecisions.Outcome.UNKNOWN);
+    }
+
+    @Test
+    void onlyExplicitRecallCanBeNegativeAndIsNotASolveObservation() throws Exception {
+        classified(609503, List.of("Bucles"), 1);
+        studyReviewAt(609503, LocalDate.now().minusDays(1));
+        var decisions = new AdaptiveDecisions(dbWrapper, learning, hybrid);
+        UUID generation = learning.workspace().generation();
+        UUID id = UUID.randomUUID();
+        decisions.capture(generation, id);
+        var selection = new AdaptiveDecisions.Selection("REVIEW", AdaptiveDecisions.Source.HYBRID, 609503);
+        var session = decisions.start(generation, id, selection);
+        learning.endSession(session.id(), generation,
+                new Learning.EndSession("", false, false, "class Test {}", Language.JAVA, "AGAIN"));
+        assertThat(decisions.followUp(id)).isEqualTo(new AdaptiveDecisions.FollowUp(session.id(), null,
+                AdaptiveDecisions.Outcome.NEGATIVE, "DECLARED_RECALL"));
     }
 
     @Test

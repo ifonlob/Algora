@@ -160,8 +160,14 @@ del catálogo. Su API y lenguajes dependen de la instancia. La versión CE
 cgroups v1, queda fuera del arranque local comprobado en cgroups v2. No se
 volvió a verificar en R-201.
 
-En Linux x86-64 se verificaron **OpenJDK 17.0.19** (`javac --release 7`),
-**GCC 15.2** (`-std=c17 -O2 -lm`) y **G++ 15.2** (`-std=c++11 -O2`).
+En Linux x86-64 se verificaron **OpenJDK 17.0.19** (`javac --release 7`) y,
+cuando `RETOLAB_SANDBOX_JDK7` apunta a un JDK 7 completo, **Azul Zulu OpenJDK
+1.7.0_352 real** (`javac -source 7 -target 7`, misma JVM 7 en ejecución;
+bytecode mayor 51), además de **GCC 15.2** (`-std=c17 -O2 -lm`) y **G++ 15.2**
+(`-std=c++11 -O2`). El juez oficial publica OpenJDK 1.7, GCC sin versión ni
+estándar C publicados, `-std=c++11` para C++ y plataforma Intel de 32 bits:
+la cadena del perfil refleja esa distinción (verificada solo con el JDK 7
+real; aproximada en el resto).
 
 El arranque compila y ejecuta un programa de prueba por perfil. La API solo
 anuncia perfiles comprobados. Los archivos `solution.java`, `solution.c`
@@ -169,8 +175,8 @@ y `solution.cpp` se compilan tal como están, sin reescribir el código.
 
 La arquitectura, los límites y las funciones permitidas difieren del juez.
 
-El worker ejecuta una prueba por caja. Monta en solo lectura el JDK o los
-componentes de GCC que requiere el perfil, las bibliotecas de la distribución,
+El worker ejecuta una prueba por caja. Monta en solo lectura el JDK (17 o 7, según
+`RETOLAB_SANDBOX_JDK7`) o los componentes de GCC que requiere el perfil, las bibliotecas de la distribución,
 el código y la entrada. El espacio de trabajo
 y el temporal son tmpfs acotados. El espacio de nombres de red no comparte las
 interfaces del anfitrión; no se montan el directorio personal, el proyecto, los

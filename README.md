@@ -139,10 +139,16 @@ El comparador de Algora normaliza CRLF a LF y conserva el resto del texto. No
 simula tolerancias ni comprobadores especiales. Que la salida de una muestra
 coincida no concede una aceptación oficial. Si envías al juez, registra el
 veredicto, su fecha y su referencia en la revisión que enviaste.
-El entorno local usa `javac --release 7`, GCC en modo C17 y G++ en modo C++11
-en Linux de 64 bits. [El juez](https://aceptaelreto.com/doc/faq.php#compiladores)
-documenta C++11 y una plataforma de 32 bits; los entornos pueden dar resultados
-distintos.
+El entorno local usa, si configuras `RETOLAB_SANDBOX_JDK7` con un JDK 7 real
+(p. ej. Azul Zulu 7.0.352 con su SHA-256 verificado, montado en solo lectura
+dentro de la caja), `javac`/`java` 1.7 reales con `-source/-target 7`; sin él,
+OpenJDK 17 con `javac --release 7` (misma sintaxis/API/bytecode 7, pero JVM y
+compilador modernos). GCC compila C como C17 y G++ como C++11
+(`-std=c++11`, como publica el juez) en Linux de 64 bits.
+[El juez](https://aceptaelreto.com/doc/faq.php#compiladores) documenta OpenJDK
+1.7, GCC sin versión publicada y una plataforma Intel de 32 bits: las
+condiciones de C y la memoria/arquitectura siguen siendo aproximadas y los
+resultados pueden diferir. Ajustes muestra esa distinción por lenguaje.
 
 ## Tutor opcional
 

@@ -5,6 +5,7 @@ import { api, ApiError, message, useRemote } from './api';
 import { ImportCenter } from './CatalogScreen';
 import { languageIds, languages } from './languages';
 import type { Display } from './App';
+import { profileCompatibility } from './types';
 import type { Coverage, Dashboard, HybridComparison, Language, Preferences, ReviewRating, Services, Session, Workspace } from './types';
 import { Chip, Empty, LoadState, Notice, ProblemLink, Title, timestamp } from './ui';
 
@@ -421,7 +422,7 @@ export function Settings({ workspace, services, display, onDisplay, onWorkspace,
         <ul className="records">{languageIds.map(id => {
           const profile = services?.runner.profiles[id];
           return <li key={id}><div><strong>{languages[id].label}{id === 'JAVA' && ' · Predeterminado'}</strong>
-            <p><code>{languages[id].file}</code>{profile && <> · {profile.compiler}</>}</p></div>
+            <p><code>{languages[id].file}</code>{profile && <> · {profile.compiler} · {profileCompatibility(profile.compiler)}</>}</p></div>
             <Chip tone={profile ? 'ok' : 'neutral'}>{!services ? 'Por comprobar' : profile ? 'Disponible' : 'No disponible'}</Chip>
           </li>;
         })}</ul>

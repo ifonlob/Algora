@@ -50,7 +50,8 @@ def main():
           and all(row["origin"] == "PUBLIC" for row in initial["test_case"])
           and not any(row["personal_only"] for row in initial["problem"])
           and backup["settings"] == {"goal": "", "minutes": 25, "concepts": [],
-                                    "intervals": [2, 7, 21], "allowAi": False, "dismissed": []},
+                                    "intervals": [2, 7, 21], "allowAi": False, "dismissed": [],
+                                    "recommender": "hibrido-v2"},
           "El espacio contiene datos personales.")
 
     generation = verify_plan_protection(generation, backup)

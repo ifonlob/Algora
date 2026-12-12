@@ -173,6 +173,7 @@ export interface Preferences {
   intervals: number[];
   allowAi: boolean;
   dismissed: string[];
+  recommender?: string;
 }
 export interface Workspace { generation: string; preferencesVersion: string; preferences: Preferences; skills: string[] }
 export type ReviewRating = 'AGAIN' | 'HARD' | 'GOOD' | 'EASY';
@@ -199,7 +200,8 @@ export interface Observation {
   attempts: Evidence[];
 }
 export interface Challenge { id: number; title: string }
-export interface Suggestion { kind: string; problemId: number | null; title: string | null; reason: string; evidence: Evidence[] }
+export interface Suggestion { kind: string; problemId: number | null; title: string | null; reason: string; evidence: Evidence[];
+  family?: string; policyVersion?: string; reasonCodes?: string[]; concept?: string | null; factors?: string[] }
 export interface HybridComparison {
   policyVersion: string;
   computedAt: string;
@@ -224,6 +226,11 @@ export interface Dashboard {
   observations: Observation[];
   active: Session | null;
   week: { executions: number; hints: number; reflections: number; reviews: number; corrections: number };
+  recommenderPolicy?: string;
+  fallbackFamilies?: string[];
+  fallbackReason?: string;
+  coldStart?: boolean;
+  decisionId?: string | null;
 }
 export type TutorAction = 'HINT' | 'ERROR' | 'REVIEW' | 'EDGE' | 'COMPARE' | 'NEXT' | 'SOLUTION';
 export interface TutorReview {

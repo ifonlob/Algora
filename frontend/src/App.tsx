@@ -106,7 +106,7 @@ export function App() {
               id={Number(problem[1])} workspace={workspace} services={services.value} display={display}
               review={params.has('repaso')} initialRun={params.get('ejecucion')} catalogHref={catalogHref}
               reloadServices={services.reload} />}
-            {location === '/' && <Home />}
+            {location === '/' && <Home blind={display.blind} />}
             {location === '/catalogo' && <CatalogScreen key={topic} blind={display.blind} initialConcept={topic} />}
             {location === '/progreso' && <Progress workspace={workspace} onWorkspace={setWorkspace} blind={display.blind} />}
             {location === '/plan' && <Plan workspace={workspace} onWorkspace={setWorkspace} />}

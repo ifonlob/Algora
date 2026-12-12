@@ -12,7 +12,7 @@ import { Chip, Empty, LoadState, Notice, ProblemLink, Title, timestamp } from '.
 type SettingsProps = { workspace: Workspace; onWorkspace: (workspace: Workspace) => void };
 
 export function Progress({ workspace, onWorkspace, blind }: SettingsProps & { blind: boolean }) {
-  const data = useRemote<Dashboard>('/dashboard');
+  const data = useRemote<Dashboard>('/learning/experiment/dashboard/main');
   const [error, setError] = useState('');
   const dashboard = data.value;
   async function dismiss(category: string) {
@@ -99,7 +99,7 @@ function AdaptiveComparison({ generation }: { generation: string }) {
   }
   return <section className="panel settings-panel">
     <h2>Comparación experimental</h2>
-    <p>Las sugerencias habituales siguen activas. La comparación no cambia el progreso ni las fechas de repaso.</p>
+    <p>Consulta aquí el motor configurado en tu plan y su referencia convencional. Comparar no cambia el progreso ni las fechas de repaso.</p>
     <button className="button" type="button" aria-expanded={open} onClick={() => setOpen(value => !value)}>
       {open ? 'Ocultar comparación' : 'Consultar comparación'}
     </button>
@@ -139,7 +139,7 @@ function AdaptiveComparison({ generation }: { generation: string }) {
 }
 
 export function Plan({ workspace, onWorkspace }: SettingsProps) {
-  const dashboard = useRemote<Dashboard>('/dashboard');
+  const dashboard = useRemote<Dashboard>('/learning/experiment/dashboard/main');
   const sessions = useRemote<Session[]>('/sessions');
   const coverage = useRemote<Coverage>('/catalog/coverage');
   const [problemId, setProblemId] = useState('');
@@ -267,6 +267,7 @@ function PreferenceForm({ workspace, onWorkspace }: SettingsProps) {
     try {
       const next = await api<Workspace>('/workspace/preferences', { method: 'PUT', generation: workspace.generation, data: {
         ...workspace.preferences, goal: values.goal, concepts: values.concepts, minutes: values.minutes,
+        recommender: values.recommender ?? 'hibrido-v2',
         intervals: intervals.split(',').map(value => Number(value.trim())),
       }, preferencesVersion: version });
       setVersion(next.preferencesVersion);
@@ -287,6 +288,13 @@ function PreferenceForm({ workspace, onWorkspace }: SettingsProps) {
           ...values, concepts: e.target.checked ? [...values.concepts, skill] : values.concepts.filter(item => item !== skill),
         })}/>{skill}</label>)}
     </div></fieldset>
+    <label>Recomendador principal
+      <select value={values.recommender ?? 'hibrido-v2'} onChange={e => setValues({ ...values, recommender: e.target.value })}>
+        <option value="hibrido-v2">Motor adaptativo (híbrido experimental)</option>
+        <option value="recomendaciones-v2">Convencional por reglas</option>
+      </select>
+      <span className="muted">El híbrido es la opción predeterminada; el convencional queda como referencia y respaldo. Sus estimaciones están sin calibrar y puede sugerir con señales incompletas.</span>
+    </label>
     <button className="button primary" disabled={saving}>Guardar plan</button>
     {status && <Notice error={status.error}>{status.text}</Notice>}
   </form>;

@@ -61,6 +61,35 @@ class AdaptiveDecisions {
         });
     }
 
+    Capture captureReport(UUID generation, UUID id, HybridShadow.ShadowReport report) {
+        try {
+            return captureReportOnce(generation, id, report);
+        } catch (org.springframework.dao.ConcurrencyFailureException issue) {
+            var existing = db.write(generation, () -> stored(id, false));
+            if (existing != null) return existing;
+            return captureReportOnce(generation, id, report);
+        }
+    }
+
+    private Capture captureReportOnce(UUID generation, UUID id, HybridShadow.ShadowReport report) {
+        var existing = db.write(generation, () -> stored(id, false));
+        if (existing != null) return existing;
+        var versions = Map.of("hybrid", report.policyVersion(), "baseline", Learning.SUGGESTION_POLICY,
+                "bkt", Bkt.VERSION, "elo", Elo.VERSION, "fsrs", FsrsShadow.VERSION,
+                "graph", Taxonomy.VERSION, "observations", Learning.OBSERVATION_POLICY,
+                "capture", "decisiones-adaptativas-v1");
+        return db.write(generation, () -> {
+            db.sql.update("""
+                    INSERT INTO adaptive_decision(id,decided_at,model_versions,report)
+                    VALUES (?,?,?::jsonb,?::jsonb) ON CONFLICT DO NOTHING
+                    """,
+                    id, report.computedAt(), db.encode(versions), db.encode(report));
+            var saved = stored(id, false);
+            if (saved != null) return saved;
+            throw new org.springframework.dao.CannotAcquireLockException("Captura concurrente en curso");
+        });
+    }
+
     private Capture stored(UUID id, boolean lock) {
         return db.one("SELECT report FROM adaptive_decision WHERE id=?" + (lock ? " FOR UPDATE" : ""),
                 (rs, n) -> new Capture(id, db.node(rs, "report")), id);

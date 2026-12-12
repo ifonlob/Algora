@@ -431,6 +431,28 @@ class HybridShadowTest {
     }
 
     @Test
+    void mainDashboardUsesHybridByDefaultCapturesOnceAndHonoursV2Preference() throws Exception {
+        classified(609601, List.of("Bucles"), 1);
+        preferences(List.of("Bucles"));
+        var decisions = new AdaptiveDecisions(dbWrapper, learning, hybrid);
+        var api = new AdaptiveDecisionApi(decisions, learning, hybrid, fsrsShadow, dbWrapper);
+        var node = api.dashboardMain();
+        assertThat(node.path("recommenderPolicy").asText()).isEqualTo("hibrido-v2");
+        assertThat(node.path("decisionId").asText()).isNotBlank();
+        assertThat(node.path("suggestions").valueStream()
+                .anyMatch(s -> "hibrido-v2".equals(s.path("policyVersion").asText()))).isTrue();
+        var firstId = node.path("decisionId").asText();
+        assertThat(api.dashboardMain().path("decisionId").asText()).isEqualTo(firstId);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM adaptive_decision", Integer.class)).isEqualTo(1);
+        var workspace = learning.workspace();
+        var prefs = workspace.preferences();
+        learning.preferences(workspace.generation(), workspace.preferencesVersion(),
+                new Learning.Preferences(prefs.goal(), prefs.minutes(), prefs.concepts(), prefs.intervals(),
+                        prefs.allowAi(), prefs.dismissed(), "recomendaciones-v2"));
+        assertThat(api.dashboardMain().path("recommenderPolicy").asText()).isEqualTo("recomendaciones-v2");
+    }
+
+    @Test
     void emptyDatabaseReturnsDeclaredFamiliesWithoutCandidatesOrError() {
         var report = hybrid.shadow(OffsetDateTime.now(ZoneOffset.UTC));
 

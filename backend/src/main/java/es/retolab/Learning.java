@@ -25,7 +25,7 @@ class Learning {
     private static final String RULE_VERSION = "pedagogia-v1";
     /** R-507: política del recomendador (reglas explicables, sin ranking probabilístico). */
     static final String SUGGESTION_POLICY = "recomendaciones-v2";
-    private static final String OBSERVATION_POLICY = "oportunidades-v1";
+    static final String OBSERVATION_POLICY = "oportunidades-v1";
     private static final int EVIDENCE_PAGE_SIZE = 30;
     private static final Set<String> EVIDENCE_OUTCOMES = Set.of("MATCH", "DIFFERENT", "OBSERVED", "COMPILE_ERROR",
             "RUNTIME_ERROR", "TIME_LIMIT", "MEMORY_LIMIT", "OUTPUT_LIMIT", "SERVICE_ERROR", "CANCELED");
@@ -151,7 +151,7 @@ class Learning {
     private record Eligible(Activity activity, String primary, List<String> concepts) {}
     /** Resultado interno de v2 (R-507): sugerencias elegidas y, por familia, el pool ordenado del que salieron. */
     private record SuggestionComputation(List<Suggestion> suggestions, List<Eligible> reviewPool,
-                                         List<Eligible> reinforcePool, List<Eligible> nextPool) {}
+                                         List<Eligible> reinforcePool, List<Eligible> nextPool, List<Eligible> eligible) {}
     /**
      * Candidato de la foto híbrida (R-609): el pool ya ordenado por v2 dentro de
      * su familia ({@code baseOrder} = puesto en ese pool), con la fecha de
@@ -162,7 +162,7 @@ class Learning {
                         LocalDate reviewAt, OffsetDateTime lastActivityAt, int baseOrder) {}
     /** Foto de datos del comparador sombra R-609: pools v2, sugerencias v2 elegidas y preferencias. */
     record HybridSnapshot(List<HybridSource> candidates, List<Suggestion> v2Suggestions,
-                          Preferences preferences, OffsetDateTime computedAt) {}
+                          Preferences preferences, OffsetDateTime computedAt, boolean coldStart) {}
     private record ActivityData(Challenge resume, List<Challenge> due, Map<Integer, LocalDate> dueDates,
                                 List<Activity> activity, List<Skill> skills, List<Observation> observations) {}
     private record SessionEvidence(int problemId, boolean subsequentReview) {}
@@ -211,6 +211,10 @@ class Learning {
 
     Session activeSession() {
         return db.one("SELECT * FROM practice_session WHERE finished_at IS NULL", this::sessionRow);
+    }
+
+    Session session(UUID id) {
+        return db.one("SELECT * FROM practice_session WHERE id=?", this::sessionRow, id);
     }
 
     List<Session> sessions(int page) {
@@ -512,7 +516,13 @@ class Learning {
         addPool(candidates, Hybrid.FAMILY_REVIEW, computation.reviewPool(), reviewDates);
         addPool(candidates, Hybrid.FAMILY_REINFORCE, computation.reinforcePool(), reviewDates);
         addPool(candidates, Hybrid.FAMILY_NEXT, computation.nextPool(), reviewDates);
-        return new HybridSnapshot(List.copyOf(candidates), computation.suggestions(), prefs, computedAt);
+        boolean cold = candidates.isEmpty() && data.activity().stream().allMatch(a -> a.runs().isEmpty());
+        if (cold) {
+            var starters = computation.eligible().stream().filter(e -> level(e.activity()) == 1)
+                    .sorted(Comparator.comparingInt(e -> e.activity().problem().id())).toList();
+            addPool(candidates, Hybrid.FAMILY_NEXT, starters, reviewDates);
+        }
+        return new HybridSnapshot(List.copyOf(candidates), computation.suggestions(), prefs, computedAt, cold);
     }
 
     private static void addPool(List<HybridSource> candidates, String family, List<Eligible> pool,
@@ -885,7 +895,7 @@ class Learning {
                     selected.add(id);
                     result.add(suggestion("NEXT", chosen, codes, factors, String.join(" ", reasons), List.of()));
                 });
-        return new SuggestionComputation(List.copyOf(result), reviewPool, reinforcePool, nextPool);
+        return new SuggestionComputation(List.copyOf(result), reviewPool, reinforcePool, nextPool, eligible);
     }
 
     private static Suggestion suggestion(String family, Eligible chosen, List<String> reasonCodes,

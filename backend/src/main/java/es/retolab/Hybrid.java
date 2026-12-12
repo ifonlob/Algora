@@ -13,7 +13,7 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * Núcleo puro del ranking híbrido en sombra (R-609, política {@code hibrido-v1}).
+ * Núcleo puro del ranking híbrido en sombra (R-609, política {@code hibrido-v2}).
  * Sin base de datos, sin reloj y sin aleatoriedad: recibe candidatos ya
  * elegibles (el mismo universo que {@code recomendaciones-v2} de R-507) con
  * sus factores ya calculados por el servicio sombra y devuelve, por familia,
@@ -76,7 +76,7 @@ import java.util.Set;
  * renormaliza contra él: es un hueco declarado, no un 0.
  */
 final class Hybrid {
-    static final String VERSION = "hibrido-v1";
+    static final String VERSION = "hibrido-v2";
     static final String PERSONALIZACION_PRESENTE = "PRESENTE";
     static final String PERSONALIZACION_AUSENTE = "AUSENTE";
     static final String FAMILY_REVIEW = "REVIEW";
@@ -92,7 +92,8 @@ final class Hybrid {
     static final double WEIGHT_OBJETIVO = 0.10;
 
     /** Factor diferido por la base apilada (R-506 no está en esta cadena): sin peso en hibrido-v1. */
-    static final String DEFERRED_GRAPH_FACTOR = "grafo_prerrequisitos";
+    static final String GRAPH_FACTOR = "grafo_prerrequisitos";
+    static final double WEIGHT_GRAPH = 0.10;
 
     /** Horizonte en días del mapeo de urgencia de repaso (hipótesis hibrido-v1). */
     static final long REVIEW_URGENCY_HORIZON_DAYS = 90L;
@@ -113,7 +114,14 @@ final class Hybrid {
      * ruta base, no un factor más.
      */
     record Candidate(int problemId, String title, String family, String primaryConcept, int baseOrder,
-                     Double necesidad, Double adecuacion, Double repaso, Double novedad, Double objetivo) {
+                     Double necesidad, Double adecuacion, Double repaso, Double novedad, Double objetivo,
+                     Double graph, boolean includeGraph) {
+        Candidate(int problemId, String title, String family, String primaryConcept, int baseOrder,
+                  Double necesidad, Double adecuacion, Double repaso, Double novedad, Double objetivo) {
+            this(problemId, title, family, primaryConcept, baseOrder, necesidad, adecuacion, repaso, novedad,
+                    objetivo, null, false);
+        }
+
         Candidate {
             if (family == null || !FAMILY_ORDER.contains(family)) {
                 throw new IllegalArgumentException("Familia híbrida no válida: " + family);
@@ -129,6 +137,7 @@ final class Hybrid {
             checkFactor("repaso", repaso);
             checkFactor("novedad", novedad);
             checkFactor("objetivo", objetivo);
+            checkFactor(GRAPH_FACTOR, graph);
         }
 
         private static void checkFactor(String name, Double value) {
@@ -154,12 +163,15 @@ final class Hybrid {
 
     /** Puntúa un candidato renormalizando solo sobre sus factores presentes. */
     static ScoredCandidate score(Candidate candidate) {
-        var factors = List.of(
+        var factors = new ArrayList<>(List.of(
                 new FactorContribution("necesidad", candidate.necesidad(), WEIGHT_NECESIDAD, candidate.necesidad() != null),
                 new FactorContribution("adecuacion", candidate.adecuacion(), WEIGHT_ADECUACION, candidate.adecuacion() != null),
                 new FactorContribution("repaso", candidate.repaso(), WEIGHT_REPASO, candidate.repaso() != null),
                 new FactorContribution("novedad", candidate.novedad(), WEIGHT_NOVEDAD, candidate.novedad() != null),
-                new FactorContribution("objetivo", candidate.objetivo(), WEIGHT_OBJETIVO, candidate.objetivo() != null));
+                new FactorContribution("objetivo", candidate.objetivo(), WEIGHT_OBJETIVO, candidate.objetivo() != null)));
+        if (candidate.includeGraph()) {
+            factors.add(new FactorContribution(GRAPH_FACTOR, candidate.graph(), WEIGHT_GRAPH, candidate.graph() != null));
+        }
         double numerator = 0.0;
         double denominator = 0.0;
         for (FactorContribution factor : factors) {

@@ -169,6 +169,7 @@ export interface Preferences {
   dismissed: string[];
 }
 export interface Workspace { generation: string; preferencesVersion: string; preferences: Preferences; skills: string[] }
+export type ReviewRating = 'AGAIN' | 'HARD' | 'GOOD' | 'EASY';
 export interface Session {
   id: string;
   problemId: number;
@@ -180,6 +181,7 @@ export interface Session {
   startedAt: string;
   finishedAt: string | null;
   revisionId: string | null;
+  reviewRating?: ReviewRating | null;
 }
 export interface Evidence { runId: string; problemId: number; revisionId: string; at: string }
 export interface Skill { name: string; level: string; practiced: number[]; autonomous: number[]; reviewed: number[] }
@@ -192,6 +194,22 @@ export interface Observation {
 }
 export interface Challenge { id: number; title: string }
 export interface Suggestion { kind: string; problemId: number | null; title: string | null; reason: string; evidence: Evidence[] }
+export interface HybridComparison {
+  policyVersion: string;
+  computedAt: string;
+  families: {
+    family: 'REVIEW' | 'REINFORCE' | 'NEXT';
+    v2Suggestion: Suggestion | null;
+    totalCandidates: number;
+    truncated: boolean;
+    hybrid: {
+      problemId: number;
+      title: string;
+      score: number | null;
+      factors: { name: string; value: number | null; present: boolean }[];
+    }[];
+  }[];
+}
 export interface Dashboard {
   resume: Challenge | null;
   reviews: Challenge[];

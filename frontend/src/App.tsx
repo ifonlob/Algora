@@ -108,7 +108,7 @@ export function App() {
               reloadServices={services.reload} />}
             {location === '/' && <Home />}
             {location === '/catalogo' && <CatalogScreen key={topic} blind={display.blind} initialConcept={topic} />}
-            {location === '/progreso' && <Progress workspace={workspace} onWorkspace={setWorkspace} />}
+            {location === '/progreso' && <Progress workspace={workspace} onWorkspace={setWorkspace} blind={display.blind} />}
             {location === '/plan' && <Plan workspace={workspace} onWorkspace={setWorkspace} />}
             {location === '/ajustes' && <Settings workspace={workspace} services={services.value} display={display}
               onDisplay={setDisplay} onWorkspace={setWorkspace} reloadServices={services.reload}

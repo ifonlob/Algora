@@ -94,13 +94,14 @@ def test_ai(api, matched, with_ai):
     try:
         queued = api.call("/problems/595/tutor", {
             **request, "action": "REVIEW", "level": 3, "send": True,
+            "providerVersion": provider["version"],
             "instructions": "Mantén el bucle y explica en español cómo se procesa un caso.",
         }, status=202)
         result = wait(lambda: api.call(f"/tutor/{queued['id']}"),
                       lambda value: value["state"] not in ("QUEUED", "RUNNING"), seconds=60)
         assert result["state"] == "DONE", result["failure"]
         assert result["model"] == provider["model"] and result["answer"]["proposedCode"] is None
-        assert result["revisionId"] == request["revisionId"] and result["promptVersion"] == "algora-es-2"
+        assert result["revisionId"] == request["revisionId"] and result["promptVersion"] == "algora-es-4"
         print("IA real por loopback, modelo listado y revisión correcta: OK", flush=True)
     finally:
         workspace = api.call("/workspace")
@@ -110,11 +111,15 @@ def test_ai(api, matched, with_ai):
 
 def api_flow(api, with_ai):
     snapshot = api.call("/backup")
-    personal = ("draft", "revision", "study", "execution", "tutoring", "official_result", "practice_session")
-    assert all(not snapshot["tables"][key] for key in personal), (
-        "La verificación de restauración exige un espacio desechable y sin trabajo personal."
-    )
-    assert all(row["origin"] == "PUBLIC" for row in snapshot["tables"]["test_case"])
+    personal = ("draft", "revision", "study", "execution", "execution_case", "tutoring", "official_result",
+                "practice_session", "classification_change", "learning_observation")
+    defaults = {"goal": "", "minutes": 25, "concepts": [], "intervals": [2, 7, 21],
+                "allowAi": False, "dismissed": []}
+    if (any(snapshot["tables"][key] for key in personal)
+            or any(row["origin"] != "PUBLIC" for row in snapshot["tables"]["test_case"])
+            or any(row["personal_only"] for row in snapshot["tables"]["problem"])
+            or snapshot["settings"] != defaults):
+        raise SystemExit("La verificación de restauración exige un espacio desechable y sin trabajo personal.")
     assert api.call("/services")["runner"]["available"]
     wait(lambda: api.call("/catalog/coverage"), lambda value: value["withSamples"] >= 20)
     wait(lambda: api.call("/imports/latest"), lambda current: not current or current["state"] not in ("QUEUED", "RUNNING"))

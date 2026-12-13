@@ -23,6 +23,13 @@ spring:
       fail-on-unknown-properties: true
   lifecycle:
     timeout-per-shutdown-phase: 15s
+logging:
+  logback:
+    rollingpolicy:
+      max-file-size: 1MB
+      max-history: 3
+      total-size-cap: 4MB
+      clean-history-on-start: true
 retolab:
   runner-url: http://127.0.0.1:${RETOLAB_RUNNER_PORT:8742}
   runner-token: ${RETOLAB_RUNNER_TOKEN:}

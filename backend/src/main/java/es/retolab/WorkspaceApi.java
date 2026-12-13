@@ -4,6 +4,8 @@ import com.fasterxml.jackson.databind.JsonNode;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Size;
 import java.io.IOException;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -25,9 +27,19 @@ class WorkspaceApi {
     private final Tutor tutor;
     private final Backup backup;
     private final CodeRunner runner;
+    private final ChatProvider chatProvider;
+    private final ClassificationReview classificationReview;
+    private final BktShadow bktShadow;
+    private final BktEvaluation bktEvaluation;
+    private final EloShadow eloShadow;
+    private final FsrsShadow fsrsShadow;
+    private final HybridShadow hybridShadow;
+    private final PrerequisiteGraph prerequisiteGraph;
 
     WorkspaceApi(Catalog catalog, Practice practice, Importer importer, Runs runs, Learning learning, Tutor tutor,
-                 Backup backup, CodeRunner runner) {
+                 Backup backup, CodeRunner runner, ChatProvider chatProvider, ClassificationReview classificationReview,
+                 BktShadow bktShadow, BktEvaluation bktEvaluation, EloShadow eloShadow, FsrsShadow fsrsShadow,
+                 HybridShadow hybridShadow, PrerequisiteGraph prerequisiteGraph) {
         this.catalog = catalog;
         this.practice = practice;
         this.importer = importer;
@@ -36,6 +48,14 @@ class WorkspaceApi {
         this.tutor = tutor;
         this.backup = backup;
         this.runner = runner;
+        this.chatProvider = chatProvider;
+        this.classificationReview = classificationReview;
+        this.bktShadow = bktShadow;
+        this.bktEvaluation = bktEvaluation;
+        this.eloShadow = eloShadow;
+        this.fsrsShadow = fsrsShadow;
+        this.hybridShadow = hybridShadow;
+        this.prerequisiteGraph = prerequisiteGraph;
     }
 
     @GetMapping("/workspace")
@@ -82,8 +102,32 @@ class WorkspaceApi {
     @GetMapping("/catalog/coverage")
     Catalog.Coverage coverage() { return catalog.coverage(); }
 
+    @GetMapping("/catalog/coverage/inventory")
+    Catalog.CoverageInventory coverageInventory(@RequestParam(defaultValue = "0") int page,
+                                                @RequestParam(defaultValue = "30") int size) {
+        return catalog.coverageInventory(page, size);
+    }
+
     @GetMapping("/problems/{id}")
     Catalog.Detail detail(@PathVariable int id) { return catalog.detail(id); }
+
+    @GetMapping("/catalog/classification-candidates")
+    ClassificationReview.CandidatePage classificationCandidates(@RequestParam(defaultValue = "0") int page,
+                                                               @RequestParam(defaultValue = "30") int size) {
+        return classificationReview.candidates(page, size);
+    }
+
+    @PostMapping("/problems/{id}/classification-review")
+    ClassificationReview.Outcome classifyReview(@PathVariable int id, @RequestHeader(Api.WORKSPACE) UUID workspace,
+                                                @Valid @RequestBody ClassificationReview.PromotionRequest request) {
+        return classificationReview.promote(workspace, id, request);
+    }
+
+    @PostMapping("/catalog/classification-review-batches")
+    ClassificationReview.BatchReport classifyReviewBatch(@RequestHeader(Api.WORKSPACE) UUID workspace,
+                                                          @Valid @RequestBody ClassificationReview.BatchPromotion request) {
+        return classificationReview.promoteBatch(workspace, request);
+    }
 
     @PostMapping("/personal-problems")
     @ResponseStatus(HttpStatus.CREATED)
@@ -121,6 +165,16 @@ class WorkspaceApi {
 
     @GetMapping("/problems/{id}/revisions/{revisionId}")
     Practice.Revision revision(@PathVariable int id, @PathVariable UUID revisionId) { return practice.revision(id, revisionId); }
+
+    // Señales estáticas léxicas (R-606, señales-v1): solo lectura sobre una
+    // revisión ya almacenada; no recibe código por HTTP, no ejecuta nada y
+    // sus propuestas nunca alimentan clasificaciones ni indicadores.
+    @GetMapping("/problems/{id}/revisions/{revisionId}/signals")
+    StaticSignals.RevisionReport revisionSignals(@PathVariable int id, @PathVariable UUID revisionId) {
+        var revision = practice.revision(id, revisionId);
+        return new StaticSignals.RevisionReport(revision.id(), id, revision.language(),
+                StaticSignals.analyze(revision.code(), revision.language()));
+    }
 
     @PostMapping("/problems/{id}/revisions")
     @ResponseStatus(HttpStatus.CREATED)
@@ -173,8 +227,67 @@ class WorkspaceApi {
     @GetMapping("/dashboard")
     Learning.Dashboard dashboard() { return learning.dashboard(); }
 
+    @GetMapping("/dashboard/evidence/{problemId}")
+    Learning.ProblemEvidence problemEvidence(@PathVariable int problemId, @RequestParam(defaultValue = "0") int page) {
+        return learning.problemEvidence(problemId, page(page));
+    }
+
     @GetMapping("/sessions")
     List<Learning.Session> sessions(@RequestParam(defaultValue = "0") int page) { return learning.sessions(page(page)); }
+
+    @GetMapping("/learning-observations")
+    List<Learning.LearningObservation> learningObservations(@RequestParam(required = false) Integer problemId) {
+        return learning.learningObservations(problemId);
+    }
+
+    // Modo sombra (R-602): lectura del prototipo BKT sin calibrar; no alimenta
+    // dashboard, progreso ni fechas de repaso.
+    @GetMapping("/learning/bkt/shadow")
+    BktShadow.ShadowReport bktShadow(@RequestParam(required = false) String concept) {
+        return bktShadow.shadow(concept);
+    }
+
+    // Evaluación derivada en sombra (R-603): solo lectura, sin persistencia;
+    // compara predicciones previas al intento contra la tasa histórica previa.
+    @GetMapping("/learning/bkt/evaluation")
+    BktEvaluation.Report bktEvaluation(@RequestParam(required = false) String concept) {
+        return bktEvaluation.evaluate(concept);
+    }
+
+    // Grafo de prerrequisitos (R-506): solo lectura e informativo. Ningún flujo
+    // lo consulta para bloquear la libre elección de retos.
+    // Modo sombra (R-608): lectura del prototipo Elo sin calibrar; no alimenta
+    // dashboard, progreso ni plan.
+    @GetMapping("/learning/graph")
+    PrerequisiteGraph.GraphReport prerequisiteGraph() {
+        return prerequisiteGraph.graph();
+    }
+
+    @GetMapping("/learning/graph/readiness")
+    PrerequisiteGraph.ReadinessReport prerequisiteReadiness(@RequestParam String concept) {
+        return prerequisiteGraph.readiness(concept);
+    }
+
+    @GetMapping("/learning/elo/shadow")
+    EloShadow.ShadowReport eloShadow() {
+        return eloShadow.shadow();
+    }
+
+    // Modo sombra (R-605): propuesta FSRS-7 de solo lectura frente a la
+    // programación vigente; jamás escribe study.review_at. El corte declarado
+    // es la fecha actual del servidor (computedAt), nunca un now() del núcleo.
+    @GetMapping("/learning/fsrs/shadow")
+    FsrsShadow.ShadowReport fsrsShadow(@RequestParam(required = false) Integer problemId) {
+        return fsrsShadow.shadow(problemId, OffsetDateTime.now(ZoneOffset.UTC));
+    }
+
+    // Modo sombra (R-609): ranking híbrido hibrido-v1 con factores explicados
+    // junto a la elección de recomendaciones-v2 sobre la misma foto; jamás
+    // escribe study ni cambia el dashboard. Corte declarado: fecha del servidor.
+    @GetMapping("/learning/hybrid/shadow")
+    HybridShadow.ShadowReport hybridShadow() {
+        return hybridShadow.shadow(OffsetDateTime.now(ZoneOffset.UTC));
+    }
 
     @PostMapping("/sessions")
     @ResponseStatus(HttpStatus.CREATED)
@@ -201,12 +314,23 @@ class WorkspaceApi {
     @GetMapping("/tutor/{id}")
     Tutor.Review review(@PathVariable UUID id) { return tutor.get(id); }
 
+    @PutMapping("/tutor/provider")
+    AIProvider.Info configureTutor(@RequestHeader(Api.WORKSPACE) UUID workspace,
+                                   @Valid @RequestBody ChatProvider.Change input) {
+        return chatProvider.configure(workspace, input);
+    }
+
+    @DeleteMapping("/tutor/provider")
+    AIProvider.Info removeTutor(@RequestHeader(Api.WORKSPACE) UUID workspace, @RequestParam UUID version) {
+        return chatProvider.remove(workspace, version);
+    }
+
     @DeleteMapping("/tutor/{id}")
     Tutor.Review cancelTutor(@PathVariable UUID id, @RequestHeader(Api.WORKSPACE) UUID workspace) { return tutor.cancel(id, workspace); }
 
     @GetMapping("/backup")
     ResponseEntity<JsonNode> export() {
-        return ResponseEntity.ok().header("Content-Disposition", "attachment; filename=\"algora-copia-v2.json\"").body(backup.export());
+        return ResponseEntity.ok().header("Content-Disposition", "attachment; filename=\"algora-copia-v3.json\"").body(backup.export());
     }
 
     @PostMapping("/backup")

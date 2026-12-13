@@ -12,8 +12,9 @@ import org.springframework.stereotype.Service;
 @Service
 class Backup {
     private static final List<String> TABLES = List.of("problem", "problem_source", "test_case", "draft", "revision",
-            "study", "classification_change", "execution", "execution_case", "official_result", "tutoring", "practice_session");
-    private static final List<String> PERSONAL = List.of("tutoring", "official_result", "execution_case", "execution",
+            "study", "classification_change", "execution", "execution_case", "official_result", "tutoring", "practice_session",
+            "learning_observation", "adaptive_decision", "adaptive_choice");
+    private static final List<String> PERSONAL = List.of("adaptive_choice", "adaptive_decision", "learning_observation", "tutoring", "official_result", "execution_case", "execution",
             "practice_session", "classification_change", "revision", "study", "draft");
     private static final String PROBLEM_COLUMNS =
             "id,title,discovered_at,stats,pedagogy,reviewed_source,starter,checked_at,personal_only,catalog_topics";
@@ -31,13 +32,18 @@ class Backup {
     ObjectNode export() {
         return db.transaction(() -> {
             db.sql.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
-            var backup = db.json.createObjectNode().put("format", FORMAT).put("version", 2)
+            int version = hasRows("adaptive_decision") ? 4 : 3;
+            var backup = db.json.createObjectNode().put("format", FORMAT).put("version", version)
                     .put("exportedAt", OffsetDateTime.now().toString());
             backup.set("settings", db.json.valueToTree(learning.workspace().preferences()));
             ObjectNode rows = backup.putObject("tables");
             for (String table : TABLES) {
+                if (!includes(version, table)) continue;
                 String source = table.equals("problem") ? "(SELECT " + PROBLEM_COLUMNS + " FROM problem)" : table;
-                String json = db.sql.queryForObject("SELECT COALESCE(jsonb_agg(to_jsonb(row)), '[]')::text FROM " + source + " row",
+                String row = table.equals("tutoring") ? "to_jsonb(row) - 'provider_version'" : "to_jsonb(row)";
+                String agg = table.equals("learning_observation")
+                        ? "jsonb_agg(" + row + " ORDER BY row.finished_at,row.session_id)" : "jsonb_agg(" + row + ")";
+                String json = db.sql.queryForObject("SELECT COALESCE(" + agg + ", '[]')::text FROM " + source + " row",
                         String.class);
                 rows.set(table, db.parse(json));
             }
@@ -49,11 +55,13 @@ class Backup {
     Learning.Workspace restore(UUID generation, JsonNode backup) {
         JsonNode rows = backup.path("tables");
         int version = backup.path("version").asInt(-1);
-        if (!FORMAT.equals(backup.path("format").asText()) || (version != 1 && version != 2)
-                || !rows.isObject() || rows.size() != TABLES.size()) {
-            throw Api.invalid("Selecciona una copia de Algora (formato 2) o de RetoLab (formato 1).");
+        long expectedTables = TABLES.stream().filter(table -> includes(version, table)).count();
+        if (!FORMAT.equals(backup.path("format").asText()) || (version < 1 || version > 4)
+                || !rows.isObject() || rows.size() != expectedTables) {
+            throw Api.invalid("Selecciona una copia de Algora (formatos 2–4) o de RetoLab (formato 1).");
         }
         for (String table : TABLES) {
+            if (!includes(version, table)) continue;
             JsonNode contents = rows.path(table);
             if (!contents.isArray() || contents.size() > 20000 || !contents.valueStream().allMatch(JsonNode::isObject)) {
                 throw Api.invalid("La copia no está completa o supera el límite de registros.");
@@ -65,6 +73,9 @@ class Backup {
                         throw Api.invalid("La copia contiene un lenguaje de solución no reconocido.");
                     }
                 }
+            }
+            if (table.equals("tutoring")) {
+                for (JsonNode row : contents) ((ObjectNode) row).remove("provider_version");
             }
         }
         Learning.Preferences preferences;
@@ -83,10 +94,11 @@ class Backup {
             throw Api.invalid("Las preferencias de la copia no son válidas.");
         }
         Learning.Preferences restored = new Learning.Preferences(preferences.goal(), preferences.minutes(),
-                preferences.concepts(), preferences.intervals(), false, preferences.dismissed());
+                preferences.concepts(), preferences.intervals(), false, preferences.dismissed(), preferences.recommender());
         return db.replace(generation, () -> {
             requireIdle();
-            if (PERSONAL.stream().anyMatch(this::hasRows)
+            if (!Learning.Preferences.defaults().equals(learning.workspace().preferences())
+                    || PERSONAL.stream().anyMatch(this::hasRows)
                     || Boolean.TRUE.equals(db.sql.queryForObject(
                         "SELECT EXISTS(SELECT 1 FROM test_case WHERE origin<>'PUBLIC')", Boolean.class))) {
                 throw Api.conflict("La restauración requiere un espacio sin datos personales. Exporta el trabajo actual antes de vaciarlo.");
@@ -96,11 +108,18 @@ class Backup {
             db.sql.update("DELETE FROM problem_source");
             db.sql.update("DELETE FROM problem");
             for (String table : TABLES) {
+                if (!includes(version, table)) continue;
                 String columns = table.equals("problem") ? "(" + PROBLEM_COLUMNS + ")" : "";
                 String selection = table.equals("problem") ? PROBLEM_COLUMNS : "record.*";
                 db.sql.update("INSERT INTO " + table + columns + " SELECT " + selection
                         + " FROM jsonb_populate_recordset(NULL::" + table + ", ?::jsonb) record", db.encode(rows.get(table)));
             }
+            db.sql.update("""
+                    INSERT INTO study(problem_id,version,work,favorite,notes,private_statement,personal_title)
+                    SELECT id,gen_random_uuid(),'NEW',false,'','',title FROM problem WHERE personal_only
+                    ON CONFLICT(problem_id) DO UPDATE SET personal_title=excluded.personal_title
+                    WHERE study.personal_title IS NULL
+                    """);
             db.sql.update("""
                     UPDATE execution SET state='FAILED',failure='Trabajo pendiente en el momento de la copia.', finished_at=now()
                     WHERE state IN ('QUEUED','RUNNING','COMPILING','CANCELING')
@@ -111,6 +130,15 @@ class Backup {
                     """);
             db.sql.update("DELETE FROM source_cache");
             db.sql.update("DELETE FROM import_job");
+            // R-602/R-608/R-605: las proyecciones en sombra (BKT, Elo y FSRS)
+            // no entran en la copia v3; se descartan y se reconstruyen
+            // replayando las observaciones restauradas (las anclas Elo, desde
+            // la pedagogía restaurada y las huellas congeladas en las
+            // observaciones; FSRS, desde las sesiones restauradas).
+            db.sql.update("DELETE FROM bkt_shadow_snapshot");
+            db.sql.update("DELETE FROM elo_shadow_snapshot");
+            db.sql.update("DELETE FROM elo_anchor");
+            db.sql.update("DELETE FROM fsrs_shadow_snapshot");
             db.sql.update("UPDATE workspace SET generation=gen_random_uuid(),settings=?::jsonb", db.encode(restored));
             return learning.workspace();
         });
@@ -121,11 +149,23 @@ class Backup {
         return db.replace(generation, () -> {
             requireIdle();
             PERSONAL.forEach(table -> db.sql.update("DELETE FROM " + table));
+            db.sql.update("DELETE FROM bkt_shadow_snapshot");
+            db.sql.update("DELETE FROM elo_shadow_snapshot");
+            db.sql.update("DELETE FROM elo_anchor");
+            db.sql.update("DELETE FROM fsrs_shadow_snapshot");
             db.sql.update("DELETE FROM test_case WHERE origin<>'PUBLIC'");
             db.sql.update("DELETE FROM problem WHERE personal_only");
             db.sql.update("UPDATE workspace SET generation=gen_random_uuid(),settings='{}'");
             return learning.workspace();
         });
+    }
+
+    private static boolean includes(int version, String table) {
+        return switch (table) {
+            case "adaptive_decision", "adaptive_choice" -> version >= 4;
+            case "learning_observation" -> version >= 3;
+            default -> true;
+        };
     }
 
     private boolean hasRows(String table) {

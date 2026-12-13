@@ -24,8 +24,9 @@ para instalación y [docs/verificacion.md](docs/verificacion.md) para cobertura.
   manual por revisión.
 - [x] **Lenguajes**: Java predeterminado, C y C++; plantillas, borradores,
   compilación, ejecución e historial distinguen cada lenguaje.
-- [x] **Tutor y aprendizaje**: ayuda graduada, proveedor configurable,
-  recomendaciones por reglas, sesiones, perfil basado en evidencias y repasos.
+- [x] **Tutor y aprendizaje**: ayuda graduada, claves temporales desde Ajustes
+  para NVIDIA o el proveedor de la instalación, recomendaciones por reglas,
+  sesiones, perfil basado en evidencias y repasos.
 - [x] **Descubrimiento**: listado dinámico de todos los volúmenes observados,
   importación por ficha o volumen, índice temático oficial, estimaciones
   provisionales diferenciadas y filtros independientes de las muestras.
@@ -34,6 +35,7 @@ para instalación y [docs/verificacion.md](docs/verificacion.md) para cobertura.
   ni analiza sus enunciados.
 - [x] **Consolidación privada**: instalación local, respaldo, restauración,
   borrado explícito, estados de recuperación, temas y navegación por teclado.
+  La restauración protege también un plan personal guardado como único dato.
 - [ ] **Ampliaciones**: comprobadores especiales, verificación permitida de
   envíos oficiales y acceso remoto autenticado. La verificación oficial
   depende de que exista una integración autorizada.

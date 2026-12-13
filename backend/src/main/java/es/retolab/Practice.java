@@ -259,9 +259,9 @@ class Practice {
                 throw Api.conflict("Ya existe esa ficha. Puedes añadir el enunciado personal desde sus Notas.");
             }
             db.sql.update("""
-                    INSERT INTO study(problem_id,version,work,favorite,notes,private_statement)
-                    VALUES (?,gen_random_uuid(),'NEW',false,'',?)
-                    """, id, input.statement());
+                    INSERT INTO study(problem_id,version,work,favorite,notes,private_statement,personal_title)
+                    VALUES (?,gen_random_uuid(),'NEW',false,'',?,?)
+                    """, id, input.statement(), input.title());
             return id;
         });
     }

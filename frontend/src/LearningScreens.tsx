@@ -1,16 +1,18 @@
 import { useState } from 'react';
+import type { FormEvent } from 'react';
 import { ArrowRight, CalendarDays, Download, LockKeyhole, Play, RotateCcw, Target, Upload } from 'lucide-react';
-import { api, message, useRemote } from './api';
+import { api, ApiError, message, useRemote } from './api';
 import { ImportCenter } from './CatalogScreen';
 import { languageIds, languages } from './languages';
 import type { Display } from './App';
-import type { Coverage, Dashboard, Language, Preferences, Services, Session, Workspace } from './types';
+import { profileCompatibility } from './types';
+import type { Coverage, Dashboard, HybridComparison, Language, Preferences, ReviewRating, Services, Session, Workspace } from './types';
 import { Chip, Empty, LoadState, Notice, ProblemLink, Title, timestamp } from './ui';
 
 type SettingsProps = { workspace: Workspace; onWorkspace: (workspace: Workspace) => void };
 
-export function Progress({ workspace, onWorkspace }: SettingsProps) {
-  const data = useRemote<Dashboard>('/dashboard');
+export function Progress({ workspace, onWorkspace, blind }: SettingsProps & { blind: boolean }) {
+  const data = useRemote<Dashboard>('/learning/experiment/dashboard/main');
   const [error, setError] = useState('');
   const dashboard = data.value;
   async function dismiss(category: string) {
@@ -55,12 +57,89 @@ export function Progress({ workspace, onWorkspace }: SettingsProps) {
             </div><button className="button" onClick={() => void dismiss(item.category)}>Descartar</button>
           </li>)}</ul>}
       </section>
+      {!blind && <AdaptiveComparison key={workspace.generation} generation={workspace.generation}/>}
     </>}
   </>;
 }
 
+const familyLabels = { REVIEW: 'Repaso', REINFORCE: 'Refuerzo', NEXT: 'Reto siguiente' };
+const factorLabels: Record<string, string> = {
+  necesidad: 'Necesidad estimada (BKT)', adecuacion: 'Adecuación de dificultad (Elo)',
+  repaso: 'Urgencia de repaso', novedad: 'Novedad', objetivo: 'Objetivo personal',
+  grafo_prerrequisitos: 'Evidencia en prerrequisitos directos',
+};
+
+function AdaptiveComparison({ generation }: { generation: string }) {
+  const [open, setOpen] = useState(false);
+  const remote = useRemote<HybridComparison>(open ? '/learning/hybrid/shadow' : null);
+  const [capture, setCapture] = useState<{ id: string; report: HybridComparison }>();
+  const [captureId, setCaptureId] = useState<string>();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const report = capture?.report ?? remote.value;
+  async function saveComparison() {
+    const id = captureId ?? crypto.randomUUID();
+    setCaptureId(id);
+    setBusy(true); setError('');
+    try {
+      setCapture(await api(`/learning/experiment/decisions/${id}`, { method: 'PUT', generation, data: {} }));
+    } catch (issue) { setError(message(issue)); }
+    finally { setBusy(false); }
+  }
+  async function choose(family: string, source: 'BASELINE' | 'HYBRID', problemId: number) {
+    if (!capture) return;
+    setBusy(true); setError('');
+    try {
+      const session = await api<Session>(`/learning/experiment/decisions/${capture.id}/choice`, {
+        method: 'PUT', generation, data: { family, source, problemId },
+      });
+      window.location.hash = `/reto/${session.problemId}${session.review ? '?repaso=1' : ''}`;
+    } catch (issue) { setError(message(issue)); }
+    finally { setBusy(false); }
+  }
+  return <section className="panel settings-panel">
+    <h2>Comparación experimental</h2>
+    <p>Consulta aquí el motor configurado en tu plan y su referencia convencional. Comparar no cambia el progreso ni las fechas de repaso.</p>
+    <button className="button" type="button" aria-expanded={open} onClick={() => setOpen(value => !value)}>
+      {open ? 'Ocultar comparación' : 'Consultar comparación'}
+    </button>
+    {open && (!report
+      ? <LoadState error={remote.loading ? undefined : remote.error} retry={remote.reload}/>
+      : <>
+        <p>Política {report.policyVersion} · estimaciones sin calibrar · {timestamp(report.computedAt)}</p>
+        {!capture ? <button className="button" type="button" disabled={busy} onClick={() => void saveComparison()}>
+          Guardar comparativa para evaluación
+        </button> : <p>Comparativa guardada. Si eliges practicar desde aquí, la sesión quedará vinculada a la evaluación local.</p>}
+        {error && <Notice error>{error}</Notice>}
+        {report.families.map(family => <section key={family.family}>
+          <h3>{familyLabels[family.family]}</h3>
+          <p>Vigente: {family.v2Suggestion?.title ?? 'Sin sugerencia'}</p>
+          {capture && family.v2Suggestion?.problemId != null && <button className="button" type="button" disabled={busy}
+            onClick={() => void choose(family.family, 'BASELINE', family.v2Suggestion!.problemId!)}>Practicar sugerencia vigente</button>}
+          {!family.hybrid.length ? <p>Sin candidatos experimentales.</p> : <ol>
+            {family.hybrid.map(candidate => <li key={candidate.problemId}>
+              <details>
+                <summary>#{candidate.problemId} · {candidate.title}</summary>
+                <p>{candidate.score === null ? 'Sin señales para personalizar.' :
+                  'El orden combina las señales disponibles y favorece la variedad de conceptos.'}</p>
+                <ul>{candidate.factors.filter(factor => factor.present && factor.value !== null).map(factor =>
+                  <li key={factor.name}>{factorLabels[factor.name] ?? factor.name}: {factor.value?.toLocaleString('es', {
+                    maximumFractionDigits: 2,
+                  })} de 1</li>)}</ul>
+                {capture ? <button className="button" type="button" disabled={busy}
+                  onClick={() => void choose(family.family, 'HYBRID', candidate.problemId)}>Practicar reto #{candidate.problemId}</button>
+                  : <ProblemLink id={candidate.problemId}>Abrir reto #{candidate.problemId}</ProblemLink>}
+              </details>
+            </li>)}
+          </ol>}
+          {family.truncated && <p>Se muestran {family.hybrid.length} de {family.totalCandidates} candidatos.</p>}
+        </section>)}
+      </>)}
+  </section>;
+}
+
 export function Plan({ workspace, onWorkspace }: SettingsProps) {
-  const dashboard = useRemote<Dashboard>('/dashboard');
+  const dashboard = useRemote<Dashboard>('/learning/experiment/dashboard/main');
   const sessions = useRemote<Session[]>('/sessions');
   const coverage = useRemote<Coverage>('/catalog/coverage');
   const [problemId, setProblemId] = useState('');
@@ -131,19 +210,28 @@ export function Plan({ workspace, onWorkspace }: SettingsProps) {
   </>;
 }
 
+const reviewRatings: ReadonlyArray<{ value: ReviewRating; label: string }> = [
+  { value: 'AGAIN', label: 'No pude recordar el enfoque' },
+  { value: 'HARD', label: 'Lo recordé con dificultad' },
+  { value: 'GOOD', label: 'Lo recordé con algo de esfuerzo' },
+  { value: 'EASY', label: 'Lo recordé con facilidad' },
+];
+
 export function SessionFinish({ session, workspace, solution, onFinish }: {
   session: Session; workspace: Workspace; solution?: () => { code: string; language: Language }; onFinish: () => void;
 }) {
   const [reflection, setReflection] = useState('');
   const [autonomous, setAutonomous] = useState(false);
   const [schedule, setSchedule] = useState(true);
+  const [rating, setRating] = useState<ReviewRating | ''>('');
   const [error, setError] = useState('');
   const [sending, setSending] = useState(false);
   async function finish() {
     setSending(true); setError('');
     try {
       await api(`/sessions/${session.id}`, { method: 'PUT', generation: workspace.generation,
-         data: { reflection, autonomous, scheduleReview: schedule, ...solution?.() } });
+         data: { reflection, autonomous, scheduleReview: schedule, ...solution?.(),
+           ...(session.review && rating ? { reviewRating: rating } : {}) } });
       onFinish();
     } catch (issue) { setError(message(issue)); }
     finally { setSending(false); }
@@ -154,6 +242,13 @@ export function SessionFinish({ session, workspace, solution, onFinish }: {
         placeholder="¿Qué aprendí, qué error corregí y qué quiero practicar?"/></label>
       <label className="check"><input type="checkbox" checked={autonomous} onChange={e => setAutonomous(e.target.checked)}/> Puedo volver a explicar y aplicar el enfoque por mi cuenta</label>
       <label className="check"><input type="checkbox" checked={schedule} onChange={e => setSchedule(e.target.checked)}/> Programar el próximo repaso</label>
+      {session.review && <label>¿Cómo recordaste el enfoque? (opcional)
+        <select value={rating} onChange={e => setRating(reviewRatings.find(option => option.value === e.target.value)?.value ?? '')}>
+          <option value="">Sin valorar</option>
+          {reviewRatings.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
+        </select>
+        <span className="muted">Esta valoración alimenta una estimación experimental y no cambia tu calendario por sí sola.</span>
+      </label>}
       <button className="button primary" disabled={sending}>Cerrar sesión</button>
       {error && <Notice error>{error}</Notice>}
     </form>
@@ -172,6 +267,7 @@ function PreferenceForm({ workspace, onWorkspace }: SettingsProps) {
     try {
       const next = await api<Workspace>('/workspace/preferences', { method: 'PUT', generation: workspace.generation, data: {
         ...workspace.preferences, goal: values.goal, concepts: values.concepts, minutes: values.minutes,
+        recommender: values.recommender ?? 'hibrido-v2',
         intervals: intervals.split(',').map(value => Number(value.trim())),
       }, preferencesVersion: version });
       setVersion(next.preferencesVersion);
@@ -192,19 +288,25 @@ function PreferenceForm({ workspace, onWorkspace }: SettingsProps) {
           ...values, concepts: e.target.checked ? [...values.concepts, skill] : values.concepts.filter(item => item !== skill),
         })}/>{skill}</label>)}
     </div></fieldset>
+    <label>Recomendador principal
+      <select value={values.recommender ?? 'hibrido-v2'} onChange={e => setValues({ ...values, recommender: e.target.value })}>
+        <option value="hibrido-v2">Motor adaptativo (híbrido experimental)</option>
+        <option value="recomendaciones-v2">Convencional por reglas</option>
+      </select>
+      <span className="muted">El híbrido es la opción predeterminada; el convencional queda como referencia y respaldo. Sus estimaciones están sin calibrar y puede sugerir con señales incompletas.</span>
+    </label>
     <button className="button primary" disabled={saving}>Guardar plan</button>
     {status && <Notice error={status.error}>{status.text}</Notice>}
   </form>;
 }
 
-export function Settings({ workspace, services, display, onDisplay, onWorkspace }: SettingsProps & {
-  services?: Services; display: Display; onDisplay: (display: Display) => void;
+function TutorSettings({ workspace, onWorkspace, ai, reloadServices, loading }: SettingsProps & {
+  ai?: Services['ai']; reloadServices: () => void; loading: boolean;
 }) {
+  const [source, setSource] = useState<'NVIDIA' | 'SERVER'>('NVIDIA');
   const [aiStatus, setAiStatus] = useState<{ text: string; error: boolean }>();
-  const [status, setStatus] = useState<{ text: string; error: boolean }>();
   const [pending, setPending] = useState(false);
-  const [file, setFile] = useState<File>();
-  const [confirmation, setConfirmation] = useState('');
+  const destination = source === 'NVIDIA' ? 'https://integrate.api.nvidia.com/v1' : ai?.serverDestination;
 
   async function updateAi(allowAi: boolean) {
     setPending(true); setAiStatus(undefined);
@@ -217,6 +319,74 @@ export function Settings({ workspace, services, display, onDisplay, onWorkspace 
     } catch (issue) { setAiStatus({ text: message(issue), error: true }); }
     finally { setPending(false); }
   }
+
+  async function changeProvider(values?: FormData) {
+    if (!ai) return;
+    setPending(true); setAiStatus(undefined);
+    try {
+      if (values) {
+        await api<Services['ai']>('/tutor/provider', { method: 'PUT', generation: workspace.generation,
+          data: { source, version: ai.version, model: values.get('model'), apiKey: values.get('apiKey') } });
+      } else {
+        await api<Services['ai']>(`/tutor/provider?version=${encodeURIComponent(ai.version)}`,
+          { method: 'DELETE', generation: workspace.generation });
+      }
+      reloadServices();
+      setAiStatus({ text: values ? 'Proveedor temporal guardado.' : 'Proveedor temporal retirado.', error: false });
+    } catch (issue) {
+      if (issue instanceof ApiError && issue.code === 'proveedor_cambiado') reloadServices();
+      setAiStatus({ text: message(issue), error: true });
+    } finally { setPending(false); }
+  }
+
+  function submitProvider(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const values = new FormData(form);
+    form.reset();
+    void changeProvider(values);
+  }
+
+  return <section className="panel settings-panel" aria-labelledby="tutor-settings">
+    <h2 id="tutor-settings">Tutor y privacidad</h2>
+    <p>Las dos primeras ayudas se generan localmente. Los niveles avanzados pueden enviar el código y, si adjuntas una ejecución, partes de las pruebas y diagnósticos al proveedor indicado.</p>
+    <p className="wrap-anywhere">{ai?.configured ? <>Configurado: <strong>{ai.destination}</strong> · {ai.model}
+      {ai.temporary ? ' (temporal)' : ' (servidor)'}.</> : 'No hay proveedor activo.'}</p>
+    <form className="stack" onSubmit={submitProvider} autoComplete="off">
+      <p className="muted">La configuración temporal se conserva hasta que la quites o reinicies Algora. Guardar la clave no inicia consultas.</p>
+      <div className="form-grid">
+        <label>Proveedor<select value={source} disabled={pending} onChange={e => setSource(e.target.value === 'SERVER' ? 'SERVER' : 'NVIDIA')}>
+          <option value="NVIDIA">NVIDIA API Catalog</option>
+          <option value="SERVER" disabled={!ai?.serverDestination}>Proveedor configurado en el servidor</option>
+        </select></label>
+        <label>Identificador del modelo<input name="model" required maxLength={200} disabled={pending} spellCheck={false}/></label>
+      </div>
+      <label>Clave API<input name="apiKey" type="password" autoComplete="off" required maxLength={2048} disabled={pending}/></label>
+      {destination && <p className="muted wrap-anywhere">Destino de la clave: <code>{destination}</code></p>}
+      <div className="actions wrap">
+        <button className="button primary" disabled={!ai || !destination || pending || loading}>Guardar proveedor temporal</button>
+        {ai?.temporary && <button className="button" type="button" disabled={pending || loading}
+          onClick={() => void changeProvider()}>Quitar proveedor temporal</button>}
+        {!ai && !loading && <button className="button" type="button" onClick={reloadServices}>Volver a consultar la configuración</button>}
+      </div>
+    </form>
+    <label className="check"><input type="checkbox" disabled={pending || loading || (!ai?.configured && !workspace.preferences.allowAi)}
+      checked={workspace.preferences.allowAi} onChange={e => void updateAi(e.target.checked)}/>
+      Permitir solicitudes al proveedor después de confirmarlas</label>
+    <p className="muted">La conservación de los datos enviados depende del proveedor. Cada consulta exige tu confirmación.</p>
+    {aiStatus && <Notice error={aiStatus.error}>{aiStatus.text}</Notice>}
+  </section>;
+}
+
+export function Settings({ workspace, services, display, onDisplay, onWorkspace, reloadServices, servicesLoading }: SettingsProps & {
+  services?: Services; display: Display; onDisplay: (display: Display) => void;
+  reloadServices: () => void; servicesLoading: boolean;
+}) {
+  const [status, setStatus] = useState<{ text: string; error: boolean }>();
+  const [pending, setPending] = useState(false);
+  const [file, setFile] = useState<File>();
+  const [confirmation, setConfirmation] = useState('');
+
   async function transfer(operation: 'restore' | 'delete') {
     setPending(true); setStatus(undefined);
     try {
@@ -260,7 +430,7 @@ export function Settings({ workspace, services, display, onDisplay, onWorkspace 
         <ul className="records">{languageIds.map(id => {
           const profile = services?.runner.profiles[id];
           return <li key={id}><div><strong>{languages[id].label}{id === 'JAVA' && ' · Predeterminado'}</strong>
-            <p><code>{languages[id].file}</code>{profile && <> · {profile.compiler}</>}</p></div>
+            <p><code>{languages[id].file}</code>{profile && <> · {profile.compiler} · {profileCompatibility(profile.compiler)}</>}</p></div>
             <Chip tone={profile ? 'ok' : 'neutral'}>{!services ? 'Por comprobar' : profile ? 'Disponible' : 'No disponible'}</Chip>
           </li>;
         })}</ul>
@@ -268,17 +438,8 @@ export function Settings({ workspace, services, display, onDisplay, onWorkspace 
       </section>
     </div>
     <ImportCenter workspace={workspace}/>
-    <section className="panel settings-panel">
-      <h2>Tutor y privacidad</h2>
-      <p>Las dos primeras ayudas se generan localmente. Los niveles avanzados pueden enviar el código y, si adjuntas una ejecución, partes de las pruebas y diagnósticos al proveedor indicado.</p>
-      <p>{services?.ai.configured ? <>Configurado: <strong>{services.ai.destination}</strong> · {services.ai.model}.</> :
-        'Configura un proveedor y un modelo disponibles en el servidor para activar las consultas avanzadas.'}</p>
-      <label className="check"><input type="checkbox" disabled={pending || !services?.ai.configured} checked={workspace.preferences.allowAi}
-        onChange={e => void updateAi(e.target.checked)}/> Permitir solicitudes al proveedor después de confirmarlas</label>
-      <p className="muted">{services?.ai.local ? 'El proveedor configurado recibe los datos por loopback. Su conservación depende de su configuración.' :
-        'Para OpenAI, se solicita store=false. Los registros de prevención de abuso pueden conservar contenido hasta 30 días por defecto.'}</p>
-      {aiStatus && <Notice error={aiStatus.error}>{aiStatus.text}</Notice>}
-    </section>
+    <TutorSettings workspace={workspace} onWorkspace={onWorkspace} ai={services?.ai}
+      reloadServices={reloadServices} loading={servicesLoading}/>
     <section className="panel settings-panel">
       <div className="section-heading"><span className="section-icon"><LockKeyhole size={19}/></span><h2>Copias y datos personales</h2></div>
       <p>La copia contiene código, pruebas, revisiones y progreso con sus relaciones. Guárdala de forma privada.</p>

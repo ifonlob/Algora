@@ -1,0 +1,3 @@
+# Copias vendorizadas de skills fijadas (docs/skills.md): su whitespace es el
+# del árbol ascendente; no se somete a diff --check (ver docs/verificacion.md).
+.opencode/skills/** whitespace=-trailing-space,-blank-at-eof,-blank-at-eol,-cr-at-eol

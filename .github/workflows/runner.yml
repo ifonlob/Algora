@@ -1,0 +1,26 @@
+name: Capacidad del runner
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: sandbox-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  sandbox:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Preparar herramientas del perfil Debian/Ubuntu
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends bubblewrap openjdk-17-jdk-headless gcc g++
+      - name: Verificar capacidades bajo el usuario de la VM
+        run: |
+          test "$(id -u)" != 0
+          cat /sys/fs/cgroup/cgroup.controllers
+          systemctl --user show-environment >/dev/null
+          python3 scripts/verify-sandbox.py

@@ -3,6 +3,7 @@ package es.retolab;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import jakarta.annotation.PostConstruct;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
 import java.io.ByteArrayInputStream;
@@ -18,6 +19,7 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -25,21 +27,39 @@ import java.util.regex.Pattern;
 import java.util.zip.ZipInputStream;
 import org.jsoup.Jsoup;
 import org.jsoup.nodes.Element;
-import org.springframework.boot.context.event.ApplicationReadyEvent;
-import org.springframework.context.event.EventListener;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.boot.sql.init.dependency.DependsOnDatabaseInitialization;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
 @Service
+@DependsOnDatabaseInitialization
 class Importer {
+    private static final Logger LOG = LoggerFactory.getLogger(Importer.class);
+    private static final Set<String> AUTHOR_LABELS = Set.of("autor", "autora", "autores", "autoras");
     private static final URI BASE = URI.create(Catalog.BASE);
     private static final Pattern PROBLEM = Pattern.compile("id=([1-9][0-9]{2,5})");
     private static final Pattern ARCHIVE = Pattern.compile("/pub/problems/v[0-9]{3,}/[0-9]{2}/sam/[a-zA-Z0-9_.-]+\\.zip");
     private static final Pattern VOLUME = Pattern.compile("/ws/volume/[1-9][0-9]*/problems/?");
     private static final int CAP = 1024 * 1024;
-    enum Mode { STARTER, CATALOG, PROBLEM, VOLUME }
-    record Request(@NotNull Mode mode, @Size(max = 200) String url, Integer volume) {}
+    enum Mode { STARTER, CATALOG, PROBLEM, VOLUME, BATCH }
+    static final int BATCH_MAX_IDS = 50;
+    static final int PROBLEM_MIN_ID = 100;
+    static final int PROBLEM_MAX_ID = 999999;
+    /** Códigos estables del informe por ficha de un lote BATCH (R-204). */
+    static final String BATCH_SIN_MUESTRA_PUBLICA = "SIN_MUESTRA_PUBLICA";
+    static final String BATCH_FALLO_IMPORTACION = "FALLO_IMPORTACION";
+
+    /**
+     * {@code ids} es un campo aditivo opcional que solo usa el modo BATCH (lista explícita
+     * de fichas); los modos existentes lo ignoran. El constructor de tres argumentos se
+     * conserva para no romper a los consumidores actuales.
+     */
+    record Request(@NotNull Mode mode, @Size(max = 200) String url, Integer volume, List<Integer> ids) {
+        Request(Mode mode, String url, Integer volume) { this(mode, url, volume, null); }
+    }
     record Job(UUID id, Mode mode, Integer target, String state, int processed, JsonNode errors, OffsetDateTime createdAt) {}
     private record Cached(String etag, String modified, byte[] body, OffsetDateTime at) {}
     private record Download(byte[] body, OffsetDateTime at) {}
@@ -59,13 +79,13 @@ class Importer {
         this.settings = settings;
     }
 
-    @EventListener(ApplicationReadyEvent.class)
+    @PostConstruct
     void seed() throws IOException {
         JsonNode seed;
         try (var stream = new ClassPathResource("catalogo-inicial.json").getInputStream()) {
             seed = db.json.readTree(stream);
         }
-        db.write(null, () -> {
+        List<UUID> recovered = db.write(null, () -> {
             for (JsonNode p : seed) {
                 var pedagogy = (ObjectNode) p.deepCopy();
                 pedagogy.remove("title");
@@ -75,7 +95,9 @@ class Importer {
                         ON CONFLICT(id) DO NOTHING
                         """, p.path("id").asInt(), p.path("title").asText(), db.encode(pedagogy));
             }
-            db.sql.update("UPDATE import_job SET state='QUEUED' WHERE state='RUNNING'");
+            List<UUID> requeued = db.sql.query("""
+                    UPDATE import_job SET state='QUEUED' WHERE state='RUNNING' RETURNING id
+                    """, (row, n) -> row.getObject("id", UUID.class));
             if (settings.loadSamples()) {
                 db.sql.update("""
                         INSERT INTO import_job(mode,state)
@@ -83,8 +105,9 @@ class Importer {
                         AND NOT EXISTS(SELECT 1 FROM import_job WHERE mode='STARTER') ON CONFLICT DO NOTHING
                         """);
             }
-            return null;
+            return requeued;
         });
+        recovered.forEach(id -> LOG.info("importacion={} evento=reinicio estado=QUEUED", id));
     }
 
     Job enqueue(UUID generation, Request request) {
@@ -96,16 +119,53 @@ class Importer {
         if (request.mode() == Mode.VOLUME && (target == null || target < 1 || target > 9999)) {
             throw Api.invalid("Elige un volumen descubierto.");
         }
+        List<Integer> batch = request.mode() == Mode.BATCH ? validateBatch(request.ids()) : null;
         return db.write(generation, () -> {
             db.sql.queryForObject("SELECT pg_advisory_xact_lock(854001) IS NULL", Boolean.class);
             Job active = db.one("SELECT * FROM import_job WHERE state IN ('QUEUED','RUNNING')", this::jobRow);
             if (active != null) {
-                if (active.mode() == request.mode() && java.util.Objects.equals(active.target(), target)) return active;
+                if (active.mode() == request.mode() && java.util.Objects.equals(active.target(), target)
+                        && (batch == null || batchIds(active.id()).equals(batch))) return active;
                 throw Api.busy("Ya se está importando contenido. Espera a que termine el trabajo.");
+            }
+            if (batch != null) {
+                return db.one("INSERT INTO import_job(mode,target,batch_ids,state) VALUES (?,NULL,?::jsonb,'QUEUED') RETURNING *",
+                        this::jobRow, request.mode().name(), db.encode(batch));
             }
             return db.one("INSERT INTO import_job(mode,target,state) VALUES (?,?,'QUEUED') RETURNING *",
                     this::jobRow, request.mode().name(), target);
         });
+    }
+
+    /**
+     * Validación del lote antes de crear el trabajo: 1..{@value #BATCH_MAX_IDS} ids distintos,
+     * cada uno en el rango válido de problema (100..999999, el mismo del esquema). Sin job
+     * parcial ante cualquier incumplimiento.
+     */
+    private static List<Integer> validateBatch(List<Integer> ids) {
+        if (ids == null || ids.isEmpty()) {
+            throw Api.invalid("El lote debe incluir al menos un identificador de ficha.");
+        }
+        if (ids.size() > BATCH_MAX_IDS) {
+            throw Api.invalid("El lote admite como máximo " + BATCH_MAX_IDS + " fichas.");
+        }
+        if (ids.stream().anyMatch(id -> id == null || id < PROBLEM_MIN_ID || id > PROBLEM_MAX_ID)) {
+            throw Api.invalid("Cada ficha del lote debe tener un identificador entre " + PROBLEM_MIN_ID
+                    + " y " + PROBLEM_MAX_ID + ".");
+        }
+        if (new HashSet<>(ids).size() != ids.size()) {
+            throw Api.invalid("El lote no puede repetir la misma ficha.");
+        }
+        return List.copyOf(ids);
+    }
+
+    private List<Integer> batchIds(UUID jobId) {
+        JsonNode stored = db.one("SELECT batch_ids FROM import_job WHERE id=?",
+                (row, n) -> db.node(row, "batch_ids"), jobId);
+        if (stored == null || !stored.isArray()) return List.of();
+        var ids = new ArrayList<Integer>(stored.size());
+        stored.forEach(node -> ids.add(node.asInt()));
+        return List.copyOf(ids);
     }
 
     Job latest() {
@@ -132,6 +192,7 @@ class Importer {
                     importProblems(job, ids, errors, processed, false);
                 }
                 case PROBLEM -> importProblems(job, List.of(job.target()), errors, processed, true);
+                case BATCH -> importBatch(job, batchIds(job.id()), errors, processed);
                 case CATALOG, VOLUME -> {
                     var discovered = new HashSet<Integer>();
                     for (Volume volume : volumes()) {
@@ -164,6 +225,8 @@ class Importer {
         }
         String state = errors.isEmpty() ? "DONE" : processed[0] > 0 ? "PARTIAL" : "FAILED";
         update(job.id(), processed[0], errors, state);
+        LOG.info("importacion={} modo={} estado={} fichas={} errores={}",
+                job.id(), job.mode(), state, processed[0], errors.size());
     }
 
     private void importProblems(Job job, List<Integer> ids, List<String> errors, int[] processed, boolean refresh)
@@ -182,6 +245,53 @@ class Importer {
             }
             update(job.id(), processed[0], errors, "RUNNING");
         }
+    }
+
+    /**
+     * Lote revisable (R-204): procesa los ids explícitos en el orden de la petición.
+     * «Preparada» exige correspondencia comprobable —fuente actual y muestra pública
+     * de esa huella (salida y validación las impone el esquema)—, la misma semántica
+     * que el inventario de cobertura (R-203). Las ya preparadas se omiten sin tocar
+     * la red (reanudable e idempotente). {@code processed} cuenta preparadas u
+     * omitidas; las incidencias quedan en {@code errors} como
+     * {@code #<id> <CODIGO>: <detalle>}. Una ficha ya preparada (omitida
+     * sin red) o recién preparada cuenta en {@code processed} y no genera
+     * entrada en {@code errors}: el informe persistido no distingue ambas
+     * (una entrada de éxito en {@code errors} rompería la regla del estado);
+     * {@link #BATCH_SIN_MUESTRA_PUBLICA} y {@link #BATCH_FALLO_IMPORTACION}
+     * sí generan entrada en {@code errors} y no cuentan.
+     */
+    private void importBatch(Job job, List<Integer> ids, List<String> errors, int[] processed)
+            throws InterruptedException, SourceLimit {
+        for (int id : ids) {
+            if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
+            try {
+                if (isPrepared(id)) {
+                    processed[0]++;
+                } else {
+                    importProblem(id, false);
+                    if (isPrepared(id)) {
+                        processed[0]++;
+                    } else {
+                        errors.add("#" + id + " " + BATCH_SIN_MUESTRA_PUBLICA
+                                + ": la ficha se importó sin muestra pública utilizable para la fuente vigente.");
+                    }
+                }
+            } catch (SourceLimit e) {
+                throw e;
+            } catch (IOException | Api e) {
+                errors.add("#" + id + " " + BATCH_FALLO_IMPORTACION + ": " + e.getMessage());
+            }
+            update(job.id(), processed[0], errors, "RUNNING");
+        }
+    }
+
+    private boolean isPrepared(int id) {
+        return Boolean.TRUE.equals(db.sql.queryForObject("""
+                SELECT EXISTS(SELECT 1 FROM problem_source s JOIN test_case t
+                    ON t.problem_id=s.problem_id AND t.source_version=s.fingerprint
+                    WHERE s.problem_id=? AND s.current)
+                """, Boolean.class, id));
     }
 
     private void update(UUID job, int processed, List<String> errors, String state) {
@@ -221,9 +331,15 @@ class Importer {
                 for (String key : List.of("ac", "totalSubs", "dacu", "totalUsers")) {
                     if (item.path(key).isIntegralNumber() && item.path(key).longValue() >= 0) stats.set(key, item.get(key));
                 }
+                // Una consulta incompleta no sustituye los contadores ni su fecha por separado.
                 db.sql.update("""
                         INSERT INTO problem(id,title,stats) VALUES (?,?,?::jsonb)
-                        ON CONFLICT(id) DO UPDATE SET stats=excluded.stats,personal_only=false,
+                        ON CONFLICT(id) DO UPDATE SET personal_only=false,
+                             stats=CASE WHEN jsonb_exists_all(excluded.stats, ARRAY(
+                                 SELECT key FROM jsonb_object_keys(
+                                     CASE WHEN jsonb_typeof(problem.stats)='object' THEN problem.stats END
+                                 ) AS previous(key) WHERE key<>'observedAt'
+                             )) THEN excluded.stats ELSE problem.stats END,
                              title=CASE WHEN problem.checked_at IS NULL THEN excluded.title ELSE problem.title END
                         """, id, item.path("title").asText().strip(), db.encode(stats));
             });
@@ -358,8 +474,12 @@ class Importer {
             meta.put("sampleUrl", archive.toString());
             meta.put("sampleHash", sample.hash());
         }
-        if (seed != null && seed.has("author")) meta.set("author", seed.get("author"));
         if (seed == null || refresh) addOptionalMetadata(id, meta, refresh);
+        // La autoría inicial solo sirve de respaldo; una consulta opcional fallida no rebaja la atribución.
+        var fallback = db.json.createObjectNode();
+        if (seed != null && seed.hasNonNull("author")) fallback.set("author", seed.get("author"));
+        String fallbackMetadata = db.encode(fallback);
+        String metadata = db.encode(meta);
 
         // Evita que cambios de caché, de estadísticas o de categorías invaliden las muestras.
         String version = Db.hash(title.text() + "\n" + meta.path("statementHash").asText() + "\n"
@@ -371,10 +491,11 @@ class Importer {
                     """, id, title.text(), statement.at());
             db.sql.update("UPDATE problem_source SET current=false WHERE problem_id=? AND current AND fingerprint<>?", id, version);
             db.sql.update("""
-                    INSERT INTO problem_source(problem_id,fingerprint,current,metadata) VALUES (?,?,true,?::jsonb)
+                    INSERT INTO problem_source(problem_id,fingerprint,current,metadata)
+                    VALUES (?,?,true,?::jsonb || ?::jsonb)
                     ON CONFLICT(problem_id,fingerprint) DO UPDATE SET current=true,
-                         metadata=problem_source.metadata || excluded.metadata
-                    """, id, version, db.encode(meta));
+                         metadata=?::jsonb || problem_source.metadata || ?::jsonb
+                    """, id, version, fallbackMetadata, metadata, fallbackMetadata, metadata);
             if (seed != null && sample != null && sample.hash().equals(seed.path("hash").asText())) {
                 db.sql.update("""
                         UPDATE problem SET reviewed_source=? WHERE id=? AND reviewed_source IS NULL
@@ -396,8 +517,14 @@ class Importer {
         try {
             URI credits = BASE.resolve("/problem/credits.php?id=" + id);
             var html = Jsoup.parse(utf8(fetch(credits, false, refresh).body()));
-            var author = html.selectFirst("#credits b + a");
-            if (author != null && !author.text().isBlank()) meta.put("author", author.text());
+            for (Element link : html.select("#credits b + a")) {
+                var label = link.previousElementSibling().text().strip().toLowerCase(Locale.ROOT);
+                label = label.replaceFirst(":$", "").strip();
+                if (AUTHOR_LABELS.contains(label) && !link.text().isBlank()) {
+                    meta.put("author", link.text());
+                    break;
+                }
+            }
         } catch (SourceLimit e) {
             throw e;
         } catch (IOException ignored) {
@@ -406,12 +533,15 @@ class Importer {
         try {
             JsonNode cats = readJson(fetch(BASE.resolve("/ws/problem/" + id + "/cat"), true, refresh).body()).path("category");
             if (cats.isObject()) cats = db.json.createArrayNode().add(cats);
-            if (cats.isArray() && !cats.isEmpty()) {
+            if (cats.isArray() && !cats.isEmpty() && cats.size() <= 40) {
                 var names = db.json.createArrayNode();
-                cats.forEach(cat -> {
-                    String name = cat.path("name").asText("");
-                    if (!name.isBlank() && name.length() <= 150 && names.size() < 40) names.add(name);
-                });
+                for (JsonNode cat : cats) {
+                    String name = cat.path("name").textValue();
+                    if (name == null || name.isBlank() || name.length() > 150) {
+                        throw new IOException("La ficha devolvió categorías incompletas.");
+                    }
+                    names.add(name);
+                }
                 meta.set("categories", names);
             }
         } catch (SourceLimit e) {

@@ -6,26 +6,94 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Transactional;
 
 @Service
 class Learning {
-    static final List<String> SKILLS = List.of("Entrada y salida", "Enteros", "Condicionales", "Bucles", "Aritmética",
-            "Arrays", "Cadenas", "Colecciones", "Map y Set", "Tipos y desbordamientos", "Recursión",
-            "Búsqueda", "Ordenación", "Complejidad");
+    private static final String RULE_VERSION = "pedagogia-v1";
+    /** R-507: política del recomendador (reglas explicables, sin ranking probabilístico). */
+    static final String SUGGESTION_POLICY = "recomendaciones-v2";
+    static final String OBSERVATION_POLICY = "oportunidades-v1";
+    private static final int EVIDENCE_PAGE_SIZE = 30;
+    private static final Set<String> EVIDENCE_OUTCOMES = Set.of("MATCH", "DIFFERENT", "OBSERVED", "COMPILE_ERROR",
+            "RUNTIME_ERROR", "TIME_LIMIT", "MEMORY_LIMIT", "OUTPUT_LIMIT", "SERVICE_ERROR", "CANCELED");
+    private static final String SESSION_WINDOW = "s.finished_at>now()-interval '60 days'";
+    private static final String REFLECTION = "length(btrim(s.reflection))>=25";
+    private static final String SESSION_RULE = SESSION_WINDOW + " AND s.autonomous AND " + REFLECTION;
+    private static final String SESSION_WITNESS = """
+            FROM execution e JOIN revision er ON er.id=e.revision_id
+            JOIN execution_case c ON c.execution_id=e.id JOIN test_case t ON t.id=c.test_id
+            WHERE e.problem_id=s.problem_id AND e.state='DONE' AND e.source_version=src.fingerprint
+              AND er.language=r.language AND er.code=r.code AND e.finished_at BETWEEN s.started_at AND s.finished_at
+              AND t.origin IN ('PUBLIC','VALIDATED') AND c.result->>'outcome'='MATCH'
+              AND NOT EXISTS (SELECT 1 FROM execution_case other WHERE other.execution_id=e.id
+                              AND COALESCE(other.result->>'outcome','') NOT IN ('MATCH','OBSERVED'))
+            """;
+    private static final String CORRECTION_MATCH = """
+            e.state='DONE' AND e.finished_at>now()-interval '7 days' AND c.result->>'outcome'='MATCH'
+            """;
+    private static final String CORRECTION_WITNESS = """
+            FROM execution older JOIN execution_case failed ON failed.execution_id=older.id
+            JOIN revision old_rev ON old_rev.id=older.revision_id
+            WHERE older.problem_id=e.problem_id AND failed.test_id=c.test_id AND older.state='DONE'
+              AND older.finished_at<e.finished_at AND older.finished_at>now()-interval '30 days'
+              AND older.comparator=e.comparator AND older.profile=e.profile AND jsonb_typeof(e.profile)='object'
+              AND older.source_version IS NOT DISTINCT FROM e.source_version
+              AND old_rev.language=er.language AND old_rev.code<>er.code
+              AND failed.result->>'outcome' IN ('DIFFERENT','COMPILE_ERROR','RUNTIME_ERROR')
+            """;
+    private static final String CASE_COLUMNS = """
+            e.id,e.problem_id,e.revision_id,e.finished_at,e.source_version,e.comparator,e.profile,er.language,
+            c.test_id,c.attempt_id,t.origin,c.result->>'outcome' AS outcome
+            """;
+    private static final String CASE_RELATIONS = """
+            FROM execution e JOIN revision er ON er.id=e.revision_id
+            JOIN execution_case c ON c.execution_id=e.id JOIN test_case t ON t.id=c.test_id
+            """;
+    // R-501: los 14 nombres core y su orden proceden de la taxonomía versionada
+    // (taxonomia-v1); salida idéntica a la lista literal anterior.
+    static final List<String> SKILLS = Taxonomy.INSTANCE.coreSkillNames();
 
     record Preferences(@NotNull @Size(max = 250) String goal, @NotNull @Min(5) @Max(180) Integer minutes,
                        @NotNull @Size(max = 10) List<@NotBlank @Size(max = 60) String> concepts,
                        @NotNull @Size(min = 1, max = 8) List<@NotNull @Min(1) @Max(365) Integer> intervals,
-                       boolean allowAi, @NotNull @Size(max = 20) List<@Size(max = 32) String> dismissed) {
+                       boolean allowAi, @NotNull @Size(max = 20) List<@Size(max = 32) String> dismissed,
+                       @Pattern(regexp = "hibrido-v2|recomendaciones-v2") String recommender) {
+        public Preferences {
+            if (recommender == null) recommender = "hibrido-v2";
+        }
         static Preferences defaults() {
-            return new Preferences("", 25, List.of(), List.of(2, 7, 21), false, List.of());
+            return new Preferences("", 25, List.of(), List.of(2, 7, 21), false, List.of(), "hibrido-v2");
+        }
+    }
+
+    /**
+     * R-604: valoración explícita del repaso, declarada por el usuario al
+     * cerrarlo. Describe la recuperación del planteamiento de ESTE problema
+     * (recuerdo y aplicación), nunca la duración, las muestras superadas ni
+     * un resultado de ejecución. No es evidencia de dominio: no alimenta
+     * pedagogia-v1 ni la captura R-601.
+     */
+    enum ReviewRating {
+        AGAIN(1), HARD(2), GOOD(3), EASY(4);
+        final int fsrsRating;
+
+        ReviewRating(int fsrsRating) { this.fsrsRating = fsrsRating; }
+
+        static ReviewRating parse(String value) {
+            return value == null ? null : valueOf(value);
         }
     }
 
@@ -33,18 +101,76 @@ class Learning {
     record StartSession(@Min(100) @Max(999999) int problemId, @NotNull @Size(max = 250) String goal,
                         @Min(5) @Max(180) int minutes, boolean review) {}
     record EndSession(@NotNull @Size(max = 4000) String reflection, boolean autonomous, boolean scheduleReview,
-                      @Size(max = 65536) String code, Language language) {}
+                      @Size(max = 65536) String code, Language language,
+                      @Size(max = 5) String reviewRating) {
+        /** Compatibilidad aditiva: el cliente actual no envía valoración. */
+        EndSession(String reflection, boolean autonomous, boolean scheduleReview,
+                   String code, Language language) {
+            this(reflection, autonomous, scheduleReview, code, language, null);
+        }
+    }
     record Session(UUID id, int problemId, UUID revisionId, String goal, int minutes, boolean review,
-                   String reflection, Boolean autonomous, OffsetDateTime startedAt, OffsetDateTime finishedAt) {}
+                   String reflection, Boolean autonomous, OffsetDateTime startedAt, OffsetDateTime finishedAt,
+                   ReviewRating reviewRating) {}
     record Skill(String name, String level, List<Integer> practiced, List<Integer> autonomous, List<Integer> reviewed) {}
-    record Evidence(UUID runId, int problemId, UUID revisionId, OffsetDateTime at) {}
+    record TestEvidence(UUID testId, UUID attemptId, String origin, String outcome) {}
+    record Evidence(UUID runId, int problemId, UUID revisionId, OffsetDateTime at, Language language,
+                    String sourceVersion, String comparator, String profileVersion, TestEvidence test) {}
     record Observation(String category, String label, int frequency, String confidence, List<Evidence> attempts) {}
-    record Suggestion(String kind, Integer problemId, String title, String reason, List<Evidence> evidence) {}
-    record Challenge(int id, String title) {}
+    /**
+     * Sugerencia auditable (R-507). Los cinco primeros componentes son el contrato
+     * heredado; los aditivos son {@code family} (REVIEW/REINFORCE/NEXT),
+     * {@code policyVersion} ({@code recomendaciones-v2}), {@code reasonCodes}
+     * (códigos estables que dispararon la regla), {@code concept} (concepto
+     * primario {@code concepts[0]} de la clasificación revisada) y
+     * {@code factors} (valores calculados de esos códigos). El texto
+     * {@code reason} se deriva de los códigos/factores, no es independiente.
+     */
+    record Suggestion(String kind, Integer problemId, String title, String reason, List<Evidence> evidence,
+                      String family, String policyVersion, List<String> reasonCodes, String concept,
+                      List<String> factors) {}
+    record Challenge(int id, String title, LocalDate reviewAt) {}
     record Weekly(int executions, int hints, int reflections, int reviews, int corrections) {}
     record Dashboard(Challenge resume, List<Challenge> reviews, List<Suggestion> suggestions, List<Skill> skills,
-                     List<Observation> observations, Session active, Weekly week) {}
+                     List<Observation> observations, Session active, Weekly week, String ruleVersion,
+                     String suggestionPolicy) {}
+    record PracticeAnchor(UUID sessionId, OffsetDateTime finishedAt) {}
+    record SessionTrace(UUID sessionId, UUID revisionId, Language language, OffsetDateTime startedAt,
+                        OffsetDateTime finishedAt, boolean review, String reason, Evidence witness, PracticeAnchor priorPractice) {}
+    record CorrectionTrace(Evidence before, Evidence after) {}
+    record ObservationTrace(String category, int frequency, List<Evidence> attempts) {}
+    record ProblemEvidence(int problemId, String ruleVersion, OffsetDateTime evaluatedAt,
+                           Catalog.ClassificationEvidence classification, List<Evidence> activity, List<SessionTrace> sessions,
+                           int page, boolean more, CorrectionTrace correction, List<ObservationTrace> observations) {}
+    record LearningObservation(UUID id, UUID sessionId, int problemId, UUID revisionId, Language language,
+                               OffsetDateTime startedAt, OffsetDateTime finishedAt, boolean review, Boolean autonomous,
+                               int reflectionLength, String concept, String classificationStatus,
+                               String classificationSourceVersion, String classificationVersion,
+                               String classificationProvenance, String reviewedSource, String policyVersion,
+                               String decision, String category, List<String> reasons, JsonNode evidence,
+                               OffsetDateTime createdAt) {}
+    private record WitnessCapture(UUID runId, UUID attemptId, UUID testId, String outcome) {}
+    private record ClassificationCapture(boolean stale, String reviewedSource) {}
     private record Activity(Catalog.Problem problem, List<Evidence> runs, Set<Integer> autonomous, Set<Integer> reviewed) {}
+    private record Eligible(Activity activity, String primary, List<String> concepts) {}
+    /** Resultado interno de v2 (R-507): sugerencias elegidas y, por familia, el pool ordenado del que salieron. */
+    private record SuggestionComputation(List<Suggestion> suggestions, List<Eligible> reviewPool,
+                                         List<Eligible> reinforcePool, List<Eligible> nextPool, List<Eligible> eligible) {}
+    /**
+     * Candidato de la foto híbrida (R-609): el pool ya ordenado por v2 dentro de
+     * su familia ({@code baseOrder} = puesto en ese pool), con la fecha de
+     * repaso vigente (futura incluida, no solo vencidos) y la última actividad
+     * de la ventana de 60 días de R-507 (nula si no hubo ejecuciones en ella).
+     */
+    record HybridSource(int problemId, String title, String family, String primaryConcept,
+                        LocalDate reviewAt, OffsetDateTime lastActivityAt, int baseOrder) {}
+    /** Foto de datos del comparador sombra R-609: pools v2, sugerencias v2 elegidas y preferencias. */
+    record HybridSnapshot(List<HybridSource> candidates, List<Suggestion> v2Suggestions,
+                          Preferences preferences, OffsetDateTime computedAt, boolean coldStart) {}
+    private record ActivityData(Challenge resume, List<Challenge> due, Map<Integer, LocalDate> dueDates,
+                                List<Activity> activity, List<Skill> skills, List<Observation> observations) {}
+    private record SessionEvidence(int problemId, boolean subsequentReview) {}
+    private record CorrectionCases(UUID before, UUID after) {}
 
     private final Db db;
     private final Catalog catalog;
@@ -91,6 +217,10 @@ class Learning {
         return db.one("SELECT * FROM practice_session WHERE finished_at IS NULL", this::sessionRow);
     }
 
+    Session session(UUID id) {
+        return db.one("SELECT * FROM practice_session WHERE id=?", this::sessionRow, id);
+    }
+
     List<Session> sessions(int page) {
         return db.sql.query("SELECT * FROM practice_session ORDER BY started_at DESC LIMIT 30 OFFSET ?",
                 this::sessionRow, page * 30L);
@@ -111,19 +241,27 @@ class Learning {
 
     Session endSession(UUID id, UUID generation, EndSession input) {
         Db.checkedText(input.reflection(), 16000, "La reflexión");
+        // R-604: la valoración mal formada se rechaza siempre, antes de
+        // cualquier efecto (también en un cierre duplicado); nunca se deriva
+        // de duración, muestras ni resultados: solo vale la declarada.
+        ReviewRating rating = parseReviewRating(input.reviewRating());
         return db.write(generation, () -> {
             Session current = db.one("SELECT * FROM practice_session WHERE id=? FOR UPDATE", this::sessionRow, id);
             if (current == null) throw Api.missing("No existe la sesión.");
             if (current.finishedAt() != null) return current;
-            if (current.review() && (input.code() == null || input.language() == null)) {
+            if (!current.review() && rating != null) {
+                throw Api.invalid("La valoración AGAIN/HARD/GOOD/EASY solo se registra al cerrar un repaso.");
+            }
+            if (current.review() && (input.code() == null || input.code().isBlank() || input.language() == null)) {
                 throw Api.invalid("Cierra el repaso desde su editor para registrar el código y el lenguaje que practicaste.");
             }
             Language language = Language.orJava(input.language());
             String code = input.code();
-            if (code == null) {
+            if (code == null || code.isBlank()) {
+                code = null;
                 Practice.Draft draft = input.language() == null ? practice.latestDraft(current.problemId())
                         : practice.draft(current.problemId(), language);
-                if (draft != null) {
+                if (draft != null && draft.code() != null && !draft.code().isBlank()) {
                     code = draft.code();
                     language = draft.language();
                 }
@@ -131,9 +269,10 @@ class Learning {
             UUID revision = code == null ? null
                     : practice.addRevision(current.problemId(), language, code, "Cierre de sesión", "MANUAL", null).id();
             Session finished = db.one("""
-                    UPDATE practice_session SET finished_at=now(),revision_id=?,reflection=?,autonomous=?
+                    UPDATE practice_session SET finished_at=now(),revision_id=?,reflection=?,autonomous=?,review_rating=?
                     WHERE id=? RETURNING *
-                    """, this::sessionRow, revision, input.reflection(), input.autonomous(), id);
+                    """, this::sessionRow, revision, input.reflection(), input.autonomous(),
+                    rating == null ? null : rating.name(), id);
             if (input.scheduleReview()) {
                 int reviews = db.sql.queryForObject("""
                         SELECT count(*) FROM practice_session WHERE problem_id=? AND review AND finished_at IS NOT NULL
@@ -152,29 +291,187 @@ class Learning {
                         WHERE problem_id=?
                         """, current.problemId());
             }
+            captureObservation(finished);
             return finished;
         });
     }
 
+    // R-601 (oportunidades-v1): captura en modo sombra, misma transacción que el cierre.
+    // No alimenta pedagogia-v1 ni el dashboard. Sin backfill: solo se invoca tras cerrar
+    // una sesión abierta; el retorno temprano de endSession no fabrica observaciones.
+    // La categoría autónoma/asistida es la autonomía declarada al cerrar; no se infiere
+    // ayuda por ausencia de tutorías ni se usa tutoría DONE nivel 5 (REVEALED): su
+    // vínculo a la revisión de cierre sería frágil y la declaración ya la recoge.
+    private void captureObservation(Session finished) {
+        UUID revisionId = finished.revisionId();
+        Language language = revisionId == null ? null : db.one("SELECT language FROM revision WHERE id=?",
+                (row, n) -> Language.valueOf(row.getString(1)), revisionId);
+        WitnessCapture witness = revisionId == null ? null : db.one("""
+                SELECT witness.run_id,witness.attempt_id,witness.test_id,witness.outcome
+                FROM practice_session s
+                JOIN revision r ON r.id=s.revision_id
+                JOIN problem_source src ON src.problem_id=s.problem_id AND src.current
+                LEFT JOIN LATERAL (
+                    SELECT e.id AS run_id,c.attempt_id AS attempt_id,c.test_id AS test_id,
+                           c.result->>'outcome' AS outcome
+                """ + SESSION_WITNESS + """
+                    ORDER BY e.finished_at,e.id,c.position LIMIT 1
+                ) witness ON true
+                WHERE s.id=? AND witness.run_id IS NOT NULL
+                """, (row, n) -> new WitnessCapture(row.getObject("run_id", UUID.class),
+                row.getObject("attempt_id", UUID.class), row.getObject("test_id", UUID.class),
+                row.getString("outcome")), finished.id());
+        var classification = catalog.evidenceClassification(finished.problemId());
+        var capture = db.one("""
+                SELECT p.reviewed_source AS reviewed_source,
+                    ((p.pedagogy IS NOT NULL AND s.fingerprint IS NOT NULL
+                      AND p.reviewed_source IS DISTINCT FROM s.fingerprint)
+                     OR (st.classification IS NOT NULL
+                      AND s.fingerprint IS DISTINCT FROM st.classification_source_version)
+                     OR (s.fingerprint IS NOT NULL
+                      AND (p.catalog_topics #>> '{statementEstimate,hash}') IS NOT NULL
+                      AND (s.metadata->>'statementHash') IS DISTINCT FROM
+                          (p.catalog_topics #>> '{statementEstimate,hash}'))) AS stale
+                FROM problem p LEFT JOIN problem_source s ON s.problem_id=p.id AND s.current
+                LEFT JOIN study st ON st.problem_id=p.id WHERE p.id=?
+                """, (row, n) -> new ClassificationCapture(row.getBoolean("stale"), row.getString("reviewed_source")),
+                finished.problemId());
+        String status;
+        if ("REVIEWED".equals(classification.status())) status = "REVIEWED";
+        else if (capture != null && capture.stale()) status = "STALE";
+        else if ("PROVISIONAL".equals(classification.status())) status = "PROVISIONAL";
+        else status = "NONE";
+        String primary = "REVIEWED".equals(status) && !classification.concepts().isEmpty()
+                ? classification.concepts().getFirst() : null;
+        var reasons = new ArrayList<String>();
+        boolean excluded = false;
+        if (revisionId == null) {
+            reasons.add("sin_revision");
+            excluded = true;
+        } else if (witness == null) {
+            reasons.add("sin_testigo_elegible");
+            excluded = true;
+        }
+        switch (status) {
+            case "PROVISIONAL" -> {
+                reasons.add("clasificacion_provisional");
+                excluded = true;
+            }
+            case "STALE" -> {
+                reasons.add("clasificacion_obsoleta");
+                excluded = true;
+            }
+            case "NONE" -> {
+                reasons.add("clasificacion_no_revisada");
+                excluded = true;
+            }
+            default -> {
+                if (primary == null) {
+                    reasons.add("sin_concepto_primario");
+                    excluded = true;
+                }
+            }
+        }
+        if (finished.review()) reasons.add("sesion_repaso");
+        String decision = excluded ? "EXCLUDED" : "INCLUDED";
+        String category = excluded ? "INSUFFICIENT_EVIDENCE" : finished.review() ? "REVIEW"
+                : Boolean.TRUE.equals(finished.autonomous()) ? "AUTONOMOUS_SOLVED" : "ASSISTED_SOLVED";
+        if (!excluded) reasons.add(0, "ok");
+        String concept = excluded ? null : primary;
+        var evidenceNode = db.json.createArrayNode();
+        if (witness != null) {
+            var item = evidenceNode.addObject();
+            item.put("executionId", witness.runId().toString());
+            item.put("attemptId", witness.attemptId().toString());
+            item.put("testId", witness.testId().toString());
+            item.put("outcome", witness.outcome());
+        }
+        int reflectionLength = finished.reflection() == null ? 0 : finished.reflection().strip().length();
+        db.sql.update("""
+                INSERT INTO learning_observation(session_id,problem_id,revision_id,language,started_at,finished_at,
+                    is_review,autonomous,reflection_length,concept,classification_status,classification_source_version,
+                    classification_version,classification_provenance,reviewed_source,policy_version,decision,category,
+                    reasons,evidence)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?::jsonb,?::jsonb)
+                ON CONFLICT(session_id) DO NOTHING
+                """, finished.id(), finished.problemId(), revisionId, language == null ? null : language.name(),
+                finished.startedAt(), finished.finishedAt(), finished.review(), finished.autonomous(),
+                reflectionLength, concept, status, classification.sourceVersion(), classification.version(),
+                classification.provenance(), capture == null ? null : capture.reviewedSource(),
+                OBSERVATION_POLICY, decision, category, db.encode(reasons), evidenceNode.toString());
+    }
+
+    List<LearningObservation> learningObservations(Integer problemId) {
+        String where = problemId == null ? "" : "WHERE problem_id=? ";
+        Object[] args = problemId == null ? new Object[]{} : new Object[]{problemId};
+        return db.sql.query("""
+                SELECT id,session_id,problem_id,revision_id,language,started_at,finished_at,is_review,autonomous,
+                    reflection_length,concept,classification_status,classification_source_version,classification_version,
+                    classification_provenance,reviewed_source,policy_version,decision,category,reasons,evidence,created_at
+                FROM learning_observation
+                """ + where + "ORDER BY finished_at ASC,session_id ASC", this::learningObservationRow, args);
+    }
+
+    private LearningObservation learningObservationRow(ResultSet row, int ignored) throws SQLException {
+        String language = row.getString("language");
+        JsonNode reasons = db.node(row, "reasons");
+        List<String> reasonList = reasons == null ? List.of()
+                : reasons.valueStream().map(JsonNode::asText).toList();
+        return new LearningObservation(row.getObject("id", UUID.class), row.getObject("session_id", UUID.class),
+                row.getInt("problem_id"), row.getObject("revision_id", UUID.class),
+                language == null ? null : Language.valueOf(language),
+                row.getObject("started_at", OffsetDateTime.class), row.getObject("finished_at", OffsetDateTime.class),
+                row.getBoolean("is_review"), row.getObject("autonomous", Boolean.class), row.getInt("reflection_length"),
+                row.getString("concept"), row.getString("classification_status"),
+                row.getString("classification_source_version"), row.getString("classification_version"),
+                row.getString("classification_provenance"), row.getString("reviewed_source"),
+                row.getString("policy_version"), row.getString("decision"), row.getString("category"),
+                reasonList, db.node(row, "evidence"), row.getObject("created_at", OffsetDateTime.class));
+    }
+
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     Dashboard dashboard() {
         Preferences prefs = workspace().preferences();
+        var data = activityData(prefs);
+        var suggestions = suggestions(data.activity(), data.due(), data.dueDates(), data.observations(), data.skills(), prefs);
+        Weekly week = db.one("""
+                SELECT
+                  (SELECT count(*) FROM execution WHERE created_at>now()-interval '7 days') AS executions,
+                  (SELECT count(*) FROM tutoring WHERE state='DONE' AND created_at>now()-interval '7 days') AS hints,
+                  (SELECT count(*) FROM practice_session WHERE finished_at>now()-interval '7 days'
+                     AND btrim(reflection)<>'') AS reflections,
+                  (SELECT count(*) FROM practice_session WHERE review AND finished_at>now()-interval '7 days') AS reviews,
+                  (SELECT count(DISTINCT e.problem_id)
+                """ + CASE_RELATIONS + " WHERE " + CORRECTION_MATCH
+                + " AND EXISTS (SELECT 1 " + CORRECTION_WITNESS + ")) AS corrections",
+                (r, n) -> new Weekly(r.getInt(1), r.getInt(2), r.getInt(3), r.getInt(4), r.getInt(5)));
+        return new Dashboard(data.resume(), data.due(), suggestions, data.skills(), data.observations(), activeSession(), week, RULE_VERSION,
+                SUGGESTION_POLICY);
+    }
+
+    /**
+     * Foto de actividad común de {@link #dashboard()} y de la comparativa
+     * híbrida en sombra (R-609): las mismas consultas y reglas vigentes, para
+     * que ambas comparaciones lean la misma foto de datos. Extraída sin
+     * cambiar ninguna consulta.
+     */
+    private ActivityData activityData(Preferences prefs) {
         var classified = catalog.classifiedForLearning();
         Challenge resume = db.one("""
-                SELECT p.id,p.title FROM draft d JOIN problem p ON p.id=d.problem_id ORDER BY d.updated_at DESC LIMIT 1
+                SELECT p.id,p.title,st.review_at FROM draft d JOIN problem p ON p.id=d.problem_id
+                LEFT JOIN study st ON st.problem_id=p.id ORDER BY d.updated_at DESC LIMIT 1
                 """, this::challenge);
         List<Challenge> due = db.sql.query("""
-                SELECT p.id,p.title FROM study st JOIN problem p ON p.id=st.problem_id
+                SELECT p.id,p.title,st.review_at FROM study st JOIN problem p ON p.id=st.problem_id
                 WHERE st.review_at<=CURRENT_DATE ORDER BY st.review_at,p.id LIMIT 40
                 """, this::challenge);
-        var recent = db.sql.query("""
-                SELECT e.id,e.problem_id,e.revision_id,e.finished_at FROM execution e
-                WHERE e.state='DONE' AND e.finished_at>now()-interval '60 days'
-                  AND EXISTS (SELECT 1 FROM execution_case c WHERE c.execution_id=e.id AND
-                    c.result->>'outcome' NOT IN ('SERVICE_ERROR','CANCELED'))
-                ORDER BY e.finished_at DESC LIMIT 300
-                """, this::evidence);
-        Set<Integer> autonomous = new HashSet<>(evidenceSessions(false));
-        Set<Integer> reviewed = new HashSet<>(evidenceSessions(true));
+        var recent = activityEvidence();
+        Set<Integer> autonomous = new HashSet<>();
+        Set<Integer> reviewed = new HashSet<>();
+        for (SessionEvidence evidence : evidenceSessions()) {
+            autonomous.add(evidence.problemId());
+            if (evidence.subsequentReview()) reviewed.add(evidence.problemId());
+        }
         List<Activity> activity = classified.stream().map(p -> new Activity(p,
                 recent.stream().filter(r -> r.problemId() == p.id()).toList(), autonomous, reviewed)).toList();
         List<String> skillNames = new ArrayList<>(SKILLS);
@@ -183,43 +480,169 @@ class Learning {
         }));
         List<Skill> skills = skillNames.stream().map(name -> skill(name, activity)).toList();
         var observations = observations(prefs);
-        var suggestions = suggestions(activity, due, observations, skills, prefs, recent);
-        Weekly week = db.one("""
-                SELECT
-                  (SELECT count(*) FROM execution WHERE created_at>now()-interval '7 days') AS executions,
-                  (SELECT count(*) FROM tutoring WHERE state='DONE' AND created_at>now()-interval '7 days') AS hints,
-                  (SELECT count(*) FROM practice_session WHERE finished_at>now()-interval '7 days'
-                     AND btrim(reflection)<>'') AS reflections,
-                  (SELECT count(*) FROM practice_session WHERE review AND finished_at>now()-interval '7 days') AS reviews,
-                  (SELECT count(DISTINCT e.problem_id) FROM execution e JOIN execution_case ok ON ok.execution_id=e.id
-                   WHERE e.state='DONE' AND e.finished_at>now()-interval '7 days' AND ok.result->>'outcome'='MATCH'
-                    AND EXISTS (
-                      SELECT 1 FROM execution older JOIN execution_case failed ON failed.execution_id=older.id
-                      JOIN revision old_rev ON old_rev.id=older.revision_id JOIN revision new_rev ON new_rev.id=e.revision_id
-                      WHERE older.problem_id=e.problem_id AND failed.test_id=ok.test_id AND older.state='DONE'
-                        AND older.finished_at<e.finished_at AND older.finished_at>now()-interval '30 days'
-                         AND old_rev.language=new_rev.language AND old_rev.code<>new_rev.code
-                         AND failed.result->>'outcome' IN ('DIFFERENT','COMPILE_ERROR','RUNTIME_ERROR')
-                    )) AS corrections
-                """, (r, n) -> new Weekly(r.getInt(1), r.getInt(2), r.getInt(3), r.getInt(4), r.getInt(5)));
-        return new Dashboard(resume, due, suggestions, skills, observations, activeSession(), week);
+        Map<Integer, LocalDate> dueDates = new LinkedHashMap<>();
+        db.sql.query("""
+                SELECT problem_id,review_at FROM study
+                WHERE review_at<=CURRENT_DATE ORDER BY review_at,problem_id
+                """, (row, n) -> {
+            Integer problemId = row.getInt(1);
+            dueDates.put(problemId, row.getObject(2, LocalDate.class));
+            return problemId;
+        });
+        return new ActivityData(resume, due, dueDates, activity, skills, observations);
     }
 
-    private List<Integer> evidenceSessions(boolean review) {
+    /**
+     * Foto para la comparativa híbrida en sombra (R-609): los pools por
+     * familia ya ordenados por {@code recomendaciones-v2} (el primer elemento
+     * de cada pool es, por construcción, la sugerencia v2 de esa familia) más
+     * las sugerencias v2 elegidas. Solo lectura: no escribe nada y no altera
+     * {@link #dashboard()} ni las reglas {@code pedagogia-v1}. La fecha de
+     * repaso de cada candidato es la vigente en {@code study} (incluidas las
+     * futuras, que v2 no lista como vencidas) y la última actividad es la de
+     * la ventana de 60 días ya usada por v2.
+     */
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    HybridSnapshot hybridSnapshot(OffsetDateTime computedAt) {
+        if (computedAt == null) {
+            throw new IllegalArgumentException("La foto híbrida en sombra exige un computedAt explícito.");
+        }
+        Preferences prefs = workspace().preferences();
+        var data = activityData(prefs);
+        var computation = computeSuggestions(data.activity(), data.due(), data.dueDates(), data.observations(), data.skills(), prefs);
+        Map<Integer, LocalDate> reviewDates = new HashMap<>();
+        db.sql.query("SELECT problem_id,review_at FROM study WHERE review_at IS NOT NULL ORDER BY problem_id",
+                (row, n) -> {
+                    reviewDates.put(row.getInt(1), row.getObject(2, LocalDate.class));
+                    return null;
+                });
+        var candidates = new ArrayList<HybridSource>();
+        addPool(candidates, Hybrid.FAMILY_REVIEW, computation.reviewPool(), reviewDates);
+        addPool(candidates, Hybrid.FAMILY_REINFORCE, computation.reinforcePool(), reviewDates);
+        addPool(candidates, Hybrid.FAMILY_NEXT, computation.nextPool(), reviewDates);
+        boolean cold = candidates.isEmpty() && data.activity().stream().allMatch(a -> a.runs().isEmpty());
+        if (cold) {
+            var starters = computation.eligible().stream().filter(e -> level(e.activity()) == 1)
+                    .sorted(Comparator.comparingInt(e -> e.activity().problem().id())).toList();
+            addPool(candidates, Hybrid.FAMILY_NEXT, starters, reviewDates);
+        }
+        return new HybridSnapshot(List.copyOf(candidates), computation.suggestions(), prefs, computedAt, cold);
+    }
+
+    private static void addPool(List<HybridSource> candidates, String family, List<Eligible> pool,
+                                Map<Integer, LocalDate> reviewDates) {
+        for (int i = 0; i < pool.size(); i++) {
+            Eligible eligible = pool.get(i);
+            var problem = eligible.activity().problem();
+            OffsetDateTime lastActivity = eligible.activity().runs().stream()
+                    .map(Evidence::at).filter(java.util.Objects::nonNull).max(OffsetDateTime::compareTo).orElse(null);
+            candidates.add(new HybridSource(problem.id(), problem.title(), family, eligible.primary(),
+                    reviewDates.get(problem.id()), lastActivity, i));
+        }
+    }
+
+    private List<Evidence> activityEvidence() {
+        return db.sql.query("SELECT " + CASE_COLUMNS + """
+                FROM execution e JOIN revision er ON er.id=e.revision_id
+                JOIN LATERAL (
+                    SELECT test_id,attempt_id,result FROM execution_case
+                    WHERE execution_id=e.id AND result->>'outcome' NOT IN ('SERVICE_ERROR','CANCELED')
+                    ORDER BY position LIMIT 1
+                ) c ON true JOIN test_case t ON t.id=c.test_id
+                WHERE e.state='DONE' AND e.finished_at>now()-interval '60 days'
+                ORDER BY e.finished_at DESC,e.id LIMIT 300
+                """, this::evidence);
+    }
+
+    private List<SessionEvidence> evidenceSessions() {
         return db.sql.query("""
-                SELECT DISTINCT s.problem_id FROM practice_session s
-                JOIN revision r ON r.id=s.revision_id
-                JOIN problem_source src ON src.problem_id=s.problem_id AND src.current
-                WHERE s.finished_at>now()-interval '60 days' AND s.review=? AND s.autonomous AND length(btrim(s.reflection))>=25
-                  AND EXISTS (
-                    SELECT 1 FROM execution e JOIN revision er ON er.id=e.revision_id
-                    WHERE e.problem_id=s.problem_id AND e.state='DONE' AND e.source_version=src.fingerprint
-                      AND er.language=r.language AND er.code=r.code AND e.finished_at BETWEEN s.started_at AND s.finished_at
-                      AND EXISTS (SELECT 1 FROM execution_case c JOIN test_case t ON t.id=c.test_id
-                                  WHERE c.execution_id=e.id AND t.origin IN ('PUBLIC','VALIDATED') AND c.result->>'outcome'='MATCH')
-                      AND NOT EXISTS (SELECT 1 FROM execution_case c WHERE c.execution_id=e.id
-                                  AND COALESCE(c.result->>'outcome','') NOT IN ('MATCH','OBSERVED')))
-                """, (r, n) -> r.getInt(1), review);
+                WITH eligible AS (
+                    SELECT s.problem_id, s.review, s.started_at, s.finished_at FROM practice_session s
+                    JOIN revision r ON r.id=s.revision_id
+                    JOIN problem_source src ON src.problem_id=s.problem_id AND src.current
+                     WHERE %s AND EXISTS (SELECT 1 %s)
+                 )
+                 SELECT problem_id, MAX(started_at) FILTER (WHERE review)
+                    > MIN(finished_at) FILTER (WHERE NOT review) AS subsequent_review
+                FROM eligible GROUP BY problem_id HAVING bool_or(NOT review)
+                """.formatted(SESSION_RULE, SESSION_WITNESS),
+                (r, n) -> new SessionEvidence(r.getInt("problem_id"), r.getBoolean("subsequent_review")));
+    }
+
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    ProblemEvidence problemEvidence(int problemId, int page) {
+        var classification = catalog.evidenceClassification(problemId);
+        boolean reviewed = "REVIEWED".equals(classification.status());
+        var firstPractice = reviewed ? db.one("""
+                SELECT s.id,s.finished_at FROM practice_session s
+                JOIN revision r ON r.id=s.revision_id JOIN problem_source src ON src.problem_id=s.problem_id AND src.current
+                WHERE s.problem_id=? AND NOT s.review AND %s AND EXISTS (SELECT 1 %s)
+                ORDER BY s.finished_at,s.id LIMIT 1
+                """.formatted(SESSION_RULE, SESSION_WITNESS), (row, n) ->
+                new PracticeAnchor(row.getObject("id", UUID.class), row.getObject("finished_at", OffsetDateTime.class)),
+                problemId) : null;
+        var sessions = db.sql.query("""
+                SELECT s.id AS session_id,r.id AS session_revision_id,r.language AS session_language,
+                    s.started_at AS session_start,s.finished_at AS session_end,s.review,s.autonomous,
+                    src.fingerprint IS NOT NULL AS has_source, %s AS in_window, %s AS reflected, witness.*
+                FROM practice_session s LEFT JOIN revision r ON r.id=s.revision_id
+                LEFT JOIN problem_source src ON src.problem_id=s.problem_id AND src.current
+                LEFT JOIN LATERAL (
+                    SELECT %s %s
+                    ORDER BY e.finished_at,e.id,c.position LIMIT 1
+                ) witness ON true
+                WHERE s.problem_id=? AND s.finished_at IS NOT NULL
+                ORDER BY s.finished_at DESC,s.id LIMIT ? OFFSET ?
+                """.formatted(SESSION_WINDOW, REFLECTION, CASE_COLUMNS, SESSION_WITNESS), (row, n) -> {
+            UUID revision = row.getObject("session_revision_id", UUID.class);
+            OffsetDateTime started = row.getObject("session_start", OffsetDateTime.class);
+            boolean review = row.getBoolean("review");
+            Evidence witness = row.getObject("id") == null ? null : evidence(row, n);
+            String reason = sessionReason(row, reviewed, revision, witness, firstPractice, started, review);
+            return new SessionTrace(row.getObject("session_id", UUID.class), revision,
+                    revision == null ? null : Language.valueOf(row.getString("session_language")),
+                    started, row.getObject("session_end", OffsetDateTime.class), review, reason, witness, review ? firstPractice : null);
+        }, problemId, EVIDENCE_PAGE_SIZE + 1, page * (long) EVIDENCE_PAGE_SIZE);
+        var observations = observationGroups(workspace().preferences()).entrySet().stream()
+                .filter(entry -> entry.getValue().size() >= 2)
+                .map(entry -> new ObservationTrace(entry.getKey(), entry.getValue().size(), entry.getValue().values().stream()
+                        .filter(attempt -> attempt.problemId() == problemId).toList()))
+                .filter(observation -> !observation.attempts().isEmpty()).toList();
+        var activity = reviewed ? activityEvidence().stream()
+                .filter(attempt -> attempt.problemId() == problemId).toList() : List.<Evidence>of();
+        return new ProblemEvidence(problemId, RULE_VERSION,
+                db.sql.queryForObject("SELECT now()", (row, n) -> row.getObject(1, OffsetDateTime.class)), classification,
+                activity,
+                sessions.stream().limit(EVIDENCE_PAGE_SIZE).toList(), page, sessions.size() > EVIDENCE_PAGE_SIZE,
+                correction(problemId), observations);
+    }
+
+    private static String sessionReason(ResultSet row, boolean reviewed, UUID revision, Evidence witness,
+                                        PracticeAnchor firstPractice, OffsetDateTime started, boolean review) throws SQLException {
+        if (!row.getBoolean("in_window")) return "OUTSIDE_WINDOW";
+        if (revision == null) return "NO_REVISION";
+        if (!reviewed) return "CLASSIFICATION_NOT_REVIEWED";
+        if (!row.getBoolean("has_source")) return "NO_CURRENT_SOURCE";
+        if (!row.getBoolean("autonomous")) return "AUTONOMY_NOT_DECLARED";
+        if (!row.getBoolean("reflected")) return "REFLECTION_TOO_SHORT";
+        if (witness == null) return "NO_ELIGIBLE_RUN";
+        if (!review) return "ELIGIBLE_PRACTICE";
+        return firstPractice != null && started.isAfter(firstPractice.finishedAt()) ? "ELIGIBLE_REVIEW" : "REVIEW_NOT_AFTER_PRACTICE";
+    }
+
+    private CorrectionTrace correction(int problemId) {
+        var pair = db.one("SELECT witness.attempt_id AS before,c.attempt_id AS after " + CASE_RELATIONS
+                + " JOIN LATERAL (SELECT failed.attempt_id " + CORRECTION_WITNESS + """
+                    ORDER BY older.finished_at DESC,older.id LIMIT 1
+                ) witness ON true
+                WHERE e.problem_id=? AND
+                """ + CORRECTION_MATCH + " ORDER BY e.finished_at DESC,e.id,c.position LIMIT 1",
+                (row, n) -> new CorrectionCases(row.getObject("before", UUID.class), row.getObject("after", UUID.class)), problemId);
+        return pair == null ? null : new CorrectionTrace(caseEvidence(pair.before()), caseEvidence(pair.after()));
+    }
+
+    private Evidence caseEvidence(UUID attemptId) {
+        return db.one("SELECT " + CASE_COLUMNS + CASE_RELATIONS + " WHERE c.attempt_id=?", this::evidence, attemptId);
     }
 
     private Skill skill(String name, List<Activity> activity) {
@@ -228,22 +651,22 @@ class Learning {
                 .map(a -> a.problem().id()).toList();
         var autonomous = related.stream().filter(a -> a.autonomous().contains(a.problem().id()))
                 .map(a -> a.problem().id()).toList();
-        var reviewed = related.stream().filter(a -> a.reviewed().contains(a.problem().id())
-                        && autonomous.contains(a.problem().id())).map(a -> a.problem().id()).toList();
+        var reviewed = related.stream().filter(a -> a.reviewed().contains(a.problem().id()))
+                .map(a -> a.problem().id()).toList();
         String level = autonomous.size() >= 2 ? reviewed.isEmpty() ? "Aplicación autónoma" : "Consolidación observada"
                 : practiced.isEmpty() ? "Por explorar · evidencia insuficiente" : "En práctica";
         return new Skill(name, level, practiced, autonomous, reviewed);
     }
 
-    private List<Observation> observations(Preferences prefs) {
-        var candidates = db.sql.query("""
-                SELECT e.id,e.problem_id,e.revision_id,e.finished_at,c.result->>'outcome' AS outcome,
+    private Map<String, Map<ObservedCode, Evidence>> observationGroups(Preferences prefs) {
+        var candidates = db.sql.query("SELECT " + CASE_COLUMNS + """
+                , encode(sha256(convert_to(er.code,'UTF8')),'hex') AS code_hash,
                        c.result->'difference'->>'actualChar' AS actual_char,
                        c.result->'difference'->>'expectedChar' AS expected_char
-                FROM execution e JOIN execution_case c ON c.execution_id=e.id
+                """ + CASE_RELATIONS + """
                 WHERE e.state='DONE' AND e.finished_at>now()-interval '30 days' AND
                   c.result->>'outcome' IN ('COMPILE_ERROR','RUNTIME_ERROR','DIFFERENT','TIME_LIMIT','MEMORY_LIMIT','OUTPUT_LIMIT')
-                ORDER BY e.finished_at DESC LIMIT 400
+                ORDER BY e.finished_at DESC,e.id,c.position LIMIT 400
                 """, (row, n) -> {
             String category = switch (row.getString("outcome")) {
                 case "COMPILE_ERROR" -> "compilacion";
@@ -252,15 +675,20 @@ class Learning {
                         ? "formato" : null;
                 default -> "limites";
             };
-            return new PatternEvidence(category, evidence(row, n));
+            var code = new ObservedCode(row.getInt("problem_id"), row.getString("language"), row.getString("code_hash"));
+            return new PatternEvidence(category, code, evidence(row, n));
         });
-        var groups = new LinkedHashMap<String, List<Evidence>>();
+        var groups = new LinkedHashMap<String, Map<ObservedCode, Evidence>>();
         for (PatternEvidence candidate : candidates) {
             if (candidate.category() == null || prefs.dismissed().contains(candidate.category())) continue;
-            var group = groups.computeIfAbsent(candidate.category(), ignored -> new ArrayList<>());
-            if (group.stream().noneMatch(r -> r.revisionId().equals(candidate.evidence().revisionId()))) group.add(candidate.evidence());
+            groups.computeIfAbsent(candidate.category(), ignored -> new LinkedHashMap<>())
+                    .putIfAbsent(candidate.code(), candidate.evidence());
         }
-        return groups.entrySet().stream().filter(entry -> entry.getValue().size() >= 2).map(entry -> {
+        return groups;
+    }
+
+    private List<Observation> observations(Preferences prefs) {
+        return observationGroups(prefs).entrySet().stream().filter(entry -> entry.getValue().size() >= 2).map(entry -> {
             String label = switch (entry.getKey()) {
                 case "compilacion" -> "Errores de compilación repetidos. Revisa los diagnósticos originales.";
                 case "ejecucion" -> "Fallos durante la ejecución. Los diagnósticos no bastan para atribuir una causa común.";
@@ -268,66 +696,272 @@ class Learning {
                 default -> "Trabajos detenidos por límites del entorno local.";
             };
             return new Observation(entry.getKey(), label, entry.getValue().size(), "Baja: describe un patrón, no una causa.",
-                    entry.getValue().stream().limit(5).toList());
+                    entry.getValue().values().stream().limit(5).toList());
         }).toList();
     }
 
-    private record PatternEvidence(String category, Evidence evidence) {}
+    private record ObservedCode(int problemId, String language, String codeHash) {}
+    private record PatternEvidence(String category, ObservedCode code, Evidence evidence) {}
     private static boolean space(String value) { return value == null || value.isBlank(); }
 
-    private List<Suggestion> suggestions(List<Activity> items, List<Challenge> due, List<Observation> observations,
-                                         List<Skill> skills, Preferences prefs, List<Evidence> recent) {
+    /**
+     * Recomendador determinista R-507, política {@code recomendaciones-v2}.
+     *
+     * <p>No cambia qué cuenta como evidencia: reutiliza {@code pedagogia-v1}
+     * (ventana de 60 días, sesión con testigo MATCH, reflexión ≥25 y autonomía
+     * declarada vía {@link #evidenceSessions()}; observaciones de 30 días vía
+     * {@link #observations(Preferences)}; actividad de 60 días vía
+     * {@link #activityEvidence()}) y no consume BKT, Elo, FSRS ni el grafo de
+     * prerrequisitos R-506: la taxonomía se usa solo como información declarada
+     * de preparación ({@code Taxonomy.INSTANCE}), sin bloquear retos.
+     *
+     * <p>Base elegible común: reto con clasificación revisada vigente (los
+     * {@code Activity} ya proceden de {@code Catalog.classifiedForLearning()}),
+     * con muestra pública, no aparcado ({@code work != PARKED}), nivel 1–2
+     * (nivel 1 si {@code minutes < 15}, criterio temporal heredado) y concepto
+     * primario {@code concepts[0]} presente. Un reto sin clasificar revisada
+     * nunca entra. Como máximo una sugerencia por familia y tres en total
+     * (límite heredado como máximo, no como relleno exacto): si una familia no
+     * tiene candidato auditable, se omite en vez de inventar un reto.
+     *
+     * <p>Familias, en este orden de prioridad (un reto ya elegido no se repite):
+     * <ul>
+     *   <li>{@code REVIEW} (Consolidación): {@code study.review_at} vencido o de
+     *       hoy, en el orden de la consulta de vencidos ({@code review_at ASC,
+     *       id ASC}); código {@code repaso_vencido}.</li>
+     *   <li>{@code REINFORCE} (Refuerzo): algún concepto del reto es objetivo del
+     *       usuario ({@code concepto_objetivo}) o el reto aparece en los intentos
+     *       de una observación vigente ({@code dificultad_observada}), y el reto
+     *       no tiene aplicación autónoma vigente {@code pedagogia-v1}. Orden:
+     *       frecuencia máxima de observación descendente, observación sí/no,
+     *       primario objetivo, cualquier concepto objetivo, nivel e id.</li>
+     *   <li>{@code NEXT} (Siguiente desafío): sin trabajo reciente (sin
+     *       ejecuciones en la actividad de 60 días) y con señal suficiente: el
+     *       concepto primario es objetivo ({@code concepto_objetivo}) o al menos
+     *       un prerrequisito directo de ese primario —taxonomía
+     *       {@code taxonomia-v1}, o los prerrequisitos declarados en la revisada
+     *       si el concepto no es canónico— está practicado, es decir, aparece en
+     *       {@code Skill.practiced} ({@code prerrequisitos_practicados}). Orden:
+     *       primario objetivo, nº de prerrequisitos practicados, nivel e id.
+     *       Sin señal, no hay sugerencia NEXT.</li>
+     * </ul>
+     * {@code reason} se construye desde los códigos y factores de la elección;
+     * {@code evidence} enlaza intentos ya existentes (actividad u observación),
+     * nunca código ni notas. Sin aleatoriedad ni {@code now()} fuera de las
+     * ventanas y vencimientos ya existentes: mismas entradas, mismo orden.
+     */
+    private List<Suggestion> suggestions(List<Activity> items, List<Challenge> due, Map<Integer, LocalDate> dueDates,
+                                         List<Observation> observations, List<Skill> skills, Preferences prefs) {
+        return computeSuggestions(items, due, dueDates, observations, skills, prefs).suggestions();
+    }
+
+    // R-609: mismo cálculo que suggestions() (sin cambiar predicados ni orden),
+    // capturando además el pool ordenado de cada familia para la comparativa
+    // sombra: el primer elemento de cada pool es la sugerencia v2 elegida.
+    private SuggestionComputation computeSuggestions(List<Activity> items, List<Challenge> due, Map<Integer, LocalDate> dueDates,
+                                         List<Observation> observations, List<Skill> skills, Preferences prefs) {
+        int maxLevel = prefs.minutes() != null && prefs.minutes() < 15 ? 1 : 2;
+        Set<String> goalConcepts = prefs.concepts() == null ? Set.of() : new HashSet<>(prefs.concepts());
+        Set<String> practicedConcepts = new HashSet<>();
+        skills.forEach(skill -> {
+            if (!skill.practiced().isEmpty()) practicedConcepts.add(skill.name());
+        });
+        Map<Integer, List<Observation>> observationsByProblem = new HashMap<>();
+        observations.forEach(observation -> observation.attempts().forEach(attempt ->
+                observationsByProblem.computeIfAbsent(attempt.problemId(), ignored -> new ArrayList<>())
+                        .add(observation)));
+        List<Eligible> eligible = items.stream()
+                .filter(a -> a.problem().hasSample() && a.problem().work() != Practice.Work.PARKED)
+                .filter(a -> level(a) >= 1 && level(a) <= maxLevel)
+                .map(a -> new Eligible(a, primaryConcept(a.problem()), conceptsOf(a.problem())))
+                .filter(e -> e.primary() != null)
+                .toList();
         var selected = new HashSet<Integer>();
         var result = new ArrayList<Suggestion>();
-        Set<String> practiced = new HashSet<>(List.of("Enteros"));
-        skills.stream().filter(s -> !s.practiced().isEmpty()).forEach(s -> practiced.add(s.name()));
-        var eligible = items.stream().filter(a -> a.problem().hasSample() && a.problem().work() != Practice.Work.PARKED)
-                .filter(a -> prefs.concepts().isEmpty() || prefs.concepts().stream().anyMatch(c -> contains(a.problem(), c)))
-                .filter(a -> level(a) <= (prefs.minutes() < 15 ? 1 : 2))
-                .filter(a -> prerequisites(a, practiced)).toList();
-        Activity reinforcement = observations.stream().flatMap(o -> o.attempts().stream())
-                .flatMap(e -> eligible.stream().filter(a -> a.problem().id() == e.problemId()))
-                .findFirst().orElseGet(() -> fresh(eligible, selected, 1));
-        add(result, selected, "Refuerzo", reinforcement, reinforcement != null && !reinforcement.runs().isEmpty()
-                ? "Vuelve a una revisión reciente y reproduce el primer fallo con una prueba pequeña."
-                : "Empieza con un formato corto de entrada y salida para afianzar la rutina.");
-        Activity consolidation = due.stream().flatMap(d -> eligible.stream().filter(a -> a.problem().id() == d.id()))
-                .filter(a -> !selected.contains(a.problem().id())).findFirst()
-                .orElseGet(() -> fresh(eligible, selected, 1));
-        add(result, selected, "Consolidación", consolidation, consolidation != null && consolidation.problem().reviewDue()
-                ? "El intervalo que programaste ya venció. Intenta resolverlo antes de recuperar tu código."
-                : "Repite la rutina con otro reto inicial y explica qué espera cada línea del ejemplo.");
-        int nextLevel = recent.isEmpty() ? 1 : 2;
-        Activity challenge = fresh(eligible, selected, nextLevel);
-        add(result, selected, "Siguiente desafío", challenge, nextLevel == 1
-                ? "Ejercicio de fundamentos para empezar a reunir evidencia."
-                : "Reto sin intento reciente que encaja con los prerrequisitos practicados.");
-        return result;
+
+        Map<Integer, Integer> dueOrder = new HashMap<>();
+        for (int i = 0; i < due.size(); i++) dueOrder.put(due.get(i).id(), i);
+        var reviewPool = eligible.stream()
+                .filter(e -> dueOrder.containsKey(e.activity().problem().id()))
+                .sorted(Comparator.comparingInt((Eligible e) -> dueOrder.get(e.activity().problem().id()))
+                        .thenComparingInt(e -> e.activity().problem().id()))
+                .toList();
+        reviewPool.stream()
+                .findFirst()
+                .ifPresent(chosen -> {
+                    int id = chosen.activity().problem().id();
+                    LocalDate reviewAt = dueDates.get(id);
+                    long daysOverdue = reviewAt == null ? 0 : ChronoUnit.DAYS.between(reviewAt, LocalDate.now());
+                    var factors = new ArrayList<String>();
+                    factors.add("repaso_vencido=true");
+                    if (reviewAt != null) factors.add("review_at=" + reviewAt);
+                    factors.add("dias_vencido=" + daysOverdue);
+                    String reason = "Repaso vencido" + (reviewAt == null ? "" : " el " + reviewAt)
+                            + " (hace " + daysOverdue + " día(s)): intenta resolverlo antes de recuperar tu código.";
+                    selected.add(id);
+                    result.add(suggestion("REVIEW", chosen, List.of("repaso_vencido"), factors, reason,
+                            chosen.activity().runs().stream().limit(3).toList()));
+                });
+
+        Comparator<Eligible> reinforceOrder = Comparator
+                .comparingInt((Eligible e) -> observationFrequency(e, observationsByProblem)).reversed()
+                .thenComparing(Comparator.comparingInt(
+                        (Eligible e) -> observationsByProblem.containsKey(e.activity().problem().id()) ? 1 : 0)
+                        .reversed())
+                .thenComparing(Comparator.comparingInt(
+                        (Eligible e) -> goalConcepts.contains(e.primary()) ? 1 : 0).reversed())
+                .thenComparing(Comparator.comparingInt(
+                        (Eligible e) -> e.concepts().stream().anyMatch(goalConcepts::contains) ? 1 : 0).reversed())
+                .thenComparingInt(e -> level(e.activity()))
+                .thenComparingInt(e -> e.activity().problem().id());
+        var reinforcePool = eligible.stream()
+                .filter(e -> !selected.contains(e.activity().problem().id()))
+                .filter(e -> !e.activity().autonomous().contains(e.activity().problem().id()))
+                .filter(e -> e.concepts().stream().anyMatch(goalConcepts::contains)
+                        || observationsByProblem.containsKey(e.activity().problem().id()))
+                .sorted(reinforceOrder)
+                .toList();
+        reinforcePool.stream()
+                .findFirst()
+                .ifPresent(chosen -> {
+                    int id = chosen.activity().problem().id();
+                    List<String> matchedGoals = chosen.concepts().stream().filter(goalConcepts::contains).toList();
+                    List<Observation> own = observationsByProblem.getOrDefault(id, List.of());
+                    var codes = new ArrayList<String>();
+                    var factors = new ArrayList<String>();
+                    var reasons = new ArrayList<String>();
+                    if (!matchedGoals.isEmpty()) {
+                        codes.add("concepto_objetivo");
+                        matchedGoals.forEach(concept -> factors.add("concepto_objetivo=" + concept));
+                        reasons.add("Tu concepto objetivo " + String.join(", ", matchedGoals)
+                                + " aún no tiene aplicación autónoma vigente en este reto.");
+                    }
+                    if (!own.isEmpty()) {
+                        codes.add("dificultad_observada");
+                        own.stream().map(Observation::category).distinct().sorted().forEach(category -> {
+                            int frequency = own.stream().filter(o -> o.category().equals(category))
+                                    .mapToInt(Observation::frequency).max().orElse(0);
+                            factors.add("observacion=" + category + ":frecuencia=" + frequency);
+                        });
+                        reasons.add("Se observó dificultad reciente de "
+                                + String.join(", ", own.stream().map(Observation::category).distinct().sorted()
+                                        .map(Learning::categoryLabel).toList()) + " en este reto.");
+                    }
+                    factors.add("sin_aplicacion_autonoma=true");
+                    Map<UUID, Evidence> evidence = new LinkedHashMap<>();
+                    own.forEach(observation -> observation.attempts().stream()
+                            .filter(attempt -> attempt.problemId() == id)
+                            .forEach(attempt -> evidence.putIfAbsent(attempt.runId(), attempt)));
+                    chosen.activity().runs().forEach(run -> evidence.putIfAbsent(run.runId(), run));
+                    selected.add(id);
+                    result.add(suggestion("REINFORCE", chosen, codes, factors, String.join(" ", reasons),
+                            evidence.values().stream().limit(3).toList()));
+                });
+
+        Map<Integer, List<String>> practisedPrerequisites = new HashMap<>();
+        eligible.forEach(e -> practisedPrerequisites.put(e.activity().problem().id(),
+                prerequisiteNames(e).stream().filter(practicedConcepts::contains).toList()));
+        Comparator<Eligible> nextOrder = Comparator
+                .comparingInt((Eligible e) -> goalConcepts.contains(e.primary()) ? 1 : 0).reversed()
+                .thenComparing(Comparator.comparingInt(
+                        (Eligible e) -> practisedPrerequisites.getOrDefault(
+                                e.activity().problem().id(), List.of()).size()).reversed())
+                .thenComparingInt(e -> level(e.activity()))
+                .thenComparingInt(e -> e.activity().problem().id());
+        var nextPool = eligible.stream()
+                .filter(e -> !selected.contains(e.activity().problem().id()))
+                .filter(e -> e.activity().runs().isEmpty())
+                .filter(e -> goalConcepts.contains(e.primary())
+                        || !practisedPrerequisites.getOrDefault(e.activity().problem().id(), List.of()).isEmpty())
+                .sorted(nextOrder)
+                .toList();
+        nextPool.stream()
+                .findFirst()
+                .ifPresent(chosen -> {
+                    int id = chosen.activity().problem().id();
+                    boolean primaryGoal = goalConcepts.contains(chosen.primary());
+                    List<String> practised = practisedPrerequisites.getOrDefault(id, List.of());
+                    var codes = new ArrayList<String>();
+                    var factors = new ArrayList<String>();
+                    var reasons = new ArrayList<String>();
+                    if (primaryGoal) {
+                        codes.add("concepto_objetivo");
+                        factors.add("concepto_objetivo=" + chosen.primary());
+                        reasons.add("El concepto primario " + chosen.primary()
+                                + " es un objetivo tuyo y este reto no tiene trabajo reciente (últimos 60 días).");
+                    }
+                    if (!practised.isEmpty()) {
+                        codes.add("prerrequisitos_practicados");
+                        practised.forEach(p -> factors.add("prerrequisito_practicado=" + p));
+                        reasons.add("Sus prerrequisitos ya practicados incluyen " + String.join(", ", practised) + ".");
+                    }
+                    factors.add("sin_trabajo_reciente=true");
+                    selected.add(id);
+                    result.add(suggestion("NEXT", chosen, codes, factors, String.join(" ", reasons), List.of()));
+                });
+        return new SuggestionComputation(List.copyOf(result), reviewPool, reinforcePool, nextPool, eligible);
     }
 
-    private static Activity fresh(List<Activity> eligible, Set<Integer> selected, int level) {
-        return eligible.stream().filter(a -> a.runs().isEmpty() && !selected.contains(a.problem().id()) && level(a) == level)
-                .findFirst().orElse(null);
+    private static Suggestion suggestion(String family, Eligible chosen, List<String> reasonCodes,
+                                         List<String> factors, String reason, List<Evidence> evidence) {
+        String kind = switch (family) {
+            case "REVIEW" -> "Consolidación";
+            case "REINFORCE" -> "Refuerzo";
+            default -> "Siguiente desafío";
+        };
+        var problem = chosen.activity().problem();
+        return new Suggestion(kind, problem.id(), problem.title(), reason, List.copyOf(evidence), family,
+                SUGGESTION_POLICY, List.copyOf(reasonCodes), chosen.primary(), List.copyOf(factors));
     }
 
-    private static boolean prerequisites(Activity activity, Set<String> practiced) {
-        for (JsonNode node : activity.problem().classification().path("prerequisites")) {
-            if (!practiced.contains(node.asText())) return false;
+    private static int observationFrequency(Eligible candidate,
+                                            Map<Integer, List<Observation>> observationsByProblem) {
+        return observationsByProblem.getOrDefault(candidate.activity().problem().id(), List.of()).stream()
+                .mapToInt(Observation::frequency).max().orElse(0);
+    }
+
+    private static String categoryLabel(String category) {
+        return switch (category) {
+            case "compilacion" -> "compilación";
+            case "ejecucion" -> "ejecución";
+            case "formato" -> "formato";
+            default -> "límites";
+        };
+    }
+
+    private static List<String> conceptsOf(Catalog.Problem problem) {
+        if (problem.classification() == null) return List.of();
+        return problem.classification().path("concepts").valueStream().map(JsonNode::asText)
+                .filter(text -> !text.isBlank()).toList();
+    }
+
+    private static String primaryConcept(Catalog.Problem problem) {
+        List<String> concepts = conceptsOf(problem);
+        return concepts.isEmpty() ? null : concepts.getFirst();
+    }
+
+    /**
+     * Prerrequisitos directos del concepto primario según la taxonomía
+     * {@code taxonomia-v1}; si el primario no es canónico, los declarados en la
+     * clasificación revisada del reto. Solo información de preparación: no
+     * bloquea ninguna familia por sí mismo.
+     */
+    private static List<String> prerequisiteNames(Eligible candidate) {
+        String primary = candidate.primary();
+        var concept = Taxonomy.INSTANCE.conceptByName(primary)
+                .or(() -> Taxonomy.INSTANCE.conceptById(primary));
+        var names = new ArrayList<String>();
+        if (concept.isPresent()) {
+            concept.get().prerequisites().forEach(prerequisiteId ->
+                    Taxonomy.INSTANCE.conceptById(prerequisiteId).ifPresent(c -> names.add(c.name())));
+        } else if (candidate.activity().problem().classification() != null) {
+            candidate.activity().problem().classification().path("prerequisites").valueStream()
+                    .map(JsonNode::asText).filter(text -> !text.isBlank()).forEach(names::add);
         }
-        return true;
+        return names.stream().distinct().toList();
     }
 
     private static int level(Activity a) { return a.problem().classification().path("level").asInt(); }
-
-    private static void add(List<Suggestion> list, Set<Integer> selected, String kind, Activity chosen, String reason) {
-        if (chosen == null) {
-            list.add(new Suggestion(kind, null, null, "Datos insuficientes para sugerir un reto con estos filtros.", List.of()));
-        } else {
-            selected.add(chosen.problem().id());
-            list.add(new Suggestion(kind, chosen.problem().id(), chosen.problem().title(), reason,
-                    chosen.runs().stream().limit(3).toList()));
-        }
-    }
 
     private static boolean contains(Catalog.Problem p, String name) {
         for (JsonNode concept : p.classification().path("concepts")) {
@@ -337,18 +971,36 @@ class Learning {
     }
 
     private Evidence evidence(ResultSet row, int ignored) throws SQLException {
+        String outcome = row.getString("outcome");
+        String comparator = row.getString("comparator");
+        JsonNode profile = db.node(row, "profile");
         return new Evidence(row.getObject("id", UUID.class), row.getInt("problem_id"), row.getObject("revision_id", UUID.class),
-                row.getObject("finished_at", OffsetDateTime.class));
+                row.getObject("finished_at", OffsetDateTime.class), Language.valueOf(row.getString("language")),
+                Catalog.evidenceSource(row.getString("source_version")),
+                Comparison.VERSION.equals(comparator) ? comparator : "sha256:" + Db.hash(comparator),
+                profile != null && profile.isObject() ? Db.hash(profile.toString()) : null,
+                new TestEvidence(row.getObject("test_id", UUID.class), row.getObject("attempt_id", UUID.class),
+                        row.getString("origin"), outcome != null && EVIDENCE_OUTCOMES.contains(outcome) ? outcome : "UNKNOWN"));
     }
 
     private Challenge challenge(ResultSet row, int ignored) throws SQLException {
-        return new Challenge(row.getInt("id"), row.getString("title"));
+        return new Challenge(row.getInt("id"), row.getString("title"), row.getObject("review_at", LocalDate.class));
+    }
+
+    private static ReviewRating parseReviewRating(String value) {
+        if (value == null) return null;
+        try {
+            return ReviewRating.valueOf(value);
+        } catch (IllegalArgumentException ignored) {
+            throw Api.invalid("La valoración del repaso debe ser AGAIN, HARD, GOOD o EASY.");
+        }
     }
 
     private Session sessionRow(ResultSet row, int ignored) throws SQLException {
         return new Session(row.getObject("id", UUID.class), row.getInt("problem_id"), row.getObject("revision_id", UUID.class),
                 row.getString("goal"), row.getInt("minutes"), row.getBoolean("review"), row.getString("reflection"),
                 row.getObject("autonomous", Boolean.class), row.getObject("started_at", OffsetDateTime.class),
-                row.getObject("finished_at", OffsetDateTime.class));
+                row.getObject("finished_at", OffsetDateTime.class),
+                ReviewRating.parse(row.getString("review_rating")));
     }
 }

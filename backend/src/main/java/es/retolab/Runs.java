@@ -2,6 +2,7 @@ package es.retolab;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import jakarta.annotation.PostConstruct;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
 import java.io.IOException;
@@ -11,13 +12,16 @@ import java.time.OffsetDateTime;
 import java.util.HashSet;
 import java.util.List;
 import java.util.UUID;
-import org.springframework.boot.context.event.ApplicationReadyEvent;
-import org.springframework.context.event.EventListener;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.boot.sql.init.dependency.DependsOnDatabaseInitialization;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
 @Service
+@DependsOnDatabaseInitialization
 class Runs {
+    private static final Logger LOG = LoggerFactory.getLogger(Runs.class);
     private static final String RUNS = "SELECT e.*,r.language FROM execution e JOIN revision r ON r.id=e.revision_id ";
 
     record Start(@NotNull UUID id, @NotNull @Size(max = 65536) String code,
@@ -38,13 +42,16 @@ class Runs {
         this.runner = runner;
     }
 
-    @EventListener(ApplicationReadyEvent.class)
+    @PostConstruct
     void recoverInterrupted() {
-        db.sql.update("""
+        db.sql.query("""
                 UPDATE execution SET state=CASE WHEN state='CANCELING' THEN 'CANCELED' ELSE 'FAILED' END,
                   failure='La aplicación se reinició durante el trabajo. Puedes ejecutarlo de nuevo.',finished_at=now()
                 WHERE state IN ('COMPILING','RUNNING','CANCELING')
-                """);
+                RETURNING id,state
+                """, row -> {
+            LOG.info("ejecucion={} evento=reinicio estado={}", row.getObject("id"), row.getString("state"));
+        });
     }
 
     Run start(int id, UUID generation, Start input) {
@@ -156,6 +163,7 @@ class Runs {
             for (Attempt attempt : detail(run.id()).cases()) {
                 if (canceling(run.id())) break;
                 phase(run.id(), "COMPILING");
+                LOG.info("ejecucion={} intento={} lenguaje={}", run.id(), attempt.attemptId(), run.language());
                 CodeRunner.Result result = runner.execute(attempt.attemptId(), run.language(), code, attempt.test().stdin(),
                         state -> phase(run.id(), state), () -> canceling(run.id()));
                 if (!"CANCELED".equals(result.outcome())) {
@@ -177,11 +185,13 @@ class Runs {
     }
 
     private void finish(UUID id, String failure) {
-        db.sql.update("""
+        String state = db.one("""
                 UPDATE execution SET state=CASE WHEN state='CANCELING' THEN 'CANCELED'
                   WHEN ?::text IS NULL THEN 'DONE' ELSE 'FAILED' END, finished_at=now(), failure=?
                 WHERE id=? AND state IN ('COMPILING','RUNNING','CANCELING')
-                """, failure, failure, id);
+                RETURNING state
+                """, (row, n) -> row.getString("state"), failure, failure, id);
+        if (state != null) LOG.info("ejecucion={} estado={}", id, state);
     }
 
     static CaseResult evaluate(Practice.Case test, CodeRunner.Result result) {

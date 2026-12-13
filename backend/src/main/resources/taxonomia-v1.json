@@ -1,0 +1,346 @@
+{
+  "version": "taxonomia-v1",
+  "description": "Taxonomía pedagógica revisable de Algora (R-501). Única fuente canónica de conceptos, escala de dificultad (level), escala de confianza (confidence) y prerrequisitos entre conceptos para clasificaciones NUEVAS. No reescribe clasificaciones existentes ni observaciones congeladas (R-601): una taxonomía futura que renombre un concepto no altera el nombre conservado en el cierre histórico.",
+  "conceptSemantics": {
+    "prerequisites": "En cada concepto, prerequisites lista ids de conceptos que preparan para él: la arista A→B significa «A prepara para B». El grafo debe ser acíclico (DAG).",
+    "primaryConcept": "concepts[0] es el concepto primario evaluado: el primero de la clasificación revisada, el que R-601 congela en la observación al cerrar la sesión. El resto de concepts[1..] son secundarios y no acreditan por sí solos ese concepto primario.",
+    "classificationForm": "Forma aceptada por validateClassification (la forma real de catalogo-inicial.json): objeto con level entero, concepts como array de nombres canónicos (o ids) no vacío, prerequisites como array de nombres canónicos o ids (ausente equivale a vacío) y confidence como texto exacto del enum. Los campos extra (id, title, reason…) se ignoran."
+  },
+  "scales": {
+    "level": {
+      "min": 1,
+      "max": 5,
+      "observedInData": "1–2 en las 10 clasificaciones revisadas de catalogo-inicial.json y 2–5 en las 12 estimaciones de enunciado de catalogo-estimaciones-enunciado.json; el 0 de CatalogTopics es un centinela interno de «sin nivel suficiente» (Ad-hoc/Otras), no un nivel clasificable.",
+      "semantics": {
+        "1": "Directo: una idea básica y pocos casos, sin combinar técnicas.",
+        "2": "Básico combinado: dos o tres ideas elementales o un esquema de entrada (EOF/centinela) que exige cuidado.",
+        "3": "Técnica estructurada: exige elegir una estructura o un recorrido eficiente (p. ej. ordenación, sumas prefijas) además de recorrer la entrada.",
+        "4": "Estrategia compuesta: combina una estrategia (voraz, grafos) con preparación previa de datos o varios pasos encadenados.",
+        "5": "Exigente: estrategia avanzada para el tramo (p. ej. programación dinámica, estructuras disjuntas) con muchos casos o justificación no inmediata."
+      }
+    },
+    "confidence": {
+      "values": [
+        {
+          "value": "ALTA",
+          "criteria": "Clasificación revisada leyendo enunciado y muestras: conceptos, prerrequisitos y nivel quedan claros sin alternativa razonable."
+        },
+        {
+          "value": "MEDIA",
+          "criteria": "Enunciado leído pero queda una alternativa plausible de concepto o de nivel, o algún prerrequisito es aproximado; es el valor de las estimaciones por enunciado."
+        },
+        {
+          "value": "BAJA",
+          "criteria": "Inferencia sin leer el enunciado completo (p. ej. solo por categorías oficiales, como en CatalogTopics) o evidencia insuficiente; nunca sustenta por sí sola una afirmación de dominio."
+        }
+      ],
+      "observedInData": "ALTA y MEDIA en ambos JSON de recursos; BAJA en el enum Practice.Confidence y en las estimaciones automáticas de CatalogTopics."
+    }
+  },
+  "concepts": [
+    {
+      "id": "entrada-y-salida",
+      "name": "Entrada y salida",
+      "coreSkill": true,
+      "tramo": "Fundamentos",
+      "definition": "Leer la entrada respetando su esquema (conteo, centinela, EOF o casos únicos) y producir la salida con el formato exacto pedido.",
+      "examples": "Contar casos y leer un par de enteros por caso; leer líneas hasta EOF.",
+      "nonExamples": "Elegir el algoritmo que procesa los datos ya leídos; imprimir con formato libre cuando el enunciado exige formato exacto.",
+      "prerequisites": []
+    },
+    {
+      "id": "enteros",
+      "name": "Enteros",
+      "coreSkill": true,
+      "tramo": "Fundamentos",
+      "definition": "Trabajar con valores enteros: su rango, su signo y operaciones básicas sin asumir tipos distintos del entero.",
+      "examples": "Dividir un identificador entre 100 para obtener su volumen; contar repeticiones con un entero dado.",
+      "nonExamples": "Decidir entre 32 y 64 bits según el tamaño de los resultados (eso es Tipos y desbordamientos); operar con decimales.",
+      "prerequisites": []
+    },
+    {
+      "id": "condicionales",
+      "name": "Condicionales",
+      "coreSkill": true,
+      "tramo": "Fundamentos",
+      "definition": "Tomar caminos distintos según condiciones sobre los datos: comparaciones, rangos y selección de casos.",
+      "examples": "Quedarse con la velocidad máxima comparando cada valor; elegir respuesta según el resto de una división.",
+      "nonExamples": "Repetir una acción un número fijo de veces sin contrastar ninguna condición (eso es Bucles).",
+      "prerequisites": ["enteros"]
+    },
+    {
+      "id": "bucles",
+      "name": "Bucles",
+      "coreSkill": true,
+      "tramo": "Fundamentos",
+      "definition": "Repetir un cálculo sobre casos, elementos o dígitos, con contador, condición de parada o centinela.",
+      "examples": "Repetir el saludo según un entero leído; recorrer velocidades acumulando el máximo.",
+      "nonExamples": "Una única transformación sin repetición; decidir una rama sin iterar.",
+      "prerequisites": ["condicionales", "enteros"]
+    },
+    {
+      "id": "aritmetica",
+      "name": "Aritmética",
+      "coreSkill": true,
+      "tramo": "Fundamentos",
+      "definition": "Operaciones y relaciones numéricas elementales sobre enteros: sumas, productos, restos, extracción de dígitos o conteos derivados por cálculo directo.",
+      "examples": "Calcular un perímetro con dos coordenadas; extraer dígitos de un número caso a caso.",
+      "nonExamples": "Razonar divisibilidad, primos o mcd como tema (eso es Divisibilidad); guardar muchos valores en una colección.",
+      "prerequisites": ["enteros"]
+    },
+    {
+      "id": "arrays",
+      "name": "Arrays",
+      "coreSkill": true,
+      "tramo": "Estructuras básicas",
+      "definition": "Guardar una secuencia ordenada de valores en posiciones indexadas y recorrerla o buscar en ella por índice.",
+      "examples": "Guardar las velocidades de una carrera en un array y recorrerlo; tabla de sumas por posición.",
+      "nonExamples": "Recorrer la entrada sin almacenar nada reutilizable; asociar claves con valores sin orden posicional.",
+      "prerequisites": ["bucles", "enteros"]
+    },
+    {
+      "id": "cadenas",
+      "name": "Cadenas",
+      "coreSkill": true,
+      "tramo": "Estructuras básicas",
+      "definition": "Trabajar con texto como secuencia de caracteres: leerlo por líneas, recorrerlo carácter a carácter o componer respuestas textuales.",
+      "examples": "Responder por cada nombre respetando el separador; contar letras de una palabra.",
+      "nonExamples": "Operar solo con enteros sin texto; usar la cadena únicamente como etiqueta de salida sin procesarla.",
+      "prerequisites": ["entrada-y-salida", "bucles"]
+    },
+    {
+      "id": "colecciones",
+      "name": "Colecciones",
+      "coreSkill": true,
+      "tramo": "Estructuras básicas",
+      "definition": "Usar colecciones ordenadas o secuenciales (listas y equivalentes) para guardar y recorrer elementos sin posiciones fijas de array.",
+      "examples": "Acumular resultados en una lista antes de imprimirlos en orden.",
+      "nonExamples": "Indexed access fijo a un array; pertenencia o conteo por clave hash, caso de Map y Set.",
+      "prerequisites": ["arrays", "bucles"]
+    },
+    {
+      "id": "map-y-set",
+      "name": "Map y Set",
+      "coreSkill": true,
+      "tramo": "Estructuras básicas",
+      "definition": "Asociar claves con valores o comprobar pertenencia y unicidad mediante tablas hash (Map/Set o equivalentes).",
+      "examples": "Contar frecuencias de palabras con un mapa; descartar duplicados con un conjunto.",
+      "nonExamples": "Recorrer una lista guardada sin consultar por clave; ordenar los elementos antes de procesarlos.",
+      "prerequisites": ["colecciones"]
+    },
+    {
+      "id": "tipos-y-desbordamientos",
+      "name": "Tipos y desbordamientos",
+      "coreSkill": true,
+      "tramo": "Fundamentos",
+      "definition": "Elegir tipos con rango suficiente (p. ej. 64 bits) y detectar dónde un cálculo intermedio puede desbordar el tipo básico.",
+      "examples": "Usar 64 bits para un recuento que supera 2^31; cuidar el producto de dos enteros grandes.",
+      "nonExamples": "Operar con enteros pequeños sin riesgo de rango (eso es Enteros); redondear decimales.",
+      "prerequisites": ["enteros", "aritmetica"]
+    },
+    {
+      "id": "recursion",
+      "name": "Recursión",
+      "coreSkill": true,
+      "tramo": "Descomposición",
+      "definition": "Definir un cálculo en términos de llamadas a sí mismo sobre casos menores, con caso base y condición de parada.",
+      "examples": "Recorrer un árbol llamándose por cada hijo; calcular un factorial recursivo.",
+      "nonExamples": "Un bucle sobre una secuencia sin autollamadas; dividir el problema sin llamadas recursivas (eso apunta a Divide y vencerás, aún no canónico).",
+      "prerequisites": ["condicionales"]
+    },
+    {
+      "id": "busqueda",
+      "name": "Búsqueda",
+      "coreSkill": true,
+      "tramo": "Eficiencia inicial",
+      "definition": "Localizar un elemento o una posición en una colección, de forma lineal o —con datos ordenados— binaria.",
+      "examples": "Buscar linealmente un valor en un array; búsqueda binaria sobre una lista ordenada.",
+      "nonExamples": "Ordenar para después recorrer sin término de búsqueda; contar frecuencias sin localizar un objetivo.",
+      "prerequisites": ["arrays"]
+    },
+    {
+      "id": "ordenacion",
+      "name": "Ordenación",
+      "coreSkill": true,
+      "tramo": "Eficiencia inicial",
+      "definition": "Poner elementos en un orden determinado (normalmente creciente) como paso previo o como resultado, cuidando empates y estabilidad cuando importan.",
+      "examples": "Ordenar extremos de intervalos antes de barrerlos; ordenar sumas empatadas para presentarlas.",
+      "nonExamples": "Recorrer en el orden de llegada sin ordenar; elegir el máximo en una sola pasada.",
+      "prerequisites": ["arrays", "condicionales"]
+    },
+    {
+      "id": "complejidad",
+      "name": "Complejidad",
+      "coreSkill": true,
+      "tramo": "Eficiencia inicial",
+      "definition": "Estimar el coste temporal o espacial de un método en función del tamaño de la entrada y elegir un método que quepa en los límites.",
+      "examples": "Descartar el doble bucle porque n puede ser 10^6; preferir sumas prefijas a consultar cada tramo desde cero.",
+      "nonExamples": "Medir el tiempo de una ejecución concreta; contar operaciones sin relacionarlas con el tamaño de entrada.",
+      "prerequisites": ["bucles"]
+    },
+    {
+      "id": "sumas-prefijas",
+      "name": "Sumas prefijas",
+      "coreSkill": false,
+      "tramo": "Eficiencia inicial",
+      "definition": "Precalcular sumas acumuladas para responder a la suma de cualquier intervalo en tiempo constante por consulta.",
+      "examples": "Preparar prefijas de los tramos de una muralla y responder muchas consultas sin resumar.",
+      "nonExamples": "Sumar un único intervalo recorriéndolo una vez; acumular un total sin consultas posteriores.",
+      "prerequisites": ["arrays", "bucles"]
+    },
+    {
+      "id": "dos-punteros",
+      "name": "Dos punteros",
+      "coreSkill": false,
+      "tramo": "Eficiencia inicial",
+      "definition": "Mantener dos posiciones sobre una secuencia ordenada o acotada que avanzan sin retroceder para cumplir una condición.",
+      "examples": "Avanzar dos marcadores sobre intervalos ordenados hasta detectar el hueco de cobertura.",
+      "nonExamples": "Dos bucles anidados independientes sobre toda la secuencia; un solo índice recorriendo.",
+      "prerequisites": ["arrays", "bucles"]
+    },
+    {
+      "id": "divisibilidad",
+      "name": "Divisibilidad",
+      "coreSkill": false,
+      "tramo": "Profundización",
+      "definition": "Razonar con divisores, restos, primos o máximo común divisor como tema matemático del reto, más allá de una resta o un resto aislado.",
+      "examples": "Seguir los restos sin construir el número completo; combinar condiciones de divisibilidad para elegir el menor dígito ausente.",
+      "nonExamples": "Una división entera o un resto como mero paso de salida (eso es Aritmética); perímetros por multiplicación directa.",
+      "prerequisites": ["aritmetica"]
+    },
+    {
+      "id": "algoritmos-voraces",
+      "name": "Algoritmos voraces",
+      "coreSkill": false,
+      "tramo": "Estrategias",
+      "definition": "Aplicar la técnica greedy: elecciones locales justificadas (a menudo tras ordenar) que componen la solución sin revisarlas después.",
+      "examples": "Tras ordenar, tomar siempre el elemento que deja feasible el resto; elegir el candidato local menor en cada paso.",
+      "nonExamples": "Probar todas las opciones y retroceder (eso es búsqueda exhaustiva/backtracking, no canónico); optimizar subproblemas memorizando (eso es Programación dinámica).",
+      "prerequisites": ["ordenacion", "complejidad"]
+    },
+    {
+      "id": "grafos",
+      "name": "Grafos",
+      "coreSkill": false,
+      "tramo": "Estrategias",
+      "definition": "Modelar entidades y relaciones como vértices y aristas y resolver sobre esa estructura (recorrer, conectar, alcanzar).",
+      "examples": "Construir el grafo de dependencias y detectar si hay camino; recorrer componentes conexas.",
+      "nonExamples": "Una secuencia lineal sin relaciones entre elementos; un árbol usado solo como jerarquía de llamadas recursiva.",
+      "prerequisites": ["colecciones", "recursion"]
+    },
+    {
+      "id": "programacion-dinamica",
+      "name": "Programación dinámica",
+      "coreSkill": false,
+      "tramo": "Estrategias",
+      "definition": "Resolver reutilizando subproblemas: guardar resultados parciales (DP básica) en vez de recomputarlos por recursión exponencial.",
+      "examples": "Tabla de óptimos por prefijo reutilizada en cada posición; contar caminos sumando estados ya calculados.",
+      "nonExamples": "Recursión sin reutilizar subproblemas; elegir vorazmente sin guardar estados. La DP avanzada se trata en el tramo Profundización al revisar fichas (R-502).",
+      "prerequisites": ["arrays", "recursion", "complejidad"]
+    }
+  ],
+  "provisionalVocabulary": [
+    {
+      "text": "Geometría",
+      "appearsAs": "concept",
+      "problemIds": ["684"],
+      "note": "Solo en estimación provisional por enunciado (#684). Sin tramo 8.1 claro como concepto propio; no promovido en R-501. Revisar en R-502."
+    },
+    {
+      "text": "Intervalos",
+      "appearsAs": "concept",
+      "problemIds": ["382", "776"],
+      "note": "Solo en estimaciones provisionales (#382, #776). Técnica transversal sin tramo 8.1 propio inequívoco; no promovido en R-501."
+    },
+    {
+      "text": "Recorridos",
+      "appearsAs": "concept",
+      "problemIds": ["382", "776", "797"],
+      "note": "Solo en estimaciones provisionales (#382, #776, #797). Etiqueta ambigua (¿recorrido lineal, de intervalos o de grafo?); no promovida en silencio."
+    },
+    {
+      "text": "Acumuladores",
+      "appearsAs": "prerequisite",
+      "problemIds": ["737"],
+      "note": "Solo como texto libre de prerrequisito en estimación provisional (#737); no es nombre canónico."
+    },
+    {
+      "text": "Aritmética modular",
+      "appearsAs": "prerequisite",
+      "problemIds": ["848"],
+      "note": "Solo como texto libre de prerrequisito en estimación provisional (#848); posible subconcepto de Divisibilidad, no promovido en R-501."
+    },
+    {
+      "text": "Bucles simples",
+      "appearsAs": "prerequisite",
+      "problemIds": ["503", "613"],
+      "note": "Solo como texto libre de prerrequisito en estimaciones provisionales (#503, #613). El concepto canónico es Bucles."
+    },
+    {
+      "text": "Conteo de frecuencias",
+      "appearsAs": "prerequisite",
+      "problemIds": ["797"],
+      "note": "Aparece en el tramo Estructuras básicas (8.1) pero en los datos solo como prerrequisito provisional (#797), nunca como concepto clasificado; promoción diferida a la revisión de fichas (R-502)."
+    },
+    {
+      "text": "Coordenadas",
+      "appearsAs": "prerequisite",
+      "problemIds": ["684"],
+      "note": "Solo como texto libre de prerrequisito en estimación provisional (#684); no es nombre canónico."
+    },
+    {
+      "text": "Divisores",
+      "appearsAs": "prerequisite",
+      "problemIds": ["800"],
+      "note": "Solo como texto libre de prerrequisito en estimación provisional (#800); el concepto canónico afín es Divisibilidad."
+    },
+    {
+      "text": "Enteros de 64 bits",
+      "appearsAs": "prerequisite",
+      "problemIds": ["755", "800"],
+      "note": "Solo como texto libre de prerrequisito en estimaciones provisionales (#755, #800). El concepto canónico es Tipos y desbordamientos."
+    },
+    {
+      "text": "Fracciones",
+      "appearsAs": "prerequisite",
+      "problemIds": ["777"],
+      "note": "Solo como texto libre de prerrequisito en estimación provisional (#777); no es nombre canónico."
+    },
+    {
+      "text": "Grafos dirigidos",
+      "appearsAs": "prerequisite",
+      "problemIds": ["848"],
+      "note": "Solo como texto libre de prerrequisito en estimación provisional (#848). El concepto canónico es Grafos."
+    },
+    {
+      "text": "Máximo común divisor",
+      "appearsAs": "prerequisite",
+      "problemIds": ["755", "777"],
+      "note": "Solo como texto libre de prerrequisito en estimaciones provisionales (#755, #777); subconcepto de Divisibilidad, no promovido en R-501."
+    },
+    {
+      "text": "Orden topológico",
+      "appearsAs": "prerequisite",
+      "problemIds": ["848"],
+      "note": "Solo como texto libre de prerrequisito en estimación provisional (#848); técnica sobre Grafos, no promovida en R-501."
+    },
+    {
+      "text": "Recorrer una cadena",
+      "appearsAs": "prerequisite",
+      "problemIds": ["527"],
+      "note": "Solo como texto libre de prerrequisito en estimación provisional (#527). El concepto canónico es Cadenas (con Bucles)."
+    },
+    {
+      "text": "Resto de una división",
+      "appearsAs": "prerequisite",
+      "problemIds": ["527", "613"],
+      "note": "Solo como texto libre de prerrequisito en estimaciones provisionales (#527, #613); paso de Aritmética/Divisibilidad, no nombre canónico."
+    },
+    {
+      "text": "Sucesiones",
+      "appearsAs": "prerequisite",
+      "problemIds": ["684"],
+      "note": "Solo como texto libre de prerrequisito en estimación provisional (#684); no es nombre canónico."
+    }
+  ]
+}

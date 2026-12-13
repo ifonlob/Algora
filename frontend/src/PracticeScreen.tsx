@@ -30,6 +30,7 @@ interface Props {
   review: boolean;
   initialRun: string | null;
   catalogHref: string;
+  reloadServices: () => void;
 }
 
 export default function PracticeScreen(props: Props) {
@@ -47,7 +48,8 @@ export default function PracticeScreen(props: Props) {
   return <Workbench {...props} detail={detail.value} refresh={detail.reload} importJob={job} pollImport={imports.reload}/>;
 }
 
-function Workbench({ detail, refresh, importJob, pollImport, id, workspace, services, display, review, initialRun, catalogHref }: Props & {
+function Workbench({ detail, refresh, importJob, pollImport, id, workspace, services, display, review, initialRun,
+  catalogHref, reloadServices }: Props & {
   detail: ProblemDetail; refresh: () => void; importJob?: ImportJob | null; pollImport: () => void;
 }) {
   const problem = detail.problem;
@@ -373,7 +375,8 @@ function Workbench({ detail, refresh, importJob, pollImport, id, workspace, serv
           <AddTest id={id} workspace={workspace} onAdd={test => { setAdditional(tests => [...tests, test]); setSelectedId(test.id); }}/>
           {result.loading && !run && <LoadState text="Consultando ejecución…"/>}
           <TutorPanel id={id} workspace={workspace} services={services} language={language} code={draft.code} run={run?.run}
-            onApply={draft.edit} reviewMode={review} editorBusy={restoring || applying}/>
+            onApply={draft.edit} reviewMode={review} editorBusy={restoring || applying}
+            reloadServices={reloadServices}/>
         </section>
       </div>
     </div>

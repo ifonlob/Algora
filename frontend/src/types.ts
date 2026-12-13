@@ -51,7 +51,7 @@ export interface Coverage {
 export interface CatalogPage { items: Problem[]; page: number; more: boolean }
 export interface ImportJob {
   id: string;
-  mode: 'STARTER' | 'CATALOG' | 'PROBLEM' | 'VOLUME';
+  mode: 'STARTER' | 'CATALOG' | 'PROBLEM' | 'VOLUME' | 'BATCH';
   target: number | null;
   state: 'QUEUED' | 'RUNNING' | 'DONE' | 'PARTIAL' | 'FAILED';
   processed: number;
@@ -108,6 +108,12 @@ export interface Official {
   reference: string;
   provenance: 'DECLARADO';
 }
+/** Texto de compatibilidad con el juez derivado del perfil realmente usado en esa ejecución. */
+export function profileCompatibility(compiler: string): string {
+  if (compiler.includes('1.7 reales')) return 'Compatible con el juez oficial (JDK 7 real)';
+  if (compiler.includes('--release 7')) return 'Aproximada: sintaxis/API/bytecode 7 sobre JVM moderna';
+  return 'Aproximada: estándar fijado; la versión oficial del juez no está publicada';
+}
 export interface RunnerProfile {
   engine: string;
   compiler: string;
@@ -121,7 +127,10 @@ export interface RunnerProfile {
 }
 export interface Services {
   runner: { available: boolean; profiles: Partial<Record<Language, RunnerProfile>>; message: string | null };
-  ai: { configured: boolean; provider: string; model: string; destination: string | null; local: boolean };
+  ai: {
+    configured: boolean; provider: string; model: string; destination: string | null; local: boolean;
+    version: string; temporary: boolean; serverDestination: string | null;
+  };
 }
 export type RunState = 'QUEUED' | 'COMPILING' | 'RUNNING' | 'DONE' | 'FAILED' | 'CANCELING' | 'CANCELED';
 export type Outcome = 'MATCH' | 'DIFFERENT' | 'OBSERVED' | 'COMPILE_ERROR' | 'RUNTIME_ERROR' | 'TIME_LIMIT'
@@ -164,8 +173,10 @@ export interface Preferences {
   intervals: number[];
   allowAi: boolean;
   dismissed: string[];
+  recommender?: string;
 }
 export interface Workspace { generation: string; preferencesVersion: string; preferences: Preferences; skills: string[] }
+export type ReviewRating = 'AGAIN' | 'HARD' | 'GOOD' | 'EASY';
 export interface Session {
   id: string;
   problemId: number;
@@ -177,6 +188,7 @@ export interface Session {
   startedAt: string;
   finishedAt: string | null;
   revisionId: string | null;
+  reviewRating?: ReviewRating | null;
 }
 export interface Evidence { runId: string; problemId: number; revisionId: string; at: string }
 export interface Skill { name: string; level: string; practiced: number[]; autonomous: number[]; reviewed: number[] }
@@ -188,7 +200,24 @@ export interface Observation {
   attempts: Evidence[];
 }
 export interface Challenge { id: number; title: string }
-export interface Suggestion { kind: string; problemId: number | null; title: string | null; reason: string; evidence: Evidence[] }
+export interface Suggestion { kind: string; problemId: number | null; title: string | null; reason: string; evidence: Evidence[];
+  family?: string; policyVersion?: string; reasonCodes?: string[]; concept?: string | null; factors?: string[] }
+export interface HybridComparison {
+  policyVersion: string;
+  computedAt: string;
+  families: {
+    family: 'REVIEW' | 'REINFORCE' | 'NEXT';
+    v2Suggestion: Suggestion | null;
+    totalCandidates: number;
+    truncated: boolean;
+    hybrid: {
+      problemId: number;
+      title: string;
+      score: number | null;
+      factors: { name: string; value: number | null; present: boolean }[];
+    }[];
+  }[];
+}
 export interface Dashboard {
   resume: Challenge | null;
   reviews: Challenge[];
@@ -197,6 +226,11 @@ export interface Dashboard {
   observations: Observation[];
   active: Session | null;
   week: { executions: number; hints: number; reflections: number; reviews: number; corrections: number };
+  recommenderPolicy?: string;
+  fallbackFamilies?: string[];
+  fallbackReason?: string;
+  coldStart?: boolean;
+  decisionId?: string | null;
 }
 export type TutorAction = 'HINT' | 'ERROR' | 'REVIEW' | 'EDGE' | 'COMPARE' | 'NEXT' | 'SOLUTION';
 export interface TutorReview {

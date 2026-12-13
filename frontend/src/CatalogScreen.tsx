@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { ArrowDownToLine, ArrowRight, BookOpen, CalendarClock, ChevronRight, CircleCheck, FolderOpen, Search, Star } from 'lucide-react';
 import { api, message, stored, useRemote, writeStored } from './api';
 import { Chip, Empty, LoadState, Notice, Pagination, ProblemLink, Title, levels, workName } from './ui';
-import type { CatalogPage, Coverage, Dashboard, ImportJob, ProblemDetail, Workspace } from './types';
+import type { CatalogPage, Coverage, Dashboard, ImportJob, ProblemDetail, Session, Suggestion, Workspace } from './types';
 
 function StudyIllustration() {
   return <svg className="study-art" viewBox="0 0 310 242" fill="none" aria-hidden="true">
@@ -18,8 +18,9 @@ function StudyIllustration() {
   </svg>;
 }
 
-export function Home() {
-  const data = useRemote<Dashboard>('/dashboard');
+export function Home({ blind = false }: { blind?: boolean }) {
+  const data = useRemote<Dashboard>('/learning/experiment/dashboard/main');
+  const workspace = useRemote<Workspace>('/workspace');
   const coverage = useRemote<Coverage>('/catalog/coverage');
   const importStatus = useImport();
   useEffect(() => {
@@ -30,6 +31,20 @@ export function Home() {
   }, [importStatus.value?.id, importStatus.value?.state, data.reload, coverage.reload]);
   const dashboard = data.value;
   const resume = dashboard?.resume;
+  async function openSuggestion(suggestion: Suggestion) {
+    if (dashboard?.decisionId && suggestion.problemId && suggestion.family && workspace.value) {
+      try {
+        const session = await api<Session>(`/learning/experiment/decisions/${dashboard.decisionId}/choice`, {
+          method: 'PUT', generation: workspace.value.generation,
+          data: { family: suggestion.family, source: suggestion.policyVersion === 'hibrido-v2' ? 'HYBRID' : 'BASELINE',
+            problemId: suggestion.problemId },
+        });
+        window.location.hash = `/reto/${session.problemId}${session.review ? '?repaso=1' : ''}`;
+        return;
+      } catch { /* Sin vínculo con la comparativa: se abre el reto igualmente. */ }
+    }
+    if (suggestion.problemId) window.location.hash = `/reto/${suggestion.problemId}`;
+  }
 
   return <>
     <Title title="Tu espacio de práctica" action={<a className="button" href="#/catalogo"><BookOpen size={17}/> Explorar catálogo</a>}>
@@ -61,6 +76,7 @@ export function Home() {
     <div className="home-bottom">
       <section className="panel recommendations">
         <div className="panel-head"><div><h2>Tres formas de avanzar</h2><p>Elige según lo que quieras trabajar hoy.</p></div></div>
+        {dashboard?.fallbackFamilies?.length ? <p className="muted">Sin motor adaptativo disponible para estas familias ({dashboard.fallbackFamilies.join(', ')}): se muestra la recomendación convencional.</p> : null}
         {!dashboard ? <LoadState error={data.error} retry={data.reload}/> :
           <ul className="recommendation-list">{dashboard.suggestions.map((suggestion, index) => <li key={suggestion.kind}>
             <span className="recommendation-number">0{index + 1}</span>
@@ -68,9 +84,10 @@ export function Home() {
               <p className="recommendation-kind">{suggestion.kind}</p>
               <h3>{suggestion.title ?? 'Datos insuficientes'}</h3>
               <p>{suggestion.reason}</p>
+              {!blind && suggestion.policyVersion && <p className="mono muted">{suggestion.policyVersion}</p>}
               {suggestion.evidence.length > 0 && <p className="mono evidence">Evidencia: {suggestion.evidence.length} intento(s) reciente(s)</p>}
             </div>
-            {suggestion.problemId && <a className="icon-button" aria-label={`Abrir ${suggestion.title}`} href={`#/reto/${suggestion.problemId}`}><ArrowRight size={19}/></a>}
+            {suggestion.problemId && <button className="icon-button" aria-label={`Practicar ${suggestion.title}`} onClick={() => void openSuggestion(suggestion)}><ArrowRight size={19}/></button>}
           </li>)}</ul>}
       </section>
       <section className="panel week">

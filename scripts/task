@@ -1,0 +1,154 @@
+#!/usr/bin/env bash
+# Flujo local exclusivo del repositorio Algora.
+set -euo pipefail
+repo=ifonlob/Algora
+export GH_HOST=github.com
+script_dir=$(cd "$(dirname "$0")" && pwd)
+fail() { printf 'Error: %s\n' "$*" >&2; exit 1; }
+usage() {
+    cat <<'HELP'
+scripts/task start RAMA             Crea/reutiliza un worktree desde origin/develop.
+scripts/task check                  Maven verify, build web, sintaxis y revisión del diff.
+scripts/task pr [--dry-run] TÍTULO ARCHIVO  Previsualiza o publica HEAD y crea/actualiza el PR.
+scripts/task ci                     Consulta los checks del PR de la rama.
+scripts/task review                 Muestra metadatos, archivos y checks de ese PR.
+scripts/task attempt                Reserva un intento local de corrección de CI para ese PR.
+scripts/task ready                  Exige CI Gate verde del HEAD publicado y PR integrable.
+scripts/prepare-release.sh --help   Preparación local de la distribución.
+HELP
+}
+case "${1:-}" in ''|-h|--help) usage; exit 0;; esac
+command=$1
+shift
+if [[ ${1:-} == --help ]]; then usage; exit 0; fi
+root=$(git rev-parse --show-toplevel) || fail 'No hay repositorio Git.'
+cd "$root"
+authorized_url() {
+    case "${1%.git}" in
+        https://github.com/ifonlob/Algora|git@github.com:ifonlob/Algora|ssh://git@github.com/ifonlob/Algora) ;;
+        *) fail 'origin no corresponde exclusivamente a github.com/ifonlob/Algora.';;
+    esac
+}
+for mode in fetch push; do
+    flags=(--all)
+    if [[ $mode == push ]]; then flags+=(--push); fi
+    urls=$(git remote get-url "${flags[@]}" origin)
+    authorized_url "$urls"
+done
+task_branch() {
+    [[ $1 =~ ^(feature|fix|refactor|docs|test|ci|release|hotfix)/[a-z0-9][a-z0-9-]*$ ]] ||
+        fail 'Usa tipo/descripcion-en-minusculas (véase la guía).'
+    git check-ref-format --branch "$1" >/dev/null
+}
+case "$command" in
+start)
+    [[ $# == 1 ]] || fail 'Indica una rama.'
+    branch=$1
+    task_branch "$branch"
+    git fetch --no-tags origin
+    git show-ref --verify --quiet refs/remotes/origin/develop || fail 'Falta origin/develop: confirmar base con el propietario.'
+    if git show-ref --verify --quiet "refs/heads/$branch"; then
+        location=$(git for-each-ref --format='%(worktreepath)' "refs/heads/$branch")
+        if [[ -n $location ]]; then
+            printf 'Worktree activo: %s\n' "$location"
+            git -C "$location" status --short --branch
+            exit 0
+        fi
+    fi
+    common=$(git rev-parse --path-format=absolute --git-common-dir)
+    path="$(dirname "$common")-tasks/${branch/\//-}"
+    if git show-ref --verify --quiet "refs/heads/$branch"; then
+        git worktree add "$path" "$branch"
+    elif git show-ref --verify --quiet "refs/remotes/origin/$branch"; then
+        git worktree add --track -b "$branch" "$path" "origin/$branch"
+    else
+        git worktree add --no-track -b "$branch" "$path" origin/develop
+    fi
+    printf 'Worktree: %s\n' "$path"
+    ;;
+check)
+    [[ $# == 0 ]] || fail 'check no recibe argumentos.'
+    git diff --check
+    git diff --cached --check
+    git diff --check origin/develop...HEAD
+    (cd backend && bash mvnw -B verify)
+    (cd frontend && npm ci && npm run build)
+    python3 -m compileall -q runner
+    bash -n scripts/task
+    sh -n runner/sandbox.sh
+    ;;
+pr|ci|review|ready|attempt)
+    branch=$(git symbolic-ref --quiet --short HEAD) || fail 'HEAD no está asociado a una rama.'
+    task_branch "$branch"
+    command -v gh >/dev/null || fail 'Instala GitHub CLI y ejecuta gh auth login.'
+    gh auth status --hostname github.com >/dev/null 2>&1 || fail 'Ejecuta gh auth login --hostname github.com.'
+    [[ $(gh repo view "$repo" --json nameWithOwner --jq .nameWithOwner) == "$repo" ]] || fail 'Repositorio inesperado.'
+    find_pr() {
+        gh pr list --repo "$repo" --state open --head "$branch" --base develop \
+            --json number,headRepositoryOwner --jq '.[] | select(.headRepositoryOwner.login=="ifonlob") | .number'
+    }
+    if [[ $command == pr ]]; then
+        preview=false
+        if [[ ${1:-} == --dry-run ]]; then preview=true; shift; fi
+        [[ $# == 2 && -n $1 && -s $2 && -f $2 ]] || fail 'Indica título y archivo de descripción no vacío (ruta desde la raíz).'
+        [[ -z $(git status --porcelain) ]] || fail 'Quedan cambios locales: revisa y guarda solo los de la tarea.'
+        git fetch --no-tags origin
+        [[ $(git rev-list --count origin/develop..HEAD) -gt 0 ]] || fail 'No hay commits propios.'
+        # Un secreto añadido y retirado antes de HEAD también viajaría con la rama.
+        python3 "$script_dir/ci/publication.py"
+        revisions=$(git rev-list origin/develop..HEAD)
+        while IFS= read -r revision; do
+            python3 "$script_dir/ci/publication.py" "$revision"
+        done <<< "$revisions"
+        other=$(gh pr list --repo "$repo" --state open --head "$branch" \
+            --json number,baseRefName,headRepositoryOwner --jq '.[] | select(.headRepositoryOwner.login=="ifonlob" and .baseRefName!="develop") | .number')
+        [[ -z $other ]] || fail 'La rama ya tiene un PR a otra base; revisa su alcance.'
+        if "$preview"; then
+            git push --dry-run --no-follow-tags origin "HEAD:refs/heads/$branch"
+            printf 'Destino: %s (%s → develop); PR abierto: %s\n' "$repo" "$branch" "$(find_pr)"
+            exit 0
+        fi
+        git push --no-follow-tags origin "HEAD:refs/heads/$branch"
+        number=$(find_pr)
+        if [[ -z $number ]]; then
+            gh pr create --repo "$repo" --draft --head "$branch" --base develop --title "$1" --body-file "$2"
+        else
+            # REST evita que clientes antiguos consulten GitHub Projects Classic.
+            gh api --method PATCH "repos/$repo/pulls/$number" -f "title=$1" -F "body=@$2" --jq .html_url
+        fi
+        exit
+    fi
+    [[ $# == 0 ]] || fail 'No se admiten argumentos adicionales.'
+    number=$(find_pr)
+    [[ $number =~ ^[0-9]+$ ]] || fail 'No hay un único PR abierto de esta rama a develop.'
+    case "$command" in
+        attempt)
+            limit=${ALGORA_CI_MAX_ATTEMPTS:-3}
+            [[ $limit =~ ^[1-9][0-9]?$ ]] || fail 'ALGORA_CI_MAX_ATTEMPTS debe estar entre 1 y 99.'
+            counter="$(git rev-parse --path-format=absolute --git-common-dir)/algora-ci-pr-$number"
+            exec 9>"$counter.lock"
+            flock -x 9
+            used=0
+            if [[ -f $counter ]]; then read -r used < "$counter"; fi
+            [[ $used =~ ^[0-9]+$ && $used -lt $limit ]] || fail 'Límite de correcciones alcanzado; documenta el bloqueo.'
+            echo "$((used + 1))" > "$counter"
+            printf 'Intento %s de %s para PR #%s\n' "$((used + 1))" "$limit" "$number";;
+        review)
+            gh pr view "$number" --repo "$repo" --json title,baseRefName,headRefOid,isDraft,url
+            gh pr diff "$number" --repo "$repo" --name-only
+            gh pr checks "$number" --repo "$repo";;
+        ci) gh pr checks "$number" --repo "$repo";;
+        ready)
+            meta=$(gh pr view "$number" --repo "$repo" --json headRefOid,statusCheckRollup,mergeStateStatus,isDraft)
+            jq -e --arg sha "$(git rev-parse HEAD)" '
+              .headRefOid==$sha and
+              (.mergeStateStatus=="CLEAN" or .mergeStateStatus=="DRAFT") and
+              ([.statusCheckRollup[]|select(.name=="CI Gate" and .workflowName=="Algora CI")]|length==1) and
+              all(.statusCheckRollup[]; .conclusion=="SUCCESS" or .state=="SUCCESS")
+            ' <<<"$meta" >/dev/null || fail 'HEAD, CI Gate o checks no permiten marcar listo.'
+            if [[ $(jq -r '.isDraft' <<<"$meta") == false ]]; then exit 0; fi
+            gh pr ready "$number" --repo "$repo";;
+    esac
+    ;;
+*) usage >&2; exit 2;;
+esac

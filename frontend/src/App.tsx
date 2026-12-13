@@ -1,6 +1,6 @@
 import { Component, lazy, Suspense, useEffect, useState, useSyncExternalStore } from 'react';
 import type { PropsWithChildren } from 'react';
-import { BookOpen, CalendarDays, ChartNoAxesColumn, CodeXml, House, LockKeyhole, Moon, Settings2, Sun } from 'lucide-react';
+import { BookOpen, CalendarDays, ChartNoAxesColumn, House, LockKeyhole, Moon, Settings2, Sun } from 'lucide-react';
 import { download, stored, useRemote, writeStored } from './api';
 import { CatalogScreen, Home } from './CatalogScreen';
 import { Plan, Progress, Settings } from './LearningScreens';
@@ -73,7 +73,7 @@ export function App() {
     }}>Saltar al contenido</a>
     <aside className="sidebar">
       <a className="brand" href="#/" aria-label="Algora, inicio">
-        <span className="brand-mark"><CodeXml size={22} strokeWidth={2.2} /></span>
+        <span className="brand-mark" aria-hidden="true" />
         <span>Algora<small>CUADERNO DE PRÁCTICA</small></span>
       </a>
       <nav className="main-nav" aria-label="Navegación principal">
@@ -104,13 +104,15 @@ export function App() {
           <ViewBoundary key={location}><Suspense fallback={<LoadState text="Abriendo el editor…"/>}>
             {problem && <Practice key={`${workspace.generation}:${problem[1]}:${params.get('repaso') ?? ''}`}
               id={Number(problem[1])} workspace={workspace} services={services.value} display={display}
-              review={params.has('repaso')} initialRun={params.get('ejecucion')} catalogHref={catalogHref} />}
-            {location === '/' && <Home />}
+              review={params.has('repaso')} initialRun={params.get('ejecucion')} catalogHref={catalogHref}
+              reloadServices={services.reload} />}
+            {location === '/' && <Home blind={display.blind} />}
             {location === '/catalogo' && <CatalogScreen key={topic} blind={display.blind} initialConcept={topic} />}
-            {location === '/progreso' && <Progress workspace={workspace} onWorkspace={setWorkspace} />}
+            {location === '/progreso' && <Progress workspace={workspace} onWorkspace={setWorkspace} blind={display.blind} />}
             {location === '/plan' && <Plan workspace={workspace} onWorkspace={setWorkspace} />}
             {location === '/ajustes' && <Settings workspace={workspace} services={services.value} display={display}
-              onDisplay={setDisplay} onWorkspace={setWorkspace} />}
+              onDisplay={setDisplay} onWorkspace={setWorkspace} reloadServices={services.reload}
+              servicesLoading={services.loading} />}
             {!problem && !navigation.some(item => item.path === location) &&
               <LoadState error="No existe esta página. Puedes volver al inicio desde el menú."/>}
           </Suspense></ViewBoundary>}

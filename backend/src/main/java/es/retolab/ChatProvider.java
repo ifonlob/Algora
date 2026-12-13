@@ -1,57 +1,140 @@
 package es.retolab;
 
+import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.databind.JsonNode;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Size;
 import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpRequest;
 import java.time.Duration;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.UUID;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
+import java.util.stream.Stream;
 import org.springframework.stereotype.Component;
 
 @Component
 class ChatProvider implements AIProvider {
-    private final RetolabApplication.Settings settings;
+    private static final URI NVIDIA = URI.create("https://integrate.api.nvidia.com/v1");
+    enum Source { NVIDIA, SERVER }
+    record Change(@NotNull UUID version, @NotNull Source source, @NotBlank @Size(max = 200) String model,
+                  @JsonProperty(access = JsonProperty.Access.WRITE_ONLY) @NotBlank @Size(max = 2048) String apiKey) {
+        @Override public String toString() { return "Cambio de proveedor del tutor"; }
+    }
+    private record Connection(URI endpoint, String key, Info info) {
+        @Override public String toString() { return info.toString(); }
+    }
+
     private final Db db;
-    private final URI endpoint;
-    private final Info info;
+    private final URI serverEndpoint;
+    private final RetolabApplication.Settings settings;
+    private final AtomicReference<Connection> active;
 
     ChatProvider(RetolabApplication.Settings settings, Db db) {
         this.settings = settings;
         this.db = db;
-        endpoint = URI.create(settings.aiUrl().strip().replaceFirst("/+$", ""));
-        boolean local = "127.0.0.1".equals(endpoint.getHost()) || "localhost".equals(endpoint.getHost());
-        boolean allowed = endpoint.getHost() != null && endpoint.getUserInfo() == null && endpoint.getQuery() == null
-                && endpoint.getFragment() == null && (("https".equals(endpoint.getScheme()) && !local)
-                    || ("http".equals(endpoint.getScheme()) && local)) && "/v1".equals(endpoint.getPath());
-        info = new Info(allowed && !settings.aiModel().isBlank() && (local || !settings.aiKey().isBlank()),
-                local ? "Proveedor local compatible" : "Proveedor Chat Completions",
-                settings.aiModel(), endpoint.getHost(), local);
+        serverEndpoint = approvedEndpoint(settings.aiUrl());
+        active = new AtomicReference<>(serverConnection());
     }
 
-    @Override public Info info() { return info; }
+    private static URI approvedEndpoint(String url) {
+        final URI endpoint;
+        try {
+            endpoint = URI.create(url.strip().replaceFirst("/+$", ""));
+        } catch (IllegalArgumentException error) {
+            return null;
+        }
+        boolean local = local(endpoint);
+        boolean allowed = endpoint.getHost() != null && endpoint.getUserInfo() == null && endpoint.getQuery() == null
+                && endpoint.getFragment() == null && "/v1".equals(endpoint.getPath())
+                && (local ? "http".equals(endpoint.getScheme()) : "https".equals(endpoint.getScheme()));
+        return allowed ? endpoint : null;
+    }
+
+    private static boolean local(URI endpoint) {
+        return endpoint != null && ("127.0.0.1".equals(endpoint.getHost()) || "localhost".equals(endpoint.getHost()));
+    }
+
+    private Connection serverConnection() {
+        return connection(serverEndpoint, settings.aiModel(), settings.aiKey(), false);
+    }
+
+    private Connection connection(URI endpoint, String model, String key, boolean temporary) {
+        boolean local = local(endpoint);
+        boolean configured = endpoint != null && !model.isBlank() && (local || !key.isBlank());
+        String provider = NVIDIA.equals(endpoint) ? "NVIDIA API Catalog" :
+                local ? "Proveedor local compatible" : "Proveedor Chat Completions";
+        return new Connection(endpoint, key, new Info(configured, provider, model,
+                endpoint == null ? null : endpoint.toString(), local, UUID.randomUUID(), temporary,
+                serverEndpoint == null ? null : serverEndpoint.toString()));
+    }
+
+    @Override public Info info() { return active.get().info(); }
+
+    Info configure(UUID workspace, Change input) {
+        URI endpoint = input.source() == Source.NVIDIA ? NVIDIA : serverEndpoint;
+        if (endpoint == null) throw Api.invalid("Configura una URL válida para el proveedor del servidor.");
+        String model = input.model().strip();
+        String key = input.apiKey().strip();
+        if (!model.matches("[A-Za-z0-9._:/-]+") || !key.matches("[\\x21-\\x7e]+")) {
+            throw Api.invalid("Revisa el identificador del modelo y la clave API.");
+        }
+        return db.write(workspace, () -> replace(input.version(), connection(endpoint, model, key, true)));
+    }
+
+    Info remove(UUID workspace, UUID version) {
+        return db.write(workspace, () -> replace(version, serverConnection()));
+    }
+
+    private Info replace(UUID version, Connection next) {
+        Tutor.lockQueue(db);
+        Connection current = active.get();
+        if (!current.info().version().equals(version)) {
+            throw new Api(409, "proveedor_cambiado", "La configuración del tutor cambió. Comprueba el proveedor y vuelve a intentarlo.");
+        }
+        db.sql.update("""
+                UPDATE tutoring SET state='CANCELED'
+                WHERE provider_version=? AND state IN ('QUEUED','RUNNING')
+                """, version);
+        active.set(next);
+        return next.info();
+    }
 
     @Override
-    public Answer explain(String instructions, JsonNode context, boolean allowCode, BooleanSupplier canceled)
+    public Answer explain(UUID version, String instructions, JsonNode context, boolean allowCode, BooleanSupplier canceled)
             throws IOException, InterruptedException {
+        Connection connection = active.get();
+        Info info = connection.info();
+        if (!info.version().equals(version)) throw new CancellationException();
         if (!info.configured()) throw new IOException("Proveedor no configurado");
-        var models = exchange("/models", null, 7, canceled).path("data");
+        BooleanSupplier obsolete = () -> active.get() != connection || canceled.getAsBoolean();
+        var models = exchange(connection, "/models", null, 7, obsolete).path("data");
         boolean available = false;
         for (JsonNode model : models) if (info.model().equals(model.path("id").asText())) available = true;
-        if (!available) throw new IOException("Modelo no encontrado");
+        if (!available) throw new Failure("El proveedor no lista el modelo configurado. Comprueba su identificador.");
 
         var properties = Map.of("observation", Map.of("type", "string"), "hypothesis", Map.of("type", "string"),
                 "nextStep", Map.of("type", "string"), "proposedCode", Map.of("type", List.of("string", "null")));
         var schema = Map.of("type", "object", "additionalProperties", false,
                 "properties", properties, "required", List.of("observation", "hypothesis", "nextStep", "proposedCode"));
-        var request = Map.of(
-                "model", info.model(), "store", false, "max_completion_tokens", allowCode ? 1800 : 650,
+        var request = new LinkedHashMap<String, Object>(Map.of(
+                "model", info.model(),
                 "messages", List.of(Map.of("role", "system", "content", instructions),
                         Map.of("role", "user", "content", db.encode(context))),
                 "response_format", Map.of("type", "json_schema", "json_schema",
-                        Map.of("name", "orientacion", "strict", true, "schema", schema)));
-        JsonNode choice = exchange("/chat/completions", db.encode(request), 45, canceled).path("choices").path(0);
+                        Map.of("name", "orientacion", "strict", true, "schema", schema))));
+        boolean nvidia = NVIDIA.equals(connection.endpoint());
+        request.put(nvidia ? "max_tokens" : "max_completion_tokens", allowCode ? 1800 : 650);
+        if (!nvidia) request.put("store", false);
+        JsonNode choice = exchange(connection, "/chat/completions", db.encode(request), 45, obsolete).path("choices").path(0);
+        if (obsolete.getAsBoolean()) throw new CancellationException();
         String content = choice.path("message").path("content").asText("");
         if (content.isBlank() || !"stop".equals(choice.path("finish_reason").asText())) {
             throw new IOException("La respuesta llegó incompleta");
@@ -60,18 +143,29 @@ class ChatProvider implements AIProvider {
         if (answer.observation() == null || answer.hypothesis() == null || answer.nextStep() == null) {
             throw new IOException("Respuesta fuera de formato");
         }
+        if (!connection.key().isBlank() &&
+                Stream.of(answer.observation(), answer.hypothesis(), answer.nextStep(), answer.proposedCode())
+                        .filter(Objects::nonNull).anyMatch(text -> text.contains(connection.key()))) {
+            throw new Failure("El proveedor incluyó la credencial en su respuesta. Algora descartó la respuesta.");
+        }
         String code = allowCode ? Db.checkedText(answer.proposedCode(), 65536, "La propuesta") : null;
         return new Answer(clean(answer.observation(), 1800), clean(answer.hypothesis(), 1800),
                 clean(answer.nextStep(), 2400), code);
     }
 
-    private JsonNode exchange(String path, String body, int seconds, BooleanSupplier canceled)
+    private JsonNode exchange(Connection connection, String path, String body, int seconds, BooleanSupplier canceled)
             throws IOException, InterruptedException {
-        var request = HttpRequest.newBuilder(URI.create(endpoint + path)).timeout(Duration.ofSeconds(seconds));
-        if (!settings.aiKey().isBlank()) request.header("Authorization", "Bearer " + settings.aiKey());
+        var request = HttpRequest.newBuilder(URI.create(connection.endpoint() + path)).timeout(Duration.ofSeconds(seconds));
+        if (!connection.key().isBlank()) request.header("Authorization", "Bearer " + connection.key());
         if (body != null) request.header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofString(body));
         var response = Http.send(request.build(), 1024 * 1024, seconds, canceled);
-        if (response.statusCode() / 100 != 2) throw new IOException("No se pudo consultar al proveedor");
+        switch (response.statusCode()) {
+            case 401, 403 -> throw new Failure("El proveedor rechazó el acceso. Comprueba la clave y los permisos del modelo.");
+            case 429 -> throw new Failure("El proveedor limitó la consulta. Comprueba tu cuota antes de reintentar.");
+            default -> {
+                if (response.statusCode() / 100 != 2) throw new IOException("No se pudo consultar al proveedor");
+            }
+        }
         return db.json.readTree(response.body());
     }
 

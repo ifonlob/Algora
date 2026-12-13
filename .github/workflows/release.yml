@@ -4,6 +4,8 @@ on:
     branches: [develop, main]
     paths:
       - '.github/workflows/release.yml'
+      - 'backend/mvnw'
+      - 'backend/.mvn/wrapper/maven-wrapper.properties'
       - 'scripts/*-release.sh'
       - 'docs/distribucion.md'
   workflow_dispatch:

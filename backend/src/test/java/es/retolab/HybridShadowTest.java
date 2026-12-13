@@ -569,6 +569,44 @@ class HybridShadowTest {
         }
     }
 
+    @ParameterizedTest
+    @CsvSource({"40001,3", "23514,1"})
+    void persistentProjectionFailureKeepsFallbackAndBoundsRetries(String sqlState, int attempts) throws Exception {
+        classified(609631, List.of("Bucles"), 1);
+        preferences(List.of("Bucles"));
+        observation(609631, "Bucles", OffsetDateTime.now(ZoneOffset.UTC).minusMinutes(1));
+        jdbc.execute("CREATE SEQUENCE fixture_hybrid_attempts");
+        jdbc.execute("""
+                CREATE FUNCTION fixture_hybrid_failure() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN
+                    PERFORM nextval('fixture_hybrid_attempts');
+                    RAISE EXCEPTION 'Fallo controlado de proyección' USING ERRCODE = TG_ARGV[0];
+                END;
+                $$;
+                """);
+        jdbc.execute("""
+                CREATE TRIGGER fixture_hybrid_failure BEFORE INSERT ON elo_shadow_snapshot
+                FOR EACH ROW EXECUTE FUNCTION fixture_hybrid_failure('%s')
+                """.formatted(sqlState));
+        try {
+            recommendationEndpoints(new AdaptiveDecisions(dbWrapper, learning, hybrid))
+                    .perform(get("/api/v1/learning/experiment/dashboard/main"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.recommenderPolicy").value("recomendaciones-v2"))
+                    .andExpect(jsonPath("$.fallbackFamilies[0]").value("ALL"))
+                    .andExpect(jsonPath("$.suggestions[0].problemId").value(609631))
+                    .andExpect(jsonPath("$.decisionId").value(nullValue()));
+            // Una secuencia permite contar intentos incluyendo las transacciones revertidas.
+            assertThat(jdbc.queryForObject("SELECT last_value FROM fixture_hybrid_attempts", Long.class)).isEqualTo(attempts);
+            assertThat(jdbc.queryForObject("SELECT count(*) FROM adaptive_decision", Integer.class)).isZero();
+            assertThat(jdbc.queryForObject("SELECT count(*) FROM elo_anchor", Integer.class)).isZero();
+        } finally {
+            jdbc.execute("DROP TRIGGER fixture_hybrid_failure ON elo_shadow_snapshot");
+            jdbc.execute("DROP FUNCTION fixture_hybrid_failure()");
+            jdbc.execute("DROP SEQUENCE fixture_hybrid_attempts");
+        }
+    }
+
     @Test
     void emptyDatabaseReturnsDeclaredFamiliesWithoutCandidatesOrError() {
         var report = hybrid.shadow(OffsetDateTime.now(ZoneOffset.UTC));

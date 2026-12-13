@@ -1627,5 +1627,6 @@ Secuencia reproducida en PostgreSQL desechable, con las cabeceras de escritura d
 ### Regresión al cerrar la primera sesión (R-611)
 
 - `HybridShadowTest` reproduce en PostgreSQL 17 el conflicto de serialización entre una proyección Elo concurrente y la foto híbrida: antes del arreglo, `dashboard/main` devolvía `ALL` con `CannotAcquireLockException` y `hybrid/shadow` respondía 500. Los casos cubren tanto el alta del ancla como la actualización de la proyección.
+- Un fallo persistente `40001` agota los tres intentos; otro SQLSTATE no se reintenta. En ambos casos se conserva la recomendación convencional sin capturar una decisión ni dejar un ancla parcial.
 - El cierre real del servicio se prueba desde cero sesiones con una resolución autónoma, una asistida y una ejecución sin testigo elegible. Sin objetivos ni repasos vencidos, NEXT sustituye el reto practicado por otro de nivel 1. Los factores ausentes no pesan, un cierre repetido conserva una sola observación y recargar reutiliza la decisión nueva.
 - En Playwright, sobre una base desechable y con un ejecutor controlado, se comprobó el recorrido de Inicio a la primera práctica, el cierre, la recomendación actualizada en Inicio, la sesión en Plan y la comparativa híbrida en Progreso. Este ensayo comprueba la integración de las pantallas, no el aislamiento del ejecutor ni la eficacia del motor.

@@ -521,8 +521,11 @@ class Learning {
         addPool(candidates, Hybrid.FAMILY_REINFORCE, computation.reinforcePool(), reviewDates);
         addPool(candidates, Hybrid.FAMILY_NEXT, computation.nextPool(), reviewDates);
         boolean cold = candidates.isEmpty() && data.activity().stream().allMatch(a -> a.runs().isEmpty());
-        if (cold) {
+        if (candidates.isEmpty()) {
+            // Una ejecución reciente puede cerrar el arranque en frío sin aportar
+            // objetivos, repasos ni prerrequisitos para las familias convencionales.
             var starters = computation.eligible().stream().filter(e -> level(e.activity()) == 1)
+                    .filter(e -> e.activity().runs().isEmpty())
                     .sorted(Comparator.comparingInt(e -> e.activity().problem().id())).toList();
             addPool(candidates, Hybrid.FAMILY_NEXT, starters, reviewDates);
         }

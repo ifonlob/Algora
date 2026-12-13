@@ -4,7 +4,7 @@
 
 ## Relación con la documentación maestra
 
-Este documento registra la arquitectura **concreta**, fuentes, contratos y parámetros locales documentados. [ARCHITECTURE.md](../ARCHITECTURE.md) establece la arquitectura de referencia y sus invariantes; [SPEC.md](../SPEC.md) define requisitos; [ROADMAP.md](../ROADMAP.md) prioriza cambios; [DESIGN.md](../DESIGN.md) gobierna la interfaz; [AGENTS.md](../AGENTS.md) define el proceso. [verificacion.md](verificacion.md) conserva evidencia y procedimientos de prueba. Ante discrepancias, inspeccionar código, migraciones y configuración; no cambiar el comportamiento solo para reconciliar textos. Actualizar conjuntamente los documentos afectados. Las versiones y cifras sin otra fecha o alcance explícitos son históricas.
+Este documento registra la arquitectura **concreta**, fuentes, contratos y parámetros locales documentados. [ARCHITECTURE.md](../ARCHITECTURE.md) establece la arquitectura de referencia y sus invariantes; [SPEC.md](../SPEC.md) define requisitos; [ROADMAP.md](../ROADMAP.md) prioriza cambios; [DESIGN.md](../DESIGN.md) gobierna la interfaz; la [guía de desarrollo](development-workflow.md) define el proceso. [verificacion.md](verificacion.md) conserva evidencia y procedimientos de prueba. Ante discrepancias, inspeccionar código, migraciones y configuración; no cambiar el comportamiento solo para reconciliar textos. Actualizar conjuntamente los documentos afectados. Las versiones y cifras sin otra fecha o alcance explícitos son históricas.
 
 ## Componentes
 

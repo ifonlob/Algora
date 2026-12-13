@@ -9,7 +9,7 @@
 | Base | Estado funcional facilitado el 5 de diciembre de 2026 |
 | Enfoque | Incrementos pequeños, verificables y compatibles con datos existentes |
 | Alcance actual | Local, privado, monousuario; Java, C y C++ |
-| Referencias | `SPEC.md`, `ARCHITECTURE.md`, `DESIGN.md`, `AGENTS.md`, `PRODUCT.md`, `README.md`, `docs/arquitectura.md`, `docs/verificacion.md` |
+| Referencias | `SPEC.md`, `ARCHITECTURE.md`, `DESIGN.md`, `PRODUCT.md`, `README.md`, `docs/arquitectura.md`, `docs/verificacion.md`, `docs/development-workflow.md` |
 
 ## 0. Cómo leer y mantener el roadmap
 
@@ -158,7 +158,7 @@ dependencia de M2–M4; se mantienen las demás dependencias del roadmap.
 - [x] Mantener funciones esenciales sin IA, y guardar con runner indisponible si API funciona.
 - [x] Ningún P0 conocido sin mitigación. La verificación con proveedor externo (R-405, P1) queda en M4 y no bloquea la base local.
 
-**Requisitos:** F-005–013, F-016–017; NF-001–004, NF-007, NF-009, NF-012. **Invariantes:** INV-01–05, INV-08–15. Roles: runner, security, backend, database, frontend y QA. Seleccionar especialistas según [AGENTS.md §6.1](AGENTS.md#61-selección-de-skills-y-auditorías-integrales).
+**Requisitos:** F-005–013, F-016–017; NF-001–004, NF-007, NF-009, NF-012. **Invariantes:** INV-01–05, INV-08–15. Roles: runner, security, backend, database, frontend y QA. Seleccionar especialistas según el [protocolo de selección de skills y auditorías, §6.1](https://github.com/ifonlob/Algora/blob/5e191aa827f1fd0cbde3e4626f7e516d3d110158/AGENTS.md#61-selección-de-skills-y-auditorías-integrales).
 
 ## 5. M2 — Catálogo completo en cobertura progresiva
 
@@ -491,7 +491,7 @@ Registrar valores reales; no fijar resultados objetivo hasta M0, salvo garantía
 | QA | Regresión, navegador, contratos y dependencias reales. | `test-driven-development`, `playwright-expert` o propiedades según el caso |
 | Seguridad / revisión | Auditoría independiente y revisión de invariantes. | `requesting-code-review`, `receiving-code-review`; `differential-review` para cambios sensibles |
 
-Estos roles son funciones, no agentes configurados. Para selección, permisos, concurrencia, contexto y revisión, aplicar [AGENTS.md §6.2](AGENTS.md#62-orquestador-y-subagentes) y consultar el [inventario operativo](docs/skills.md).
+Estos roles son funciones, no agentes configurados. Para selección, permisos, concurrencia, contexto y revisión, aplicar el [protocolo de orquestación y subagentes, §6.2](https://github.com/ifonlob/Algora/blob/5e191aa827f1fd0cbde3e4626f7e516d3d110158/AGENTS.md#62-orquestador-y-subagentes) y consultar el [inventario operativo](docs/skills.md).
 
 ## 16. Plantilla de tarea para el backlog
 
@@ -528,7 +528,7 @@ R-107 y M1 se cerraron con las evidencias del [apartado 4](#4-m1--estabilidad-se
 
 Una tarea pasa a HECHA cuando se ha confirmado alcance, criterios, implementación (o existencia previa), tests pertinentes, verificación real cuando procede, revisión de seguridad/integridad, ausencia de regresiones conocidas y actualización documental. Un resultado bloqueado por credenciales, servicios o entorno queda POR VERIFICAR/BLOQUEADA con explicación, nunca HECHA por un mock.
 
-Aplicar la [puerta de cierre de AGENTS.md](AGENTS.md#172-definition-of-done-del-incremento) y enlazar la evidencia actual en [docs/verificacion.md](docs/verificacion.md). Instalar o documentar una skill no cambia estados funcionales ni abre tareas nuevas por sí solo.
+Aplicar los [criterios de cierre del incremento, §17.2](https://github.com/ifonlob/Algora/blob/5e191aa827f1fd0cbde3e4626f7e516d3d110158/AGENTS.md#172-definition-of-done-del-incremento) y enlazar la evidencia actual en [docs/verificacion.md](docs/verificacion.md). Instalar o documentar una skill no cambia estados funcionales ni abre tareas nuevas por sí solo.
 
 Al cerrar un incremento: revisar hallazgos, actualizar estado y evidencia, registrar riesgos, medir impacto con método explícito y decidir próximo trabajo. Mantener el roadmap vivo; no inventar fechas de lanzamiento o prometer cobertura total. Si cambia un requisito, actualizar `SPEC.md`; si cambia un contrato, `ARCHITECTURE.md` y documentación detallada; si cambia diseño, `DESIGN.md` y CSS de forma coordinada.
 

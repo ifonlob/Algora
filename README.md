@@ -278,7 +278,7 @@ navegadores ni servicios de IA.
 
 ## Más información
 
-- [Protocolo de ingeniería y selección de skills](AGENTS.md).
+- [Flujo de trabajo de ingeniería](docs/development-workflow.md) e [inventario de skills](docs/skills.md).
 - [Inventario, procedencia y compatibilidad de skills](docs/skills.md).
 - [Arquitectura, fuentes y decisiones](docs/arquitectura.md).
 - [Pruebas reproducibles y alcance comprobado](docs/verificacion.md).

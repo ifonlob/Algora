@@ -15,11 +15,15 @@ import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.UUID;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.web.bind.annotation.*;
 
 @RestController
 @RequestMapping("/api/v1/learning/experiment")
 class AdaptiveDecisionApi {
+    private static final Logger log = LoggerFactory.getLogger(AdaptiveDecisionApi.class);
+
     record Choice(@NotNull @Pattern(regexp = "REVIEW|REINFORCE|NEXT") String family,
                   @NotNull AdaptiveDecisions.Source source, @Min(100) int problemId) {}
 
@@ -72,6 +76,8 @@ class AdaptiveDecisionApi {
         try {
             return compose(node, base, workspace);
         } catch (RuntimeException failure) {
+            log.warn("Recomendador híbrido no disponible; se usa la referencia convencional ({})",
+                    failure.getClass().getSimpleName());
             node.put("recommenderPolicy", Learning.SUGGESTION_POLICY);
             node.set("fallbackFamilies", db.json.valueToTree(List.of("ALL")));
             node.putNull("decisionId");

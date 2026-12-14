@@ -26,9 +26,8 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 /**
  * Persistencia y lectura en sombra del prototipo Elo (R-608) sobre
  * PostgreSQL 17 real: elegibilidad de primera oportunidad por problema,
- * anclas congeladas por huella de la observación, snapshot reconstruible
- * y reconstrucción idéntica tras exportar/restaurar la copia v3 (anclas y
- * snapshot no entran en la copia).
+ * anclas congeladas por huella de la observación, caché V11 ignorada
+ * y reconstrucción idéntica tras exportar/restaurar la copia v3.
  */
 @Testcontainers
 class EloShadowTest {
@@ -78,8 +77,8 @@ class EloShadowTest {
         jdbc.update("DELETE FROM elo_anchor");
         jdbc.update("DELETE FROM learning_observation");
         jdbc.update("DELETE FROM practice_session");
-        jdbc.update("DELETE FROM problem_source");
         jdbc.update("DELETE FROM study");
+        jdbc.update("DELETE FROM problem_source");
         jdbc.update("DELETE FROM problem");
         jdbc.update("UPDATE workspace SET settings='{}'::jsonb");
     }
@@ -147,6 +146,20 @@ class EloShadowTest {
                 source, source, realClassificationVersion(problemId), finishedAt);
     }
 
+    private void materialize() {
+        dbWrapper.replace(null, () -> {
+            shadow.rebuildAfterRestore();
+            return null;
+        });
+    }
+
+    private void seedLegacySnapshot(UUID sessionId, OffsetDateTime finishedAt) {
+        jdbc.update("""
+                INSERT INTO elo_shadow_snapshot(policy_version,rating,applied,last_finished_at,last_session_id,params)
+                VALUES ('elo-v1',999,1,?,?,'{}'::jsonb)
+                """, finishedAt, sessionId);
+    }
+
     /** Oráculo independiente: fórmula clásica literal sobre los eventos aplicados. */
     private double expectedRating(List<double[]> appliedDifficultyScore) {
         double rating = 1200.0;
@@ -179,6 +192,7 @@ class EloShadowTest {
         observation(608002, "INCLUDED", "REVIEW", "REVIEWED", "Bucles",
                 source2, source2, realClassificationVersion(608002), BASE.plusDays(7)); // repaso: nunca actualiza
 
+        materialize();
         var report = shadow.shadow();
 
         assertThat(report.mode()).isEqualTo("shadow");
@@ -223,20 +237,11 @@ class EloShadowTest {
         // Banda hipótesis 0.60–0.80: soporte = 1 de 2 aplicadas (solo la segunda).
         assertThat(report.bandSupport()).isEqualTo(1);
 
-        // Snapshot persistido: rating, aplicadas, última aplicada y params versionados.
-        var row = jdbc.queryForMap("""
-                SELECT rating, applied, last_session_id, last_finished_at, params
-                FROM elo_shadow_snapshot WHERE policy_version='elo-v1'
-                """);
-        assertThat(((Number) row.get("rating")).doubleValue()).isCloseTo(expectedFinal, offset(1e-9));
-        assertThat(((Number) row.get("applied")).intValue()).isEqualTo(2);
-        assertThat(row.get("last_session_id")).isEqualTo(p2applied);
-        assertThat(((java.sql.Timestamp) row.get("last_finished_at")).toInstant())
-                .isEqualTo(BASE.plusDays(4).toInstant());
-        var params = new ObjectMapper().readTree(row.get("params").toString());
-        assertThat(params.path("k").asDouble()).isEqualTo(32.0);
-        assertThat(params.path("initialRating").asDouble()).isEqualTo(1200.0);
-        assertThat(params.path("difficultyByLevel").path("3").asDouble()).isEqualTo(1200.0);
+        assertThat(second.finishedAt().toInstant()).isEqualTo(BASE.plusDays(4).toInstant());
+        assertThat(report.params().k()).isEqualTo(32.0);
+        assertThat(report.params().initialRating()).isEqualTo(1200.0);
+        assertThat(report.params().difficultyForLevel(3)).isEqualTo(1200.0);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM elo_shadow_snapshot", Integer.class)).isZero();
 
         // Anclas congeladas solo para los problemas aplicados; sin fila fantasma
         // para el problema sin ancla.
@@ -255,6 +260,7 @@ class EloShadowTest {
         String source = reviewedProblem(608011, 2); // D=1000 en el primer uso
         anchoredObservation(608011, source, BASE);
 
+        materialize();
         var before = shadow.shadow();
         double ratingBefore = before.rating();
         assertThat(before.problems().getFirst().difficulty()).isEqualTo(1000.0);
@@ -300,7 +306,7 @@ class EloShadowTest {
     void restoreWithLevelOnlyChangeLeavesHistoricalOpportunityWithoutAnchor() throws Exception {
         String source = reviewedProblem(608013, 2);
         anchoredObservation(608013, source, BASE);
-        // Sin lectura sombra previa: el ancla aún no existe (creación perezosa).
+        // Dato histórico sin materialización: no hay ancla que sobreviva al cambio.
         assertThat(jdbc.queryForObject(
                 "SELECT count(*) FROM elo_anchor WHERE problem_id=608013", Integer.class)).isZero();
 
@@ -367,9 +373,11 @@ class EloShadowTest {
     }
 
     @Test
-    void recomputeWithNoAppliedDeletesStaleSnapshot() {
+    void noEvidenceIgnoresLegacySnapshotWithoutWritingOrDeletingIt() {
         String source = reviewedProblem(608041, 1);
-        anchoredObservation(608041, source, BASE);
+        UUID session = anchoredObservation(608041, source, BASE);
+        seedLegacySnapshot(session, BASE);
+        materialize();
         assertThat(shadow.shadow().counts().applied()).isEqualTo(1);
         assertThat(jdbc.queryForObject("SELECT count(*) FROM elo_shadow_snapshot", Integer.class)).isOne();
 
@@ -377,17 +385,21 @@ class EloShadowTest {
         var report = shadow.shadow();
         assertThat(report.rating()).isEqualTo(1200.0);
         assertThat(report.counts().applied()).isZero();
-        assertThat(jdbc.queryForObject("SELECT count(*) FROM elo_shadow_snapshot", Integer.class)).isZero();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM elo_shadow_snapshot", Integer.class)).isOne();
+        materialize();
+        assertThat(jdbc.queryForObject("SELECT rating FROM elo_shadow_snapshot", Double.class)).isEqualTo(999.0);
     }
 
     @Test
     void reconstructionAfterBackupV3RestoreIsIdentical() throws Exception {
         String source1 = reviewedProblem(608051, 2);
         String source2 = reviewedProblem(608052, 4);
-        anchoredObservation(608051, source1, BASE);
+        UUID first = anchoredObservation(608051, source1, BASE);
         anchoredObservation(608052, source2, BASE.plusDays(1));
         observation(608051, "INCLUDED", "REVIEW", "REVIEWED", "Bucles",
                 source1, source1, realClassificationVersion(608051), BASE.plusDays(2));
+        materialize();
+        seedLegacySnapshot(first, BASE);
         var before = shadow.shadow();
 
         var copy = backup.export();
@@ -410,6 +422,7 @@ class EloShadowTest {
         assertThat(after.counts()).isEqualTo(before.counts());
         assertThat(after.problems()).isEqualTo(before.problems());
         assertThat(after.bandSupport()).isEqualTo(before.bandSupport());
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM elo_shadow_snapshot", Integer.class)).isZero();
         assertThat(jdbc.queryForObject(
                 "SELECT level FROM elo_anchor WHERE problem_id=608051", Integer.class)).isEqualTo(2);
         assertThat(jdbc.queryForObject(
@@ -435,6 +448,70 @@ class EloShadowTest {
             events.add(new double[] {800.0 + ((i % 5) + 1 - 1) * 200.0, 1});
         }
         assertThat(report.rating()).isCloseTo(expectedRating(events), offset(1e-9));
+    }
+
+    @Test
+    void readsNeverInsertOrRewriteEloProjections() {
+        String source = reviewedProblem(608062, 3);
+        UUID session = anchoredObservation(608062, source, BASE);
+
+        assertThat(shadow.shadow().rating()).isEqualTo(1216.0);
+        assertThat(shadow.shadow().counts().applied()).isOne();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM elo_anchor", Integer.class)).isZero();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM elo_shadow_snapshot", Integer.class)).isZero();
+
+        materialize();
+        seedLegacySnapshot(session, BASE);
+        var anchorBefore = jdbc.queryForMap("SELECT xmin::text,ctid::text,created_at FROM elo_anchor");
+        var snapshotBefore = jdbc.queryForMap("SELECT xmin::text,ctid::text,computed_at FROM elo_shadow_snapshot");
+        assertThat(shadow.shadow().rating()).isEqualTo(1216.0);
+        assertThat(shadow.shadow().counts().applied()).isOne();
+        assertThat(jdbc.queryForMap("SELECT xmin::text,ctid::text,created_at FROM elo_anchor")).isEqualTo(anchorBefore);
+        assertThat(jdbc.queryForMap("SELECT xmin::text,ctid::text,computed_at FROM elo_shadow_snapshot")).isEqualTo(snapshotBefore);
+    }
+
+    @Test
+    void personalReviewWithNullSeedSourceStillUsesFrozenClassificationVersion() {
+        int id = 608063;
+        problemWithoutReviewedLevel(id);
+        jdbc.update("""
+                INSERT INTO study(problem_id,version,work,favorite,notes,private_statement,
+                    classification,classification_source_version)
+                VALUES (?,gen_random_uuid(),'NEW',false,'','',
+                    '{"level":3,"concepts":["Bucles"]}'::jsonb,?)
+                """, id, fingerprint(id));
+        observation(id, "INCLUDED", "AUTONOMOUS_SOLVED", "REVIEWED", "Bucles",
+                null, fingerprint(id), realClassificationVersion(id), BASE);
+
+        var report = shadow.shadow();
+        assertThat(report.rating()).isEqualTo(1216.0);
+        assertThat(report.problems()).singleElement().satisfies(problem -> {
+            assertThat(problem.level()).isEqualTo(3);
+            assertThat(problem.reviewedSource()).isNull();
+        });
+    }
+
+    @Test
+    void earlierEvidenceChangesReplayWithoutOverwritingLaterFrozenAnchor() {
+        String source = reviewedProblem(608064, 3);
+        UUID later = anchoredObservation(608064, source, BASE.plusDays(2));
+        materialize();
+        var originalAnchor = jdbc.queryForMap("SELECT xmin::text,ctid::text,difficulty FROM elo_anchor");
+
+        changeReviewedLevel(608064, 5);
+        UUID earlier = anchoredObservation(608064, source, BASE);
+        materialize();
+        var report = shadow.shadow();
+        assertThat(report.counts().applied()).isOne();
+        assertThat(report.counts().posteriorIgnored()).isOne();
+        assertThat(report.problems()).singleElement().satisfies(problem -> {
+            assertThat(problem.sessionId()).isEqualTo(earlier).isNotEqualTo(later);
+            assertThat(problem.level()).isEqualTo(5);
+        });
+        assertThat(report.rating()).isCloseTo(expectedRating(List.of(new double[]{1600.0, 1})), offset(1e-9));
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM elo_shadow_snapshot", Integer.class)).isZero();
+        assertThat(jdbc.queryForMap("SELECT xmin::text,ctid::text,difficulty FROM elo_anchor WHERE level=3"))
+                .isEqualTo(originalAnchor);
     }
 
     @Test

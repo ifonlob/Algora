@@ -1,8 +1,8 @@
 package es.retolab;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.offset;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.offset;
 import static org.awaitility.Awaitility.await;
 import static org.hamcrest.Matchers.nullValue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -16,15 +16,21 @@ import java.time.Duration;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.http.converter.json.MappingJackson2HttpMessageConverter;
@@ -165,6 +171,30 @@ class HybridShadowTest {
                 """, problemId, finishedAt.minusHours(1), finishedAt, rating);
     }
 
+    private String executionWitness(int problemId, String outcome) {
+        String code = "class Solution {}";
+        var revision = practice.addRevision(problemId, Language.JAVA, code, "Ejecución de prueba", "RUN", null);
+        var execution = jdbc.queryForObject("""
+                INSERT INTO execution(id,problem_id,revision_id,source_version,request_hash,state,comparator,profile,finished_at)
+                VALUES (gen_random_uuid(),?,?,?,'fixture','DONE','lf-exacto-v1','{}'::jsonb,clock_timestamp()) RETURNING id
+                """, UUID.class, problemId, revision.id(), fingerprint(problemId));
+        jdbc.update("""
+                INSERT INTO execution_case(problem_id,execution_id,test_id,attempt_id,position,result)
+                SELECT ?,?,id,gen_random_uuid(),0,jsonb_build_object('outcome',?::text)
+                FROM test_case WHERE problem_id=?
+                """, problemId, execution, outcome, problemId);
+        return code;
+    }
+
+    private static void waitFor(CountDownLatch latch) {
+        try {
+            if (!latch.await(15, TimeUnit.SECONDS)) throw new AssertionError("Barrera de prueba sin liberar");
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new AssertionError(interrupted);
+        }
+    }
+
     private void studyReviewAt(int problemId, LocalDate reviewAt) {
         jdbc.update("""
                 INSERT INTO study(problem_id,version,work,favorite,notes,review_at,private_statement)
@@ -177,9 +207,13 @@ class HybridShadowTest {
     }
 
     private MockMvc recommendationEndpoints(AdaptiveDecisions decisions) {
+        return recommendationEndpoints(decisions, hybrid);
+    }
+
+    private MockMvc recommendationEndpoints(AdaptiveDecisions decisions, HybridShadow ranking) {
         var workspace = new WorkspaceApi(catalog, practice, null, null, learning, null,
-                null, null, null, null, bktShadow, null, eloShadow, fsrsShadow, hybrid, null);
-        var dashboard = new AdaptiveDecisionApi(decisions, learning, hybrid, fsrsShadow, dbWrapper);
+                null, null, null, null, bktShadow, null, eloShadow, fsrsShadow, ranking, null);
+        var dashboard = new AdaptiveDecisionApi(decisions, learning, ranking, fsrsShadow, dbWrapper);
         return MockMvcBuilders.standaloneSetup(workspace, dashboard).setControllerAdvice(new ApiErrors())
                 .setMessageConverters(new MappingJackson2HttpMessageConverter(dbWrapper.json)).build();
     }
@@ -469,14 +503,23 @@ class HybridShadowTest {
 
     @ParameterizedTest
     @CsvSource({
-            "true,MATCH,AUTONOMOUS_SOLVED",
-            "false,MATCH,ASSISTED_SOLVED",
-            "true,DIFFERENT,INSUFFICIENT_EVIDENCE"
+            "true,MATCH,AUTONOMOUS_SOLVED,false",
+            "false,MATCH,ASSISTED_SOLVED,false",
+            "true,DIFFERENT,INSUFFICIENT_EVIDENCE,false",
+            "true,MATCH,AUTONOMOUS_SOLVED,true"
     })
     void firstCompletedSessionKeepsExplorationWithoutGoalsOrDueReviews(
-            boolean autonomous, String outcome, String category) throws Exception {
+            boolean autonomous, String outcome, String category, boolean personal) throws Exception {
         classified(609611, List.of("Entrada y salida"), 1);
         classified(609612, List.of("Entrada y salida"), 1);
+        if (personal) {
+            jdbc.update("""
+                    INSERT INTO study(problem_id,version,work,favorite,notes,private_statement,
+                        classification,classification_source_version)
+                    SELECT id,gen_random_uuid(),'NEW',false,'','',pedagogy,reviewed_source FROM problem WHERE id=609611
+                    """);
+            jdbc.update("UPDATE problem SET reviewed_source=NULL,pedagogy=NULL WHERE id=609611");
+        }
         var generation = learning.workspace().generation();
         var decisions = new AdaptiveDecisions(dbWrapper, learning, hybrid);
         var mvc = recommendationEndpoints(decisions);
@@ -501,8 +544,19 @@ class HybridShadowTest {
         var end = new Learning.EndSession("Reflexión de la primera sesión de prueba.", autonomous, false, code, Language.JAVA);
         learning.endSession(session.id(), generation, end);
         learning.endSession(session.id(), generation, end);
-        assertThat(learning.learningObservations(609611)).singleElement().satisfies(observation ->
-                assertThat(observation.category()).isEqualTo(category));
+        boolean eligible = outcome.equals("MATCH");
+        assertThat(learning.learningObservations(609611)).singleElement().satisfies(observation -> {
+            assertThat(observation.category()).isEqualTo(category);
+            if (personal) assertThat(observation.reviewedSource()).isNull();
+        });
+        // El ancla nace en el cierre, no en la primera lectura. Reclasificar
+        // antes de la primera consulta no cambia la dificultad histórica.
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM elo_anchor WHERE problem_id=609611", Integer.class))
+                .isEqualTo(eligible ? 1 : 0);
+        if (personal) {
+            jdbc.update("UPDATE study SET classification=jsonb_set(classification,'{level}','3') WHERE problem_id=609611");
+            assertThat(eloShadow.shadow().problems()).singleElement().satisfies(p -> assertThat(p.level()).isEqualTo(1));
+        }
         assertThat(learning.dashboard().suggestions()).isEmpty();
 
         var after = dbWrapper.parse(mvc.perform(get("/api/v1/learning/experiment/dashboard/main"))
@@ -520,7 +574,6 @@ class HybridShadowTest {
 
         var shadow = hybrid.shadow(OffsetDateTime.now(ZoneOffset.UTC));
         var next = shadow.families().get(2).hybrid();
-        boolean eligible = outcome.equals("MATCH");
         assertThat(next).singleElement().satisfies(candidate -> {
             assertThat(candidate.problemId()).isEqualTo(609612);
             assertThat(factor(candidate, "necesidad").present()).isEqualTo(eligible);
@@ -542,20 +595,27 @@ class HybridShadowTest {
         classified(609622, List.of("Bucles"), 1);
         preferences(List.of("Bucles"));
         observation(609621, "Bucles", OffsetDateTime.now(ZoneOffset.UTC).minusMinutes(1));
-        if (projection.equals("elo_shadow_snapshot")) eloShadow.shadow();
+        if (projection.equals("elo_shadow_snapshot")) {
+            jdbc.update("""
+                    INSERT INTO elo_shadow_snapshot(policy_version,rating,applied,last_finished_at,last_session_id,params)
+                    SELECT 'elo-v1',999,1,finished_at,session_id,'{}'::jsonb
+                    FROM learning_observation WHERE problem_id=609621
+                    """);
+        }
         var mvc = recommendationEndpoints(new AdaptiveDecisions(dbWrapper, learning, hybrid));
         try (var executor = Executors.newSingleThreadExecutor()) {
-            var request = dbWrapper.transaction(() -> {
-                eloShadow.shadow();
+            var result = dbWrapper.write(learning.workspace().generation(), () -> {
+                if (projection.equals("elo_anchor")) eloShadow.rebuildAfterRestore();
+                else jdbc.update("UPDATE elo_shadow_snapshot SET computed_at=clock_timestamp()");
                 var response = executor.submit(() -> mvc.perform(get("/api/v1" + path)).andReturn());
-                // Commit only after the hybrid transaction has taken its snapshot and blocked on the same row.
-                await().atMost(Duration.ofSeconds(10)).until(() -> Boolean.TRUE.equals(jdbc.queryForObject("""
-                        SELECT EXISTS (SELECT 1 FROM pg_stat_activity
-                        WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE ?)
-                        """, Boolean.class, "INSERT INTO " + projection + "%")));
-                return response;
+                // La consulta debe completar incluso cuando el escritor aún
+                // retiene la fila: volver a esperar y reintentar no basta.
+                try {
+                    return response.get(10, TimeUnit.SECONDS).getResponse();
+                } catch (Exception failure) {
+                    throw new AssertionError("El ranking esperó una escritura Elo", failure);
+                }
             });
-            var result = request.get(10, TimeUnit.SECONDS).getResponse();
             var body = dbWrapper.parse(result.getContentAsString());
             assertThat(result.getStatus()).isEqualTo(200);
             if (path.endsWith("/main")) {
@@ -569,41 +629,462 @@ class HybridShadowTest {
         }
     }
 
+    @Test
+    void hybridRankingDoesNotMaterializeAnyModelEvenWhenAllHaveEvidence() throws Exception {
+        var now = OffsetDateTime.now(ZoneOffset.UTC);
+        classified(609625, List.of("Bucles"), 1);
+        preferences(List.of("Bucles"));
+        observation(609625, "Bucles", now.minusDays(1));
+        ratedReview(609625, now.minusDays(30), "GOOD");
+
+        var candidate = hybrid.shadow(now).families().get(1).hybrid().getFirst();
+        for (String name : List.of("necesidad", "adecuacion", "repaso")) {
+            assertThat(factor(candidate, name).present()).as(name).isTrue();
+        }
+        for (String table : List.of("elo_anchor", "elo_shadow_snapshot", "bkt_shadow_snapshot", "fsrs_shadow_snapshot")) {
+            assertThat(jdbc.queryForObject("SELECT count(*) FROM " + table, Integer.class)).as(table).isZero();
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"1,false", "8,false", "16,false", "32,false", "1,true", "8,true", "16,true", "32,true"})
+    void simultaneousRecommendationReadsRemainHybridWithOrWithoutNewEvidence(
+            int readers, boolean newEvidence) throws Exception {
+        var now = OffsetDateTime.now(ZoneOffset.UTC);
+        classified(609626, List.of("Bucles"), 2);
+        classified(609627, List.of("Arrays"), 2);
+        preferences(List.of("Bucles", "Arrays"));
+        observation(609626, "Bucles", now.minusDays(1));
+        ratedReview(609626, now.minusDays(30), "GOOD");
+        var mvc = recommendationEndpoints(new AdaptiveDecisions(dbWrapper, learning, hybrid));
+        CountDownLatch start = new CountDownLatch(1);
+        CountDownLatch ready = new CountDownLatch(readers + (newEvidence ? 1 : 0));
+        try (var executor = Executors.newFixedThreadPool(readers + (newEvidence ? 1 : 0))) {
+            Future<?> writer = newEvidence ? executor.submit(() -> {
+                ready.countDown();
+                if (!start.await(15, TimeUnit.SECONDS)) throw new AssertionError("barrera de inicio");
+                dbWrapper.write(learning.workspace().generation(), () -> {
+                    observation(609627, "Arrays", now.minusMinutes(1));
+                    return null;
+                });
+                return null;
+            }) : null;
+            List<Future<?>> requests = new ArrayList<>();
+            for (int i = 0; i < readers; i++) {
+                requests.add(executor.submit(() -> {
+                    ready.countDown();
+                    if (!start.await(15, TimeUnit.SECONDS)) throw new AssertionError("barrera de inicio");
+                    mvc.perform(get("/api/v1/learning/hybrid/shadow"))
+                            .andExpect(status().isOk()).andExpect(jsonPath("$.policyVersion").value("hibrido-v2"));
+                    mvc.perform(get("/api/v1/learning/experiment/dashboard/main"))
+                            .andExpect(status().isOk())
+                            .andExpect(jsonPath("$.recommenderPolicy").value("hibrido-v2"))
+                            .andExpect(jsonPath("$.fallbackFamilies").isEmpty())
+                            .andExpect(jsonPath("$.suggestions[0].policyVersion").value("hibrido-v2"))
+                            .andExpect(jsonPath("$.decisionId").isString());
+                    var elo = eloShadow.shadow();
+                    int applied = elo.counts().applied();
+                    assertThat(applied).isBetween(1, newEvidence ? 2 : 1);
+                    assertThat(elo.problems()).hasSize(applied);
+                    double ratingWithOne = 1200.0 + 32.0 / (1.0 + Math.pow(10.0, 200.0 / 400.0));
+                    double ratingWithTwo = ratingWithOne + 32.0 / (1.0 + Math.pow(10.0, (ratingWithOne - 1000.0) / 400.0));
+                    assertThat(elo.rating()).isCloseTo(applied == 1 ? ratingWithOne : ratingWithTwo, offset(1e-12));
+                    return null;
+                }));
+            }
+            assertThat(ready.await(15, TimeUnit.SECONDS)).isTrue();
+            start.countDown();
+            if (writer != null) writer.get(30, TimeUnit.SECONDS);
+            for (var request : requests) request.get(30, TimeUnit.SECONDS);
+        }
+        assertThat(eloShadow.shadow().counts().applied()).isEqualTo(newEvidence ? 2 : 1);
+        for (String table : List.of("elo_anchor", "elo_shadow_snapshot", "bkt_shadow_snapshot", "fsrs_shadow_snapshot")) {
+            assertThat(jdbc.queryForObject("SELECT count(*) FROM " + table, Integer.class)).as(table).isZero();
+        }
+    }
+
+    @Test
+    void restoreInFlightIsInvisibleToModelReadsUntilCommit() throws Exception {
+        var now = OffsetDateTime.now(ZoneOffset.UTC);
+        classified(609628, List.of("Bucles"), 2);
+        preferences(List.of("Bucles"));
+        observation(609628, "Bucles", now.minusDays(1));
+        var backup = new Backup(dbWrapper, learning);
+        var copy = backup.export();
+        var empty = backup.delete(learning.workspace().generation(), "BORRAR");
+        try (var executor = Executors.newSingleThreadExecutor()) {
+            dbWrapper.transaction(() -> {
+                backup.restore(empty.generation(), copy);
+                var reader = executor.submit(() -> {
+                    var elo = eloShadow.shadow();
+                    assertThat(elo.rating()).isEqualTo(1200.0);
+                    assertThat(elo.counts().applied()).isZero();
+                    var report = hybrid.shadow(now);
+                    assertThat(report.families().stream().flatMap(f -> f.hybrid().stream()))
+                            .allSatisfy(c -> assertThat(factor(c, "adecuacion").present()).isFalse());
+                    return null;
+                });
+                try {
+                    reader.get(10, TimeUnit.SECONDS);
+                } catch (Exception failure) {
+                    throw new AssertionError("La lectura anterior debe terminar sin esperar al restore", failure);
+                }
+                return null;
+            });
+        }
+        assertThat(eloShadow.shadow().rating()).isCloseTo(1200.0 + 32.0 / (1.0 + Math.sqrt(10.0)), offset(1e-12));
+        assertThat(hybrid.shadow(now).families().get(1).hybrid()).singleElement().satisfies(c ->
+                assertThat(factor(c, "adecuacion").present()).isTrue());
+    }
+
+    @Test
+    void rankingAlreadyReadCannotCaptureDecisionIntoRestoredGeneration() throws Exception {
+        var backup = new Backup(dbWrapper, learning);
+        var restoredCopy = backup.export(); // destino sin los datos del cuaderno que calcula el ranking
+        classified(609629, List.of("Bucles"), 1);
+        preferences(List.of("Bucles"));
+        observation(609629, "Bucles", OffsetDateTime.now(ZoneOffset.UTC).minusDays(1));
+        var oldGeneration = learning.workspace().generation();
+        var read = new CountDownLatch(1);
+        var continueRequest = new CountDownLatch(1);
+        var pausedRanking = new HybridShadow(dbWrapper, learning, catalog, bktShadow, eloShadow, fsrsShadow,
+                new PrerequisiteGraph(dbWrapper)) {
+            @Override
+            ShadowReport compute(OffsetDateTime computedAt) {
+                var report = super.compute(computedAt);
+                read.countDown();
+                try {
+                    if (!continueRequest.await(15, TimeUnit.SECONDS)) throw new AssertionError("restore sin commit");
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw new AssertionError(interrupted);
+                }
+                return report;
+            }
+        };
+        var mvc = recommendationEndpoints(new AdaptiveDecisions(dbWrapper, learning, pausedRanking), pausedRanking);
+        try (var executor = Executors.newSingleThreadExecutor()) {
+            var response = executor.submit(() -> mvc.perform(get("/api/v1/learning/experiment/dashboard/main"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.fallbackFamilies[0]").value("CAPTURA"))
+                    .andExpect(jsonPath("$.decisionId").value(nullValue()))
+                    .andReturn());
+            try {
+                assertThat(read.await(15, TimeUnit.SECONDS)).isTrue();
+                var empty = backup.delete(oldGeneration, "BORRAR");
+                assertThat(backup.restore(empty.generation(), restoredCopy).generation()).isNotEqualTo(oldGeneration);
+            } finally {
+                continueRequest.countDown();
+            }
+            response.get(15, TimeUnit.SECONDS);
+        }
+        for (String table : List.of("adaptive_decision", "elo_anchor", "elo_shadow_snapshot")) {
+            assertThat(jdbc.queryForObject("SELECT count(*) FROM " + table, Integer.class)).as(table).isZero();
+        }
+    }
+
+    @Test
+    void overlappingPracticeRequestsKeepBothClosuresWithoutPublishingGlobalEloCache() throws Exception {
+        int first = 609632, second = 609633;
+        classified(first, List.of("Bucles"), 3);
+        classified(second, List.of("Arrays"), 3);
+        var generation = learning.workspace().generation();
+        var session = learning.startSession(generation, new Learning.StartSession(first, "", 25, false));
+        var code = executionWitness(first, "MATCH");
+        var paused = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var pausingCatalog = new Catalog(dbWrapper, practice) {
+            @Override
+            ClassificationEvidence evidenceClassification(int problemId) {
+                var evidence = super.evidenceClassification(problemId);
+                paused.countDown();
+                waitFor(release);
+                return evidence;
+            }
+        };
+        var firstLearning = new Learning(dbWrapper, pausingCatalog, practice);
+        try (var executor = Executors.newFixedThreadPool(2)) {
+            var firstClose = executor.submit(() -> firstLearning.endSession(session.id(), generation,
+                    new Learning.EndSession("Reflexión de la primera sesión.", true, false, code, Language.JAVA)));
+            Future<Learning.Session> secondClose;
+            try {
+                waitFor(paused);
+                secondClose = executor.submit(() -> {
+                    var next = learning.startSession(generation, new Learning.StartSession(second, "", 25, false));
+                    var nextCode = executionWitness(second, "MATCH");
+                    return learning.endSession(next.id(), generation,
+                            new Learning.EndSession("Reflexión de la segunda sesión.", true, false, nextCode, Language.JAVA));
+                });
+                // El índice de sesión abierta serializa el alta normal, no el lector Elo.
+                await().atMost(Duration.ofSeconds(10)).until(() -> Boolean.TRUE.equals(jdbc.queryForObject("""
+                        SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname=current_database()
+                            AND wait_event_type='Lock' AND query LIKE 'INSERT INTO practice_session%')
+                        """, Boolean.class)));
+            } finally {
+                release.countDown();
+            }
+            assertThat(firstClose.get(15, TimeUnit.SECONDS).finishedAt()).isNotNull();
+            assertThat(secondClose.get(15, TimeUnit.SECONDS).finishedAt()).isNotNull();
+        }
+        var report = eloShadow.shadow();
+        assertThat(report.counts()).isEqualTo(new EloShadow.Counts(2, 0, 0, 0, 0));
+        assertThat(report.problems()).extracting(EloShadow.AppliedProblem::problemId).containsExactly(first, second);
+        var anchors = jdbc.queryForList("""
+                SELECT problem_id,anchor_key,policy_version,level,difficulty,reviewed_source,classification_version
+                FROM elo_anchor ORDER BY problem_id
+                """);
+        assertThat(anchors).containsExactly(expectedAnchor(first), expectedAnchor(second));
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM elo_shadow_snapshot", Integer.class)).isZero();
+    }
+
+    private Map<String, Object> expectedAnchor(int id) {
+        String version = catalog.reviewedLevel(id).version();
+        return Map.of("problem_id", id, "anchor_key", version, "policy_version", "elo-v1",
+                "level", 3, "difficulty", 1200.0, "reviewed_source", fingerprint(id), "classification_version", version);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"/learning/elo/shadow,problems", "/learning/hybrid/shadow,families",
+            "/learning/experiment/dashboard/main,suggestions"})
+    void restoreBetweenModelReadsKeepsOneCompleteGeneration(String path, String reportField) throws Exception {
+        int id = 609635, other = 609636;
+        var now = OffsetDateTime.now(ZoneOffset.UTC);
+        classified(id, List.of("Bucles"), 1);
+        classified(other, List.of("Arrays"), 1);
+        preferences(List.of("Bucles", "Arrays"));
+        observation(id, "Bucles", now.minusHours(1));
+        observation(other, "Arrays", now.minusMinutes(1));
+        ratedReview(id, now.minusHours(1), "EASY");
+        var backup = new Backup(dbWrapper, learning);
+        var nextCopy = backup.export();
+        backup.delete(learning.workspace().generation(), "BORRAR");
+        preferences(List.of("Bucles"));
+        observation(id, "Bucles", now.minusDays(4));
+        ratedReview(id, now.minusDays(40), "AGAIN");
+
+        var ordinary = recommendationEndpoints(new AdaptiveDecisions(dbWrapper, learning, hybrid));
+        var old = dbWrapper.parse(ordinary.perform(get("/api/v1" + path)).andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString());
+        var read = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var pausedCatalog = new Catalog(dbWrapper, practice) {
+            @Override
+            ReviewedLevel reviewedLevel(int problemId) {
+                read.countDown(); // las observaciones Elo ya se leyeron; la clasificación aún no.
+                waitFor(release);
+                return super.reviewedLevel(problemId);
+            }
+        };
+        var pausedFsrs = new FsrsShadow(dbWrapper) {
+            @Override
+            ProblemShadow readState(int problemId, OffsetDateTime at) {
+                read.countDown(); // Elo y BKT ya se leyeron; FSRS aún no.
+                waitFor(release);
+                return super.readState(problemId, at);
+            }
+        };
+        var elo = new EloShadow(dbWrapper, pausedCatalog);
+        var rank = new HybridShadow(dbWrapper, learning, catalog, bktShadow, eloShadow, pausedFsrs,
+                new PrerequisiteGraph(dbWrapper));
+        var api = new WorkspaceApi(catalog, practice, null, null, learning, null,
+                backup, null, null, null, bktShadow, null, elo, fsrsShadow, rank, null);
+        var dashboard = new AdaptiveDecisionApi(new AdaptiveDecisions(dbWrapper, learning, rank),
+                learning, rank, fsrsShadow, dbWrapper);
+        var mvc = MockMvcBuilders.standaloneSetup(api, dashboard).setControllerAdvice(new ApiErrors())
+                .setMessageConverters(new MappingJackson2HttpMessageConverter(dbWrapper.json)).build();
+        try (var executor = Executors.newSingleThreadExecutor()) {
+            var request = executor.submit(() -> mvc.perform(get("/api/v1" + path)).andExpect(status().isOk())
+                    .andReturn().getResponse().getContentAsString());
+            try {
+                waitFor(read);
+                var empty = backup.delete(learning.workspace().generation(), "BORRAR");
+                backup.restore(empty.generation(), nextCopy);
+            } finally {
+                release.countDown();
+            }
+            var inFlight = dbWrapper.parse(request.get(15, TimeUnit.SECONDS));
+            assertThat(inFlight.path(reportField)).isEqualTo(old.path(reportField));
+            if (path.endsWith("/main")) {
+                assertThat(inFlight.path("fallbackFamilies").get(0).asText()).isEqualTo("CAPTURA");
+                assertThat(inFlight.path("decisionId").isNull()).isTrue();
+            }
+        }
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM adaptive_decision", Integer.class)).isZero();
+        var fresh = dbWrapper.parse(ordinary.perform(get("/api/v1" + path)).andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString());
+        assertThat(fresh.path(reportField)).isNotEqualTo(old.path(reportField));
+        assertThat(eloShadow.shadow().counts().applied()).isEqualTo(2);
+        for (String table : List.of("elo_shadow_snapshot", "bkt_shadow_snapshot", "fsrs_shadow_snapshot")) {
+            assertThat(jdbc.queryForObject("SELECT count(*) FROM " + table, Integer.class)).as(table).isZero();
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"bkt,true", "bkt,false", "fsrs,true", "fsrs,false"})
+    void standaloneModelReadCannotAlterRestoredGeneration(String model, boolean oldEvidence) throws Exception {
+        int id = 609634;
+        var now = OffsetDateTime.now(ZoneOffset.UTC);
+        classified(id, List.of("Bucles"), 1);
+        observation(id, "Bucles", now.minusDays(2));
+        ratedReview(id, now.minusDays(2), "EASY");
+        var backup = new Backup(dbWrapper, learning);
+        var nextCopy = backup.export();
+        backup.delete(learning.workspace().generation(), "BORRAR");
+        if (oldEvidence) {
+            observation(id, "Bucles", now.minusDays(5));
+            observation(id, "Bucles", now.minusDays(4));
+            ratedReview(id, now.minusDays(5), "AGAIN");
+            ratedReview(id, now.minusDays(4), "AGAIN");
+        }
+        var read = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var pausedBkt = new BktShadow(dbWrapper) {
+            @Override
+            State readState(String concept) {
+                var state = super.readState(concept);
+                read.countDown();
+                waitFor(release);
+                return state;
+            }
+        };
+        var pausedFsrs = new FsrsShadow(dbWrapper) {
+            @Override
+            ProblemShadow readState(int problemId, OffsetDateTime at) {
+                var state = super.readState(problemId, at);
+                read.countDown();
+                waitFor(release);
+                return state;
+            }
+        };
+        var api = new WorkspaceApi(catalog, practice, null, null, learning, null,
+                backup, null, null, null, pausedBkt, null, eloShadow, pausedFsrs, hybrid, null);
+        var mvc = MockMvcBuilders.standaloneSetup(api).setControllerAdvice(new ApiErrors())
+                .setMessageConverters(new MappingJackson2HttpMessageConverter(dbWrapper.json)).build();
+        String table = model + "_shadow_snapshot";
+        String query = "SELECT xmin::text,ctid::text,last_session_id FROM " + table;
+        try (var executor = Executors.newSingleThreadExecutor()) {
+            var request = executor.submit(() -> mvc.perform(get("/api/v1/learning/" + model + "/shadow")
+                            .param("concept", "Bucles").param("problemId", String.valueOf(id)))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath(model.equals("bkt") ? "$.states[0].observations" : "$.problems[0].ratingCount")
+                            .value(oldEvidence ? 2 : 0)).andReturn());
+            Map<String, Object> restoredRow;
+            try {
+                waitFor(read);
+                var empty = backup.delete(learning.workspace().generation(), "BORRAR");
+                backup.restore(empty.generation(), nextCopy);
+                if (model.equals("bkt")) bktShadow.recompute("Bucles");
+                else fsrsShadow.recompute(id, now);
+                restoredRow = jdbc.queryForMap(query);
+            } finally {
+                release.countDown();
+            }
+            request.get(15, TimeUnit.SECONDS);
+            assertThat(jdbc.queryForList(query)).containsExactly(restoredRow);
+        }
+    }
+
+    @Test
+    void brokenRankingCodeDoesNotMasqueradeAsConventionalSuccess() throws Exception {
+        classified(609630, List.of("Bucles"), 1);
+        preferences(List.of("Bucles"));
+        var failingRead = new BktShadow(dbWrapper) {
+            @Override
+            State readState(String concept) {
+                throw new IllegalStateException("Fallo de programación del fixture");
+            }
+        };
+        var failingRank = new HybridShadow(dbWrapper, learning, catalog, failingRead, eloShadow, fsrsShadow,
+                new PrerequisiteGraph(dbWrapper));
+        recommendationEndpoints(new AdaptiveDecisions(dbWrapper, learning, failingRank), failingRank)
+                .perform(get("/api/v1/learning/experiment/dashboard/main"))
+                .andExpect(status().isInternalServerError())
+                .andExpect(jsonPath("$.detail").value("No se pudo completar la operación. Vuelve a intentarlo."))
+                .andExpect(result -> assertThat(result.getResolvedException()).isInstanceOf(IllegalStateException.class));
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM adaptive_decision", Integer.class)).isZero();
+    }
+
     @ParameterizedTest
     @CsvSource({"40001,3", "23514,1"})
-    void persistentProjectionFailureKeepsFallbackAndBoundsRetries(String sqlState, int attempts) throws Exception {
+    void persistentReadFailureKeepsFallbackAndBoundsRetries(String sqlState, int attempts) throws Exception {
         classified(609631, List.of("Bucles"), 1);
         preferences(List.of("Bucles"));
         observation(609631, "Bucles", OffsetDateTime.now(ZoneOffset.UTC).minusMinutes(1));
-        jdbc.execute("CREATE SEQUENCE fixture_hybrid_attempts");
-        jdbc.execute("""
-                CREATE FUNCTION fixture_hybrid_failure() RETURNS trigger LANGUAGE plpgsql AS $$
-                BEGIN
-                    PERFORM nextval('fixture_hybrid_attempts');
-                    RAISE EXCEPTION 'Fallo controlado de proyección' USING ERRCODE = TG_ARGV[0];
-                END;
-                $$;
-                """);
-        jdbc.execute("""
-                CREATE TRIGGER fixture_hybrid_failure BEFORE INSERT ON elo_shadow_snapshot
-                FOR EACH ROW EXECUTE FUNCTION fixture_hybrid_failure('%s')
-                """.formatted(sqlState));
-        try {
-            recommendationEndpoints(new AdaptiveDecisions(dbWrapper, learning, hybrid))
-                    .perform(get("/api/v1/learning/experiment/dashboard/main"))
-                    .andExpect(status().isOk())
-                    .andExpect(jsonPath("$.recommenderPolicy").value("recomendaciones-v2"))
-                    .andExpect(jsonPath("$.fallbackFamilies[0]").value("ALL"))
-                    .andExpect(jsonPath("$.suggestions[0].problemId").value(609631))
-                    .andExpect(jsonPath("$.decisionId").value(nullValue()));
-            // Una secuencia permite contar intentos incluyendo las transacciones revertidas.
-            assertThat(jdbc.queryForObject("SELECT last_value FROM fixture_hybrid_attempts", Long.class)).isEqualTo(attempts);
-            assertThat(jdbc.queryForObject("SELECT count(*) FROM adaptive_decision", Integer.class)).isZero();
-            assertThat(jdbc.queryForObject("SELECT count(*) FROM elo_anchor", Integer.class)).isZero();
-        } finally {
-            jdbc.execute("DROP TRIGGER fixture_hybrid_failure ON elo_shadow_snapshot");
-            jdbc.execute("DROP FUNCTION fixture_hybrid_failure()");
-            jdbc.execute("DROP SEQUENCE fixture_hybrid_attempts");
+        var counter = new AtomicInteger();
+        var failingRead = new BktShadow(dbWrapper) {
+            @Override
+            State readState(String concept) {
+                assertThat(jdbc.queryForObject("SHOW transaction_read_only", String.class)).isEqualTo("on");
+                assertThat(jdbc.queryForObject("SHOW transaction_isolation", String.class)).isEqualTo("repeatable read");
+                counter.incrementAndGet();
+                jdbc.execute("""
+                        DO $$ BEGIN RAISE EXCEPTION 'Fallo controlado de lectura' USING ERRCODE = '%s'; END $$;
+                        """.formatted(sqlState));
+                throw new AssertionError("PostgreSQL debía abortar la lectura");
+            }
+        };
+        var failingRank = new HybridShadow(dbWrapper, learning, catalog, failingRead, eloShadow, fsrsShadow,
+                new PrerequisiteGraph(dbWrapper));
+        recommendationEndpoints(new AdaptiveDecisions(dbWrapper, learning, failingRank), failingRank)
+                .perform(get("/api/v1/learning/experiment/dashboard/main"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.recommenderPolicy").value("recomendaciones-v2"))
+                .andExpect(jsonPath("$.fallbackFamilies[0]").value("ALL"))
+                .andExpect(jsonPath("$.suggestions[0].problemId").value(609631))
+                .andExpect(jsonPath("$.decisionId").value(nullValue()));
+        assertThat(counter.get()).isEqualTo(attempts);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM adaptive_decision", Integer.class)).isZero();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM elo_anchor", Integer.class)).isZero();
+    }
+
+    @EnabledIfSystemProperty(named = "algora.benchmark", matches = "true")
+    @ParameterizedTest
+    @CsvSource({"5,5,5", "1000,250,40", "2000,500,40"})
+    void readOnlyModelBenchmark(int observations, int reviews, int problems) throws Exception {
+        int baseId = 609700;
+        for (int id = baseId; id < baseId + problems; id++) classified(id, List.of("Bucles"), 1);
+        preferences(List.of("Bucles"));
+        jdbc.update("""
+                WITH rows AS (
+                    INSERT INTO practice_session(problem_id,goal,minutes,review,autonomous,started_at,finished_at)
+                    SELECT ? + i % ?,'',25,false,true,
+                        now()-interval '31 days'+i*interval '1 minute',
+                        now()-interval '30 days'+i*interval '1 minute'
+                    FROM generate_series(0,? - 1) g(i)
+                    RETURNING id,problem_id,started_at,finished_at
+                )
+                INSERT INTO learning_observation(session_id,problem_id,started_at,finished_at,is_review,
+                    reflection_length,concept,classification_status,classification_source_version,classification_version,
+                    reviewed_source,policy_version,decision,category,reasons,evidence)
+                SELECT id,problem_id,started_at,finished_at,false,10,'Bucles','REVIEWED',
+                    lpad(problem_id::text,64,'0'),?,lpad(problem_id::text,64,'0'),'oportunidades-v1',
+                    'INCLUDED','AUTONOMOUS_SOLVED','["ok"]'::jsonb,'[]'::jsonb
+                FROM rows
+                """, baseId, problems, observations, catalog.reviewedLevel(baseId).version());
+        jdbc.update("""
+                INSERT INTO practice_session(problem_id,goal,minutes,review,started_at,finished_at,review_rating)
+                SELECT ? + i % ?,'',25,true,now()-interval '31 days'+i*interval '1 hour',
+                    now()-interval '30 days'+i*interval '1 hour','GOOD'
+                FROM generate_series(0,? - 1) g(i)
+                """, baseId, problems, reviews);
+        var mvc = recommendationEndpoints(new AdaptiveDecisions(dbWrapper, learning, hybrid));
+        int samples = 35, warmup = 5;
+        for (String endpoint : List.of("elo/shadow", "bkt/shadow", "fsrs/shadow", "experiment/dashboard/main")) {
+            long[] times = new long[samples];
+            for (int i = -warmup; i < samples; i++) {
+                long started = System.nanoTime();
+                var response = mvc.perform(get("/api/v1/learning/" + endpoint)).andExpect(status().isOk());
+                if (endpoint.endsWith("/main")) response.andExpect(jsonPath("$.recommenderPolicy").value("hibrido-v2"));
+                if (i >= 0) times[i] = System.nanoTime() - started;
+            }
+            Arrays.sort(times);
+            System.out.printf(java.util.Locale.ROOT,
+                    "MODEL_BENCH observations=%d reviews=%d problems=%d n=%d %s median_ms=%.2f p95_ms=%.2f%n",
+                    observations, reviews, problems, samples, endpoint, times[samples / 2] / 1e6,
+                    times[(int) Math.ceil(samples * 0.95) - 1] / 1e6);
+        }
+        for (String table : List.of("elo_anchor", "elo_shadow_snapshot", "bkt_shadow_snapshot", "fsrs_shadow_snapshot")) {
+            assertThat(jdbc.queryForObject("SELECT count(*) FROM " + table, Integer.class)).as(table).isZero();
         }
     }
 

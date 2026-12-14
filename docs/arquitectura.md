@@ -438,9 +438,11 @@ la fuente única que lo alimenta (sin doble cómputo) están en
 [learning-engine](learning-engine.md#recomendador-híbrido-en-sombra-r-609-implementado-en-rama).
 El factor de grafo (`grafo_prerrequisitos`, R-506) queda diferido por decisión
 de alcance y declarado en `deferredFactors`, sin peso, aunque su código ya
-está en esta base (merge #31 vía `develop`). La lectura reutiliza los servicios sombra BKT/Elo/FSRS (sus
-snapshots derivados pueden reproyectarse al leer, como ya hacen); jamás
-escribe `study`, el dashboard ni un ranking propio. Sin datos reales
+está en esta base (merge #31 vía `develop`). La comparativa reutiliza el
+replay de BKT/Elo/FSRS en una sola foto `REPEATABLE READ READ ONLY`; no
+escribe anclas, snapshots, `study` ni un ranking propio. El dashboard principal
+lee también sus preferencias y referencia convencional en esa foto; captura
+la decisión fuera de ella solo si sigue vigente su generación. Sin datos reales
 suficientes la comparación es mecánica/no concluyente (R-610/R-607 deciden).
 
 El dashboard y el detalle se calculan cada uno en una lectura repetible
@@ -566,15 +568,14 @@ Contrato técnico de la taxonomía (el pedagógico, en [learning-engine](learnin
 - **Lectura**: `GET /api/v1/learning/bkt/shadow[?concept=…]` devuelve
   `{mode: "shadow", calibrated: false, policyVersion, params, states[],
   totalConcepts, truncated}` (concepto válido ≤150 caracteres; sin
-  concepto, unión de conceptos elegibles y con snapshot `observations>0`
+  concepto, solo conceptos con observaciones elegibles, en lista
   ordenada y acotada a 200, filtrando conceptos degenerados —blancos o
   >150— para no abortar el listado; `truncated` si el total supera lo
   devuelto). Cada estado lleva mastery, `nextPrediction`, conteos y
-  última observación aplicada. La lectura puede reproyectar el snapshot
-  (escritura derivada) pero con n=0 no persiste nada; como siempre se
-  recalcula antes de responder, un snapshot rancio se autocorrige en la
-  siguiente lectura. Sin frontend en este incremento; no toca dashboard,
-  progreso ni repasos.
+  última observación aplicada. El GET recalcula en una foto de solo
+  lectura, sin consultar ni modificar la caché. `computedAt` identifica
+  el cálculo de la respuesta cuando hay observaciones (si no, `null`).
+  Solo la materialización interna explícita puede modificar la caché.
 
 ### Señales estáticas léxicas (R-606)
 
@@ -694,38 +695,44 @@ Contrato técnico (el pedagógico, en
   consume la oportunidad aunque sea «sin ancla» (las siguientes son
   posteriores ignoradas). `REVIEW` y todo `EXCLUDED` fuera: sin negativos
   fiables en v1 (un fallo de compilación no es S=0).
-- **Persistencia**: migración aditiva `V11` crea `elo_anchor` (PK
-  `(problem_id, anchor_key, policy_version)`; nivel y D fijados en el
-  primer uso bajo la huella congelada de la observación —clave
+- **Persistencia**: `elo_anchor` (V11, PK
+  `(problem_id, anchor_key, policy_version)`) conserva nivel y D
+  históricos. Se fija por inserción inmutable en el cierre elegible o
+  la restauración, bajo el bloqueo de generación, nunca al consultar.
+  La huella congelada de la observación es la clave
   preferente `classification_version` (liga el nivel), y solo sin ella
-  `reviewed_source`/`classification_source_version`—) y
-  `elo_shadow_snapshot` (PK `policy_version`; rating, aplicadas, última
-  aplicada, `params` jsonb, `computed_at`). Sin fila de ancla, el nivel
-  se deriva de `Catalog.reviewedLevel` (semántica
+  `reviewed_source`/`classification_source_version`. La tabla
+  `elo_shadow_snapshot` (V11) era una caché derivada; se conserva el
+  esquema, pero no se lee ni se publica el rating global. Sin fila de
+  ancla, para la observación del cierre se usa su clasificación
+  capturada; para las demás se consulta `Catalog.reviewedLevel` (semántica
   `REVIEWED_CLASSIFICATION` de `Catalog`, sin SQL divergente) solo si
   lo congelado liga ese nivel: con `classification_version` presente se
   exige igualdad con la versión vigente (las huellas de fuente solas no
   ligan el nivel y quedan solo como fallback sin versión congelada);
   sin coincidencia no se inventa dificultad. Si el nivel revisado
   cambia **tras** fijar el ancla, el replay usa el ancla fijada para la
-  huella congelada: el historial no se reescribe. Si cambia **antes**
-  del primer uso (también solo el nivel, bajo la misma huella de
+  huella congelada: el historial no se reescribe. Si cambia con el ancla
+  todavía ausente (también solo el nivel, bajo la misma huella de
   fuente), la oportunidad pasa a «sin ancla» en vez de derivar el nivel
   equivocado.
-- **Copia y lectura**: ninguna de las dos tablas entra en la copia v3 y
-  `Backup` las descarta al borrar y al restaurar; tras restaurar v3 se
-  reconstruyen desde la pedagogía restaurada y las huellas congeladas
+- **Copia y lectura**: ninguna de las dos tablas entra en las copias
+  hasta v4 y `Backup` las descarta al borrar/restaurar. La restauración
+  solo vuelve a fijar anclas verificables desde la pedagogía y huellas congeladas
   en las observaciones **si la clasificación revisada no cambió desde
   la captura** (rating, conteos y anclas idénticos, probado en
   PostgreSQL 17). Si cambió solo el nivel, la oportunidad histórica
-  queda «sin ancla» tras restaurar (fallo cerrado, nunca la D nueva). `GET /api/v1/learning/elo/shadow` devuelve
+  queda «sin ancla» tras restaurar (fallo cerrado, nunca la D nueva;
+  la portabilidad del ancla histórica queda para la fase 5).
+  `GET /api/v1/learning/elo/shadow` calcula en una foto
+  `REPEATABLE READ READ ONLY`, sin escribir anclas ni caché, y devuelve
   `{mode:"shadow", calibrated:false, policyVersion, params, rating,
   counts{applied,posteriorIgnored,reviewIgnored,withoutAnchor,excluded},
   bandSupport, problems[], totalProblems, truncated, computedAt}`;
   problemas sin ancla = estimación insuficiente declarada por su conteo,
   nunca con dificultad inventada; listado acotado a 200 (rating y
-  conteos cubren todo el historial); con 0 aplicadas no persiste
-  ninguna fila. Sin frontend; no toca dashboard, progreso ni plan.
+  conteos cubren todo el historial). El híbrido usa el mismo replay en
+  su foto de lectura, sin depender de un rating persistido.
 
 ### Prototipo FSRS en sombra (R-605)
 
@@ -747,7 +754,7 @@ Decisión y semántica completa en [learning-engine](learning-engine.md#prototip
   objetivo))` días —la redondez ya fijada en `ReviewSimulation`—.
 - **Fallback y comparación**: sin valoraciones, estado `SIN_VALORACIONES`,
   sin propuesta ni fecha inventada (visible al pedir un problema existente; el
-  listado solo incluye problemas con valoraciones o snapshot). Con
+  listado solo incluye problemas con valoraciones). Con
   valoraciones, la respuesta devuelve siempre la propuesta junto al
   `study.review_at` vigente y su `deltaDays` (propuesta − vigente, nulo si
   falta alguno), sin escribir ninguno.
@@ -767,9 +774,9 @@ Decisión y semántica completa en [learning-engine](learning-engine.md#prototip
   `computed_at` sin default de pared). Es una proyección reconstruible fuera
   de la copia v3: `Backup` la descarta al borrar y al restaurar (como BKT/Elo)
   y tras restaurar se reconstruye replayando `practice_session` (probado en
-  PostgreSQL 17). La lectura recalcula antes de responder —nunca lee el
-  snapshot como verdad— y con 0 valoraciones borra el snapshot previo sin
-  persistir filas fantasma.
+  PostgreSQL 17). El GET recalcula en una foto de solo lectura y no usa
+  ni modifica la caché. La materialización interna explícita conserva el
+  bloqueo de generación y elimina una fila previa sin valoraciones.
 - **Lectura**: `GET /api/v1/learning/fsrs/shadow[?problemId=…]` devuelve
   `{mode:"shadow", calibrated:false, policyVersion:"fsrs-v1",
   params{desiredRetention:0.90, parameters[34]}, problems[], totalProblems,

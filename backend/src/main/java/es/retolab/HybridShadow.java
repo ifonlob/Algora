@@ -11,17 +11,15 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Supplier;
 import org.springframework.dao.DataAccessException;
 import org.springframework.stereotype.Service;
 
 /**
  * Comparativa sombra del recomendador híbrido (R-609, política
  * {@code hibrido-v1}) contra las reglas vigentes
- * ({@code recomendaciones-v2}, R-507). Solo lectura: no persiste rankings
- * (sin migración), no escribe {@code study} ni el dashboard y no cambia qué
- * se sugiere. Reutiliza las lecturas sombra existentes de cada modelo; las
- * únicas escrituras derivadas posibles son las que esos propios servicios ya
- * hacen al leer (reproyectar sus snapshots), nunca una nueva.
+ * ({@code recomendaciones-v2}, R-507). La comparativa no persiste rankings,
+ * anclas, snapshots ni fechas: los tres modelos replayan sobre la foto.
  *
  * <p><b>Foto única de datos.</b> Los pools por familia y las sugerencias v2
  * salen de la misma lectura repetible que el dashboard
@@ -99,6 +97,8 @@ class HybridShadow {
         }
     }
 
+    record DashboardSnapshot(Learning.Workspace workspace, Learning.Dashboard baseline, ShadowReport report) {}
+
     private final Db db;
     private final Learning learning;
     private final Catalog catalog;
@@ -130,17 +130,26 @@ class HybridShadow {
         if (computedAt == null) {
             throw new IllegalArgumentException("La comparativa híbrida en sombra exige un computedAt explícito.");
         }
+        return readWithRetry(() -> compute(db.snapshotTime()));
+    }
+
+    /** Preferencias, datos convencionales y ranking pertenecen a la misma generación y foto. */
+    DashboardSnapshot dashboardSnapshot() {
+        return readWithRetry(() -> {
+            var workspace = learning.workspace();
+            var baseline = learning.dashboard();
+            var report = Hybrid.VERSION.equals(workspace.preferences().recommender())
+                    ? compute(db.snapshotTime()) : null;
+            return new DashboardSnapshot(workspace, baseline, report);
+        });
+    }
+
+    private <T> T readWithRetry(Supplier<T> operation) {
         for (int attempt = 1; ; attempt++) {
             try {
-                return db.transaction(() -> {
-                    db.sql.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
-                    var effective = db.sql.queryForObject("SELECT transaction_timestamp()",
-                            (rs, n) -> rs.getObject(1, OffsetDateTime.class)).withOffsetSameInstant(ZoneOffset.UTC);
-                    return compute(effective);
-                });
+                return db.readSnapshot(operation);
             } catch (DataAccessException failure) {
-                // Las proyecciones concurrentes pueden invalidar la foto. PostgreSQL exige
-                // reintentar la transacción completa después del rollback, con una foto nueva.
+                // Solo SQLSTATE 40001 permite repetir la foto completa tras el rollback.
                 if (attempt == MAX_SNAPSHOT_ATTEMPTS
                         || !(failure.getMostSpecificCause() instanceof SQLException sql)
                         || !"40001".equals(sql.getSQLState())) throw failure;
@@ -148,14 +157,14 @@ class HybridShadow {
         }
     }
 
-    private ShadowReport compute(OffsetDateTime computedAt) {
+    ShadowReport compute(OffsetDateTime computedAt) {
         var snapshot = learning.hybridSnapshot(computedAt);
         LocalDate today = computedAt.withOffsetSameInstant(ZoneOffset.UTC).toLocalDate();
         Set<String> goalConcepts = snapshot.preferences().concepts() == null
                 ? Set.of() : new HashSet<>(snapshot.preferences().concepts());
 
         // Una lectura por modelo dueño, reutilizando sus servicios sombra.
-        var elo = eloShadow.shadow();
+        var elo = eloShadow.readSnapshot(computedAt);
         Double eloRating = elo.counts().applied() == 0 ? null : elo.rating();
         Map<String, Double> necesidadByConcept = new HashMap<>();
         for (Learning.HybridSource source : snapshot.candidates()) {
@@ -163,11 +172,10 @@ class HybridShadow {
         }
         Map<Integer, FsrsShadow.ProblemShadow> fsrsByProblem = new HashMap<>();
         for (Learning.HybridSource source : snapshot.candidates()) {
-            // FSRS solo se consulta donde falta la fecha vigente: es el fallback
-            // documentado y evita reproyectar snapshots sin necesidad.
+            // FSRS solo se consulta donde falta la fecha vigente: es el fallback documentado.
             if (source.reviewAt() == null) {
                 fsrsByProblem.computeIfAbsent(source.problemId(),
-                        problemId -> fsrsShadow.recompute(problemId, computedAt));
+                        problemId -> fsrsShadow.readState(problemId, computedAt));
             }
         }
 
@@ -232,7 +240,7 @@ class HybridShadow {
         if (concept == null || concept.isBlank() || concept.length() > Catalog.MAX_CONCEPT_LENGTH) {
             return null;
         }
-        BktShadow.State state = bktShadow.recompute(concept);
+        BktShadow.State state = bktShadow.readState(concept);
         if (state.observations() == 0) {
             return null;
         }

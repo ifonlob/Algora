@@ -365,6 +365,26 @@ en el plan o el progreso. Véase [política y referencias](docs/learning-engine.
 | 7 | `feature/r-610-evaluacion-modelos` | Reproducción sintética aislada; evaluación temporal con recuentos, línea base y resultados «no concluyente» cuando falten datos. |
 | 8 | `feature/r-611-experiencia-adaptativa` | Inicio, Progreso, Plan, Cuaderno y Ajustes consumen datos reales; sin pistas involuntarias; Playwright, accesibilidad y vuelta al plan base. |
 
+### Estabilización del motor adaptativo activo
+
+`hibrido-v2` permanece como motor predeterminado; `recomendaciones-v2` sigue
+como referencia y respaldo operativo. La estabilización corrige defectos de
+R-501/R-506/R-507/R-509/R-511 y R-601–R-611; no valida eficacia ni recalibra los modelos.
+
+| Fase | Rama e incidencia | Base y puerta de aceptación |
+|---|---|---|
+| 1 · Elo y concurrencia | [`fix/adaptive-elo-concurrency` · #55](https://github.com/ifonlob/Algora/issues/55) · EN CURSO | `origin/develop` con #54. PostgreSQL 17: regresión roja/verde, ráfagas con y sin nueva evidencia, huellas personales, restauración y primera sesión. |
+| 2 · Decisiones y sesiones | [`fix/adaptive-decision-integrity` · #56](https://github.com/ifonlob/Algora/issues/56) · PENDIENTE | Fase 1 para integrar la lectura del dashboard. Oferta visible congelada, trazabilidad hasta evaluación y sesiones/repasos verificados en Playwright. |
+| 3 · FSRS-7 temporal | [`fix/fsrs-review-consistency` · #57](https://github.com/ifonlob/Algora/issues/57) · PENDIENTE | Fase 1 para la foto y fase 2 para la oferta REVIEW. Propuesta vencida elegible, corte y orden reproducibles, calendario convencional intacto. |
+| 4 · Evidencia y evaluación | [`fix/adaptive-evidence-evaluation` · #58](https://github.com/ifonlob/Algora/issues/58) · PENDIENTE | Fases 1–3 para reusar anclas, oferta y semántica temporal. Propiedades, oráculos y evaluación sin fuga ni afirmaciones de eficacia sin soporte. |
+| 5 · Copia y reconstrucción | [`fix/adaptive-backup-integrity` · #59](https://github.com/ifonlob/Algora/issues/59) · PENDIENTE | Fases 1–4 para validar los contratos finales de anclas y decisiones. Exportación, rechazo sin efectos, compatibilidad y equivalencia tras restaurar en PostgreSQL 17. |
+| 6 · Selección e interfaz | [`fix/adaptive-selection-ux` · #60](https://github.com/ifonlob/Algora/issues/60) · PENDIENTE | Fases 2–4 para oferta, repasos y señales; validar junto con la fase 5 antes de cerrar. Elegibilidad y orden reproducibles, errores y estados vacíos diferenciados, accesibilidad y recorridos de navegador. |
+
+Cada fase abre una PR hacia `develop` desde la base comprobada, con
+`scripts/task check`, revisión independiente y CI Gate del HEAD publicado.
+La integración es manual. Las pruebas que escriben, restauran o eliminan
+datos se ejecutan solamente en instancias desechables.
+
 ### Condiciones de investigación
 
 - BKT clásico: observaciones binarias fiables, priors y probabilidades de aprendizaje/acierto/error explícitas. No convertir cada compilación, error sintáctico o pista en evidencia binaria. No afirmar calibración poblacional a partir de un solo usuario. Pruebas de rangos, actualizaciones, orden temporal y deduplicación.

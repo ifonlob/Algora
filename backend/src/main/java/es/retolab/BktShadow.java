@@ -68,37 +68,20 @@ class BktShadow {
 
     /**
      * Replaya las observaciones elegibles del concepto y devuelve el estado.
-     * La lectura puede reproyectar el snapshot (escritura derivada): si hay
+     * Materialización derivada explícita (no se llama desde GET): si hay
      * observaciones elegibles persiste el upsert por (concepto, política); si
      * no hay ninguna (n=0) NO persiste nada —devuelve el estado inicial
      * calculado en memoria— y borra un snapshot previo de ese concepto en la
-     * misma transacción (deja de ser calculable = deja de estar). Como siempre
-     * se recalcula antes de responder, un snapshot rancio por una carrera con
-     * restore/delete se autocorrige en la siguiente lectura: el snapshot es
-     * caché, nunca la fuente.
+     * misma transacción, bajo el bloqueo de generación. Nunca es la fuente.
      */
     State recompute(String concept) {
-        checkedConcept(concept);
-        return db.transaction(() -> {
-            var applied = db.sql.query("""
-                    SELECT session_id, finished_at, category FROM learning_observation
-                    WHERE concept=? AND """ + ELIGIBLE + """
-                    ORDER BY finished_at ASC, session_id ASC
-                    """, (row, n) -> new Applied(row.getObject("session_id", UUID.class),
-                    row.getObject("finished_at", OffsetDateTime.class),
-                    true), // elegible en ELIGIBLE ⇒ outcome correcto (resuelto)
-                    concept);
-            if (applied.isEmpty()) {
+        return db.write(null, () -> {
+            State state = readState(concept);
+            if (state.observations() == 0) {
                 db.sql.update("DELETE FROM bkt_shadow_snapshot WHERE concept=? AND policy_version=?",
                         concept, Bkt.VERSION);
-                double mastery = Bkt.SYNTHETIC_V1.initialMastery();
-                return new State(concept, mastery, Bkt.predict(Bkt.SYNTHETIC_V1, mastery), 0, 0, null, null, null);
+                return state;
             }
-            var outcomes = applied.stream().map(Applied::correct).toList();
-            int correct = (int) outcomes.stream().filter(Boolean::booleanValue).count();
-            var states = Bkt.replay(Bkt.SYNTHETIC_V1, outcomes);
-            double mastery = states.getLast();
-            Applied last = applied.getLast();
             return db.one("""
                     INSERT INTO bkt_shadow_snapshot(concept,policy_version,mastery,observations,correct,
                         last_finished_at,last_session_id,params)
@@ -108,24 +91,45 @@ class BktShadow {
                         last_finished_at=excluded.last_finished_at,last_session_id=excluded.last_session_id,
                         params=excluded.params,computed_at=now()
                     RETURNING *
-                    """, this::stateRow, concept, Bkt.VERSION, mastery, applied.size(), correct,
-                    last.finishedAt(), last.sessionId(), db.encode(Bkt.SYNTHETIC_V1));
+                    """, this::stateRow, concept, Bkt.VERSION, state.mastery(), state.observations(), state.correct(),
+                    state.lastFinishedAt(), state.lastSessionId(), db.encode(Bkt.SYNTHETIC_V1));
         });
+    }
+
+    /** Replay sin persistencia para los consumidores que ya tienen una foto del espacio. */
+    State readState(String concept) {
+        checkedConcept(concept);
+        var applied = db.sql.query("""
+                SELECT session_id, finished_at FROM learning_observation
+                WHERE concept=? AND """ + ELIGIBLE + """
+                ORDER BY finished_at ASC, session_id ASC
+                """, (row, n) -> new Applied(row.getObject("session_id", UUID.class),
+                row.getObject("finished_at", OffsetDateTime.class),
+                true), // elegible en ELIGIBLE ⇒ outcome correcto (resuelto)
+                concept);
+        var outcomes = applied.stream().map(Applied::correct).toList();
+        int correct = (int) outcomes.stream().filter(Boolean::booleanValue).count();
+        double mastery = applied.isEmpty() ? Bkt.SYNTHETIC_V1.initialMastery()
+                : Bkt.replay(Bkt.SYNTHETIC_V1, outcomes).getLast();
+        Applied last = applied.isEmpty() ? null : applied.getLast();
+        return new State(concept, mastery, Bkt.predict(Bkt.SYNTHETIC_V1, mastery), applied.size(), correct,
+                last == null ? null : last.finishedAt(), last == null ? null : last.sessionId(), null);
     }
 
     /**
      * Lectura en sombra: un concepto si se pide, o todos los conceptos con
-     * observaciones elegibles o snapshot con n&gt;0 (acotado a
+     * observaciones elegibles (acotado a
      * {@link #MAX_CONCEPTS}, con {@code totalConcepts} y {@code truncated}
-     * cuando el total supera lo devuelto). La lectura puede reproyectar el
-     * snapshot (escritura derivada, ver {@link #recompute}); como cada estado
-     * se recalcula antes de responder, un snapshot rancio por una carrera con
-     * restore/delete se autocorrige en la siguiente lectura: el snapshot es
-     * caché, nunca la fuente. Los conceptos degenerados (&gt;150 caracteres o en
+     * cuando el total supera lo devuelto). La foto es de solo lectura y
+     * el snapshot no forma parte del universo. Los conceptos degenerados (&gt;150 caracteres o en
      * blanco, posibles en una copia v3 artesanal) se filtran al enumerar para
      * no abortar el listado; la petición explícita de un concepto sí se valida.
      */
     ShadowReport shadow(String concept) {
+        return db.readSnapshot(() -> report(concept, db.snapshotTime()));
+    }
+
+    private ShadowReport report(String concept, OffsetDateTime computedAt) {
         List<String> concepts;
         int total;
         if (concept != null) {
@@ -135,21 +139,20 @@ class BktShadow {
         } else {
             String universe = """
                     SELECT DISTINCT concept FROM learning_observation
-                    WHERE """ + ELIGIBLE + """
-                    UNION
-                    SELECT concept FROM bkt_shadow_snapshot
-                    WHERE policy_version=? AND observations>0
-                    """;
+                    WHERE """ + ELIGIBLE;
             String valid = " WHERE length(concept)<=150 AND btrim(concept)<>''";
             total = db.sql.queryForObject("SELECT count(*) FROM (" + universe + ") concepts" + valid,
-                    Integer.class, Bkt.VERSION);
+                    Integer.class);
             concepts = db.sql.query("SELECT concept FROM (" + universe + ") concepts" + valid
                     + " ORDER BY concept LIMIT ?",
-                    (row, n) -> row.getString("concept"), Bkt.VERSION, MAX_CONCEPTS);
+                    (row, n) -> row.getString("concept"), MAX_CONCEPTS);
         }
         var states = new ArrayList<State>(concepts.size());
         for (String name : concepts) {
-            states.add(recompute(name));
+            var state = readState(name);
+            states.add(state.observations() == 0 ? state : new State(state.concept(), state.mastery(),
+                    state.nextPrediction(), state.observations(), state.correct(), state.lastFinishedAt(),
+                    state.lastSessionId(), computedAt));
         }
         return new ShadowReport(MODE, false, Bkt.VERSION, Bkt.SYNTHETIC_V1, states, total, total > states.size());
     }

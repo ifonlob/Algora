@@ -16,6 +16,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
@@ -175,11 +176,22 @@ class Learning {
     private final Db db;
     private final Catalog catalog;
     private final Practice practice;
+    private final EloShadow elo;
 
     Learning(Db db, Catalog catalog, Practice practice) {
+        this(db, catalog, practice, new EloShadow(db, catalog));
+    }
+
+    @Autowired
+    Learning(Db db, Catalog catalog, Practice practice, EloShadow elo) {
         this.db = db;
         this.catalog = catalog;
         this.practice = practice;
+        this.elo = elo;
+    }
+
+    void rebuildEloAfterRestore() {
+        elo.rebuildAfterRestore();
     }
 
     Workspace workspace() {
@@ -387,7 +399,7 @@ class Learning {
             item.put("outcome", witness.outcome());
         }
         int reflectionLength = finished.reflection() == null ? 0 : finished.reflection().strip().length();
-        db.sql.update("""
+        int inserted = db.sql.update("""
                 INSERT INTO learning_observation(session_id,problem_id,revision_id,language,started_at,finished_at,
                     is_review,autonomous,reflection_length,concept,classification_status,classification_source_version,
                     classification_version,classification_provenance,reviewed_source,policy_version,decision,category,
@@ -399,6 +411,9 @@ class Learning {
                 reflectionLength, concept, status, classification.sourceVersion(), classification.version(),
                 classification.provenance(), capture == null ? null : capture.reviewedSource(),
                 OBSERVATION_POLICY, decision, category, db.encode(reasons), evidenceNode.toString());
+        if (inserted > 0 && !excluded && !finished.review()) {
+            elo.afterObservation(finished.id(), classification);
+        }
     }
 
     List<LearningObservation> learningObservations(Integer problemId) {

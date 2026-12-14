@@ -184,6 +184,27 @@ class PrerequisiteGraphDbTest {
     }
 
     @Test
+    void variantObservationCountsForCanonicalPrerequisiteButFreeVariantDoesNot() {
+        problem(506004);
+        // La observación congelada dice «bucles»; la proyección la cuenta para «Bucles».
+        observation(506004, "bucles", "INCLUDED", "AUTONOMOUS_SOLVED", "REVIEWED");
+        // «Bucles simples» no mapea: suma atribuible a su propio texto, no a Bucles.
+        observation(506004, "Bucles simples", "INCLUDED", "AUTONOMOUS_SOLVED", "REVIEWED");
+
+        var report = graph.readiness("Arrays");
+        Map<String, PrerequisiteGraph.PrerequisiteReadiness> byId = report.prerequisites().stream()
+                .collect(Collectors.toMap(PrerequisiteGraph.PrerequisiteReadiness::conceptId, p -> p));
+        assertThat(byId.get("bucles").evidenceState())
+                .isEqualTo(PrerequisiteGraph.EvidenceState.CON_EVIDENCIA);
+        assertThat(byId.get("bucles").eligibleObservations()).isEqualTo(1);
+        assertThat(byId.get("bucles").attributableObservations()).isEqualTo(1);
+
+        // La petición también se resuelve normalizada (por id, exacto o normalizado).
+        assertThat(graph.readiness("  BUCLES ").conceptId()).isEqualTo("bucles");
+        assertThat(graph.readiness("bucles").conceptName()).isEqualTo("Bucles");
+    }
+
+    @Test
     void unknownOrAnnexConceptIsInvalidVocabularyNotMissingData() {
         for (String ref : new ArrayList<>(java.util.List.of("Intervalos", "Bucles simples", "no-existe", " ", ""))) {
             assertThatThrownBy(() -> graph.readiness(ref))

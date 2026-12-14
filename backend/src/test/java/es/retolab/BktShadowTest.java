@@ -96,6 +96,25 @@ class BktShadowTest {
         return sessionId;
     }
 
+    /** Observación con ventana y testigo explícitos (solapes y attemptId compartido). */
+    private UUID timedObservation(int problemId, String concept, String decision, String category,
+                                  OffsetDateTime startedAt, OffsetDateTime finishedAt, UUID sessionId,
+                                  String attemptId) {
+        jdbc.update("""
+                INSERT INTO practice_session(id,problem_id,goal,minutes,review,reflection,autonomous,started_at,finished_at)
+                VALUES (?,?,'',25,false,'reflexión sintética',true,?,?)
+                """, sessionId, problemId, startedAt, finishedAt);
+        String evidence = attemptId == null ? "[]"
+                : "[{\"executionId\":\"" + UUID.randomUUID() + "\",\"attemptId\":\"" + attemptId
+                        + "\",\"testId\":\"" + UUID.randomUUID() + "\",\"outcome\":\"MATCH\"}]";
+        jdbc.update("""
+                INSERT INTO learning_observation(session_id,problem_id,started_at,finished_at,is_review,
+                    reflection_length,concept,classification_status,policy_version,decision,category,reasons,evidence)
+                VALUES (?,?,?, ?,false,10,?,'REVIEWED','oportunidades-v1',?,?,'["ok"]'::jsonb,CAST(? AS jsonb))
+                """, sessionId, problemId, startedAt, finishedAt, concept, decision, category, evidence);
+        return sessionId;
+    }
+
     private double expectedAfterCorrects(int corrects) {
         // Ancla independiente del snapshot: aritmética literal, paso a paso, del
         // vector sintético (L0,T,G,S)=(0.30,0.15,0.20,0.10) para puros aciertos,
@@ -185,11 +204,15 @@ class BktShadowTest {
     @Test
     void chronologicalOrderUsesSessionIdAsTieBreak() {
         problem(602003);
+        // El empate se siembra en retos distintos: dos sesiones del mismo reto
+        // con la misma ventana se solapan y la fase 4 las deduplica (representa
+        // solo la primera), lo que nada dice sobre el desempate global.
+        problem(602009);
         var early = UUID.fromString("00000000-0000-0000-0000-000000000001");
         var low = UUID.fromString("00000000-0000-0000-0000-000000000002");
         var high = UUID.fromString("00000000-0000-0000-0000-000000000003");
         // Se insertan en orden inverso al cronológico; manda finished_at y, en empate, session_id.
-        observation(602003, "Bucles", "INCLUDED", "AUTONOMOUS_SOLVED", BASE.plusDays(5), high);
+        observation(602009, "Bucles", "INCLUDED", "AUTONOMOUS_SOLVED", BASE.plusDays(5), high);
         observation(602003, "Bucles", "INCLUDED", "AUTONOMOUS_SOLVED", BASE, early);
         observation(602003, "Bucles", "INCLUDED", "AUTONOMOUS_SOLVED", BASE.plusDays(5), low);
 
@@ -304,6 +327,56 @@ class BktShadowTest {
         assertThat(after.correct()).isEqualTo(before.correct());
         assertThat(after.lastSessionId()).isEqualTo(before.lastSessionId());
         assertThat(after.lastFinishedAt()).isEqualTo(before.lastFinishedAt());
+    }
+
+    @Test
+    void canonicalVariantsGroupTogetherAndOverlappingDuplicateWitnessCountsOnce() {
+        problem(602101);
+        String attempt = UUID.randomUUID().toString();
+        // Solapadas del mismo reto y con el MISMO testigo: una sola aplicación.
+        // La variante «bucles» proyecta al canónico «Bucles» sin reescribir la fila.
+        var first = timedObservation(602101, "bucles", "INCLUDED", "AUTONOMOUS_SOLVED",
+                BASE.minusHours(2), BASE, UUID.randomUUID(), attempt);
+        timedObservation(602101, "Bucles", "INCLUDED", "AUTONOMOUS_SOLVED",
+                BASE.minusHours(1), BASE.plusHours(1), UUID.randomUUID(), attempt);
+
+        var state = shadow.recompute("Bucles");
+        assertThat(state.concept()).isEqualTo("Bucles");
+        assertThat(state.observations()).isEqualTo(1);
+        assertThat(state.correct()).isEqualTo(1);
+        assertThat(state.lastSessionId()).isEqualTo(first);
+        assertThat(state.mastery()).isCloseTo(expectedAfterCorrects(1),
+                org.assertj.core.api.Assertions.offset(1e-12));
+
+        // Pedir por la variante resuelve al mismo estado canónico.
+        var byVariant = shadow.readState("  BUCLES ");
+        assertThat(byVariant.concept()).isEqualTo("Bucles");
+        assertThat(byVariant.observations()).isEqualTo(1);
+
+        // «Bucles simples» NO mapea al canónico: serie exacta distinta y vacía.
+        assertThat(shadow.readState("Bucles simples").observations()).isZero();
+        assertThat(shadow.shadow(null).states()).extracting(BktShadow.State::concept)
+                .containsExactly("Bucles");
+
+        // La observación congelada conserva su texto original.
+        assertThat(jdbc.queryForObject("SELECT concept FROM learning_observation WHERE session_id=?",
+                String.class, first)).isEqualTo("bucles");
+    }
+
+    @Test
+    void overlappingGroupWithIneligibleRepresentativeContributesNothing() {
+        problem(602102);
+        // Grupo solapado cuyo representante (primero por finished_at) es EXCLUDED:
+        // la elegible posterior del grupo no se convierte en acierto (UNKNOWN no cuenta).
+        timedObservation(602102, null, "EXCLUDED", "INSUFFICIENT_EVIDENCE",
+                BASE.minusHours(2), BASE, UUID.randomUUID(), null);
+        timedObservation(602102, "Arrays", "INCLUDED", "AUTONOMOUS_SOLVED",
+                BASE.minusHours(1), BASE.plusHours(1), UUID.randomUUID(), null);
+
+        var state = shadow.recompute("Arrays");
+        assertThat(state.observations()).isZero();
+        assertThat(state.correct()).isZero();
+        assertThat(state.mastery()).isEqualTo(0.30);
     }
 
     @Test

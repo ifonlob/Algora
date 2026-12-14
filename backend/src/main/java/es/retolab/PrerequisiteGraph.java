@@ -354,28 +354,31 @@ class PrerequisiteGraph {
                 requested.level(), false, prerequisites);
     }
 
+    /**
+     * Conteos por nombre CANÓNICO: una observación congelada «bucles» cuenta
+     * para «Bucles» (Taxonomy.resolveReference); «Bucles simples» no mapea y
+     * cuenta solo para su propio texto. Las filas conservan su texto original.
+     */
     private Counts countsFor(String conceptName) {
-        long eligible = value("""
-                SELECT count(*) FROM learning_observation
-                WHERE concept=? AND (""" + BktShadow.ELIGIBLE + ")",
-                conceptName);
-        long attributable = value("""
-                SELECT count(*) FROM learning_observation WHERE concept=?
-                """, conceptName);
+        long eligible = 0;
+        for (String raw : db.sql.query("""
+                SELECT concept FROM learning_observation
+                WHERE concept IS NOT NULL AND (""" + BktShadow.ELIGIBLE + ")",
+                (row, n) -> row.getString("concept"))) {
+            if (conceptName.equals(taxonomy.canonicalName(raw))) eligible++;
+        }
+        long attributable = 0;
+        for (String raw : db.sql.query("""
+                SELECT concept FROM learning_observation WHERE concept IS NOT NULL
+                """, (row, n) -> row.getString("concept"))) {
+            if (conceptName.equals(taxonomy.canonicalName(raw))) attributable++;
+        }
         return new Counts(eligible, attributable);
     }
 
-    private long value(String query, String conceptName) {
-        Long count = db.sql.queryForObject(query, Long.class, conceptName);
-        return count == null ? 0L : count;
-    }
-
-    /** Vocabulario canónico por id o por nombre exacto; el anexo provisional no resuelve. */
+    /** Vocabulario canónico por id, nombre exacto o nombre normalizado; el anexo provisional no resuelve. */
     private Optional<Taxonomy.Concept> resolve(String reference) {
-        if (reference == null || reference.isBlank()) {
-            return Optional.empty();
-        }
-        return taxonomy.conceptById(reference).or(() -> taxonomy.conceptByName(reference));
+        return taxonomy.resolveReference(reference);
     }
 
     private Taxonomy.Concept resolveOrThrow(String reference) {

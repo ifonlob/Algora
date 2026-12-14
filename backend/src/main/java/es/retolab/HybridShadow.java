@@ -235,8 +235,11 @@ class HybridShadow {
 
     /** 1 − maestría BKT del concepto; AUSENTE (null) si no hay observaciones elegibles BKT. */
     private Double preparation(String concept) {
-        if (Taxonomy.INSTANCE.conceptByName(concept).isEmpty()) return null;
-        var direct = graph.readiness(concept).prerequisites().stream()
+        // Resolución canónica (id, nombre exacto o normalizado) vía Taxonomy/BktShadow:
+        // una variante «bucles» prepara igual que «Bucles»; «Bucles simples» no resuelve.
+        var canonical = Taxonomy.INSTANCE.resolveReference(concept);
+        if (canonical.isEmpty()) return null;
+        var direct = graph.readiness(canonical.get().name()).prerequisites().stream()
                 .filter(PrerequisiteGraph.PrerequisiteReadiness::direct).toList();
         if (direct.isEmpty() || direct.stream().anyMatch(p ->
                 p.evidenceState() == PrerequisiteGraph.EvidenceState.SIN_DATOS)) return null;
@@ -248,7 +251,8 @@ class HybridShadow {
         if (concept == null || concept.isBlank() || concept.length() > Catalog.MAX_CONCEPT_LENGTH) {
             return null;
         }
-        BktShadow.State state = bktShadow.readState(concept);
+        // BktShadow agrupa por el nombre canónico de la variante recibida.
+        BktShadow.State state = bktShadow.readState(Taxonomy.INSTANCE.canonicalName(concept));
         if (state.observations() == 0) {
             return null;
         }

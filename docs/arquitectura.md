@@ -929,6 +929,32 @@ Procesamiento en el orden de la petición, con progreso persistido tras cada fic
 - **Rechazos** (individual: `400` con código estable `clasificacion_rechazada` y los códigos en el mensaje; ficha inexistente: `404 no_encontrado`; sin escritura parcial): `justificacion_obligatoria`, `justificacion_excedida`, `justificacion_invalida`, `origen_obligatorio`, `sin_fuente_actual`, `estimacion_obsoleta` (hash de la estimación de enunciado no coincidente con el `statementHash` vigente), `clasificacion_obsoleta` (semilla o personal obsoletas en modo `PROVISIONAL`; en `MANUAL` sí cabe corregirlas contra la huella actual), `sin_estimacion_aplicable`, `clasificacion_manual_obligatoria`, `edicion_en_conflicto`, más los códigos de `validateClassification` (`nivel_fuera_de_escala`, `sin_conceptos`, `concepto_desconocido:<texto>`, `prerrequisito_desconocido:<texto>`, `confianza_fuera_de_enum:<texto>`, `prerrequisitos_no_lista`) y las reglas de Bean Validation que el validador no re-chequea (`razon_obligatoria`, `razon_excedida`, `conceptos_excedidos`, `prerrequisitos_excedidos`, `concepto_vacio/excedido`, `prerrequisito_vacio/excedido`, `concepto_duplicado:<texto>`, `prerrequisito_duplicado:<texto>`, `prerrequisitos_obligatorios`). Errores estructurales del JSON (p. ej. un `confidence` fuera del enum al deserializar) son `400 entrada_invalida` de toda la petición, como el resto de la API.
 - **Compatibilidad**: `needsReview`, la precedencia personal&gt;revisada&gt;provisional y la captura R-601 no cambian. La semántica de candidatas replica sobre la foto cruda la misma precedencia y las tres condiciones de obsolescencia de `Catalog` (sin redefinirlas en SQL divergente). Promover no convierte observaciones `EXCLUDED` pasadas en `INCLUDED` (véase [learning-engine](learning-engine.md#revisión-de-clasificaciones-r-502)). No hizo falta índice nuevo (la lista se filtra en memoria sobre filas ordenadas por clave primaria, como el inventario R-203) ni migración V10.
 
+### Proyecciones canónicas, deduplicación y evaluación temporal (fase 4, #58)
+
+Las proyecciones (nunca los hechos) resuelven conceptos con
+`Taxonomy.resolveReference` (id, nombre exacto o normalizado trim/minúsculas/
+sin diacríticos) y deduplican evidencias con `BktShadow.deduplicatedKeep`:
+mismo `attemptId` cuenta una vez y un grupo de sesiones solapadas/tocándose
+del mismo reto lo representa solo su primera observación
+`(finished_at, session_id)`; si el representante no es elegible el grupo no
+aporta. Se aplica en `BktShadow.readState`, en el replay de `EloShadow`
+(las eliminadas por dedup conservan su cubeta en `counts`) y en la extracción
+temporal. `PrerequisiteGraph`/`HybridShadow` consumen la resolución canónica
+(readiness, preparación y necesidad vía BKT). La captura en
+`Learning.captureObservation` lee clasificación, versión, `reviewed_source`
+y `stale` en una sola consulta/foto, sin cambiar su semántica.
+
+`TemporalTrials` alimenta `TemporalEvaluation` desde la persistencia con
+`predictAt=started_at` y `availableAt=finished_at` (sin fuga por
+disponibilidad). Elo solo ancla con fila `elo_anchor` por la
+`classification_version` congelada; sin ella hay abstención
+(`difficulty=null`). FSRS solo con repasos valorados y etiqueta
+`rating != AGAIN`. Contrato HTTP aditivo de solo lectura:
+`GET /api/v1/learning/temporal/{bkt|elo|fsrs}?from=&until=` (ventana como
+`/evaluation`: `from < until` y `until` no futuro; modelo desconocido, 400).
+Sin migración ni persistencia nueva; el soporte insuficiente/monoclase sale
+como `INSUFFICIENT` con métricas nulas.
+
 ## Evolución y decisiones pendientes
 
 - Ampliar muestras y clasificación revisada por lotes, preservando versiones históricas.

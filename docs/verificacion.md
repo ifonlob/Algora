@@ -1734,3 +1734,28 @@ Secuencia reproducida en PostgreSQL desechable, con las cabeceras de escritura d
   nuevas sobre las 382 previas). Reloj: inspección de `FsrsShadow` sin ningún
   `now()` de pared (solo menciones en Javadoc); todo `computedAt` entra por
   parámetro, con `WorkspaceApi`/`HybridShadow` inyectándolo como antes.
+
+## Fase 4 #58 — Proyecciones canónicas, deduplicación y evaluación temporal (2026-12-14)
+
+- Alcance: solo proyecciones (`Taxonomy`, `BktShadow`, `EloShadow`,
+  `PrerequisiteGraph`, `HybridShadow`), foto única de captura en
+  `Learning.captureObservation`, servicio nuevo `TemporalTrials` con endpoint
+  `GET /api/v1/learning/temporal/{bkt|elo|fsrs}`, tests y esta documentación.
+  Sin migración, sin recalibrar, sin reescribir hechos ni `TemporalEvaluation`.
+- RED (TDD): tests nuevos en `TaxonomyTest` (resolución canónica),
+  `BktShadowTest` (variante «bucles» + testigo/solape compartidos; grupo con
+  representante EXCLUDED sin aporte), `EloShadowTest` (solape + mismo
+  `attemptId`: aplicadas=1, `posteriorIgnored`=2), `PrerequisiteGraphDbTest`
+  («bucles» cuenta para Bucles en readiness; «Bucles simples» no) y
+  `TemporalTrialsTest` (extracción sin fuga, abstención Elo sin ancla
+  congelada, FSRS solo valorados, ventana y endpoint). La primera ejecución
+  falló en compilación por los símbolos nuevos ausentes (RED esperado).
+- GREEN dirigido (PostgreSQL 17 vía Testcontainers, Flyway V1–V14; sin base
+  personal): `./mvnw test -Dtest=TaxonomyTest,BktShadowTest,EloShadowTest,PrerequisiteGraphDbTest,TemporalTrialsTest,LearningObservationCaptureTest,HybridShadowTest,ObservationsTest`
+  → ver conteos en el informe de la fase. `HybridShadowTest` adaptó su seam de
+  pausa (antes `Catalog.evidenceClassification`, ya no llamado en captura) a
+  `EloShadow.afterObservation`, conservando la intención de concurrencia.
+  El empate cronológico de `BktShadowTest` se sembró en dos retos porque dos
+  sesiones del mismo reto a/igual ventana ahora se deduplican por diseño.
+- UNKNOWN nunca cuenta como fallo: la elegibilidad v1 sigue siendo solo
+  positivos revisados; lo no elegible o deduplicado no genera negativos.

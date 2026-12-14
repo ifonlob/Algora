@@ -225,45 +225,15 @@ class FsrsShadow {
 
     /**
      * Recalcula el problema desde las sesiones valoradas y reproyecta el
-     * snapshot derivado en la misma transacción. Con proposal usable persiste
+     * snapshot derivado explícitamente (no desde GET), bajo el bloqueo de
+     * generación. Con propuesta usable persiste
      * el upsert por (problema, política) con el {@code computedAt} declarado;
      * sin valoraciones (o con estado no finito) borra un snapshot previo y no
      * persiste nada. Problema ausente del catálogo: 404, como el resto de la API.
      */
     ProblemShadow recompute(int problemId, OffsetDateTime computedAt) {
-        if (computedAt == null) {
-            throw new IllegalArgumentException("El cálculo FSRS en sombra exige un computedAt explícito.");
-        }
-        return db.transaction(() -> {
-            Boolean exists = db.sql.queryForObject("SELECT EXISTS(SELECT 1 FROM problem WHERE id=?)",
-                    Boolean.class, problemId);
-            if (!Boolean.TRUE.equals(exists)) {
-                throw Api.missing("El reto no está en el catálogo. Puedes importarlo por su enlace oficial.");
-            }
-            var stored = db.sql.query("""
-                    SELECT id,finished_at,review_rating FROM practice_session
-                    WHERE problem_id=? AND review AND finished_at IS NOT NULL AND review_rating IS NOT NULL
-                    ORDER BY finished_at ASC, id ASC
-                    """, (row, n) -> new StoredRow(row.getObject("id", UUID.class),
-                    row.getObject("finished_at", OffsetDateTime.class), row.getString("review_rating")),
-                    problemId);
-            var rated = new ArrayList<RatedReview>(stored.size());
-            for (StoredRow row : stored) {
-                Learning.ReviewRating rating;
-                try {
-                    rating = Learning.ReviewRating.parse(row.rating());
-                } catch (IllegalArgumentException unknown) {
-                    // Defensa ante una copia artesanal: el CHECK de V12 solo admite
-                    // los cuatro grados; uno desconocido no se convierte en dato.
-                    continue;
-                }
-                if (rating != null) {
-                    rated.add(new RatedReview(row.sessionId(), row.finishedAt(), rating));
-                }
-            }
-            LocalDate reviewAt = db.one("SELECT review_at FROM study WHERE problem_id=?",
-                    (row, n) -> row.getObject("review_at", LocalDate.class), problemId);
-            ProblemShadow replayed = replay(problemId, rated, reviewAt, computedAt);
+        return db.write(null, () -> {
+            ProblemShadow replayed = readState(problemId, computedAt);
             if (STATUS_CON_PROPUESTA.equals(replayed.status())) {
                 db.sql.update("""
                         INSERT INTO fsrs_shadow_snapshot(problem_id,policy_version,stability,difficulty,
@@ -288,36 +258,73 @@ class FsrsShadow {
         });
     }
 
+    /** Replay sin persistencia para los consumidores que ya tienen una foto del espacio. */
+    ProblemShadow readState(int problemId, OffsetDateTime computedAt) {
+        if (computedAt == null) {
+            throw new IllegalArgumentException("El cálculo FSRS en sombra exige un computedAt explícito.");
+        }
+        Boolean exists = db.sql.queryForObject("SELECT EXISTS(SELECT 1 FROM problem WHERE id=?)",
+                Boolean.class, problemId);
+        if (!Boolean.TRUE.equals(exists)) {
+            throw Api.missing("El reto no está en el catálogo. Puedes importarlo por su enlace oficial.");
+        }
+        var stored = db.sql.query("""
+                SELECT id,finished_at,review_rating FROM practice_session
+                WHERE problem_id=? AND review AND finished_at IS NOT NULL AND review_rating IS NOT NULL
+                ORDER BY finished_at ASC, id ASC
+                """, (row, n) -> new StoredRow(row.getObject("id", UUID.class),
+                row.getObject("finished_at", OffsetDateTime.class), row.getString("review_rating")),
+                problemId);
+        var rated = new ArrayList<RatedReview>(stored.size());
+        for (StoredRow row : stored) {
+            Learning.ReviewRating rating;
+            try {
+                rating = Learning.ReviewRating.parse(row.rating());
+            } catch (IllegalArgumentException unknown) {
+                // Defensa ante una copia artesanal: el CHECK de V12 solo admite
+                // los cuatro grados; uno desconocido no se convierte en dato.
+                continue;
+            }
+            if (rating != null) {
+                rated.add(new RatedReview(row.sessionId(), row.finishedAt(), rating));
+            }
+        }
+        LocalDate reviewAt = db.one("SELECT review_at FROM study WHERE problem_id=?",
+                (row, n) -> row.getObject("review_at", LocalDate.class), problemId);
+        return replay(problemId, rated, reviewAt, computedAt);
+    }
+
     /**
      * Lectura en sombra. Con problema: su estado recalculado (404 si no existe
      * en el catálogo; {@code SIN_VALORACIONES} si existe pero nadie lo valoró).
-     * Sin problema: todos los problemas con valoraciones o snapshot, en orden
-     * de id y acotados a {@link #MAX_PROBLEMS} con {@code totalProblems}/
-     * {@code truncated}. Cada problema se recalcula antes de responder.
+     * Sin problema: todos los problemas con valoraciones, en orden de id y
+     * acotados a {@link #MAX_PROBLEMS} con {@code totalProblems}/{@code truncated}.
+     * Se recalcula sobre una foto de solo lectura sin consultar la caché.
      */
     ShadowReport shadow(Integer problemId, OffsetDateTime computedAt) {
         if (computedAt == null) {
             throw new IllegalArgumentException("El cálculo FSRS en sombra exige un computedAt explícito.");
         }
+        return db.readSnapshot(() -> report(problemId, computedAt));
+    }
+
+    private ShadowReport report(Integer problemId, OffsetDateTime computedAt) {
         if (problemId != null) {
-            ProblemShadow single = recompute(problemId, computedAt);
+            ProblemShadow single = readState(problemId, computedAt);
             return new ShadowReport(MODE, false, VERSION, POLICY, List.of(single), 1, false, computedAt);
         }
         String universe = """
                 SELECT DISTINCT problem_id FROM practice_session
                 WHERE review AND finished_at IS NOT NULL AND review_rating IS NOT NULL
-                UNION
-                SELECT problem_id FROM fsrs_shadow_snapshot
-                WHERE policy_version=? AND rating_count>0
                 """;
         int total = db.sql.queryForObject("SELECT count(*) FROM (" + universe + ") problems",
-                Integer.class, VERSION);
+                Integer.class);
         List<Integer> ids = db.sql.query("SELECT problem_id FROM (" + universe + ") problems"
                 + " ORDER BY problem_id LIMIT ?",
-                (row, n) -> row.getInt("problem_id"), VERSION, MAX_PROBLEMS);
+                (row, n) -> row.getInt("problem_id"), MAX_PROBLEMS);
         var problems = new ArrayList<ProblemShadow>(ids.size());
         for (int id : ids) {
-            problems.add(recompute(id, computedAt));
+            problems.add(readState(id, computedAt));
         }
         return new ShadowReport(MODE, false, VERSION, POLICY, problems, total, total > problems.size(), computedAt);
     }

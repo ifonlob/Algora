@@ -175,6 +175,13 @@ class FsrsShadowTest {
         assertThat(report.totalProblems()).isEqualTo(1);
         assertThat(report.truncated()).isFalse();
         assertThat(report.computedAt().toInstant()).isEqualTo(COMPUTED_AT.toInstant());
+
+        jdbc.update("DELETE FROM practice_session WHERE problem_id=605201");
+        assertThat(shadow.shadow(null, COMPUTED_AT).problems()).isEmpty();
+        assertThat(shadow.shadow(605201, COMPUTED_AT).problems()).singleElement()
+                .satisfies(unrated -> assertThat(unrated.ratingCount()).isZero());
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM fsrs_shadow_snapshot WHERE problem_id=605201",
+                Integer.class)).isOne();
     }
 
     @Test

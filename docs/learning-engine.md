@@ -282,18 +282,18 @@ explícitos para futuros negativos evaluables.
 —mastery, nº de observaciones aplicadas y de aciertos, última
 observación (`finished_at`/`session_id` del último aplicado), `params`
 jsonb y `computed_at`, por (concepto, `policy_version`)—. Es una
-proyección reconstruible —mera caché—: `recompute(concept)` replaya
+proyección reconstruible —mera caché—: la materialización interna
+explícita `recompute(concept)` replaya
 desde las observaciones y hace upsert solo si hay observaciones
 elegibles; con n=0 no persiste nada (devuelve el estado inicial en
-memoria) y borra un snapshot previo. Si no hay snapshot se recalcula,
-nunca se lee como verdad: como siempre se recalcula antes de responder,
-un snapshot rancio por una carrera con restore/delete se autocorrige en
-la siguiente lectura. No entra en la copia v3 (igual que un índice) y se
+memoria) y borra un snapshot previo, bajo el bloqueo de generación.
+La caché no entra en la copia v3 y se
 descarta al borrar/restaurar: restaurando una copia v3, el estado se
 reconstruye idéntico replayando las observaciones restauradas (probado
-en PostgreSQL 17). `GET /api/v1/learning/bkt/shadow?concept=…` (sin
-concepto, todos los calculables con snapshot o elegibles, acotado a
-200) devuelve mastery, predicción del siguiente intento, conteos,
+en PostgreSQL 17). `GET /api/v1/learning/bkt/shadow?concept=…` usa
+una foto de solo lectura y no consulta ni modifica la caché. Sin
+concepto enumera solo los que tienen observaciones elegibles, hasta
+200. Devuelve mastery, predicción del siguiente intento, conteos,
 política y parámetros, con marca explícita `mode: shadow` y
 `calibrated: false`. No modifica dashboard, `pedagogia-v1`, progreso
 ni fechas de repaso, y no hay frontend en este incremento. Un conteo
@@ -511,17 +511,22 @@ mide retención (R-604/FSRS)— y todo `EXCLUDED` nunca actualiza (sin
 negativos fiables en v1). Con los datos actuales solo habrá
 actualizaciones con S=1; el núcleo sí acepta S=0 explícito.
 
-**Anclas congeladas y snapshot.** La migración aditiva V11 crea
-`elo_anchor` —(problema, clave de huella, política)→ nivel y D fijados
-en el primer uso— y `elo_shadow_snapshot` —rating actual, nº de
-aplicadas, última aplicada, `params` jsonb y `computed_at`, por
-política—. La clave de huella se toma de la observación anclada
+**Anclas congeladas y caché retirada.** `elo_anchor` (V11) conserva una
+asignación histórica de nivel y D por (problema, clave de huella,
+política). Se fija mediante inserción inmutable en la transacción del
+cierre elegible de práctica o al restaurar, bajo el bloqueo de
+generación; nunca durante un GET. La tabla `elo_shadow_snapshot` de V11
+queda por compatibilidad de esquema: era una caché derivada y ya no se
+lee ni se publica; el borrado y la restauración la descartan. La clave
+de huella se toma de la observación anclada
 prefiriendo su `classification_version` congelada (hash del JSON
 completo, nivel incluido: liga el nivel y no mezcla clasificaciones
 personales distintas bajo una misma fuente); solo sin ella se usa su
 `reviewed_source` y, en última instancia, su
 `classification_source_version`. Sin fila
-de ancla, el nivel se deriva de la clasificación revisada vigente
+de ancla, el cierre usa la clasificación exacta que acaba de capturar,
+si corresponde a la primera candidata. Para evidencias anteriores o
+restauradas, el nivel se deriva de la clasificación revisada vigente
 (`Catalog.reviewedLevel`, la semántica exacta de `Catalog`: personal
 ligada a la huella actual o pedagogía semilla con `reviewed_source`
 igual a la huella actual) solo si lo congelado liga ese nivel: si la
@@ -537,28 +542,23 @@ La distinción temporal es la que manda. Si el nivel revisado cambia
 **después** de fijar el ancla —nueva revisión con otra huella, u otro
 nivel bajo la misma fuente—, el replay histórico sigue usando el ancla
 fijada para la huella congelada de cada observación: el historial no
-se reescribe. Si cambia **antes** del primer uso —incluido cambiar solo
-el nivel bajo la misma huella de enunciado entre la captura y la
-primera lectura sombra—, el ancla aún no existe y la versión congelada
+se reescribe. Si cambia **antes** de materializar un ancla aún ausente
+—por ejemplo, en una observación antigua—, la versión congelada
 ya no coincide con la vigente: la oportunidad pasa a «sin ancla» en vez
 de derivar el nivel nuevo equivocado (fallo cerrado, probado).
 
-Ambas tablas son proyecciones reconstruibles fuera de la copia v3:
-`Backup` las descarta al borrar/restaurar (como el snapshot BKT) y tras
-restaurar se reconstruyen desde la pedagogía restaurada más las huellas
-congeladas en las observaciones restauradas **si la clasificación
-revisada no cambió desde la captura** (probado en PostgreSQL 17:
-rating, conteos, anclas y entradas aplicadas idénticos). Si entre la
-captura y la restauración cambió solo el nivel bajo la misma huella de
-fuente, la copia restaurada contiene la clasificación nueva mientras
-la observación congela la antigua: como el ancla no entra en la copia
-y aún no existía, no es re-derivable y la oportunidad histórica pasa a
-contar como «sin ancla» —nunca reaplica con la D nueva—. Nunca
-se lee el snapshot como verdad: cada lectura sombra replaya antes de
-responder, y con 0 aplicadas no persiste snapshot ni anclas (sin filas
-fantasma).
+Los formatos de copia hasta v4 no incluyen esas tablas. Tras restaurar,
+si la clasificación revisada no cambió desde que
+se capturó la observación, las huellas permiten recuperar sus anclas
+(comprobado en PostgreSQL 17: rating, conteos, anclas y entradas aplicadas
+idénticos). Si cambió el nivel y la copia no conserva el ancla histórica,
+la oportunidad queda «sin ancla»; la huella no permite deducir el nivel
+anterior y se prescinde de esa aplicación. La portabilidad del ancla
+histórica se sigue en [#59](https://github.com/ifonlob/Algora/issues/59).
 
-**Lectura sombra.** `GET /api/v1/learning/elo/shadow` devuelve
+**Lectura sombra.** `GET /api/v1/learning/elo/shadow` recalcula sobre una
+foto PostgreSQL `REPEATABLE READ READ ONLY`, sin fijar anclas ni escribir
+caché. Devuelve
 `{mode:"shadow", calibrated:false, policyVersion:"elo-v1", params,
 rating, counts, bandSupport, problems[], totalProblems, truncated,
 computedAt}`. `counts` desglosa aplicadas, posteriores ignoradas,
@@ -632,10 +632,10 @@ serializadas, conteo de valoraciones, última valoración (instante, sesión y
 grado), retención objetivo, parámetros usados (los 34 efectivos) y
 `computedAt` —sin default de pared—. Es una proyección reconstruible fuera
 de la copia v3 (como los snapshots BKT/Elo): `Backup` la descarta al borrar
-y al restaurar, y tras restaurar se reconstruye idéntica replayando
-`practice_session` (probado en PostgreSQL 17). La lectura recalcula antes de
-responder —el snapshot nunca es la verdad— y con 0 valoraciones no persiste
-filas fantasma (borra un snapshot previo que hubiera quedado rancio).
+y al restaurar. El GET calcula exclusivamente desde `practice_session`
+y la fecha de repaso vigente, en una foto de solo lectura y sin consultar
+ni alterar la caché. Solo la materialización interna explícita puede
+actualizarla o borrar una fila previa sin valoraciones.
 
 **Qué se prototipa y qué sigue diferido.** Prototipo en sombra completo:
 replay con oráculo independiente paso a paso (segunda transcripción de las

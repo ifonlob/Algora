@@ -163,6 +163,7 @@ class BktShadowTest {
         assertThat(report.states()).singleElement().satisfies(state -> {
             assertThat(state.nextPrediction()).isEqualTo(Bkt.predict(Bkt.SYNTHETIC_V1, state.mastery()));
             assertThat(state.nextPrediction()).isBetween(0.0, 1.0);
+            assertThat(state.computedAt()).isNotNull();
         });
 
         // Un concepto pedido sin observaciones (n=0) no contamina el listado.
@@ -170,12 +171,15 @@ class BktShadowTest {
         assertThat(jdbc.queryForObject(
                 "SELECT count(*) FROM bkt_shadow_snapshot WHERE concept='SinObservaciones'", Integer.class)).isZero();
 
-        // Sin concepto: todos los conceptos con observaciones elegibles o snapshot.
+        // Sin concepto: solo conceptos con observaciones elegibles, aunque exista una caché anterior.
+        jdbc.update("UPDATE bkt_shadow_snapshot SET concept='SoloEnCache' WHERE concept='Bucles'");
         var all = shadow.shadow(null);
         assertThat(all.states()).extracting(BktShadow.State::concept)
                 .containsExactlyInAnyOrder("Bucles", "Arrays");
         assertThat(all.totalConcepts()).isEqualTo(2);
         assertThat(all.truncated()).isFalse();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM bkt_shadow_snapshot WHERE concept='SoloEnCache'",
+                Integer.class)).isOne();
     }
 
     @Test

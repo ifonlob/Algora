@@ -4,19 +4,19 @@ import jakarta.validation.Valid;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;
-import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.nio.charset.StandardCharsets;
-import java.time.LocalDate;
+import java.sql.SQLException;
 import java.time.OffsetDateTime;
-import java.time.ZoneOffset;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.core.NestedRuntimeException;
+import org.springframework.dao.DataAccessException;
+import org.springframework.transaction.TransactionException;
 import org.springframework.web.bind.annotation.*;
 
 @RestController
@@ -64,31 +64,32 @@ class AdaptiveDecisionApi {
      */
     @GetMapping("/dashboard/main")
     ObjectNode dashboardMain() {
-        var base = learning.dashboard();
-        var node = (ObjectNode) db.json.valueToTree(base);
-        var workspace = learning.workspace();
-        if (!"hibrido-v2".equals(workspace.preferences().recommender())) {
-            node.put("recommenderPolicy", Learning.SUGGESTION_POLICY);
-            node.set("fallbackFamilies", db.json.valueToTree(List.of()));
-            node.putNull("decisionId");
-            return node;
-        }
+        HybridShadow.DashboardSnapshot snapshot;
         try {
-            return compose(node, base, workspace);
-        } catch (RuntimeException failure) {
-            log.warn("Recomendador híbrido no disponible; se usa la referencia convencional ({})",
-                    failure.getClass().getSimpleName());
-            node.put("recommenderPolicy", Learning.SUGGESTION_POLICY);
-            node.set("fallbackFamilies", db.json.valueToTree(List.of("ALL")));
-            node.putNull("decisionId");
+            snapshot = hybrid.dashboardSnapshot();
+        } catch (DataAccessException | TransactionException failure) {
+            log.warn("Recomendador híbrido no disponible; se usa la referencia convencional ({}; SQLSTATE={})",
+                    failure.getClass().getSimpleName(), sqlState(failure));
+            // La transacción anterior se revirtió: leer la referencia en una foto nueva.
+            var node = conventionalDashboard(db.readSnapshot(learning::dashboard), List.of("ALL"));
             node.put("fallbackReason", failure.getClass().getSimpleName());
             return node;
         }
+        if (snapshot.report() == null) return conventionalDashboard(snapshot.baseline(), List.of());
+        var node = (ObjectNode) db.json.valueToTree(snapshot.baseline());
+        return compose(node, snapshot.baseline(), snapshot.workspace(), snapshot.report());
     }
 
-    private ObjectNode compose(ObjectNode node, Learning.Dashboard base, Learning.Workspace workspace) {
-        var now = OffsetDateTime.now(ZoneOffset.UTC);
-        var report = hybrid.shadow(now);
+    private ObjectNode conventionalDashboard(Learning.Dashboard base, List<String> fallback) {
+        var node = (ObjectNode) db.json.valueToTree(base);
+        node.put("recommenderPolicy", Learning.SUGGESTION_POLICY);
+        node.set("fallbackFamilies", db.json.valueToTree(fallback));
+        node.putNull("decisionId");
+        return node;
+    }
+
+    private ObjectNode compose(ObjectNode node, Learning.Dashboard base, Learning.Workspace workspace,
+                               HybridShadow.ShadowReport report) {
         var suggestions = new ArrayList<Learning.Suggestion>();
         var fallback = new ArrayList<String>();
         var seen = new HashSet<Integer>();
@@ -114,12 +115,22 @@ class AdaptiveDecisionApi {
         try {
             var captured = decisions.captureReport(workspace.generation(), decisionId(report, base, workspace), report);
             node.put("decisionId", captured.id().toString());
-        } catch (RuntimeException captureFailure) {
-            fallback.add("CAPTURA");
-            node.set("fallbackFamilies", db.json.valueToTree(fallback));
-            node.putNull("decisionId");
+            return node;
+        } catch (Api captureFailure) {
+            if (!"espacio_cambiado".equals(captureFailure.code)) throw captureFailure;
+            log.warn("Se omitió la captura híbrida porque cambió la generación");
+        } catch (DataAccessException | TransactionException captureFailure) {
+            log.warn("Captura híbrida no disponible ({}; SQLSTATE={})",
+                    captureFailure.getClass().getSimpleName(), sqlState(captureFailure));
         }
+        fallback.add("CAPTURA");
+        node.set("fallbackFamilies", db.json.valueToTree(fallback));
+        node.putNull("decisionId");
         return node;
+    }
+
+    private static String sqlState(NestedRuntimeException failure) {
+        return failure.getMostSpecificCause() instanceof SQLException sql ? sql.getSQLState() : "-";
     }
 
     private Learning.Suggestion hybridSuggestion(String family, Hybrid.ScoredCandidate top,

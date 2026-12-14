@@ -24,10 +24,13 @@ import org.springframework.stereotype.Service;
  * <p><b>Foto única de datos.</b> Los pools por familia y las sugerencias v2
  * salen de la misma lectura repetible que el dashboard
  * ({@link Learning#hybridSnapshot}), con el mismo universo elegible y el
- * mismo orden base de v2 dentro de cada familia. El híbrido solo reordena
- * dentro de cada categoría (REVIEW antes que REINFORCE/NEXT, como en v2);
- * la sugerencia v2 de la familia es el primer elemento de su pool por
- * construcción y se devuelve al lado del top híbrido para comparar.
+ * mismo orden base de v2 dentro de cada familia —salvo el pool `REVIEW`
+ * híbrido, que la foto extiende con los elegibles sin fecha vigente y con
+ * propuesta FSRS vencida o de hoy, ordenados por fecha efectiva y problema;
+ * la sugerencia v2 de REVIEW sigue siendo la convencional—. El híbrido solo
+ * reordena dentro de cada categoría (REVIEW antes que REINFORCE/NEXT, como en
+ * v2); la sugerencia v2 de la familia se devuelve al lado del top híbrido
+ * para comparar.
  *
  * <p><b>Qué dato alimenta cada factor y por qué no se solapan</b> (un mismo
  * dato no cuenta dos veces; cada factor usa una sola fuente por candidato):

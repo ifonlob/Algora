@@ -588,7 +588,16 @@ añaden bindings nativos ni otra implementación.
 **Semántica exacta de replay.** Por problema se reconstruye el estado desde
 las sesiones de repaso cerradas **con valoración explícita** (`review=true`,
 `finished_at` y `review_rating` no nulos), en orden determinista
-`finished_at ASC, id ASC` (desempate por UUID de sesión). Mapeo de grados: el
+`finished_at ASC, id ASC` (desempate por UUID de sesión con el orden de
+PostgreSQL: bytes sin signo —equivalente al textual hex—, no el orden con
+signo de `UUID.compareTo`; es el mismo orden que aplica el `ORDER BY` de
+`readState` en la base de datos, así que el replay puro y el leído coinciden
+también a igual instante). El corte temporal es **estricto**: solo entra una
+valoración con `finishedAt < computedAt`; una valoración exactamente en
+`computedAt` queda fuera de estado, propuesta y conteos (la fila se conserva:
+el corte no borra nada), con la misma semántica que `TemporalEvaluation`
+(una evidencia solo se revela cuando `availableAt` es estrictamente anterior
+a `predictAt`). Mapeo de grados: el
 de la propia librería —`AGAIN=1, HARD=2, GOOD=3, EASY=4`—, fijado en
 `Learning.ReviewRating.fsrsRating`. Primera valoración → `initState`;
 siguientes → `nextState` con los días transcurridos entre cierres valorados:
@@ -613,6 +622,19 @@ parámetro solo incluye problemas calculables). Con valoraciones, la lectura
 devuelve siempre la propuesta junto al `study.review_at` vigente y el
 `deltaDays` entre ambas (nulo si falta alguna de las dos), sin escribir
 ninguna: es solo lectura sombra y jamás toca la programación vigente.
+
+**Pool REVIEW del híbrido.** La foto híbrida (`Learning.hybridSnapshot`)
+incorpora además al pool `REVIEW` del ranking —no a la sugerencia
+convencional `recomendaciones-v2`, que sigue siendo la primera fecha vigente
+vencida para comparar— los elegibles **sin** `study.review_at` cuya propuesta
+FSRS (replay con el `computedAt` de la foto) esté vencida o sea hoy, ordenados
+mezclados con los convencionales por fecha efectiva y problema (`baseOrder`
+refleja ese orden fusionado). Sin duplicar un reto ya convencional; una fecha
+vigente futura nunca se sustituye por FSRS (manda la vigente y el reto ni se
+evalúa por FSRS); sin valoración no hay entrada. Esto no escribe
+`study.review_at`: el `HybridSource` conserva la fecha vigente (nula en los
+incorporados por FSRS) y el factor `repaso` sigue derivando su fecha efectiva
+de la misma propuesta en `HybridShadow`.
 
 **Guarda anti-NaN.** Señalada en la revisión de R-604: la curva de olvido de
 `Fsrs7` solo acota la estabilidad por abajo, y con una estabilidad finita

@@ -277,7 +277,7 @@ export function SessionFinish({ session, workspace, solution, onFinish }: {
         placeholder="¿Qué aprendí, qué error corregí y qué quiero practicar?"/></label>
       <label className="check"><input type="checkbox" checked={autonomous} onChange={e => setAutonomous(e.target.checked)}/> Puedo volver a explicar y aplicar el enfoque por mi cuenta</label>
       <label className="check"><input type="checkbox" checked={schedule} onChange={e => setSchedule(e.target.checked)}/> Programar el próximo repaso</label>
-      {session.review && <label>¿Cómo recordaste el enfoque? (opcional)
+      {session.review && <label>Antes de ver el código anterior o recibir una pista que revelara la idea, ¿qué lograste recordar por tu cuenta del planteamiento? (opcional)
         <select value={rating} onChange={e => setRating(reviewRatings.find(option => option.value === e.target.value)?.value ?? '')}>
           <option value="">Sin valorar</option>
           {reviewRatings.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}

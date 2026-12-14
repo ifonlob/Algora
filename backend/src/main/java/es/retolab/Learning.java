@@ -177,17 +177,19 @@ class Learning {
     private final Catalog catalog;
     private final Practice practice;
     private final EloShadow elo;
+    private final FsrsShadow fsrs;
 
     Learning(Db db, Catalog catalog, Practice practice) {
-        this(db, catalog, practice, new EloShadow(db, catalog));
+        this(db, catalog, practice, new EloShadow(db, catalog), new FsrsShadow(db));
     }
 
     @Autowired
-    Learning(Db db, Catalog catalog, Practice practice, EloShadow elo) {
+    Learning(Db db, Catalog catalog, Practice practice, EloShadow elo, FsrsShadow fsrs) {
         this.db = db;
         this.catalog = catalog;
         this.practice = practice;
         this.elo = elo;
+        this.fsrs = fsrs != null ? fsrs : new FsrsShadow(db);
     }
 
     void rebuildEloAfterRestore() {
@@ -516,6 +518,20 @@ class Learning {
      * repaso de cada candidato es la vigente en {@code study} (incluidas las
      * futuras, que v2 no lista como vencidas) y la última actividad es la de
      * la ventana de 60 días ya usada por v2.
+     *
+     * <p>Pool REVIEW híbrido (no el de v2): al pool convencional —cuya primera
+     * {@code Suggestion} v2 sigue intacta en {@code v2Suggestions} para comparar—
+     * se incorporan los elegibles <b>sin</b> {@code study.review_at} cuya
+     * propuesta FSRS (replay con el {@code computedAt} de esta foto) esté
+     * vencida o sea hoy, ordenados junto a los convencionales por fecha
+     * efectiva (la vigente, o la propuesta cuando falta) y problema. Un reto ya
+     * en el pool convencional no se duplica; una fecha vigente futura nunca es
+     * sustituida por FSRS (la fecha vigente manda y el reto ni siquiera se
+     * evalúa por FSRS); sin valoración no hay propuesta ni entrada. En el
+     * {@code HybridSource} resultante, {@code reviewAt} sigue siendo la fecha
+     * vigente (nula para los incorporados por FSRS: el factor {@code repaso}
+     * deriva su fecha efectiva de la misma propuesta en {@code HybridShadow}).
+     * Nada de esto escribe {@code study.review_at}.
      */
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     HybridSnapshot hybridSnapshot(OffsetDateTime computedAt) {
@@ -532,7 +548,8 @@ class Learning {
                     return null;
                 });
         var candidates = new ArrayList<HybridSource>();
-        addPool(candidates, Hybrid.FAMILY_REVIEW, computation.reviewPool(), reviewDates);
+        addReviewPool(candidates, computation, reviewDates,
+                computedAt.withOffsetSameInstant(java.time.ZoneOffset.UTC).toLocalDate(), computedAt);
         addPool(candidates, Hybrid.FAMILY_REINFORCE, computation.reinforcePool(), reviewDates);
         addPool(candidates, Hybrid.FAMILY_NEXT, computation.nextPool(), reviewDates);
         boolean cold = candidates.isEmpty() && data.activity().stream().allMatch(a -> a.runs().isEmpty());
@@ -552,11 +569,52 @@ class Learning {
         for (int i = 0; i < pool.size(); i++) {
             Eligible eligible = pool.get(i);
             var problem = eligible.activity().problem();
-            OffsetDateTime lastActivity = eligible.activity().runs().stream()
-                    .map(Evidence::at).filter(java.util.Objects::nonNull).max(OffsetDateTime::compareTo).orElse(null);
             candidates.add(new HybridSource(problem.id(), problem.title(), family, eligible.primary(),
-                    reviewDates.get(problem.id()), lastActivity, i));
+                    reviewDates.get(problem.id()), lastActivity(eligible), i));
         }
+    }
+
+    private void addReviewPool(List<HybridSource> candidates, SuggestionComputation computation,
+                               Map<Integer, LocalDate> reviewDates, LocalDate today,
+                               OffsetDateTime computedAt) {
+        record Due(Eligible eligible, LocalDate effective) {}
+        var entries = new ArrayList<Due>();
+        var conventional = new HashSet<Integer>();
+        for (Eligible eligible : computation.reviewPool()) {
+            int problemId = eligible.activity().problem().id();
+            conventional.add(problemId);
+            entries.add(new Due(eligible, reviewDates.get(problemId)));
+        }
+        for (Eligible eligible : computation.eligible()) {
+            int problemId = eligible.activity().problem().id();
+            if (conventional.contains(problemId)) {
+                continue; // ya está en el pool convencional: sin duplicar
+            }
+            if (reviewDates.get(problemId) != null) {
+                continue; // fecha vigente presente (futura incluida): manda y nunca se sustituye por FSRS
+            }
+            var shadow = fsrs.readState(problemId, computedAt);
+            if (!FsrsShadow.STATUS_CON_PROPUESTA.equals(shadow.status())
+                    || shadow.proposedReviewAt() == null
+                    || shadow.proposedReviewAt().isAfter(today)) {
+                continue; // sin valoración utilizable o propuesta aún futura
+            }
+            entries.add(new Due(eligible, shadow.proposedReviewAt()));
+        }
+        entries.sort(Comparator.comparing(Due::effective, Comparator.nullsFirst(Comparator.naturalOrder()))
+                .thenComparingInt(entry -> entry.eligible().activity().problem().id()));
+        for (int i = 0; i < entries.size(); i++) {
+            Eligible eligible = entries.get(i).eligible();
+            var problem = eligible.activity().problem();
+            // reviewAt conserva la fecha vigente (nula en los incorporados por FSRS).
+            candidates.add(new HybridSource(problem.id(), problem.title(), Hybrid.FAMILY_REVIEW,
+                    eligible.primary(), reviewDates.get(problem.id()), lastActivity(eligible), i));
+        }
+    }
+
+    private static OffsetDateTime lastActivity(Eligible eligible) {
+        return eligible.activity().runs().stream()
+                .map(Evidence::at).filter(java.util.Objects::nonNull).max(OffsetDateTime::compareTo).orElse(null);
     }
 
     private List<Evidence> activityEvidence() {

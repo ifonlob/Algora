@@ -373,8 +373,8 @@ R-501/R-506/R-507/R-509/R-511 y R-601–R-611; no valida eficacia ni recalibra l
 
 | Fase | Rama e incidencia | Base y puerta de aceptación |
 |---|---|---|
-| 1 · Elo y concurrencia | [`fix/adaptive-elo-concurrency` · #55](https://github.com/ifonlob/Algora/issues/55) · EN CURSO | `origin/develop` con #54. PostgreSQL 17: regresión roja/verde, ráfagas con y sin nueva evidencia, huellas personales, restauración y primera sesión. |
-| 2 · Decisiones y sesiones | [`fix/adaptive-decision-integrity` · #56](https://github.com/ifonlob/Algora/issues/56) · PENDIENTE | Fase 1 para integrar la lectura del dashboard. Oferta visible congelada, trazabilidad hasta evaluación y sesiones/repasos verificados en Playwright. |
+| 1 · Elo y concurrencia | [`fix/adaptive-elo-concurrency` · #55](https://github.com/ifonlob/Algora/issues/55) · INTEGRADA (PR #61, merge `726195d`) | `origin/develop` con #54. PostgreSQL 17: regresión roja/verde, ráfagas con y sin nueva evidencia, huellas personales, restauración y primera sesión. |
+| 2 · Decisiones y sesiones | [`fix/adaptive-decision-integrity` · #56](https://github.com/ifonlob/Algora/issues/56) · EN CURSO | Fase 1 integrada. Oferta visible congelada, trazabilidad hasta evaluación y sesiones/repasos verificados en Playwright. |
 | 3 · FSRS-7 temporal | [`fix/fsrs-review-consistency` · #57](https://github.com/ifonlob/Algora/issues/57) · PENDIENTE | Fase 1 para la foto y fase 2 para la oferta REVIEW. Propuesta vencida elegible, corte y orden reproducibles, calendario convencional intacto. |
 | 4 · Evidencia y evaluación | [`fix/adaptive-evidence-evaluation` · #58](https://github.com/ifonlob/Algora/issues/58) · PENDIENTE | Fases 1–3 para reusar anclas, oferta y semántica temporal. Propiedades, oráculos y evaluación sin fuga ni afirmaciones de eficacia sin soporte. |
 | 5 · Copia y reconstrucción | [`fix/adaptive-backup-integrity` · #59](https://github.com/ifonlob/Algora/issues/59) · PENDIENTE | Fases 1–4 para validar los contratos finales de anclas y decisiones. Exportación, rechazo sin efectos, compatibilidad y equivalencia tras restaurar en PostgreSQL 17. |

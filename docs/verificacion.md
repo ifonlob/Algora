@@ -1639,3 +1639,69 @@ Secuencia reproducida en PostgreSQL desechable, con las cabeceras de escritura d
 - **Pruebas dirigidas (PostgreSQL 17 real vía Testcontainers):** `EloShadowTest,HybridShadowTest,BktShadowTest,FsrsShadowTest,FsrsShadowReplayTest,RestorationTest` — 83 pruebas superadas, 0 fallos. Cubren clasificación personal sin `reviewed_source`, persistencia solo al cerrar/restaurar, anclas fijadas, concurrencia 1/8/16/32, restauración concurrente y arranque en frío→primera sesión.
 - **Regresiones P1 de la revisión independiente:** dos cierres reales solapados con barreras conservan ambas evidencias y ambas anclas (identidad y procedencia) sin publicar un snapshot Elo obsoleto; las lecturas propias de BKT/FSRS ya no consultan ni modifican sus cachés y, pausadas durante una restauración G1→G2 con el mismo `problemId`, devuelven la foto antigua completa y no resucitan ni borran filas de G2. Dirigidas conjuntas: 135/135. La batería `verify` de backend: 375 registradas, 0 fallos, 0 errores, 1 omitida (benchmark optativo).
 - **Benchmark sin snapshots (datos sintéticos, catálogo fijo de 40 retos):** en MockMvc/Testcontainers con 2000 observaciones y 500 repasos, las medianas fueron Elo 20,32 ms, BKT 9,20 ms, FSRS 21,95 ms y dashboard 62,85 ms. Por HTTP real sobre el JAR definitivo con 3005 observaciones y 500 repasos valorados: Elo 21,02 ms, BKT 3,28 ms, FSRS 8,38 ms y dashboard 55,31 ms (medianas, 25 muestras), sin escrituras en anclas ni snapshots. Al multiplicar el historial por ~600 frente al caso pequeño, el tiempo creció de forma aproximadamente lineal, sin crecimiento cuadrático evidente; no mide catálogos de miles de retos distintos.
+
+## Fase 2 (frontend) — vinculación decisión→sesión y modo repaso (#56)
+
+- **Alcance (2026-12-14):** solo `frontend/src` y `frontend/tests/adaptive-decision.spec.ts` (nuevo, 6 pruebas). Sin cambios de backend ni de contratos: se usan `GET /learning/experiment/dashboard/main`, `PUT /learning/experiment/decisions/{id}/choice` y `POST /sessions` vigentes en la base `726195d`. El backend paralelo captura la oferta mostrada deduplicada; el frontend no depende de esa deduplicación porque solo vincula la familia mostrada (`REVIEW` con `source` según `policyVersion`: `hibrido-v2` → `HYBRID`, resto → `BASELINE`).
+- **Comportamiento fijado:** en Inicio, si hay `decisionId` y el `choice` falla, no se navega: `Notice` de error (`role="alert"`) con «Reintentar vinculación» y «Recargar inicio», y el usuario permanece en Inicio. Sin `decisionId`, una sugerencia `REVIEW` navega con `?repaso=1`. En el Plan, un repaso pendiente coincidente con la sugerencia `REVIEW` mostrada se inicia por `choice`; si no hay coincidencia ni decisión, se crea sesión genérica `review=true`; en ambos casos navega con `?repaso=1` y el fallo de vinculación se muestra en la sección de repasos sin navegar ni recurrir a la sesión genérica. En la comparativa sin capturar, el candidato `REVIEW` enlaza con `?repaso=1` (propiedad `review` de `ProblemLink`); con captura, el botón `choice` ya mostraba errores y conserva ese comportamiento, forzando además el modo repaso en familias `REVIEW`.
+- **Pruebas permanentes:** `frontend/tests/adaptive-decision.spec.ts` intercepta solo `dashboard/main`, `choice` (y `POST /sessions` en el caso genérico) para provocar éxito/fallo de forma determinista, sobre la instancia desechable del harness (`RETOLAB_E2E_URL`); el borrador previo, el problema y la práctica son reales. Casos: Inicio vinculado entra en repaso sin mostrar el borrador anterior; fallo en Inicio no navega y el reintento completa la vinculación; Plan vinculado; Plan genérico sin llamar a `choice`; candidato REVIEW sin capturar con `?repaso=1`; fallo en Plan sin fallback genérico.
+- **Ejecución real en navegador — pendiente de instancia desechable:** no se ejecutaron contra `RETOLAB_E2E_URL` en esta sesión (no hay instancia desechable levantada y la habitual en `127.0.0.1:5173` no debe usarse para pruebas que escriben; el backend se está editando en paralelo en este worktree). Sí se comprobó el código construido (`npm run build` y recolección Playwright con `--list`: 6 pruebas) con una pasada desechable solo-frontend fuera del repo (build servido en local con **todos** los `/api/v1` interceptados por dobles): 16/16 comprobaciones superadas (payloads `choice`/`sessions`, URL con `?repaso=1`, aviso de borrador oculto, editor sin el marcador del borrador anterior, alerta sin navegación en Inicio y Plan, reintento, y enlace de la comparativa). Esa pasada acredita el comportamiento de pantalla bajo dobles, **no** la persistencia real de la vinculación ni el recorrido sobre PostgreSQL; debe repetirse la suite permanente sobre la instancia desechable cuando el orquestador la levante.
+- **Accesibilidad de lo tocado:** errores siempre como `Notice` con texto (nunca solo color), botones reales con nombre accesible y estado `disabled` durante la vinculación para evitar dobles envíos; navegación por teclado sin cambios (botones nativos). No se hizo revisión visual por tamaños ni captura: los cambios reutilizan estados y clases existentes (solo se añade la fila `.review-start` en `styles.css`); queda pendiente esa comprobación visual en la instancia desechable.
+- **Navegación declarada sin vinculación (P3-3):** la tarjeta de repasos de Inicio abre el editor en modo repaso (`?repaso=1`, borrador anterior oculto) sin crear sesión: es una navegación declarada, no un inicio de práctica vinculado a decisión alguna. Igual que el inicio genérico del Plan cuando no hay sugerencia mostrada coincidente: crea una sesión de repaso genérica (`review=true`), pero sin vínculo con la comparativa, y así debe entenderse; solo el `choice` cuando el reto coincide con la sugerencia mostrada constituye inicio vinculado. En «Sesiones recientes» del Plan, el enlace de una sesión de repaso pasa `review={s.review}` a `ProblemLink` para abrir también en modo repaso.
+
+### Fase 2 #56 — integridad de la decisión adaptativa mostrada (2026-12-14)
+
+- Alcance: solo backend Java/PostgreSQL en el worktree
+  `fix-adaptive-decision-integrity` (base `726195d`, incluye fase 1), sin
+  frontend, sin base real y sin commits. Cambios: `AdaptiveDecisionApi.compose`
+  persiste la oferta mostrada deduplicada entre familias vía `captureReport`
+  (ranking híbrido filtrado que empieza en el mostrado; `v2Suggestion`,
+  `coldStart`, `totalCandidates` y `truncated` intactos) y deriva `decisionId`
+  de ese informe, incluyendo el concepto primario de cada candidato y el conteo
+  de sesiones cerradas leído en la misma foto
+  (`HybridShadow.DashboardSnapshot.closedSessions`); la captura explícita
+  `PUT /decisions/{id}` sigue guardando el ranking bruto. `AdaptiveDecisions.evaluate`
+  separa cold-start por el `coldStart` guardado, usa la baseline real de
+  `model_versions.baseline` y agrupa por (política, baseline, familia);
+  `RankingEvaluation.Decision` gana `baselinePolicy` con constructor secundario
+  compatible (defecto `recomendaciones-v2`) y `capture()` sintético conserva su
+  separación cold-start.
+- RED (TDD, PostgreSQL 17/Testcontainers): las 4 regresiones nuevas de fase 2
+  fallaron por la causa esperada —persistido `[A,C,B]` en vez de `[C,B]` en
+  REINFORCE; un único grupo `hibrido-v2|recomendaciones-v2|3` en vez de tres
+  grupos (cold-start/baseline separadas); mismo `decisionId` tras cerrar una
+  sesión sin evidencia nueva y tras reclasificar el concepto primario el mismo
+  día—: `Tests run: 4, Failures: 4`.
+- GREEN dirigido:
+  `./mvnw test -Dtest='HybridShadowTest#shownOfferDeduplicatesHybridAcrossFamiliesAndEvaluatesShownTop+evaluateSeparatesColdStartAndUsesSavedBaselinePolicy+closingSessionWithoutEvidenceChangeProducesNewDecisionIdAndAcceptsNewChoice+reclassifyingPrimaryConceptSameDayChangesDecisionId,TemporalEvaluationTest'`
+  → **12/12** (4 de integración + 8 de `TemporalEvaluationTest`, incluida la
+  agrupación sintética por baseline guardada). Escenario (a) real en BD: REVIEW
+  híbrido `[A,D]` y REINFORCE híbrido `[A,C,B]` con v2=`B` (A no es el top v2 de
+  REVIEW, por eso permanece en REINFORCE): el dashboard muestra `C` en
+  REINFORCE, la decisión persistida empieza en `C`, y elegir `C` vía choice da
+  `hybridMatches=1, baselineMatches=0` (antes 0/0 por el top bruto `A`).
+- Regresión dirigida ampliada:
+  `./mvnw test -Dtest='HybridShadowTest,ObservationsTest,TemporalEvaluationTest'`
+  → **85 pruebas, 0 fallos, 0 errores, 1 omitida** (benchmark optativo por
+  `-Dalgora.benchmark`). Ninguna expectativa previa cambió por el nuevo
+  contrato: la captura explícita conserva el ranking bruto y el conteo de
+  decisiones del dashboard se mantiene; no se debilitó ningún oráculo.
+  Batería completa del backend (`./mvnw test`) tras el cambio: **380 pruebas,
+  0 fallos, 0 errores, 1 omitida** (benchmark optativo), BUILD SUCCESS.
+- Corrección de revisión independiente (P1, separación de rutas): el origen de
+  captura se persiste en `model_versions.capture` (`:shown` vía
+  `captureReport`, `:explicit` vía `capture()` PUT; lo legado sin sufijo cuenta
+  como explícito) y `evaluate` deriva la cohorte
+  `policy + (":cold-start" si coldStart) + (":shown" si mostrada)`, de modo que
+  dashboard y comparativa explícita nunca se agrupan. RED: sin sufijo ambas
+  decisiones REINFORCE de la regresión mixta colapsaban en un solo grupo
+  `hibrido-v2|2|2|2|0`, y el marcador persistido era el v1 sin origen.
+  GREEN: `hibrido-v2:shown|1|1|1|0` y `hibrido-v2|1|1|1|0` separados, con
+  `hybridMatches` independientes (mostrado `C`, bruto `A`). Añadida además
+  concurrencia de `choice` con barreras `CountDownLatch` (sin sleeps):
+  elecciones idénticas en paralelo comparten una sesión y una fila
+  `adaptive_choice`; elecciones distintas producen exactamente un éxito y un
+  conflicto `Api`, sin duplicados. Dirigidas conjuntas
+  (`HybridShadowTest,TemporalEvaluationTest`): **52 pruebas, 0 fallos, 1
+  omitida**; batería completa `./mvnw test`: **382 pruebas, 0 fallos,
+  0 errores, 1 omitida**, BUILD SUCCESS.

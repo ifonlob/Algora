@@ -19,6 +19,12 @@ class AdaptiveDecisions {
     record FollowUp(UUID sessionId, UUID observationId, Outcome outcome, String witness) {}
     private record Choice(UUID sessionId, Selection selection, boolean finished) {}
 
+    // Origen de la captura en model_versions.capture. La evaluación separa la
+    // oferta mostrada del dashboard (:shown) de la comparativa explícita PUT
+    // (:explicit); filas legadas sin sufijo u otro valor cuentan como explícitas.
+    static final String CAPTURE_EXPLICIT = "decisiones-adaptativas-v1:explicit";
+    static final String CAPTURE_SHOWN = "decisiones-adaptativas-v1:shown";
+
     private final Db db;
     private final Learning learning;
     private final HybridShadow hybrid;
@@ -48,7 +54,7 @@ class AdaptiveDecisions {
         var versions = Map.of("hybrid", report.policyVersion(), "baseline", Learning.SUGGESTION_POLICY,
                 "bkt", Bkt.VERSION, "elo", Elo.VERSION, "fsrs", FsrsShadow.VERSION,
                 "graph", Taxonomy.VERSION, "observations", Learning.OBSERVATION_POLICY,
-                "capture", "decisiones-adaptativas-v1");
+                "capture", CAPTURE_EXPLICIT);
         return db.write(generation, () -> {
             db.sql.update("""
                     INSERT INTO adaptive_decision(id,decided_at,model_versions,report)
@@ -77,7 +83,7 @@ class AdaptiveDecisions {
         var versions = Map.of("hybrid", report.policyVersion(), "baseline", Learning.SUGGESTION_POLICY,
                 "bkt", Bkt.VERSION, "elo", Elo.VERSION, "fsrs", FsrsShadow.VERSION,
                 "graph", Taxonomy.VERSION, "observations", Learning.OBSERVATION_POLICY,
-                "capture", "decisiones-adaptativas-v1");
+                "capture", CAPTURE_SHOWN);
         return db.write(generation, () -> {
             db.sql.update("""
                     INSERT INTO adaptive_decision(id,decided_at,model_versions,report)
@@ -153,20 +159,27 @@ class AdaptiveDecisions {
         var decisions = new ArrayList<RankingEvaluation.Decision>();
         var outcomes = new ArrayList<RankingEvaluation.FollowUp>();
         db.sql.query("""
-                SELECT d.id,d.decided_at,d.report,c.family,c.chosen_at,s.problem_id FROM adaptive_decision d
+                SELECT d.id,d.decided_at,d.report,d.model_versions,c.family,c.chosen_at,s.problem_id FROM adaptive_decision d
                 LEFT JOIN adaptive_choice c ON c.decision_id=d.id LEFT JOIN practice_session s ON s.id=c.session_id
                 WHERE d.decided_at>=? AND d.decided_at<? ORDER BY d.decided_at,d.id
                 """, rs -> {
             String id = rs.getString("id");
             var report = db.node(rs, "report");
+            var versions = db.node(rs, "model_versions");
+            var savedBaseline = versions.path("baseline").asText();
+            String baselinePolicy = savedBaseline.isBlank() ? Learning.SUGGESTION_POLICY : savedBaseline;
+            boolean shownCapture = CAPTURE_SHOWN.equals(versions.path("capture").asText());
             var at = rs.getObject("decided_at", OffsetDateTime.class).toInstant();
             for (var family : report.path("families")) {
                 String name = family.path("family").asText();
                 String key = id + ":" + name;
+                String policy = report.path("policyVersion").asText()
+                        + (family.path("coldStart").asBoolean(false) ? ":cold-start" : "")
+                        + (shownCapture ? ":shown" : "");
                 var candidates = family.path("hybrid").valueStream().map(c -> new RankingEvaluation.Candidate(
                         c.path("problemId").asInt(), c.path("primaryConcept").asText())).toList();
                 var baseline = family.path("v2Suggestion").path("problemId");
-                decisions.add(new RankingEvaluation.Decision(key, at, report.path("policyVersion").asText(), name,
+                decisions.add(new RankingEvaluation.Decision(key, at, policy, baselinePolicy, name,
                         baseline.isIntegralNumber() ? baseline.asInt() : null, candidates));
                 if (name.equals(rs.getString("family"))) {
                     outcomes.add(new RankingEvaluation.FollowUp(key,

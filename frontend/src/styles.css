@@ -265,6 +265,9 @@ tbody td { color: var(--muted); }
 .simple-list a, .records li { display: flex; justify-content: space-between; align-items: center; gap: .6rem; padding: .58rem .1rem; }
 .simple-list a { text-decoration: none; font-weight: 750; }
 .simple-list a:hover { text-decoration: underline; }
+.simple-list .review-start { display: flex; width: 100%; justify-content: space-between; align-items: center; gap: .6rem;
+  padding: .58rem .1rem; font-weight: 750; text-align: left; }
+.simple-list .review-start:not(:disabled):hover { text-decoration: underline; }
 .records li > div { min-width: 0; overflow-wrap: anywhere; }
 .records p { font-size: .84rem; color: var(--muted); }
 .settings-panel { display: grid; align-content: start; align-items: start; gap: .85rem; padding: 1.22rem; min-width: 0; }

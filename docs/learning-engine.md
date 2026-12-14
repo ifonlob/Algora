@@ -838,4 +838,27 @@ Con autorización expresa del propietario (2026-12-12), `hibrido-v2` es el recom
 
 Si las familias convencionales todavía no aportan candidatos tras las primeras ejecuciones, NEXT mantiene la exploración con retos elegibles de nivel 1 sin actividad reciente. Fuera del arranque en frío usa los factores que realmente estén disponibles. El informe híbrido que consumen la comparación y el dashboard se calcula en una transacción `REPEATABLE READ`. Si una proyección concurrente invalida esa transacción (`SQLSTATE 40001`), se repite con una foto nueva, hasta un total de tres intentos. El reintento solo abarca el informe; la captura de la decisión es posterior.
 
-Cada foto principal capturable registra una decisión inmutable idempotente: su identificador se deriva del contenido del informe (política, tops, puntuaciones y factores presentes, más el resumen de evidencias), de modo que recargar sin cambios devuelve la misma decisión y solo una evidencia nueva produce otra. Practicar desde Inicio/Plan vincula la misma sesión real mediante el endpoint de elección existente (fuente `HYBRID` o `BASELINE` según la política de la sugerencia). Cambiar el recomendador en el plan es reversible y no borra historial ni capturas. La infraestructura de evaluación temporal (R-610) no cambia.
+**Oferta mostrada frente a comparativa bruta (fase 2).** Hay dos rutas de captura
+distintas y no deben mezclarse. (a) El dashboard principal (`dashboard/main`)
+persiste la **oferta mostrada**: `AdaptiveDecisionApi.compose` deduplica entre
+familias —un reto ya mostrado como top híbrido de REVIEW no puede ser el top
+mostrado de REINFORCE— y guarda, vía `captureReport`, un informe cuyas familias
+llevan el ranking híbrido ya filtrado empezando por el mostrado; `v2Suggestion`,
+`coldStart`, `totalCandidates` y `truncated` quedan intactos. El `decisionId`
+se deriva de ESE informe mostrado. (b) La comparativa explícita
+`PUT /decisions/{id}` sigue guardando el ranking híbrido bruto, sin filtrar,
+porque su objeto es comparar políticas, no reflejar lo enseñado. El origen
+queda persistido en `model_versions.capture`: la ruta del dashboard guarda
+`decisiones-adaptativas-v1:shown` y la explícita `PUT` guarda
+`decisiones-adaptativas-v1:explicit` (las filas legadas sin sufijo u otro valor
+se tratan como explícitas). La evaluación lee lo guardado y deriva la cohorte
+de cada decisión como `policyVersion + (coldStart ? ":cold-start" : "") +
+(shown ? ":shown" : "")`: la oferta mostrada y la comparativa explícita nunca
+se agrupan, ni siquiera en la misma ventana y familia, porque sus tops no son
+comparables. Usa además la baseline real de `model_versions.baseline` y agrupa
+por (política de cohorte, baseline, familia) con `Result.baselinePolicy` salido
+del grupo; la captura sintética de
+`RankingEvaluation.capture()` conserva su separación cold-start y su baseline
+por defecto `recomendaciones-v2` vía el constructor secundario compatible.
+
+Cada foto principal capturable registra una decisión inmutable idempotente: su identificador se deriva del contenido del informe mostrado (política, tops, puntuaciones, concepto primario de cada candidato y factores presentes, más el resumen de evidencias y el contador de sesiones cerradas `practice_session.finished_at IS NOT NULL` leído en la misma foto), de modo que recargar sin cambios devuelve la misma decisión y solo una evidencia nueva —o cerrar una sesión, aunque no cree evidencia elegible— produce otra. Así, cerrar una sesión sin cambiar evidencias no reutiliza un `decisionId` ya consumido (409 al elegir de nuevo): la recarga genera una decisión nueva y una elección nueva es aceptada. Reclasificar el concepto primario el mismo día también cambia el identificador. Practicar desde Inicio/Plan vincula la misma sesión real mediante el endpoint de elección existente (fuente `HYBRID` o `BASELINE` según la política de la sugerencia). Cambiar el recomendador en el plan es reversible y no borra historial ni capturas. La infraestructura de evaluación temporal (R-610) no cambia más allá de la agrupación descrita.

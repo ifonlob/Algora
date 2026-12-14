@@ -81,6 +81,6 @@ export function CodeDiff({ before, after }: { before: string; after: string }) {
   </span>)}</pre>;
 }
 
-export function ProblemLink({ id, children }: PropsWithChildren<{ id: number }>) {
-  return <a className="inline-link" href={`#/reto/${id}`}>{children ?? `Reto #${id}`} <ArrowRight size={15} /></a>;
+export function ProblemLink({ id, children, review = false }: PropsWithChildren<{ id: number; review?: boolean }>) {
+  return <a className="inline-link" href={`#/reto/${id}${review ? '?repaso=1' : ''}`}>{children ?? `Reto #${id}`} <ArrowRight size={15} /></a>;
 }

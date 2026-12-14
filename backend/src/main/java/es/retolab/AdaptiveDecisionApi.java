@@ -77,7 +77,7 @@ class AdaptiveDecisionApi {
         }
         if (snapshot.report() == null) return conventionalDashboard(snapshot.baseline(), List.of());
         var node = (ObjectNode) db.json.valueToTree(snapshot.baseline());
-        return compose(node, snapshot.baseline(), snapshot.workspace(), snapshot.report());
+        return compose(node, snapshot.baseline(), snapshot.workspace(), snapshot.report(), snapshot.closedSessions());
     }
 
     private ObjectNode conventionalDashboard(Learning.Dashboard base, List<String> fallback) {
@@ -89,17 +89,24 @@ class AdaptiveDecisionApi {
     }
 
     private ObjectNode compose(ObjectNode node, Learning.Dashboard base, Learning.Workspace workspace,
-                               HybridShadow.ShadowReport report) {
+                               HybridShadow.ShadowReport report, long closedSessions) {
         var suggestions = new ArrayList<Learning.Suggestion>();
         var fallback = new ArrayList<String>();
         var seen = new HashSet<Integer>();
+        // Informe de la oferta MOSTRADA: cada familia conserva su ranking híbrido
+        // ya filtrado de los retos mostrados en familias anteriores (empieza en
+        // el top mostrado). v2Suggestion, coldStart, totalCandidates y truncated
+        // quedan intactos. La comparativa explícita PUT /decisions/{id} sigue
+        // capturando el ranking bruto por otra ruta (AdaptiveDecisions.capture).
+        var shownFamilies = new ArrayList<HybridShadow.FamilyComparison>();
         for (var family : report.families()) {
             var v2 = family.v2Suggestion();
-            var top = family.hybrid().stream().filter(c -> !seen.contains(c.problemId())).findFirst().orElse(null);
+            var shownRanking = family.hybrid().stream()
+                    .filter(c -> !seen.contains(c.problemId())).toList();
+            shownFamilies.add(new HybridShadow.FamilyComparison(family.family(), shownRanking,
+                    v2, family.totalCandidates(), family.truncated(), family.coldStart()));
+            var top = shownRanking.isEmpty() ? null : shownRanking.getFirst();
             if (top != null) seen.add(top.problemId());
-            if (v2 != null && top != null && v2.problemId() != null && !seen.contains(v2.problemId())) {
-                // v2 solo se reutiliza como fallback si su reto no se ha sugerido ya.
-            }
             if (top != null) {
                 suggestions.add(hybridSuggestion(family.family(), top,
                         v2 != null && top.problemId() == v2.problemId() ? v2.evidence() : List.of()));
@@ -108,12 +115,16 @@ class AdaptiveDecisionApi {
                 fallback.add(family.family());
             }
         }
+        var shownReport = new HybridShadow.ShadowReport(report.mode(), report.calibrated(),
+                report.policyVersion(), report.weights(), report.deferredFactors(), shownFamilies,
+                report.computedAt());
         node.set("suggestions", db.json.valueToTree(suggestions));
         node.put("recommenderPolicy", Hybrid.VERSION);
         node.put("coldStart", report.families().stream().anyMatch(HybridShadow.FamilyComparison::coldStart));
         node.set("fallbackFamilies", db.json.valueToTree(fallback));
         try {
-            var captured = decisions.captureReport(workspace.generation(), decisionId(report, base, workspace), report);
+            var captured = decisions.captureReport(workspace.generation(),
+                    decisionId(shownReport, base, workspace, closedSessions), shownReport);
             node.put("decisionId", captured.id().toString());
             return node;
         } catch (Api captureFailure) {
@@ -170,7 +181,7 @@ class AdaptiveDecisionApi {
     }
 
     private static UUID decisionId(HybridShadow.ShadowReport report, Learning.Dashboard base,
-                                   Learning.Workspace workspace) {
+                                   Learning.Workspace workspace, long closedSessions) {
         var prefs = workspace.preferences();
         var text = new StringBuilder(report.policyVersion())
                 .append('|').append(report.computedAt().toLocalDate())
@@ -180,12 +191,14 @@ class AdaptiveDecisionApi {
             text.append('|').append(family.family())
                     .append(':').append(family.v2Suggestion() == null ? "-" : family.v2Suggestion().problemId());
             for (var candidate : family.hybrid()) {
-                text.append(':').append(candidate.problemId()).append('@').append(candidate.score());
+                text.append(':').append(candidate.problemId()).append('@').append(candidate.score())
+                        .append('@').append(candidate.primaryConcept());
                 for (var factor : candidate.factors()) {
                     if (factor.present()) text.append(',').append(factor.name()).append('=').append(factor.value());
                 }
             }
         }
+        text.append("|closedSessions=").append(closedSessions);
         text.append("|obs=").append(base.observations().size()).append("|skills=").append(base.skills().stream()
                 .map(s -> s.name() + s.practiced().size() + s.autonomous().size() + s.reviewed().size()).toList());
         return UUID.nameUUIDFromBytes(Db.hash(text.toString()).getBytes(StandardCharsets.UTF_8));

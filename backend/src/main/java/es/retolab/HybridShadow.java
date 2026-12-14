@@ -97,7 +97,8 @@ class HybridShadow {
         }
     }
 
-    record DashboardSnapshot(Learning.Workspace workspace, Learning.Dashboard baseline, ShadowReport report) {}
+    record DashboardSnapshot(Learning.Workspace workspace, Learning.Dashboard baseline, ShadowReport report,
+                             long closedSessions) {}
 
     private final Db db;
     private final Learning learning;
@@ -140,7 +141,11 @@ class HybridShadow {
             var baseline = learning.dashboard();
             var report = Hybrid.VERSION.equals(workspace.preferences().recommender())
                     ? compute(db.snapshotTime()) : null;
-            return new DashboardSnapshot(workspace, baseline, report);
+            // En la misma foto repetible: cerrar una sesión (aunque no cree
+            // evidencia elegible) debe cambiar la identidad de la decisión.
+            long closedSessions = db.sql.queryForObject(
+                    "SELECT count(*) FROM practice_session WHERE finished_at IS NOT NULL", Long.class);
+            return new DashboardSnapshot(workspace, baseline, report, closedSessions);
         });
     }
 

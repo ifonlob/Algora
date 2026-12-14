@@ -134,9 +134,30 @@ class TemporalEvaluationTest {
         }
         var result = RankingEvaluation.evaluate(window, decisions, followUps).getFirst();
         assertThat(result.paired()).isEqualTo(30);
+        assertThat(result.baselinePolicy()).isEqualTo(Learning.SUGGESTION_POLICY);
         assertThat(result.hybridMatches()).isZero();
         assertThat(result.baselineMatches()).isZero();
         assertThat(result.support()).isEqualTo(Support.INSUFFICIENT);
+    }
+
+    @Test
+    void rankingGroupsBySavedBaselinePolicyAndSecondaryConstructorDefaults() {
+        var window = new Window(Origin.SYNTHETIC, day(0), day(30));
+        var ranking = List.of(new RankingEvaluation.Candidate(2, "Arrays"));
+        var legacy = new RankingEvaluation.Decision("legacy", day(1), "hibrido-v2", "NEXT", 1, ranking);
+        assertThat(legacy.baselinePolicy()).isEqualTo(Learning.SUGGESTION_POLICY);
+        var custom = new RankingEvaluation.Decision("custom", day(1), "hibrido-v2", "baseline-sintetica-v9",
+                "NEXT", 1, ranking);
+        var results = RankingEvaluation.evaluate(window, List.of(legacy, custom), List.of(
+                new RankingEvaluation.FollowUp("legacy", day(2), 2),
+                new RankingEvaluation.FollowUp("custom", day(2), 2)));
+        assertThat(results).extracting(RankingEvaluation.Result::baselinePolicy)
+                .containsExactlyInAnyOrder(Learning.SUGGESTION_POLICY, "baseline-sintetica-v9");
+        assertThat(results).allSatisfy(r -> {
+            assertThat(r.decisions()).isEqualTo(1);
+            assertThat(r.hybridMatches()).isEqualTo(1);
+            assertThat(r.baselineMatches()).isZero();
+        });
     }
 }
 

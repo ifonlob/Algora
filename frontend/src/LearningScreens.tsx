@@ -6,7 +6,7 @@ import { ImportCenter } from './CatalogScreen';
 import { languageIds, languages } from './languages';
 import type { Display } from './App';
 import { profileCompatibility } from './types';
-import type { Coverage, Dashboard, HybridComparison, Language, Preferences, ReviewRating, Services, Session, Workspace } from './types';
+import type { Challenge, Coverage, Dashboard, HybridComparison, Language, Preferences, ReviewRating, Services, Session, Workspace } from './types';
 import { Chip, Empty, LoadState, Notice, ProblemLink, Title, timestamp } from './ui';
 
 type SettingsProps = { workspace: Workspace; onWorkspace: (workspace: Workspace) => void };
@@ -93,7 +93,7 @@ function AdaptiveComparison({ generation }: { generation: string }) {
       const session = await api<Session>(`/learning/experiment/decisions/${capture.id}/choice`, {
         method: 'PUT', generation, data: { family, source, problemId },
       });
-      window.location.hash = `/reto/${session.problemId}${session.review ? '?repaso=1' : ''}`;
+      window.location.hash = `/reto/${session.problemId}${session.review || family === 'REVIEW' ? '?repaso=1' : ''}`;
     } catch (issue) { setError(message(issue)); }
     finally { setBusy(false); }
   }
@@ -128,7 +128,7 @@ function AdaptiveComparison({ generation }: { generation: string }) {
                   })} de 1</li>)}</ul>
                 {capture ? <button className="button" type="button" disabled={busy}
                   onClick={() => void choose(family.family, 'HYBRID', candidate.problemId)}>Practicar reto #{candidate.problemId}</button>
-                  : <ProblemLink id={candidate.problemId}>Abrir reto #{candidate.problemId}</ProblemLink>}
+                  : <ProblemLink id={candidate.problemId} review={family.family === 'REVIEW'}>Abrir reto #{candidate.problemId}</ProblemLink>}
               </details>
             </li>)}
           </ol>}
@@ -146,7 +146,37 @@ export function Plan({ workspace, onWorkspace }: SettingsProps) {
   const [review, setReview] = useState(false);
   const [error, setError] = useState('');
   const [working, setWorking] = useState(false);
+  const [reviewError, setReviewError] = useState('');
+  const [startingReviewId, setStartingReviewId] = useState<number | null>(null);
   const active = dashboard.value?.active;
+
+  async function startReview(item: Challenge) {
+    const current = dashboard.value;
+    if (!current || startingReviewId !== null) return;
+    const suggestion = current.suggestions.find(candidate =>
+      candidate.family === 'REVIEW' && candidate.problemId === item.id);
+    setStartingReviewId(item.id);
+    setReviewError('');
+    try {
+      if (current.decisionId && suggestion) {
+        const session = await api<Session>(`/learning/experiment/decisions/${current.decisionId}/choice`, {
+          method: 'PUT', generation: workspace.generation,
+          data: { family: 'REVIEW', source: suggestion.policyVersion === 'hibrido-v2' ? 'HYBRID' : 'BASELINE',
+            problemId: item.id },
+        });
+        window.location.hash = `/reto/${session.problemId}?repaso=1`;
+        return;
+      }
+      const session = await api<Session>('/sessions', { method: 'POST', generation: workspace.generation, data: {
+        problemId: item.id, goal: workspace.preferences.goal, minutes: workspace.preferences.minutes, review: true,
+      } });
+      window.location.hash = `/reto/${session.problemId}?repaso=1`;
+    } catch (issue) {
+      setReviewError(`No se pudo iniciar el repaso de #${item.id} y sigues en el Plan. ${message(issue)}`);
+    } finally {
+      setStartingReviewId(null);
+    }
+  }
 
   async function start() {
     setWorking(true); setError('');
@@ -195,15 +225,20 @@ export function Plan({ workspace, onWorkspace }: SettingsProps) {
     </section>
     <section className="panel settings-panel">
       <h2>Repasos pendientes</h2>
+      {reviewError && <Notice error>{reviewError}</Notice>}
       {!dashboard.value ? <LoadState error={dashboard.error} retry={dashboard.reload}/> :
         dashboard.value.reviews.length ? <ul className="simple-list">{dashboard.value.reviews.map(item =>
-          <li key={item.id}><a href={`#/reto/${item.id}?repaso=1`}><span>#{item.id} · {item.title}</span><RotateCcw size={16}/></a></li>)}</ul> :
+          <li key={item.id}><button type="button" className="text-button review-start"
+            disabled={startingReviewId !== null} aria-label={`Iniciar repaso del reto ${item.id}: ${item.title}`}
+            onClick={() => void startReview(item)}>
+            <span>#{item.id} · {item.title}{startingReviewId === item.id ? ' · Iniciando…' : ''}</span><RotateCcw size={16}/>
+          </button></li>)}</ul> :
           <Empty title="No hay repasos vencidos">Marca un reto para repasar o programa la fecha al terminar una sesión.</Empty>}
     </section>
     <section className="panel settings-panel">
       <h2>Sesiones recientes</h2>
       {sessions.value?.length ? <ul className="records">{sessions.value.filter(s => s.finishedAt).map(s =>
-        <li key={s.id}><div><ProblemLink id={s.problemId}>#{s.problemId} · {s.review ? 'Repaso' : 'Práctica'}</ProblemLink>
+        <li key={s.id}><div><ProblemLink id={s.problemId} review={s.review}>#{s.problemId} · {s.review ? 'Repaso' : 'Práctica'}</ProblemLink>
           <p>{timestamp(s.finishedAt!)} · {s.minutes} minutos previstos</p>{s.reflection && <p className="preserve">{s.reflection}</p>}</div></li>)}</ul>
         : <p>Aún no hay sesiones cerradas.</p>}
     </section>

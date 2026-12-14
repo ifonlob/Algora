@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { ArrowDownToLine, ArrowRight, BookOpen, CalendarClock, ChevronRight, CircleCheck, FolderOpen, Search, Star } from 'lucide-react';
+import { ArrowDownToLine, ArrowRight, BookOpen, CalendarClock, ChevronRight, CircleCheck, FolderOpen, RotateCw, Search, Star } from 'lucide-react';
 import { api, message, stored, useRemote, writeStored } from './api';
 import { Chip, Empty, LoadState, Notice, Pagination, ProblemLink, Title, levels, workName } from './ui';
 import type { CatalogPage, Coverage, Dashboard, ImportJob, ProblemDetail, Session, Suggestion, Workspace } from './types';
@@ -31,19 +31,41 @@ export function Home({ blind = false }: { blind?: boolean }) {
   }, [importStatus.value?.id, importStatus.value?.state, data.reload, coverage.reload]);
   const dashboard = data.value;
   const resume = dashboard?.resume;
+  const [linkError, setLinkError] = useState('');
+  const [failedSuggestion, setFailedSuggestion] = useState<Suggestion | null>(null);
+  const [openingProblemId, setOpeningProblemId] = useState<number | null>(null);
   async function openSuggestion(suggestion: Suggestion) {
-    if (dashboard?.decisionId && suggestion.problemId && suggestion.family && workspace.value) {
-      try {
+    if (!suggestion.problemId || openingProblemId !== null) return;
+    setOpeningProblemId(suggestion.problemId);
+    setLinkError('');
+    setFailedSuggestion(null);
+    try {
+      if (dashboard?.decisionId) {
+        if (!suggestion.family) {
+          setFailedSuggestion(suggestion);
+          setLinkError('La recomendación mostrada no indica su familia; no se ha abierto el reto. Recarga el inicio e inténtalo de nuevo.');
+          return;
+        }
+        if (!workspace.value) {
+          setFailedSuggestion(suggestion);
+          setLinkError('Tu cuaderno aún no está disponible para vincular la práctica; no se ha abierto el reto. Recarga el inicio e inténtalo de nuevo.');
+          return;
+        }
         const session = await api<Session>(`/learning/experiment/decisions/${dashboard.decisionId}/choice`, {
           method: 'PUT', generation: workspace.value.generation,
           data: { family: suggestion.family, source: suggestion.policyVersion === 'hibrido-v2' ? 'HYBRID' : 'BASELINE',
             problemId: suggestion.problemId },
         });
-        window.location.hash = `/reto/${session.problemId}${session.review ? '?repaso=1' : ''}`;
+        window.location.hash = `/reto/${session.problemId}${session.review || suggestion.family === 'REVIEW' ? '?repaso=1' : ''}`;
         return;
-      } catch { /* Sin vínculo con la comparativa: se abre el reto igualmente. */ }
+      }
+      window.location.hash = `/reto/${suggestion.problemId}${suggestion.family === 'REVIEW' ? '?repaso=1' : ''}`;
+    } catch (issue) {
+      setFailedSuggestion(suggestion);
+      setLinkError(`No se pudo vincular tu práctica con la recomendación mostrada y sigues en Inicio. ${message(issue)}`);
+    } finally {
+      setOpeningProblemId(null);
     }
-    if (suggestion.problemId) window.location.hash = `/reto/${suggestion.problemId}`;
   }
 
   return <>
@@ -75,7 +97,13 @@ export function Home({ blind = false }: { blind?: boolean }) {
     </div>
     <div className="home-bottom">
       <section className="panel recommendations">
-        <div className="panel-head"><div><h2>Tres formas de avanzar</h2><p>Elige según lo que quieras trabajar hoy.</p></div></div>
+        <div className="panel-head"><div><h2>Tres formas de avanzar</h2><p>Elige según lo que quieras trabajar hoy.</p>
+          {linkError && <Notice error>{linkError}
+            {failedSuggestion && <button className="button" disabled={openingProblemId !== null}
+              onClick={() => void openSuggestion(failedSuggestion)}><RotateCw size={15}/> Reintentar vinculación</button>}
+            <button className="button" onClick={() => { setLinkError(''); setFailedSuggestion(null); data.reload(); workspace.reload(); }}>
+              <RotateCw size={15}/> Recargar inicio</button></Notice>}
+        </div></div>
         {dashboard?.fallbackFamilies?.length ? <p className="muted">Sin motor adaptativo disponible para estas familias ({dashboard.fallbackFamilies.join(', ')}): se muestra la recomendación convencional.</p> : null}
         {!dashboard ? <LoadState error={data.error} retry={data.reload}/> :
           <ul className="recommendation-list">{dashboard.suggestions.map((suggestion, index) => <li key={suggestion.kind}>
@@ -87,7 +115,7 @@ export function Home({ blind = false }: { blind?: boolean }) {
               {!blind && suggestion.policyVersion && <p className="mono muted">{suggestion.policyVersion}</p>}
               {suggestion.evidence.length > 0 && <p className="mono evidence">Evidencia: {suggestion.evidence.length} intento(s) reciente(s)</p>}
             </div>
-            {suggestion.problemId && <button className="icon-button" aria-label={`Practicar ${suggestion.title}`} onClick={() => void openSuggestion(suggestion)}><ArrowRight size={19}/></button>}
+            {suggestion.problemId && <button className="icon-button" disabled={openingProblemId !== null} aria-label={`Practicar ${suggestion.title}`} onClick={() => void openSuggestion(suggestion)}><ArrowRight size={19}/></button>}
           </li>)}</ul>}
       </section>
       <section className="panel week">

@@ -1089,6 +1089,291 @@ class HybridShadowTest {
     }
 
     @Test
+    void shownOfferDeduplicatesHybridAcrossFamiliesAndEvaluatesShownTop() throws Exception {
+        int b = 609711, a = 609712, c = 609713, d = 609714;
+        var now = OffsetDateTime.now(ZoneOffset.UTC);
+        LocalDate today = now.withOffsetSameInstant(ZoneOffset.UTC).toLocalDate();
+        classified(b, List.of("Enteros"), 1);
+        classified(a, List.of("Arrays"), 1);
+        classified(c, List.of("Cadenas"), 1);
+        classified(d, List.of("Bucles"), 1);
+        preferences(List.of("Arrays", "Bucles", "Enteros", "Cadenas"));
+        // Necesidad BKT: Bucles y Enteros con maestría alta (3 aciertos); Cadenas con 1.
+        observation(d, "Bucles", now.minusDays(20));
+        observation(d, "Bucles", now.minusDays(19));
+        observation(d, "Bucles", now.minusDays(18));
+        observation(b, "Enteros", now.minusDays(20));
+        observation(b, "Enteros", now.minusDays(19));
+        observation(b, "Enteros", now.minusDays(18));
+        observation(c, "Cadenas", now.minusDays(18));
+        // D es el top v2 de REVIEW (vencido antes); A también vence hoy pero no es
+        // el elegido v2, así que permanece en el pool de REINFORCE.
+        studyReviewAt(d, today.minusDays(1));
+        studyReviewAt(a, today);
+
+        // Precondición sobre el ranking bruto real (PostgreSQL).
+        var shadow = hybrid.shadow(now);
+        assertThat(shadow.families().get(0).hybrid()).extracting(Hybrid.ScoredCandidate::problemId)
+                .containsExactly(a, d);
+        assertThat(shadow.families().get(1).hybrid()).extracting(Hybrid.ScoredCandidate::problemId)
+                .containsExactly(a, c, b);
+        assertThat(shadow.families().get(1).v2Suggestion().problemId()).isEqualTo(b);
+
+        var decisions = new AdaptiveDecisions(dbWrapper, learning, hybrid);
+        var api = new AdaptiveDecisionApi(decisions, learning, hybrid, fsrsShadow, dbWrapper);
+        var from = OffsetDateTime.now(ZoneOffset.UTC).minusDays(1);
+        var node = api.dashboardMain();
+        var decisionId = UUID.fromString(node.path("decisionId").asText());
+        // Lo MOSTRADO: REVIEW enseña A; REINFORCE no puede repetir A y enseña C.
+        assertThat(node.path("suggestions").valueStream()
+                .filter(s -> "REVIEW".equals(s.path("family").asText()))
+                .map(s -> s.path("problemId").asInt())).containsExactly(a);
+        assertThat(node.path("suggestions").valueStream()
+                .filter(s -> "REINFORCE".equals(s.path("family").asText()))
+                .map(s -> s.path("problemId").asInt())).containsExactly(c);
+
+        // La decisión persistida es la oferta mostrada: REINFORCE empieza en C, sin A.
+        var persisted = dbWrapper.parse(jdbc.queryForObject(
+                "SELECT report::text FROM adaptive_decision WHERE id=?", String.class, decisionId));
+        var reinforce = persisted.path("families").get(1);
+        assertThat(reinforce.path("hybrid").valueStream().map(x -> x.path("problemId").asInt()))
+                .containsExactly(c, b);
+        assertThat(reinforce.path("v2Suggestion").path("problemId").asInt()).isEqualTo(b);
+        assertThat(reinforce.path("totalCandidates").asInt()).isEqualTo(3);
+        assertThat(reinforce.path("truncated").asBoolean()).isFalse();
+
+        var generation = learning.workspace().generation();
+        decisions.start(generation, decisionId,
+                new AdaptiveDecisions.Selection("REINFORCE", AdaptiveDecisions.Source.HYBRID, c));
+        var until = OffsetDateTime.now(ZoneOffset.UTC).plusMinutes(1);
+        assertThat(decisions.evaluate(from, until).stream()
+                .filter(r -> r.family().equals("REINFORCE"))).singleElement().satisfies(r -> {
+            assertThat(r.paired()).isEqualTo(1);
+            assertThat(r.hybridMatches()).isEqualTo(1);
+            assertThat(r.baselineMatches()).isZero();
+        });
+    }
+
+    private void insertStoredDecision(UUID id, OffsetDateTime decidedAt, boolean coldStart,
+                                      String baseline, String capture, int hybridProblem) throws Exception {
+        var candidate = new Hybrid.ScoredCandidate(hybridProblem, "Sintético", "NEXT", "Arrays", 0,
+                0.5, 0.55, Hybrid.PERSONALIZACION_PRESENTE,
+                List.of(new Hybrid.FactorContribution("novedad", 1.0, Hybrid.WEIGHT_NOVEDAD, true)));
+        var report = new HybridShadow.ShadowReport(HybridShadow.MODE, false, Hybrid.VERSION,
+                HybridShadow.WEIGHTS, List.of(),
+                List.of(new HybridShadow.FamilyComparison("NEXT", List.of(candidate), null, 1, false, coldStart)),
+                decidedAt);
+        jdbc.update("""
+                INSERT INTO adaptive_decision(id,decided_at,model_versions,report)
+                VALUES (?,?,?::jsonb,?::jsonb)
+                """, id, decidedAt,
+                dbWrapper.encode(Map.of("hybrid", Hybrid.VERSION, "baseline", baseline, "capture", capture)),
+                dbWrapper.encode(report));
+    }
+
+    @Test
+    void evaluateSeparatesColdStartAndUsesSavedBaselinePolicy() throws Exception {
+        var now = OffsetDateTime.now(ZoneOffset.UTC);
+        insertStoredDecision(UUID.randomUUID(), now.minusDays(3).minusHours(1), true, "baseline-sintetica-v9",
+                "decisiones-adaptativas-v1:shown", 609711);
+        insertStoredDecision(UUID.randomUUID(), now.minusDays(2).minusHours(1), false, "baseline-sintetica-v9",
+                "decisiones-adaptativas-v1:explicit", 609712);
+        // Legada: capture sin sufijo de origen se trata como explícita.
+        insertStoredDecision(UUID.randomUUID(), now.minusDays(1).minusHours(1), false, "otra-baseline-v1",
+                "decisiones-adaptativas-v1", 609713);
+        var decisions = new AdaptiveDecisions(dbWrapper, learning, hybrid);
+        var results = decisions.evaluate(now.minusDays(4), now.plusMinutes(1)).stream()
+                .filter(r -> r.family().equals("NEXT")).toList();
+        assertThat(results).extracting(r -> r.policy() + "|" + r.baselinePolicy() + "|" + r.decisions())
+                .containsExactlyInAnyOrder(
+                        "hibrido-v2:cold-start:shown|baseline-sintetica-v9|1",
+                        "hibrido-v2|baseline-sintetica-v9|1",
+                        "hibrido-v2|otra-baseline-v1|1");
+    }
+
+    @Test
+    void closingSessionWithoutEvidenceChangeProducesNewDecisionIdAndAcceptsNewChoice() throws Exception {
+        classified(609731, List.of("Bucles"), 1);
+        preferences(List.of("Bucles"));
+        var decisions = new AdaptiveDecisions(dbWrapper, learning, hybrid);
+        var api = new AdaptiveDecisionApi(decisions, learning, hybrid, fsrsShadow, dbWrapper);
+        var generation = learning.workspace().generation();
+        var first = api.dashboardMain();
+        var firstId = UUID.fromString(first.path("decisionId").asText());
+        // Recargar sin cerrar ninguna sesión: mismo id.
+        assertThat(UUID.fromString(api.dashboardMain().path("decisionId").asText())).isEqualTo(firstId);
+        var shown = first.path("suggestions").valueStream()
+                .filter(s -> s.path("problemId").asInt() == 609731).findFirst().orElseThrow();
+        var selection = new AdaptiveDecisions.Selection(shown.path("family").asText(),
+                AdaptiveDecisions.Source.HYBRID, 609731);
+        var session = decisions.start(generation, firstId, selection);
+        // Cierre sin ejecución ni evidencia elegible nueva.
+        learning.endSession(session.id(), generation,
+                new Learning.EndSession("", false, false, null, null));
+        var second = api.dashboardMain();
+        var secondId = UUID.fromString(second.path("decisionId").asText());
+        assertThat(secondId).isNotEqualTo(firstId);
+        var shownAgain = second.path("suggestions").valueStream()
+                .filter(s -> s.path("problemId").asInt() == 609731).findFirst().orElseThrow();
+        var newSession = decisions.start(generation, secondId, new AdaptiveDecisions.Selection(
+                shownAgain.path("family").asText(), AdaptiveDecisions.Source.HYBRID, 609731));
+        assertThat(newSession.id()).isNotEqualTo(session.id());
+    }
+
+    @Test
+    void reclassifyingPrimaryConceptSameDayChangesDecisionId() throws Exception {
+        classified(609741, List.of("Bucles", "Arrays"), 1);
+        preferences(List.of());
+        var api = new AdaptiveDecisionApi(new AdaptiveDecisions(dbWrapper, learning, hybrid),
+                learning, hybrid, fsrsShadow, dbWrapper);
+        var firstId = UUID.fromString(api.dashboardMain().path("decisionId").asText());
+        jdbc.update("""
+                UPDATE problem SET pedagogy='{"level":1,"concepts":["Arrays","Bucles"],"prerequisites":[]}'::jsonb
+                WHERE id=609741
+                """);
+        var secondId = UUID.fromString(api.dashboardMain().path("decisionId").asText());
+        assertThat(secondId).isNotEqualTo(firstId);
+        assertThat(UUID.fromString(api.dashboardMain().path("decisionId").asText())).isEqualTo(secondId);
+    }
+
+    @Test
+    void evaluateSeparatesShownDashboardCaptureFromExplicitComparisonCapture() throws Exception {
+        int b = 609711, a = 609712, c = 609713, d = 609714;
+        var now = OffsetDateTime.now(ZoneOffset.UTC);
+        LocalDate today = now.withOffsetSameInstant(ZoneOffset.UTC).toLocalDate();
+        classified(b, List.of("Enteros"), 1);
+        classified(a, List.of("Arrays"), 1);
+        classified(c, List.of("Cadenas"), 1);
+        classified(d, List.of("Bucles"), 1);
+        preferences(List.of("Arrays", "Bucles", "Enteros", "Cadenas"));
+        observation(d, "Bucles", now.minusDays(20));
+        observation(d, "Bucles", now.minusDays(19));
+        observation(d, "Bucles", now.minusDays(18));
+        observation(b, "Enteros", now.minusDays(20));
+        observation(b, "Enteros", now.minusDays(19));
+        observation(b, "Enteros", now.minusDays(18));
+        observation(c, "Cadenas", now.minusDays(18));
+        studyReviewAt(d, today.minusDays(1));
+        studyReviewAt(a, today);
+
+        // Precondición: ranking bruto REINFORCE [A,C,B], v2=B (mismo escenario que fase 2).
+        var shadow = hybrid.shadow(now);
+        assertThat(shadow.families().get(1).hybrid()).extracting(Hybrid.ScoredCandidate::problemId)
+                .containsExactly(a, c, b);
+        assertThat(shadow.families().get(1).v2Suggestion().problemId()).isEqualTo(b);
+
+        var generation = learning.workspace().generation();
+        var decisions = new AdaptiveDecisions(dbWrapper, learning, hybrid);
+        var api = new AdaptiveDecisionApi(decisions, learning, hybrid, fsrsShadow, dbWrapper);
+        var from = OffsetDateTime.now(ZoneOffset.UTC).minusDays(1);
+
+        // Ruta dashboard: oferta mostrada (REINFORCE empieza en C), origen :shown.
+        var shownId = UUID.fromString(api.dashboardMain().path("decisionId").asText());
+        assertThat(jdbc.queryForObject("SELECT model_versions->>'capture' FROM adaptive_decision WHERE id=?",
+                String.class, shownId)).isEqualTo("decisiones-adaptativas-v1:shown");
+
+        // Ruta explícita PUT: ranking bruto (REINFORCE empieza en A), origen :explicit.
+        var explicitId = UUID.randomUUID();
+        decisions.capture(generation, explicitId);
+        assertThat(jdbc.queryForObject("SELECT model_versions->>'capture' FROM adaptive_decision WHERE id=?",
+                String.class, explicitId)).isEqualTo("decisiones-adaptativas-v1:explicit");
+        var explicitReport = dbWrapper.parse(jdbc.queryForObject(
+                "SELECT report::text FROM adaptive_decision WHERE id=?", String.class, explicitId));
+        assertThat(explicitReport.path("families").get(1).path("hybrid").get(0).path("problemId").asInt())
+                .isEqualTo(a);
+
+        var shownSession = decisions.start(generation, shownId,
+                new AdaptiveDecisions.Selection("REINFORCE", AdaptiveDecisions.Source.HYBRID, c));
+        // Una sola sesión abierta por espacio: se cierra antes de la elección explícita.
+        // La evaluación empareja por chosen_at, así que el cierre no altera el conteo.
+        learning.endSession(shownSession.id(), generation,
+                new Learning.EndSession("", false, false, null, null));
+        decisions.start(generation, explicitId,
+                new AdaptiveDecisions.Selection("REINFORCE", AdaptiveDecisions.Source.HYBRID, a));
+
+        var until = OffsetDateTime.now(ZoneOffset.UTC).plusMinutes(1);
+        var results = decisions.evaluate(from, until).stream()
+                .filter(r -> r.family().equals("REINFORCE")).toList();
+        assertThat(results).extracting(r -> r.policy() + "|" + r.decisions() + "|" + r.paired()
+                        + "|" + r.hybridMatches() + "|" + r.baselineMatches())
+                .containsExactlyInAnyOrder(
+                        "hibrido-v2:shown|1|1|1|0",
+                        "hibrido-v2|1|1|1|0");
+    }
+
+    private record ChoiceAttempt(Learning.Session session, Exception failure) {}
+
+    private List<ChoiceAttempt> concurrentChoices(AdaptiveDecisions decisions, UUID generation, UUID id,
+                                                  AdaptiveDecisions.Selection first,
+                                                  AdaptiveDecisions.Selection second) throws Exception {
+        var ready = new CountDownLatch(2);
+        var start = new CountDownLatch(1);
+        try (var executor = Executors.newFixedThreadPool(2)) {
+            Future<ChoiceAttempt> f1 = executor.submit(() -> {
+                ready.countDown();
+                if (!start.await(15, TimeUnit.SECONDS)) throw new AssertionError("barrera de inicio");
+                try {
+                    return new ChoiceAttempt(decisions.start(generation, id, first), null);
+                } catch (RuntimeException failure) {
+                    return new ChoiceAttempt(null, failure);
+                }
+            });
+            Future<ChoiceAttempt> f2 = executor.submit(() -> {
+                ready.countDown();
+                if (!start.await(15, TimeUnit.SECONDS)) throw new AssertionError("barrera de inicio");
+                try {
+                    return new ChoiceAttempt(decisions.start(generation, id, second), null);
+                } catch (RuntimeException failure) {
+                    return new ChoiceAttempt(null, failure);
+                }
+            });
+            assertThat(ready.await(15, TimeUnit.SECONDS)).isTrue();
+            start.countDown();
+            return List.of(f1.get(30, TimeUnit.SECONDS), f2.get(30, TimeUnit.SECONDS));
+        }
+    }
+
+    @Test
+    void parallelIdenticalChoicesShareOneSessionAndParallelDistinctChoicesConflictOnce() throws Exception {
+        classified(609801, List.of("Bucles"), 1);
+        classified(609802, List.of("Arrays"), 1);
+        preferences(List.of("Bucles", "Arrays"));
+        var generation = learning.workspace().generation();
+        var decisions = new AdaptiveDecisions(dbWrapper, learning, hybrid);
+
+        // Idénticos en paralelo: una sola sesión y una sola fila de elección.
+        var sameId = UUID.randomUUID();
+        decisions.capture(generation, sameId);
+        var same = new AdaptiveDecisions.Selection("REINFORCE", AdaptiveDecisions.Source.BASELINE, 609801);
+        var identical = concurrentChoices(decisions, generation, sameId, same, same);
+        assertThat(identical).allSatisfy(attempt -> {
+            assertThat(attempt.failure()).isNull();
+            assertThat(attempt.session()).isNotNull();
+        });
+        assertThat(identical.get(0).session().id()).isEqualTo(identical.get(1).session().id());
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM adaptive_choice WHERE decision_id=?",
+                Integer.class, sameId)).isEqualTo(1);
+        // Solo hay una sesión abierta por espacio: se cierra antes de la segunda fase.
+        learning.endSession(identical.get(0).session().id(), generation,
+                new Learning.EndSession("", false, false, null, null));
+
+        // Distintos en paralelo: exactamente un éxito y un conflicto, sin duplicados.
+        var distinctId = UUID.randomUUID();
+        decisions.capture(generation, distinctId);
+        var byBaseline = new AdaptiveDecisions.Selection("REINFORCE", AdaptiveDecisions.Source.BASELINE, 609801);
+        var byHybrid = new AdaptiveDecisions.Selection("REINFORCE", AdaptiveDecisions.Source.HYBRID, 609802);
+        var distinct = concurrentChoices(decisions, generation, distinctId, byBaseline, byHybrid);
+        assertThat(distinct.stream().filter(attempt -> attempt.session() != null)).hasSize(1);
+        assertThat(distinct.stream().filter(attempt -> attempt.failure() != null)).singleElement()
+                .satisfies(attempt -> assertThat(attempt.failure()).isInstanceOf(Api.class));
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM adaptive_choice WHERE decision_id=?",
+                Integer.class, distinctId)).isEqualTo(1);
+        var winner = distinct.stream().filter(attempt -> attempt.session() != null).findFirst().orElseThrow();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM practice_session WHERE id=? AND problem_id IN (609801,609802)",
+                Integer.class, winner.session().id())).isEqualTo(1);
+    }
+
+    @Test
     void emptyDatabaseReturnsDeclaredFamiliesWithoutCandidatesOrError() {
         var report = hybrid.shadow(OffsetDateTime.now(ZoneOffset.UTC));
 

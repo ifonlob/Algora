@@ -741,13 +741,18 @@ Decisión y semántica completa en [learning-engine](learning-engine.md#prototip
 - **Servicio**: `es.retolab.FsrsShadow` (patrón BKT/Elo). Por problema replaya
   SOLO sesiones de repaso cerradas con valoración explícita (`review=true`,
   `finished_at` y `review_rating` no nulos de `practice_session`), en orden
-  `finished_at ASC, id ASC`: primera valoración `Fsrs7.initState` y siguientes
-  `nextState` con los días calendario UTC entre cierres valorados (entero,
-  mínimo 0; dos el mismo día UTC = 0). Mapeo `AGAIN=1, HARD=2, GOOD=3, EASY=4`
-  (el de la propia librería, `Learning.ReviewRating.fsrsRating`). Las sesiones
-  sin valoración no cuentan ni se convierten en grado.
-- **Reloj controlado**: ningún `now()` en el servicio ni en el replay puro;
-  `computedAt` entra siempre por parámetro (en tests, un instante fijo). El
+  `finished_at ASC, id ASC` con desempate UUID por bytes sin signo (el orden
+  de PostgreSQL, no `UUID.compareTo` con signo): primera valoración
+  `Fsrs7.initState` y siguientes `nextState` con los días calendario UTC entre
+  cierres valorados (entero, mínimo 0; dos el mismo día UTC = 0). Mapeo
+  `AGAIN=1, HARD=2, GOOD=3, EASY=4` (el de la propia librería,
+  `Learning.ReviewRating.fsrsRating`). Las sesiones sin valoración no cuentan
+  ni se convierten en grado. El corte es estricto: solo cuentan las
+  valoraciones con `finishedAt < computedAt` (la igualdad queda excluida, como
+  el `availableAt < predictAt` de `TemporalEvaluation`; las filas se conservan).
+- **Reloj controlado**: ningún `now()` en el servicio ni en el replay puro
+  (verificado por inspección: todo `computedAt` entra por parámetro; en tests,
+  un instante fijo). El
   endpoint `GET /learning/fsrs/shadow` declara como corte la fecha actual del
   servidor y la devuelve en la respuesta. La propuesta se ancla en la fecha
   UTC del último cierre valorado más `max(1, round(intervalo a retención
@@ -786,8 +791,13 @@ Decisión y semántica completa en [learning-engine](learning-engine.md#prototip
   `proposedIntervalDays`, `reviewAt`, `deltaDays`, `lastRatedAt`,
   `lastRatedSessionId`, `lastRating`, `computedAt`. Sin problema, listado
   acotado a 200 por `problem_id`; problema ausente `404`, parámetro mal
-  formado `400` (patrón del proyecto). Sin frontend; no toca dashboard,
-  progreso, plan ni `study.review_at`. La paridad binaria `f32` contra el
+  formado `400` (patrón del proyecto). Sin frontend; no toca progreso, plan ni
+  `study.review_at`. La única vía al dashboard es indirecta y en sombra
+  híbrida: `Learning.hybridSnapshot` añade al pool `REVIEW` híbrido (no a la
+  sugerencia v2, que sigue siendo la vigente vencida) los elegibles sin
+  `review_at` con propuesta FSRS vencida o de hoy según el `computedAt` de la
+  foto, ordenados por fecha efectiva y problema; una fecha vigente futura
+  nunca se sustituye por FSRS. La paridad binaria `f32` contra el
   binario ascendente sigue pendiente (sin `cargo`/`rustc` en el entorno) y la
   incorporación se decide en R-607.
 

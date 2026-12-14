@@ -328,6 +328,47 @@ class HybridShadowTest {
     }
 
     @Test
+    void fsrsDueWithoutVigenteDateEntersHybridReviewShownButFutureVigenteAndUnratedDoNot() throws Exception {
+        var now = OffsetDateTime.now(ZoneOffset.UTC);
+        LocalDate today = now.withOffsetSameInstant(ZoneOffset.UTC).toLocalDate();
+        int dueByFsrs = 609851, futureVigente = 609852, unrated = 609853;
+        classified(dueByFsrs, List.of("Bucles"), 1);
+        classified(futureVigente, List.of("Arrays"), 1);
+        classified(unrated, List.of("Enteros"), 1);
+        preferences(List.of("Bucles", "Arrays", "Enteros"));
+        // GOOD hace 30 días sin fecha vigente: propuesta FSRS vencida → entra en REVIEW híbrido.
+        ratedReview(dueByFsrs, now.minusDays(30), "GOOD");
+        // Misma valoración, pero la fecha vigente futura manda: no entra por FSRS.
+        ratedReview(futureVigente, now.minusDays(30), "GOOD");
+        studyReviewAt(futureVigente, today.plusDays(45));
+        // Sin valoración no hay propuesta FSRS ni entrada.
+
+        var report = hybrid.shadow(now);
+        var review = report.families().get(0);
+        assertThat(review.hybrid()).extracting(Hybrid.ScoredCandidate::problemId)
+                .containsExactly(dueByFsrs);
+        // La sugerencia v2 REVIEW sigue siendo la convencional: aquí ninguna (sin vencidas vigentes).
+        assertThat(review.v2Suggestion()).isNull();
+
+        // Y es la sugerencia mostrada del dashboard principal híbrido.
+        var decisions = new AdaptiveDecisions(dbWrapper, learning, hybrid);
+        var api = new AdaptiveDecisionApi(decisions, learning, hybrid, fsrsShadow, dbWrapper);
+        var node = api.dashboardMain();
+        assertThat(node.path("suggestions").valueStream()
+                .filter(s -> "REVIEW".equals(s.path("family").asText()))
+                .map(s -> s.path("problemId").asInt())).containsExactly(dueByFsrs);
+        assertThat(node.path("suggestions").valueStream()
+                .filter(s -> "REVIEW".equals(s.path("family").asText()))
+                .findFirst().orElseThrow().path("policyVersion").asText()).isEqualTo("hibrido-v2");
+
+        // Jamás se escribió study.review_at desde FSRS.
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM study WHERE problem_id=?",
+                Integer.class, dueByFsrs)).isZero();
+        assertThat(jdbc.queryForObject("SELECT review_at FROM study WHERE problem_id=?",
+                LocalDate.class, futureVigente)).isEqualTo(today.plusDays(45));
+    }
+
+    @Test
     void nextUsesDirectPrerequisiteEvidenceOnlyWhenAllAreObserved() throws Exception {
         var now = OffsetDateTime.now(ZoneOffset.UTC);
         classified(609411, List.of("Bucles"), 1);

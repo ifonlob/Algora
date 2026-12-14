@@ -17,7 +17,16 @@ import org.springframework.stereotype.Service;
  * sesiones de repaso cerradas con valoración explícita ({@code review=true},
  * {@code finished_at} no nulo y {@code review_rating} no nulo en
  * {@code practice_session}), en orden determinista {@code finished_at ASC,
- * id ASC}. Las sesiones cerradas sin valoración no cuentan ni se convierten:
+ * id ASC} —el desempate por UUID compara los 128 bits sin signo, como ordena
+ * PostgreSQL (el {@code ORDER BY finished_at ASC, id ASC} de {@link #readState}),
+ * no el orden con signo de {@code UUID.compareTo}—. Solo cuentan las
+ * valoraciones estrictamente anteriores al corte declarado: una valoración es
+ * disponible en la foto si y solo si {@code finishedAt < computedAt}; la
+ * igualdad exacta queda excluida, con la misma semántica estricta que
+ * {@code TemporalEvaluation} (una evidencia solo se revela cuando
+ * {@code availableAt} es estrictamente anterior a {@code predictAt}). Las
+ * sesiones cerradas sin valoración —y las futuras o en el corte— no cuentan
+ * ni se convierten: el corte no borra filas, solo las deja fuera de la foto.
  * nunca se deriva un grado de tiempo, muestras ni resultados (R-604).
  * Mapeo de grados a FSRS: el de la propia librería, fijado en
  * {@link Learning.ReviewRating#fsrsRating} —AGAIN=1, HARD=2, GOOD=3,
@@ -82,6 +91,20 @@ class FsrsShadow {
     private static final double DIFFICULTY_MIN = 1.0;
     private static final double DIFFICULTY_MAX = 10.0;
 
+    /**
+     * Orden de PostgreSQL para {@code uuid}: comparación byte a byte sin signo
+     * (equivale a comparar la representación textual hex). Difiere de
+     * {@code UUID.compareTo}, que compara los bits con signo: p. ej.
+     * {@code 8000…} es posterior a {@code 0000…} en PostgreSQL y anterior con
+     * signo. Es el orden que ya aplica el {@code ORDER BY finished_at, id} de
+     * {@link #readState} en la base de datos.
+     */
+    static final Comparator<UUID> PG_UUID_ORDER = (left, right) -> {
+        int byMajor = Long.compareUnsigned(left.getMostSignificantBits(), right.getMostSignificantBits());
+        return byMajor != 0 ? byMajor
+                : Long.compareUnsigned(left.getLeastSignificantBits(), right.getLeastSignificantBits());
+    };
+
     /** Parámetros versionados de la política: retención objetivo y los 34 W por defecto (efectivos tras el recorte del núcleo). */
     record PolicyParams(double desiredRetention, List<Double> parameters) {
         PolicyParams {
@@ -138,9 +161,13 @@ class FsrsShadow {
 
     /**
      * Replay puro y determinista: ordena por instante de cierre y desempata
-     * por id de sesión, aplica {@code initState}/{@code nextState} con la
-     * guarda anti-NaN y deriva la propuesta. Sin BD y sin reloj: {@code
-     * computedAt} es el corte declarado por el llamante.
+     * por id de sesión con el orden sin signo de PostgreSQL ({@link #PG_UUID_ORDER}),
+     * aplica {@code initState}/{@code nextState} con la guarda anti-NaN y deriva
+     * la propuesta. Sin BD y sin reloj: {@code computedAt} es el corte declarado
+     * por el llamante y es <b>estricto</b> —una valoración solo entra en la foto
+     * si {@code finishedAt} es estrictamente anterior a {@code computedAt}; una
+     * valoración exactamente en {@code computedAt} (o posterior) se excluye de
+     * estado, propuesta y conteos, sin borrar la sesión original—.
      */
     static ProblemShadow replay(int problemId, List<RatedReview> rated, LocalDate reviewAt,
                                 OffsetDateTime computedAt) {
@@ -150,14 +177,16 @@ class FsrsShadow {
         var sorted = new ArrayList<RatedReview>();
         if (rated != null) {
             for (RatedReview review : rated) {
+                // Corte estricto: disponible solo si finishedAt < computedAt.
                 if (review != null && review.sessionId() != null && review.finishedAt() != null
-                        && review.rating() != null) {
+                        && review.rating() != null
+                        && review.finishedAt().toInstant().isBefore(computedAt.toInstant())) {
                     sorted.add(review);
                 }
             }
         }
         sorted.sort(Comparator.comparing((RatedReview review) -> review.finishedAt().toInstant())
-                .thenComparing(RatedReview::sessionId));
+                .thenComparing(RatedReview::sessionId, PG_UUID_ORDER));
         if (sorted.isEmpty()) {
             return new ProblemShadow(problemId, STATUS_SIN_VALORACIONES, 0, null, null, null,
                     null, null, reviewAt, null, null, null, null, computedAt);

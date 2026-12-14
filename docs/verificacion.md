@@ -1705,3 +1705,32 @@ Secuencia reproducida en PostgreSQL desechable, con las cabeceras de escritura d
   (`HybridShadowTest,TemporalEvaluationTest`): **52 pruebas, 0 fallos, 1
   omitida**; batería completa `./mvnw test`: **382 pruebas, 0 fallos,
   0 errores, 1 omitida**, BUILD SUCCESS.
+
+## Fase 3 #57 — Consistencia de revisión FSRS (corte, desempate y pool REVIEW)
+
+- Alcance: `FsrsShadow.replay` (corte temporal estricto y desempate por UUID
+  sin signo como PostgreSQL), `Learning.hybridSnapshot` (pool REVIEW híbrido
+  extendido con propuestas FSRS vencidas/de hoy sin fecha vigente) y la
+  documentación de `learning-engine.md`/`arquitectura.md`. Sin tocar
+  fórmulas ni parámetros FSRS-7, sin escribir `study.review_at`, sin commits.
+- RED (TDD, antes del cambio): `FsrsShadowReplayTest` → 13 pruebas, 3 fallos
+  por las causas esperadas (valoración exactamente en `computedAt` incluida;
+  valoraciones tras el corte alteraban propuesta y conteos; a igual instante,
+  `80000000-…0001` ordenaba antes que `00000000-…0001` por el signo de
+  `UUID.compareTo`). `HybridShadowTest#fsrsDueWithoutVigenteDateEntersHybridReviewShownButFutureVigenteAndUnratedDoNot`
+  → 1 fallo: el pool REVIEW híbrido devolvía `[]` ante un `GOOD` valorado hace
+  30 días con propuesta vencida y `review_at` nulo.
+- GREEN dirigido (PostgreSQL 17 real vía Testcontainers, Flyway V1–V14):
+  `./mvnw -B -Dtest=FsrsShadowReplayTest,FsrsShadowTest,HybridShadowTest,ReviewRatingTest,HybridTest,Fsrs7Test test`
+  → **96 pruebas, 0 fallos, 0 errores, 1 omitida** (benchmark optativo
+  `-Dalgora.benchmark`). Cubren: igualdad en el corte excluida, 1 ns antes
+  incluida, posteriores al corte sin efecto en estado/propuesta/conteos,
+  desempate PG en ambos sentidos de grado con `0000…0001`/`8000…0001`, y el
+  reto FSRS-vencido sin fecha vigente como sugerencia REVIEW mostrada
+  (`hibrido-v2`) con la v2 REVIEW nula intacta (sin vencidas vigentes), el de
+  fecha vigente futura fuera del pool por FSRS y el sin valoración fuera.
+- Batería completa del backend (`./mvnw test`, desde `backend/`):
+  **387 pruebas, 0 fallos, 0 errores, 1 omitida**, BUILD SUCCESS (+5 pruebas
+  nuevas sobre las 382 previas). Reloj: inspección de `FsrsShadow` sin ningún
+  `now()` de pared (solo menciones en Javadoc); todo `computedAt` entra por
+  parámetro, con `WorkspaceApi`/`HybridShadow` inyectándolo como antes.

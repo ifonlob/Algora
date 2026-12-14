@@ -1,5 +1,6 @@
 package es.retolab;
 
+import java.sql.SQLException;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
@@ -10,6 +11,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import org.springframework.dao.DataAccessException;
 import org.springframework.stereotype.Service;
 
 /**
@@ -74,6 +76,7 @@ import org.springframework.stereotype.Service;
 class HybridShadow {
     static final String MODE = "shadow";
     static final int MAX_PER_FAMILY = 200;
+    private static final int MAX_SNAPSHOT_ATTEMPTS = 3;
 
     record Weights(double necesidad, double adecuacion, double repaso, double novedad, double objetivo, double grafoPrerrequisitos) {}
 
@@ -127,13 +130,22 @@ class HybridShadow {
         if (computedAt == null) {
             throw new IllegalArgumentException("La comparativa híbrida en sombra exige un computedAt explícito.");
         }
-        return db.transaction(() -> {
-            db.sql.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
-            var effective = db.sql.queryForObject("SELECT transaction_timestamp()",
-                    (rs, n) -> rs.getObject(1, OffsetDateTime.class)).withOffsetSameInstant(ZoneOffset.UTC);
-            var report = compute(effective);
-            return report;
-        });
+        for (int attempt = 1; ; attempt++) {
+            try {
+                return db.transaction(() -> {
+                    db.sql.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
+                    var effective = db.sql.queryForObject("SELECT transaction_timestamp()",
+                            (rs, n) -> rs.getObject(1, OffsetDateTime.class)).withOffsetSameInstant(ZoneOffset.UTC);
+                    return compute(effective);
+                });
+            } catch (DataAccessException failure) {
+                // Las proyecciones concurrentes pueden invalidar la foto. PostgreSQL exige
+                // reintentar la transacción completa después del rollback, con una foto nueva.
+                if (attempt == MAX_SNAPSHOT_ATTEMPTS
+                        || !(failure.getMostSpecificCause() instanceof SQLException sql)
+                        || !"40001".equals(sql.getSQLState())) throw failure;
+            }
+        }
     }
 
     private ShadowReport compute(OffsetDateTime computedAt) {

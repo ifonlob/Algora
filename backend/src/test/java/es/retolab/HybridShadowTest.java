@@ -3,6 +3,7 @@ package es.retolab;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.offset;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.awaitility.Awaitility.await;
 import static org.hamcrest.Matchers.nullValue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -11,20 +12,26 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+import java.time.Duration;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.http.converter.json.MappingJackson2HttpMessageConverter;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.testcontainers.containers.PostgreSQLContainer;
@@ -167,6 +174,14 @@ class HybridShadowTest {
 
     private static Hybrid.FactorContribution factor(Hybrid.ScoredCandidate candidate, String name) {
         return candidate.factors().stream().filter(f -> f.name().equals(name)).findFirst().orElseThrow();
+    }
+
+    private MockMvc recommendationEndpoints(AdaptiveDecisions decisions) {
+        var workspace = new WorkspaceApi(catalog, practice, null, null, learning, null,
+                null, null, null, null, bktShadow, null, eloShadow, fsrsShadow, hybrid, null);
+        var dashboard = new AdaptiveDecisionApi(decisions, learning, hybrid, fsrsShadow, dbWrapper);
+        return MockMvcBuilders.standaloneSetup(workspace, dashboard).setControllerAdvice(new ApiErrors())
+                .setMessageConverters(new MappingJackson2HttpMessageConverter(dbWrapper.json)).build();
     }
 
     private static double expectedMasteryAfterCorrects(int corrects) {
@@ -450,6 +465,146 @@ class HybridShadowTest {
                 new Learning.Preferences(prefs.goal(), prefs.minutes(), prefs.concepts(), prefs.intervals(),
                         prefs.allowAi(), prefs.dismissed(), "recomendaciones-v2"));
         assertThat(api.dashboardMain().path("recommenderPolicy").asText()).isEqualTo("recomendaciones-v2");
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "true,MATCH,AUTONOMOUS_SOLVED",
+            "false,MATCH,ASSISTED_SOLVED",
+            "true,DIFFERENT,INSUFFICIENT_EVIDENCE"
+    })
+    void firstCompletedSessionKeepsExplorationWithoutGoalsOrDueReviews(
+            boolean autonomous, String outcome, String category) throws Exception {
+        classified(609611, List.of("Entrada y salida"), 1);
+        classified(609612, List.of("Entrada y salida"), 1);
+        var generation = learning.workspace().generation();
+        var decisions = new AdaptiveDecisions(dbWrapper, learning, hybrid);
+        var mvc = recommendationEndpoints(decisions);
+        var cold = dbWrapper.parse(mvc.perform(get("/api/v1/learning/experiment/dashboard/main"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.coldStart").value(true))
+                .andExpect(jsonPath("$.suggestions[0].problemId").value(609611))
+                .andReturn().getResponse().getContentAsString());
+        var coldId = UUID.fromString(cold.path("decisionId").asText());
+        var session = decisions.start(generation, coldId,
+                new AdaptiveDecisions.Selection("NEXT", AdaptiveDecisions.Source.HYBRID, 609611));
+        String code = "class Solution {}";
+        var revision = practice.addRevision(609611, Language.JAVA, code, "Ejecución de prueba", "RUN", null);
+        var execution = jdbc.queryForObject("""
+                INSERT INTO execution(id,problem_id,revision_id,source_version,request_hash,state,comparator,profile,finished_at)
+                VALUES (gen_random_uuid(),609611,?,?,'fixture','DONE','lf-exacto-v1','{}'::jsonb,clock_timestamp()) RETURNING id
+                """, UUID.class, revision.id(), fingerprint(609611));
+        jdbc.update("""
+                INSERT INTO execution_case(problem_id,execution_id,test_id,attempt_id,position,result)
+                SELECT 609611,?,id,gen_random_uuid(),0,jsonb_build_object('outcome',?::text)
+                FROM test_case WHERE problem_id=609611
+                """, execution, outcome);
+        var end = new Learning.EndSession("Reflexión de la primera sesión de prueba.", autonomous, false, code, Language.JAVA);
+        learning.endSession(session.id(), generation, end);
+        learning.endSession(session.id(), generation, end);
+        assertThat(learning.learningObservations(609611)).singleElement().satisfies(observation ->
+                assertThat(observation.category()).isEqualTo(category));
+        assertThat(learning.dashboard().suggestions()).isEmpty();
+
+        var after = dbWrapper.parse(mvc.perform(get("/api/v1/learning/experiment/dashboard/main"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.recommenderPolicy").value("hibrido-v2"))
+                .andExpect(jsonPath("$.fallbackFamilies").isEmpty())
+                .andExpect(jsonPath("$.coldStart").value(false))
+                .andExpect(jsonPath("$.suggestions[0].problemId").value(609612))
+                .andReturn().getResponse().getContentAsString());
+        var newId = UUID.fromString(after.path("decisionId").asText());
+        assertThat(newId).isNotEqualTo(coldId);
+        mvc.perform(get("/api/v1/learning/experiment/dashboard/main"))
+                .andExpect(jsonPath("$.decisionId").value(newId.toString()));
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM adaptive_decision", Integer.class)).isEqualTo(2);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM adaptive_choice", Integer.class)).isEqualTo(1);
+
+        var shadow = hybrid.shadow(OffsetDateTime.now(ZoneOffset.UTC));
+        var next = shadow.families().get(2).hybrid();
+        boolean eligible = outcome.equals("MATCH");
+        assertThat(next).singleElement().satisfies(candidate -> {
+            assertThat(candidate.problemId()).isEqualTo(609612);
+            assertThat(factor(candidate, "necesidad").present()).isEqualTo(eligible);
+            assertThat(factor(candidate, "adecuacion").present()).isEqualTo(eligible);
+            assertThat(factor(candidate, "repaso").value()).isNull();
+            assertThat(factor(candidate, "objetivo").value()).isNull();
+            assertThat(factor(candidate, "grafo_prerrequisitos").value()).isNull();
+            assertThat(candidate.availableWeight()).isCloseTo(eligible ? 0.70 : 0.10, offset(1e-12));
+        });
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "/learning/experiment/dashboard/main,elo_anchor",
+            "/learning/hybrid/shadow,elo_shadow_snapshot"
+    })
+    void recommendationEndpointsSurviveConcurrentFirstEloProjection(String path, String projection) throws Exception {
+        classified(609621, List.of("Bucles"), 1);
+        classified(609622, List.of("Bucles"), 1);
+        preferences(List.of("Bucles"));
+        observation(609621, "Bucles", OffsetDateTime.now(ZoneOffset.UTC).minusMinutes(1));
+        if (projection.equals("elo_shadow_snapshot")) eloShadow.shadow();
+        var mvc = recommendationEndpoints(new AdaptiveDecisions(dbWrapper, learning, hybrid));
+        try (var executor = Executors.newSingleThreadExecutor()) {
+            var request = dbWrapper.transaction(() -> {
+                eloShadow.shadow();
+                var response = executor.submit(() -> mvc.perform(get("/api/v1" + path)).andReturn());
+                // Commit only after the hybrid transaction has taken its snapshot and blocked on the same row.
+                await().atMost(Duration.ofSeconds(10)).until(() -> Boolean.TRUE.equals(jdbc.queryForObject("""
+                        SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+                        WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE ?)
+                        """, Boolean.class, "INSERT INTO " + projection + "%")));
+                return response;
+            });
+            var result = request.get(10, TimeUnit.SECONDS).getResponse();
+            var body = dbWrapper.parse(result.getContentAsString());
+            assertThat(result.getStatus()).isEqualTo(200);
+            if (path.endsWith("/main")) {
+                assertThat(body.path("recommenderPolicy").asText())
+                        .as("fallback %s: %s", body.path("fallbackFamilies"), body.path("fallbackReason"))
+                        .isEqualTo("hibrido-v2");
+                assertThat(body.path("decisionId").isTextual()).isTrue();
+            } else {
+                assertThat(body.path("policyVersion").asText()).isEqualTo("hibrido-v2");
+            }
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"40001,3", "23514,1"})
+    void persistentProjectionFailureKeepsFallbackAndBoundsRetries(String sqlState, int attempts) throws Exception {
+        classified(609631, List.of("Bucles"), 1);
+        preferences(List.of("Bucles"));
+        observation(609631, "Bucles", OffsetDateTime.now(ZoneOffset.UTC).minusMinutes(1));
+        jdbc.execute("CREATE SEQUENCE fixture_hybrid_attempts");
+        jdbc.execute("""
+                CREATE FUNCTION fixture_hybrid_failure() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN
+                    PERFORM nextval('fixture_hybrid_attempts');
+                    RAISE EXCEPTION 'Fallo controlado de proyección' USING ERRCODE = TG_ARGV[0];
+                END;
+                $$;
+                """);
+        jdbc.execute("""
+                CREATE TRIGGER fixture_hybrid_failure BEFORE INSERT ON elo_shadow_snapshot
+                FOR EACH ROW EXECUTE FUNCTION fixture_hybrid_failure('%s')
+                """.formatted(sqlState));
+        try {
+            recommendationEndpoints(new AdaptiveDecisions(dbWrapper, learning, hybrid))
+                    .perform(get("/api/v1/learning/experiment/dashboard/main"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.recommenderPolicy").value("recomendaciones-v2"))
+                    .andExpect(jsonPath("$.fallbackFamilies[0]").value("ALL"))
+                    .andExpect(jsonPath("$.suggestions[0].problemId").value(609631))
+                    .andExpect(jsonPath("$.decisionId").value(nullValue()));
+            // Una secuencia permite contar intentos incluyendo las transacciones revertidas.
+            assertThat(jdbc.queryForObject("SELECT last_value FROM fixture_hybrid_attempts", Long.class)).isEqualTo(attempts);
+            assertThat(jdbc.queryForObject("SELECT count(*) FROM adaptive_decision", Integer.class)).isZero();
+            assertThat(jdbc.queryForObject("SELECT count(*) FROM elo_anchor", Integer.class)).isZero();
+        } finally {
+            jdbc.execute("DROP TRIGGER fixture_hybrid_failure ON elo_shadow_snapshot");
+            jdbc.execute("DROP FUNCTION fixture_hybrid_failure()");
+            jdbc.execute("DROP SEQUENCE fixture_hybrid_attempts");
+        }
     }
 
     @Test

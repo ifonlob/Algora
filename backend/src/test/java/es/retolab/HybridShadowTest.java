@@ -834,16 +834,18 @@ class HybridShadowTest {
         var code = executionWitness(first, "MATCH");
         var paused = new CountDownLatch(1);
         var release = new CountDownLatch(1);
-        var pausingCatalog = new Catalog(dbWrapper, practice) {
+        // La captura ya no pasa por Catalog.evidenceClassification (fase 4: una
+        // sola consulta/foto en Learning); la pausa equivalente es justo tras
+        // capturar la observación, aún dentro de la transacción de cierre.
+        var pausingElo = new EloShadow(dbWrapper, catalog) {
             @Override
-            ClassificationEvidence evidenceClassification(int problemId) {
-                var evidence = super.evidenceClassification(problemId);
+            void afterObservation(UUID sessionId, Catalog.ClassificationEvidence classification) {
                 paused.countDown();
                 waitFor(release);
-                return evidence;
+                super.afterObservation(sessionId, classification);
             }
         };
-        var firstLearning = new Learning(dbWrapper, pausingCatalog, practice);
+        var firstLearning = new Learning(dbWrapper, catalog, practice, pausingElo, null);
         try (var executor = Executors.newFixedThreadPool(2)) {
             var firstClose = executor.submit(() -> firstLearning.endSession(session.id(), generation,
                     new Learning.EndSession("Reflexión de la primera sesión.", true, false, code, Language.JAVA)));

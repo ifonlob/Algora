@@ -4,7 +4,11 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import org.springframework.stereotype.Service;
 
@@ -60,6 +64,82 @@ class BktShadow {
 
     private record Applied(UUID sessionId, OffsetDateTime finishedAt, boolean correct) {}
 
+    /** Fila mínima de proyección para deduplicar evidencias (fase 4, #58). */
+    record ProjectionRow(int problemId, OffsetDateTime startedAt, OffsetDateTime finishedAt, String attemptId) {}
+
+    private record FullRow(int problemId, UUID sessionId, OffsetDateTime startedAt, OffsetDateTime finishedAt,
+                           String concept, boolean eligible, String attemptId) {}
+
+    /**
+     * Deduplicación de evidencias en proyección (sin reescribir hechos):
+     * (a) un mismo testigo ({@code attemptId} del JSON de evidencia) cuenta una
+     * sola vez —la primera aparición en el orden de entrada
+     * ({@code finished_at, session_id})—; (b) las sesiones del mismo reto con
+     * intervalos [started_at, finished_at] solapados o que se tocan forman un
+     * grupo (componente conexa) representado solo por su primera observación
+     * en ese mismo orden: si el representante no es elegible, el grupo no
+     * aporta (nunca se convierte un UNKNOWN en acierto). La entrada debe venir
+     * ya ordenada por (finished_at, session_id) de la consulta. Devuelve, en
+     * paralelo a la entrada, qué filas sobreviven como representantes únicos.
+     */
+    static boolean[] deduplicatedKeep(List<ProjectionRow> rowsInOrder) {
+        boolean[] keep = new boolean[rowsInOrder.size()];
+        boolean[] representative = new boolean[rowsInOrder.size()];
+        Map<Integer, List<Integer>> byProblem = new HashMap<>();
+        for (int i = 0; i < rowsInOrder.size(); i++) {
+            byProblem.computeIfAbsent(rowsInOrder.get(i).problemId(), ignored -> new ArrayList<>()).add(i);
+        }
+        for (List<Integer> indexes : byProblem.values()) {
+            // Barrido por started_at; quien no tiene ventana completa es singleton.
+            var timed = indexes.stream()
+                    .filter(i -> rowsInOrder.get(i).startedAt() != null && rowsInOrder.get(i).finishedAt() != null)
+                    .sorted(java.util.Comparator.comparing(i -> rowsInOrder.get(i).startedAt())).toList();
+            for (int i : indexes) {
+                if (rowsInOrder.get(i).startedAt() == null || rowsInOrder.get(i).finishedAt() == null) {
+                    representative[i] = true;
+                }
+            }
+            List<Integer> group = new ArrayList<>();
+            OffsetDateTime groupFinish = null;
+            for (int i : timed) {
+                var row = rowsInOrder.get(i);
+                if (!group.isEmpty() && row.startedAt().compareTo(groupFinish) > 0) {
+                    markRepresentative(group, representative);
+                    group = new ArrayList<>();
+                    groupFinish = null;
+                }
+                group.add(i);
+                if (groupFinish == null || row.finishedAt().compareTo(groupFinish) > 0) {
+                    groupFinish = row.finishedAt();
+                }
+            }
+            if (!group.isEmpty()) {
+                markRepresentative(group, representative);
+            }
+        }
+        Set<String> seenAttempts = new HashSet<>();
+        for (int i = 0; i < rowsInOrder.size(); i++) {
+            String attemptId = rowsInOrder.get(i).attemptId();
+            boolean firstWitness = attemptId == null || attemptId.isBlank() || seenAttempts.add(attemptId);
+            keep[i] = representative[i] && firstWitness;
+        }
+        return keep;
+    }
+
+    private static void markRepresentative(List<Integer> group, boolean[] representative) {
+        int first = group.stream().min(Integer::compareTo).orElseThrow();
+        representative[first] = true;
+    }
+
+    /** attemptId del primer elemento del JSON de evidencia, o null si no hay testigo. */
+    static String attemptIdOf(com.fasterxml.jackson.databind.JsonNode evidence) {
+        if (evidence == null || !evidence.isArray() || evidence.isEmpty()) {
+            return null;
+        }
+        String attempt = evidence.get(0).path("attemptId").asText("");
+        return attempt.isBlank() ? null : attempt;
+    }
+
     private final Db db;
 
     BktShadow(Db db) {
@@ -79,7 +159,7 @@ class BktShadow {
             State state = readState(concept);
             if (state.observations() == 0) {
                 db.sql.update("DELETE FROM bkt_shadow_snapshot WHERE concept=? AND policy_version=?",
-                        concept, Bkt.VERSION);
+                        state.concept(), Bkt.VERSION);
                 return state;
             }
             return db.one("""
@@ -91,29 +171,73 @@ class BktShadow {
                         last_finished_at=excluded.last_finished_at,last_session_id=excluded.last_session_id,
                         params=excluded.params,computed_at=now()
                     RETURNING *
-                    """, this::stateRow, concept, Bkt.VERSION, state.mastery(), state.observations(), state.correct(),
+                    """, this::stateRow, state.concept(), Bkt.VERSION, state.mastery(), state.observations(), state.correct(),
                     state.lastFinishedAt(), state.lastSessionId(), db.encode(Bkt.SYNTHETIC_V1));
         });
     }
 
-    /** Replay sin persistencia para los consumidores que ya tienen una foto del espacio. */
+    /**
+     * Replay sin persistencia para los consumidores que ya tienen una foto del espacio.
+     * La proyección agrupa por el nombre CANÓNICO (Taxonomy.resolveReference:
+     * «bucles» cuenta para «Bucles»; «Bucles simples» no mapea) y deduplica
+     * testigos/sesiones solapadas vía {@link #deduplicatedKeep}; las filas
+     * congeladas conservan su texto original. Lo no canónico conserva su
+     * agrupación exacta.
+     */
     State readState(String concept) {
         checkedConcept(concept);
-        var applied = db.sql.query("""
-                SELECT session_id, finished_at FROM learning_observation
-                WHERE concept=? AND """ + ELIGIBLE + """
-                ORDER BY finished_at ASC, session_id ASC
-                """, (row, n) -> new Applied(row.getObject("session_id", UUID.class),
-                row.getObject("finished_at", OffsetDateTime.class),
-                true), // elegible en ELIGIBLE ⇒ outcome correcto (resuelto)
-                concept);
+        String canonical = Taxonomy.INSTANCE.canonicalName(concept);
+        // Problemas con alguna elegible cuyo concepto proyecta a este canónico.
+        var universe = db.sql.query("""
+                SELECT problem_id, concept FROM learning_observation
+                WHERE concept IS NOT NULL AND """ + ELIGIBLE,
+                (row, n) -> new FullRow(row.getInt("problem_id"), null, null, null,
+                        row.getString("concept"), true, null));
+        Set<Integer> problemIds = new HashSet<>();
+        for (var row : universe) {
+            if (canonical.equals(Taxonomy.INSTANCE.canonicalName(row.concept()))) {
+                problemIds.add(row.problemId());
+            }
+        }
+        List<Applied> applied = new ArrayList<>();
+        if (!problemIds.isEmpty()) {
+            String placeholders = String.join(",", problemIds.stream().map(ignored -> "?").toList());
+            var all = db.sql.query("""
+                    SELECT problem_id,session_id,started_at,finished_at,concept,decision,category,
+                        classification_status,evidence FROM learning_observation
+                    WHERE problem_id IN (%s)
+                    ORDER BY finished_at ASC, session_id ASC
+                    """.formatted(placeholders), (row, n) -> new FullRow(row.getInt("problem_id"),
+                    row.getObject("session_id", UUID.class),
+                    row.getObject("started_at", OffsetDateTime.class),
+                    row.getObject("finished_at", OffsetDateTime.class),
+                    row.getString("concept"),
+                    eligible(row.getString("decision"), row.getString("category"),
+                            row.getString("classification_status"), row.getString("concept")),
+                    attemptIdOf(db.node(row, "evidence"))),
+                    problemIds.toArray());
+            boolean[] keep = deduplicatedKeep(all.stream()
+                    .map(r -> new ProjectionRow(r.problemId(), r.startedAt(), r.finishedAt(), r.attemptId())).toList());
+            for (int i = 0; i < all.size(); i++) {
+                var row = all.get(i);
+                if (keep[i] && row.eligible() && canonical.equals(Taxonomy.INSTANCE.canonicalName(row.concept()))) {
+                    applied.add(new Applied(row.sessionId(), row.finishedAt(), true));
+                }
+            }
+        }
         var outcomes = applied.stream().map(Applied::correct).toList();
         int correct = (int) outcomes.stream().filter(Boolean::booleanValue).count();
         double mastery = applied.isEmpty() ? Bkt.SYNTHETIC_V1.initialMastery()
                 : Bkt.replay(Bkt.SYNTHETIC_V1, outcomes).getLast();
         Applied last = applied.isEmpty() ? null : applied.getLast();
-        return new State(concept, mastery, Bkt.predict(Bkt.SYNTHETIC_V1, mastery), applied.size(), correct,
+        return new State(canonical, mastery, Bkt.predict(Bkt.SYNTHETIC_V1, mastery), applied.size(), correct,
                 last == null ? null : last.finishedAt(), last == null ? null : last.sessionId(), null);
+    }
+
+    /** Misma elegibilidad que la constante SQL {@link #ELIGIBLE}, evaluada en la proyección. */
+    private static boolean eligible(String decision, String category, String classificationStatus, String concept) {
+        return "INCLUDED".equals(decision) && "REVIEWED".equals(classificationStatus) && concept != null
+                && ("AUTONOMOUS_SOLVED".equals(category) || "ASSISTED_SOLVED".equals(category));
     }
 
     /**
@@ -137,15 +261,18 @@ class BktShadow {
             concepts = List.of(concept);
             total = 1;
         } else {
-            String universe = """
+            // El universo se enumera por nombre canónico: las variantes congeladas
+            // («bucles») suman un único concepto proyectado («Bucles»).
+            var raw = db.sql.query("""
                     SELECT DISTINCT concept FROM learning_observation
-                    WHERE """ + ELIGIBLE;
-            String valid = " WHERE length(concept)<=150 AND btrim(concept)<>''";
-            total = db.sql.queryForObject("SELECT count(*) FROM (" + universe + ") concepts" + valid,
-                    Integer.class);
-            concepts = db.sql.query("SELECT concept FROM (" + universe + ") concepts" + valid
-                    + " ORDER BY concept LIMIT ?",
-                    (row, n) -> row.getString("concept"), MAX_CONCEPTS);
+                    WHERE """ + ELIGIBLE,
+                    (row, n) -> row.getString("concept"));
+            var canonicalAll = raw.stream()
+                    .filter(name -> name != null && name.length() <= 150 && !name.isBlank())
+                    .map(Taxonomy.INSTANCE::canonicalName)
+                    .distinct().sorted().toList();
+            total = canonicalAll.size();
+            concepts = canonicalAll.subList(0, Math.min(MAX_CONCEPTS, canonicalAll.size()));
         }
         var states = new ArrayList<State>(concepts.size());
         for (String name : concepts) {

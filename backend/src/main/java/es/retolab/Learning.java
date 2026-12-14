@@ -14,6 +14,7 @@ import java.util.LinkedHashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -152,6 +153,8 @@ class Learning {
                                OffsetDateTime createdAt) {}
     private record WitnessCapture(UUID runId, UUID attemptId, UUID testId, String outcome) {}
     private record ClassificationCapture(boolean stale, String reviewedSource) {}
+    /** Foto única de captura (fase 4, #58): clasificación, stale y reviewed_source del mismo corte. */
+    private record CaptureSnapshot(Catalog.ClassificationEvidence classification, boolean stale, String reviewedSource) {}
     private record Activity(Catalog.Problem problem, List<Evidence> runs, Set<Integer> autonomous, Set<Integer> reviewed) {}
     private record Eligible(Activity activity, String primary, List<String> concepts) {}
     /** Resultado interno de v2 (R-507): sugerencias elegidas y, por familia, el pool ordenado del que salieron. */
@@ -335,21 +338,26 @@ class Learning {
                 """, (row, n) -> new WitnessCapture(row.getObject("run_id", UUID.class),
                 row.getObject("attempt_id", UUID.class), row.getObject("test_id", UUID.class),
                 row.getString("outcome")), finished.id());
-        var classification = catalog.evidenceClassification(finished.problemId());
-        var capture = db.one("""
-                SELECT p.reviewed_source AS reviewed_source,
-                    ((p.pedagogy IS NOT NULL AND s.fingerprint IS NOT NULL
-                      AND p.reviewed_source IS DISTINCT FROM s.fingerprint)
-                     OR (st.classification IS NOT NULL
-                      AND s.fingerprint IS DISTINCT FROM st.classification_source_version)
-                     OR (s.fingerprint IS NOT NULL
-                      AND (p.catalog_topics #>> '{statementEstimate,hash}') IS NOT NULL
-                      AND (s.metadata->>'statementHash') IS DISTINCT FROM
-                          (p.catalog_topics #>> '{statementEstimate,hash}'))) AS stale
+        // Una sola consulta/foto para clasificación + versión + reviewed_source/stale:
+        // dos sentencias separadas podían mezclar cortes si la clasificación cambiaba
+        // entre ambas. La semántica replicada es la exacta de Catalog.evidenceClassification
+        // y de la anterior condición stale (mismas tres condiciones de needsReview).
+        var snapshot = db.one("""
+                SELECT p.pedagogy,p.reviewed_source,p.catalog_topics,s.fingerprint,
+                    s.metadata AS source_metadata,st.classification AS personal_classification,
+                    st.classification_source_version
                 FROM problem p LEFT JOIN problem_source s ON s.problem_id=p.id AND s.current
                 LEFT JOIN study st ON st.problem_id=p.id WHERE p.id=?
-                """, (row, n) -> new ClassificationCapture(row.getBoolean("stale"), row.getString("reviewed_source")),
+                """, (row, n) -> captureSnapshot(
+                nonNullJson(db.node(row, "pedagogy")), row.getString("reviewed_source"),
+                nonNullJson(db.node(row, "catalog_topics")), row.getString("fingerprint"),
+                nonNullJson(db.node(row, "source_metadata")),
+                nonNullJson(db.node(row, "personal_classification")),
+                row.getString("classification_source_version")),
                 finished.problemId());
+        if (snapshot == null) throw Api.missing("El reto no está en tu catálogo. Carga su ficha con el enlace oficial.");
+        var classification = snapshot.classification();
+        var capture = new ClassificationCapture(snapshot.stale(), snapshot.reviewedSource());
         String status;
         if ("REVIEWED".equals(classification.status())) status = "REVIEWED";
         else if (capture != null && capture.stale()) status = "STALE";
@@ -416,6 +424,73 @@ class Learning {
         if (inserted > 0 && !excluded && !finished.review()) {
             elo.afterObservation(finished.id(), classification);
         }
+    }
+
+    private static JsonNode nonNullJson(JsonNode node) {
+        return node == null || node.isNull() ? null : node;
+    }
+
+    private static String jsonText(JsonNode node) {
+        return node == null || node.isMissingNode() || node.isNull() ? null : node.asText();
+    }
+
+    /** Nivel anclable 1–5, misma regla que Catalog.reviewedDifficultyLevel (privado allí). */
+    private static Integer captureLevel(JsonNode classification) {
+        if (classification == null) return null;
+        JsonNode level = classification.path("level");
+        if (!level.isIntegralNumber() || !level.canConvertToInt()) return null;
+        int value = level.intValue();
+        return value >= 1 && value <= 5 ? value : null;
+    }
+
+    /**
+     * Replica, sobre la fila cruda de la foto única, la clasificación evidenciable de
+     * Catalog (personal ligada a la huella, pedagogía semilla vigente, estimación de
+     * enunciado no obsoleta o estimación por categorías) y la condición `stale` de
+     * needsReview (pedagogía obsoleta, personal obsoleta o estimación obsoleta).
+     */
+    private static CaptureSnapshot captureSnapshot(JsonNode pedagogy, String reviewedSource, JsonNode catalogTopics,
+                                                   String fingerprint, JsonNode metadata,
+                                                   JsonNode personalClassification, String personalSourceVersion) {
+        JsonNode personal = Objects.equals(fingerprint, personalSourceVersion) ? personalClassification : null;
+        boolean seedHasLevel = pedagogy != null && pedagogy.hasNonNull("level");
+        JsonNode reviewed = personal != null ? personal
+                : (seedHasLevel && Objects.equals(fingerprint, reviewedSource) ? pedagogy : null);
+        String statementHash = catalogTopics == null ? null
+                : jsonText(catalogTopics.path("statementEstimate").path("hash"));
+        boolean staleEstimate = fingerprint != null && statementHash != null
+                && !statementHash.equals(metadata == null ? null : jsonText(metadata.path("statementHash")));
+        JsonNode estimateHolder = catalogTopics == null ? null : catalogTopics.path("statementEstimate");
+        JsonNode statementEstimate = staleEstimate || estimateHolder == null ? null
+                : nonNullJson(estimateHolder.get("estimate"));
+        JsonNode catalogEstimate = catalogTopics == null ? null : nonNullJson(catalogTopics.get("estimate"));
+        JsonNode classification = reviewed != null ? reviewed
+                : (statementEstimate != null ? statementEstimate : catalogEstimate);
+        // Catalog convierte a null una clasificación sin nivel presente (problemRow).
+        if (classification != null && !classification.hasNonNull("level")) classification = null;
+        boolean provisional = classification != null && reviewed == null;
+        String provenance = null;
+        if (provisional) {
+            provenance = statementEstimate != null ? "Estimación a partir del enunciado"
+                    : "Estimación por categorías oficiales";
+        } else if (classification != null) {
+            provenance = classification.has("id") ? "Revisión inicial de Algora" : "Revisión personal";
+        }
+        String source = Catalog.evidenceSource(fingerprint);
+        Catalog.ClassificationEvidence evidence;
+        if (classification == null) {
+            evidence = new Catalog.ClassificationEvidence("UNCLASSIFIED", source, null, List.of(), null, null);
+        } else if (provisional) {
+            evidence = new Catalog.ClassificationEvidence("PROVISIONAL", source, null, List.of(), null, provenance);
+        } else {
+            evidence = new Catalog.ClassificationEvidence("REVIEWED", source, Db.hash(classification.toString()),
+                    classification.path("concepts").valueStream().map(JsonNode::asText).toList(),
+                    captureLevel(classification), provenance);
+        }
+        boolean stale = (pedagogy != null && fingerprint != null && !Objects.equals(reviewedSource, fingerprint))
+                || (personalClassification != null && !Objects.equals(fingerprint, personalSourceVersion))
+                || staleEstimate;
+        return new CaptureSnapshot(evidence, stale, reviewedSource);
     }
 
     List<LearningObservation> learningObservations(Integer problemId) {

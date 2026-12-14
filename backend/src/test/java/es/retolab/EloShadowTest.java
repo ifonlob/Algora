@@ -146,6 +146,29 @@ class EloShadowTest {
                 source, source, realClassificationVersion(problemId), finishedAt);
     }
 
+    /** Observación con ventana y testigo explícitos (solapes y attemptId compartido). */
+    private UUID timedObservation(int problemId, String decision, String category, String status,
+                                  String concept, String reviewedSource, String classificationSourceVersion,
+                                  String classificationVersion, OffsetDateTime startedAt,
+                                  OffsetDateTime finishedAt, String attemptId) {
+        UUID sessionId = UUID.randomUUID();
+        jdbc.update("""
+                INSERT INTO practice_session(id,problem_id,goal,minutes,review,reflection,autonomous,started_at,finished_at)
+                VALUES (?,?,'',25,false,'reflexión sintética',true,?,?)
+                """, sessionId, problemId, startedAt, finishedAt);
+        String evidence = attemptId == null ? "[]"
+                : "[{\"executionId\":\"" + UUID.randomUUID() + "\",\"attemptId\":\"" + attemptId
+                        + "\",\"testId\":\"" + UUID.randomUUID() + "\",\"outcome\":\"MATCH\"}]";
+        jdbc.update("""
+                INSERT INTO learning_observation(session_id,problem_id,started_at,finished_at,is_review,
+                    reflection_length,concept,classification_status,classification_source_version,
+                    classification_version,reviewed_source,policy_version,decision,category,reasons,evidence)
+                VALUES (?,?,?, ?,false,10,?,?,?,?,?, 'oportunidades-v1',?,?,'["ok"]'::jsonb,CAST(? AS jsonb))
+                """, sessionId, problemId, startedAt, finishedAt, concept, status,
+                classificationSourceVersion, classificationVersion, reviewedSource, decision, category, evidence);
+        return sessionId;
+    }
+
     private void materialize() {
         dbWrapper.replace(null, () -> {
             shadow.rebuildAfterRestore();
@@ -512,6 +535,39 @@ class EloShadowTest {
         assertThat(jdbc.queryForObject("SELECT count(*) FROM elo_shadow_snapshot", Integer.class)).isZero();
         assertThat(jdbc.queryForMap("SELECT xmin::text,ctid::text,difficulty FROM elo_anchor WHERE level=3"))
                 .isEqualTo(originalAnchor);
+    }
+
+    @Test
+    void overlappingSessionsSharingWitnessConsumeTheProblemOnlyOnce() {
+        String source1 = reviewedProblem(608101, 3); // D=1200
+        String source2 = reviewedProblem(608102, 3);
+        String attempt = UUID.randomUUID().toString();
+        // Mismo reto, sesiones solapadas y mismo attemptId: una sola oportunidad,
+        // la segunda queda como posterior ignorada (trazabilidad en counts).
+        var first = timedObservation(608101, "INCLUDED", "AUTONOMOUS_SOLVED", "REVIEWED", "Bucles",
+                source1, source1, realClassificationVersion(608101),
+                BASE.minusHours(2), BASE, attempt);
+        timedObservation(608101, "INCLUDED", "AUTONOMOUS_SOLVED", "REVIEWED", "Bucles",
+                source1, source1, realClassificationVersion(608101),
+                BASE.minusHours(1), BASE.plusHours(1), attempt);
+        // Grupo solapado cuyo representante es EXCLUDED: no aporta ni consume
+        // una segunda ocasión; su elegible solapada es posterior ignorada.
+        timedObservation(608102, "EXCLUDED", "INSUFFICIENT_EVIDENCE", "NONE", null,
+                null, null, null, BASE.minusHours(2), BASE, null);
+        timedObservation(608102, "INCLUDED", "AUTONOMOUS_SOLVED", "REVIEWED", "Bucles",
+                source2, source2, realClassificationVersion(608102),
+                BASE.minusHours(1), BASE.plusHours(1), null);
+
+        var report = shadow.shadow();
+        assertThat(report.counts().applied()).isEqualTo(1);
+        assertThat(report.counts().posteriorIgnored()).isEqualTo(2);
+        assertThat(report.counts().withoutAnchor()).isZero();
+        assertThat(report.counts().excluded()).isEqualTo(1);
+        assertThat(report.rating()).isEqualTo(1216.0);
+        assertThat(report.problems()).singleElement().satisfies(p -> {
+            assertThat(p.problemId()).isEqualTo(608101);
+            assertThat(p.sessionId()).isEqualTo(first);
+        });
     }
 
     @Test

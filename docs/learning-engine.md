@@ -597,7 +597,15 @@ valoración con `finishedAt < computedAt`; una valoración exactamente en
 `computedAt` queda fuera de estado, propuesta y conteos (la fila se conserva:
 el corte no borra nada), con la misma semántica que `TemporalEvaluation`
 (una evidencia solo se revela cuando `availableAt` es estrictamente anterior
-a `predictAt`). Mapeo de grados: el
+a `predictAt`). En la evaluación temporal FSRS (`TemporalEvaluation.fsrs`)
+el instante de evento de una valoración es también su cierre (`availableAt`,
+como el `finishedAt` de esta sección), no su inicio (`predictAt`): el
+intervalo entre valoraciones se mide entre los `availableAt` de cada
+valoración y de la última revelada, y la predicción emitida en `predictAt`
+usa la recuperabilidad con los días entre ese último `availableAt` y
+`predictAt`. Esto corrige el reloj anterior por inicios, que anclaba el
+estado en `predictAt` y acortaba o alargaba los intervalos cuando el
+cierre se retrasaba respecto al inicio. Mapeo de grados: el
 de la propia librería —`AGAIN=1, HARD=2, GOOD=3, EASY=4`—, fijado en
 `Learning.ReviewRating.fsrsRating`. Primera valoración → `initState`;
 siguientes → `nextState` con los días transcurridos entre cierres valorados:
@@ -884,3 +892,50 @@ del grupo; la captura sintética de
 por defecto `recomendaciones-v2` vía el constructor secundario compatible.
 
 Cada foto principal capturable registra una decisión inmutable idempotente: su identificador se deriva del contenido del informe mostrado (política, tops, puntuaciones, concepto primario de cada candidato y factores presentes, más el resumen de evidencias y el contador de sesiones cerradas `practice_session.finished_at IS NOT NULL` leído en la misma foto), de modo que recargar sin cambios devuelve la misma decisión y solo una evidencia nueva —o cerrar una sesión, aunque no cree evidencia elegible— produce otra. Así, cerrar una sesión sin cambiar evidencias no reutiliza un `decisionId` ya consumido (409 al elegir de nuevo): la recarga genera una decisión nueva y una elección nueva es aceptada. Reclasificar el concepto primario el mismo día también cambia el identificador. Practicar desde Inicio/Plan vincula la misma sesión real mediante el endpoint de elección existente (fuente `HYBRID` o `BASELINE` según la política de la sugerencia). Cambiar el recomendador en el plan es reversible y no borra historial ni capturas. La infraestructura de evaluación temporal (R-610) no cambia más allá de la agrupación descrita.
+
+## Proyecciones canónicas, deduplicación y evaluación temporal (fase 4, #58)
+
+**Conceptos canónicos en proyección.** `Taxonomy.resolveReference` resuelve
+una referencia por id, por nombre exacto o por nombre normalizado (trim,
+minúsculas, sin diacríticos) y `canonicalName` devuelve el nombre canónico o,
+si no resuelve, el texto original. Lo usan `BktShadow` (agrupa «bucles» con
+«Bucles»; «Bucles simples» no mapea y conserva su propia serie exacta),
+`PrerequisiteGraph.resolve`/`countsFor` (la readiness de un reto cuyo
+prerrequisito es Bucles cuenta la observación «bucles») y `HybridShadow`
+(preparación vía grafo y necesidad vía BKT sobre el concepto canónico). Las
+observaciones conservan su texto congelado: solo cambia la agrupación de la
+proyección; ningún hecho histórico se reescribe.
+
+**Deduplicación de evidencias en proyección** (`BktShadow.deduplicatedKeep`,
+compartida por BKT, Elo y la extracción temporal). En el orden
+`(finished_at, session_id)`: (a) un mismo testigo (`attemptId` del JSON de
+evidencia) cuenta una sola vez; (b) las sesiones del mismo reto con
+intervalos solapados o que se tocan forman un grupo representado solo por su
+primera observación; si el representante no es elegible, el grupo no aporta
+en absoluto (un UNKNOWN nunca se convierte en acierto ni en fallo). En Elo la
+primera candidata por problema se decide tras deduplicar, y las filas
+eliminadas solo por dedup conservan su cubeta en `counts` (candidatas →
+`posteriorIgnored`; repaso → `reviewIgnored`; excluidas → `excluded`).
+
+**Procedencia en captura.** `Learning.captureObservation` leía la
+clasificación y el `reviewed_source`/`stale` en dos sentencias; ahora una
+única consulta devuelve la fila cruda (pedagogía, fuentes, estimación y
+clasificación personal) y la foto —clasificación evidenciable, `stale` y
+`reviewed_source` del mismo corte— se deriva en Java replicando la semántica
+de `Catalog` y de las tres condiciones de `needsReview`, sin cambiar la
+semántica de captura ni tocar `Catalog`.
+
+**Evaluación temporal real.** `TemporalTrials` extrae desde
+`learning_observation` (observaciones canónicas ya deduplicadas) y desde
+`practice_session` (repasos valorados) hacia `TemporalEvaluation` sin fuga:
+`predictAt = started_at`, `availableAt = finished_at`, y solo entra lo
+disponible estrictamente antes de predecir. Elo usa dificultad solo si existe
+ancla `elo_anchor` por (problema, `classification_version` congelada); sin
+ella, `difficulty=null` (abstención, sin nivel vigente inventado). FSRS toma
+solo sesiones de repaso valoradas y la etiqueta es recuerdo declarado
+(`rating != AGAIN`). Con datos insuficientes o monoclasse el informe es
+`INSUFFICIENT` con métricas nulas, vía el soporte existente de
+`BktEvaluator`. Endpoint de solo lectura:
+`GET /api/v1/learning/temporal/{bkt|elo|fsrs}?from=&until=` con la validación
+de ventana de `/evaluation` (`from < until`, `until` no futuro, 400 estable).
+No recalibra parámetros ni escribe snapshots.

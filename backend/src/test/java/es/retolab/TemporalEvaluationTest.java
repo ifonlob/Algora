@@ -93,11 +93,37 @@ class TemporalEvaluationTest {
         var next = new ReviewTrial("next", day(5), day(6), 1, Learning.ReviewRating.AGAIN);
         var result = fsrs(window, List.of(next, first));
         assertThat(result.predictions()).extracting(Prediction::id).containsExactly("next");
-        var engine = Fsrs7.defaults();
         var prediction = result.predictions().getFirst();
-        // Elapsed entre eventos (día 0 → día 5), no entre disponibilidades (1 día de retraso no acorta la retención).
-        assertThat(prediction.model()).isEqualTo(engine.retrievability(engine.initState(3), 5));
+        // Reloj de estado unificado con FsrsShadow: el instante de evento es el
+        // cierre (availableAt, día 1), no el inicio (predictAt, día 0); la
+        // predicción en predictAt (día 5) usa 5-1=4 días calendario UTC.
+        // Literal recalculado con una transcripción independiente en Python de
+        // las fórmulas FSRS-7, validada contra los vectores ascendentes de
+        // Fsrs7Test para el estado (10,5,8); no es espejo del SUT Java.
+        assertThat(prediction.model()).isCloseTo(0.9059985629059727, offset(1e-9));
         assertThat(prediction.correct()).isFalse();
+        assertThat(result.abstentions()).isEqualTo(1);
+    }
+
+    @Test
+    void fsrsStateClockUsesAvailableAtBetweenRatingsAndPredictAtForRetrieval() {
+        // r1: predictAt día 0, availableAt día 2, GOOD.
+        // r2: predictAt día 5, availableAt día 6, GOOD.
+        // r3: predictAt día 10, availableAt día 11, AGAIN.
+        // Predicción de r2: retrievability(initState(GOOD), días(availableAt(r1)=2 → predictAt(r2)=5)=3).
+        // Estado tras r2: nextState(initState(GOOD), días(availableAt(r1)=2 → availableAt(r2)=6)=4, GOOD).
+        // Predicción de r3: retrievability(ese estado, días(availableAt(r2)=6 → predictAt(r3)=10)=4).
+        // Literales de la misma transcripción independiente validada contra (10,5,8);
+        // el reloj viejo por inicios daría elapsed 5 y 5, no 4 y 3/4.
+        var window = new Window(Origin.SYNTHETIC, day(0), day(20));
+        var r1 = new ReviewTrial("r1", day(0), day(2), 1, Learning.ReviewRating.GOOD);
+        var r2 = new ReviewTrial("r2", day(5), day(6), 1, Learning.ReviewRating.GOOD);
+        var r3 = new ReviewTrial("r3", day(10), day(11), 1, Learning.ReviewRating.AGAIN);
+        var result = fsrs(window, List.of(r3, r1, r2));
+        assertThat(result.predictions()).extracting(Prediction::id).containsExactly("r2", "r3");
+        assertThat(result.predictions().get(0).model()).isCloseTo(0.9146521986277237, offset(1e-9));
+        assertThat(result.predictions().get(1).model()).isCloseTo(0.9586760086767074, offset(1e-9));
+        assertThat(result.predictions().get(1).correct()).isFalse();
         assertThat(result.abstentions()).isEqualTo(1);
     }
 

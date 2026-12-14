@@ -106,6 +106,12 @@ final class TemporalEvaluation {
         var engine = Fsrs7.defaults();
         var memories = new HashMap<Integer, Memory>();
         // AGAIN frente a HARD/GOOD/EASY es recuerdo declarado, no una prueba objetiva de retención.
+        // Reloj de estado unificado con FsrsShadow: el instante de evento de una
+        // valoración es su cierre (availableAt, como finishedAt allí), no su
+        // inicio (predictAt). El elapsed entre valoraciones se mide entre
+        // availableAt de cada valoración y el último availableAt revelado; la
+        // predicción en predictAt usa la recuperabilidad con los días entre el
+        // último availableAt y predictAt.
         return evaluate(window, FsrsShadow.VERSION, BktEvaluator.BASELINE, trials, ReviewTrial::attempt, t -> {
             var memory = memories.get(t.problemId());
             return memory == null ? null : new Probabilities(
@@ -113,10 +119,10 @@ final class TemporalEvaluation {
         }, t -> memories.compute(t.problemId(), (key, previous) -> {
             int rating = t.rating().fsrsRating;
             var state = previous == null ? engine.initState(rating)
-                    : engine.nextState(previous.state(), days(previous.last(), t.predictAt()), rating);
+                    : engine.nextState(previous.state(), days(previous.last(), t.availableAt()), rating);
             if (!FsrsShadow.isUsableState(state)) return null;
             var counts = (previous == null ? EMPTY : previous.outcomes()).add(t.attempt().correct());
-            return new Memory(state, t.predictAt(), counts);
+            return new Memory(state, t.availableAt(), counts);
         }), 0);
     }
 

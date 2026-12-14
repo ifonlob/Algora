@@ -101,13 +101,21 @@ final class Elo {
     /**
      * Actualiza el rating: {@code R' = R + K(S−E)}. Solo admite
      * {@code S∈{0,1}} y entradas finitas; cualquier otro resultado se
-     * rechaza sin tocar el estado conceptual.
+     * rechaza sin tocar el estado conceptual. Un resultado no finito por
+     * desbordamiento (p. ej. {@code R+K/2} en el punto medio sobre
+     * {@code Double.MAX_VALUE}) también se rechaza: nunca se publica un
+     * rating infinito como si fuera un estado.
      */
     static double update(Params params, double rating, double difficulty, int score) {
         if (score != 0 && score != 1) {
             throw new IllegalArgumentException("Resultado Elo no válido: S debe ser 0 o 1.");
         }
-        return rating + params.k() * (score - expected(rating, difficulty));
+        double updated = rating + params.k() * (score - expected(rating, difficulty));
+        if (!Double.isFinite(updated)) {
+            throw new IllegalArgumentException(
+                    "Resultado Elo no finito: no se actualiza ante un desbordamiento.");
+        }
+        return updated;
     }
 
     /**

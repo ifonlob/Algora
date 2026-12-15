@@ -55,7 +55,7 @@ export function App() {
   const sectionName = problem ? 'Espacio de práctica' : navigation.find(item => item.path === section)?.name ?? 'Algora';
   const params = new URLSearchParams(query);
   const topic = params.get('tema') || null;
-  const catalogHref = topic ? `#/catalogo?tema=${encodeURIComponent(topic)}` : '#/catalogo';
+  const catalogHref = topic && !display.blind ? `#/catalogo?tema=${encodeURIComponent(topic)}` : '#/catalogo';
 
   useEffect(() => {
     document.documentElement.dataset.theme = display.theme;

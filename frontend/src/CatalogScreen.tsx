@@ -187,7 +187,7 @@ export function CatalogScreen({ blind, initialConcept }: { blind: boolean; initi
     const { due, ...saved } = stored<Partial<typeof defaults> & { due?: boolean }>(storageKey, {}, sessionStorage);
     return { ...defaults, concept: initialConcept ?? '', ...saved, review: saved.review ?? due ?? false };
   });
-  const concept = !blind || initialConcept ? filters.concept : '';
+  const concept = blind ? '' : filters.concept;
   const level = blind ? '' : filters.level;
   const args = new URLSearchParams({
     q: filters.q, favorite: String(filters.favorite), review: String(filters.review), page: String(filters.page),
@@ -204,7 +204,7 @@ export function CatalogScreen({ blind, initialConcept }: { blind: boolean; initi
   const concepts = coverage.value?.concepts ?? [];
   const availableLevels = coverage.value?.levels;
   const filtered = Boolean(filters.q.trim() || filters.volume || concept || level || filters.work || filters.favorite || filters.review);
-  const returnTopic = initialConcept ? `?tema=${encodeURIComponent(initialConcept)}` : '';
+  const returnTopic = initialConcept && !blind ? `?tema=${encodeURIComponent(initialConcept)}` : '';
 
   function filter(change: Partial<typeof filters>) {
     const updated = { ...filters, page: 0, ...change };

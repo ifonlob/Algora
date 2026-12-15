@@ -1847,3 +1847,69 @@ Secuencia reproducida en PostgreSQL desechable, con las cabeceras de escritura d
   Testcontainers, Maven offline): **430 pruebas, 0 fallos, 0 errores,
   1 omitida** (`HybridShadowTest.readOnlyModelBenchmark`, gated
   preexistente), BUILD SUCCESS.
+
+## Corrección E/F de la auditoría Astra — restauración profunda y destino limpio (fase 3 backend, 2026-12-15)
+
+- Alcance: solo backend (`Backup`, tests PG17 reales y esta nota). Sin
+  frontend, sin migración nueva y sin cambio de formato (siguen v1–v5).
+  Base `4143e30`; sin commits en esta entrega.
+- E (validación profunda antes de escribir, rechazo `entrada_invalida` sin
+  tocar el destino): `learning_observation` exige sesión del mismo problema,
+  revisión del mismo problema e igual lenguaje si ambos están presentes,
+  `started_at <= finished_at`, coherencia V8/captura (`INCLUDED` ⇒ categoría
+  resuelta/repaso, concepto no nulo y `REVIEWED` en las resueltas; `EXCLUDED`
+  ⇒ `INSUFFICIENT_EVIDENCE`) y al menos un testigo válido ligado a la
+  observación (`attemptId` en `execution_case` de la copia del mismo
+  problema con `result->>'outcome'='MATCH'` y, si el ítem los trae,
+  `executionId`/`testId` coincidentes; u `officialId` AC del mismo problema
+  ligado por `revision_id` de la observación o por `session_id` cuando la
+  copia trae los campos V15; coherencia de `outcome`: con intento ⇒ `MATCH`,
+  solo oficial ⇒ `AC`, ambos ⇒ `MATCH`; toda referencia afirmada inválida
+  rechaza).
+  `elo_anchor` con `elo-v1` exige la `D` exacta del mapeo por nivel y una
+  `anchor_key` coherente con la preferencia de `EloShadow.anchorKey` sobre
+  los campos presentes. `practice_session` valida revisión del mismo
+  problema y orden temporal; `execution_case` exige su ejecución;
+  `official_result` exige revisión del mismo problema. Los campos/tablas
+  ausentes en copias viejas (v1–v4 sin observaciones, v5 pre-V15 sin columnas
+  nuevas) se omiten sin rechazar por ausencia. `export()` aplica la misma
+  validación: una copia que la restauración rechazaría no se entrega.
+- F (destino limpio): un espacio cuya única personalidad sean filas
+  `adaptive_decision` con captura mostrada (`decisiones-adaptativas-v1:shown`,
+  la que crea `GET /learning/experiment/dashboard/main`) y sin ninguna
+  `adaptive_choice` ya no se rechaza; esas impresiones se sustituyen dentro
+  de la misma transacción de restauración por las de la copia. Decisión
+  documentada en `Backup.restore`: cualquier elección, una captura explícita
+  (`PUT /decisions`, también las legadas sin sufijo) o el resto de tablas
+  `PERSONAL` mantienen el rechazo «espacio sin datos personales».
+- RED (TDD): conjunto dirigido de 12 pruebas en `RestorationTest` con
+  **6 fallos + 1 error** por la causa esperada (mutaciones aceptadas y
+  restauración bloqueada tras `dashboardMain()`); 5 guardas verdes ya correctas
+  (explícita, elección, roundtrip derivado, rollback por trigger y v1 genuino).
+- GREEN: `RestorationTest` **36/36** (12 mutaciones de un campo con destino y
+  generación intactos, roundtrip derivado v1–v5 desde una exportación real —
+  tablas según `includes()`, `language` retirado en v1, `recommender` retirado
+  en v1/v2 —, rollback con trigger que falla al insertar en aprendizaje y los
+  tres escenarios F). `backupFormatV1Compatibility` restaura ahora un v1
+  genuino derivado, no la exportación corriente.
+- Batería completa del backend (`./mvnw test`, JDK 21, PostgreSQL 17.12 vía
+  Testcontainers, Maven offline): **448 pruebas, 0 fallos, 0 errores,
+  1 omitida** (`HybridShadowTest.readOnlyModelBenchmark`, gated preexistente),
+  BUILD SUCCESS. Los helpers de `BktShadowTest`, `EloShadowTest` e
+  `HybridShadowTest` recibieron un testigo oficial AC genuino en sus
+  observaciones sintéticas para que las exportaciones de reconstrucción sean
+  copias coherentes (antes insertaban INCLUDED con evidencia vacía).
+- Revisión independiente (P1 ligadura del testigo + P2 cobertura): RED de
+  15 pruebas nuevas con **6 fallos** exactos en las mutaciones P1
+  (`result=DIFFERENT`, `attemptId` de otro reto, `executionId` inventado y
+  distinto, `testId` distinto, testigo solo-oficial con `outcome=MATCH`);
+  las 9 de cobertura P2 ya pasaban. GREEN: `RestorationTest` **51/51**
+  (incluye `started>finished` en observación y sesión, `EXCLUDED` con
+  categoría resuelta, INCLUDED sin concepto o sin `REVIEWED`, `officialId`
+  inexistente, revisión oficial inexistente, `export()` rechazando una BD
+  sembrada incoherente por SQL y captura legada sin sufijo `:shown`
+  bloqueando la restauración) y dirigida de aprendizaje
+  (`LearningObservationCaptureTest,EloShadowTest,BktShadowTest,HybridShadowTest,ObservationsTest,FsrsShadowTest`)
+  **148 pruebas, 0 fallos, 0 errores, 1 omitida**. Los helpers de
+  Bkt/Elo/Hybrid siembran ahora sesión y observación con la revisión testigo
+  de su AC, como exige la ligadura.

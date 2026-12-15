@@ -110,7 +110,7 @@ test('flujo completo: Inicio → editor → confirmar AC → cerrar sesión sin 
   });
   await expect(page.getByText(/Aceptación del juez \(AC\) registrada/)).toBeVisible();
   await expect(page.getByText('AC · Declarado por mí')).toBeVisible();
-  await expect(page.getByText('Oficial: AC declarado', { exact: true })).toBeVisible();
+  await expect(page.getByText(new RegExp(`Oficial: AC declarado · revisión ${selectedRevision.slice(0, 8)}`))).toBeVisible();
 
   // Cerrar la sesión sin programar repaso.
   await page.getByText('Terminar sesión y reflexionar').click();

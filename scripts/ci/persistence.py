@@ -152,7 +152,8 @@ def verify_history(generation):
     title = request("GET", problem)["problem"]["title"]
     invalid_rows["problem"] = [{**row, "title": "Cambio que debe revertirse"} if row["id"] == 116 else row
                                for row in invalid_rows["problem"]]
-    request("POST", "/backup", empty, {**backup, "tables": invalid_rows}, 409)
+    # La validación profunda rechaza la copia incoherente con 400 antes de escribir.
+    request("POST", "/backup", empty, {**backup, "tables": invalid_rows}, 400)
     check(request("GET", "/workspace")["generation"] == empty and request("GET", draft)["version"] is None
           and not request("GET", problem + "/revisions") and request("GET", problem)["problem"]["title"] == title,
           "La copia inválida modificó el espacio.")

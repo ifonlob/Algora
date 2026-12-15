@@ -87,7 +87,9 @@ final class RankingEvaluation {
                 Integer hybridChoice = row.ranking().isEmpty() ? null : row.ranking().getFirst().problemId();
                 if (hybridChoice != null) {
                     hybridAvailable++;
-                    diversity += (int) row.ranking().stream().limit(3).map(Candidate::concept).distinct().count();
+                    // Identidad canónica (corrección H): los alias no cuentan como conceptos distintos.
+                    diversity += (int) row.ranking().stream().limit(3).map(Candidate::concept)
+                            .map(Taxonomy.INSTANCE::conceptIdentity).distinct().count();
                 }
                 if (row.baselineChoice() != null) baselineAvailable++;
                 var followUp = outcomes.get(row.id());

@@ -261,6 +261,20 @@ final class Taxonomy {
         return resolveReference(reference).map(Concept::name).orElse(reference);
     }
 
+    /**
+     * Identidad de concepto para matching/diversidad (corrección H): nombre
+     * canónico si la referencia resuelve («bucles» ≡ «Bucles»); si no resuelve,
+     * el texto normalizado (trim, minúsculas, sin diacríticos) como identidad
+     * propia. Nunca fusiona un desconocido con un canónico distinto.
+     */
+    String conceptIdentity(String reference) {
+        if (reference == null) {
+            return null;
+        }
+        return resolveReference(reference).map(Concept::name)
+                .orElseGet(() -> normalizeName(reference));
+    }
+
     /** Nombres de los conceptos core (coreSkill) en el orden declarado de la taxonomía. */
     List<String> coreSkillNames() {
         return coreSkillNames;

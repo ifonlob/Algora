@@ -113,7 +113,8 @@ class Learning {
     }
     record Session(UUID id, int problemId, UUID revisionId, String goal, int minutes, boolean review,
                    String reflection, Boolean autonomous, OffsetDateTime startedAt, OffsetDateTime finishedAt,
-                   ReviewRating reviewRating) {}
+                   ReviewRating reviewRating, Integer startLevel, String startConcept,
+                   String startClassificationVersion) {}
     record Skill(String name, String level, List<Integer> practiced, List<Integer> autonomous, List<Integer> reviewed) {}
     record TestEvidence(UUID testId, UUID attemptId, String origin, String outcome) {}
     record Evidence(UUID runId, int problemId, UUID revisionId, OffsetDateTime at, Language language,
@@ -150,7 +151,8 @@ class Learning {
                                String classificationSourceVersion, String classificationVersion,
                                String classificationProvenance, String reviewedSource, String policyVersion,
                                String decision, String category, List<String> reasons, JsonNode evidence,
-                               OffsetDateTime createdAt) {}
+                               OffsetDateTime createdAt, Integer startLevel, String startConcept,
+                               String startClassificationVersion) {}
     private record WitnessCapture(UUID runId, UUID attemptId, UUID testId, String outcome) {}
     private record ClassificationCapture(boolean stale, String reviewedSource) {}
     /** Foto única de captura (fase 4, #58): clasificación, stale y reviewed_source del mismo corte. */
@@ -247,10 +249,45 @@ class Learning {
         Db.checkedText(input.goal(), 1000, "El objetivo");
         return db.write(generation, () -> {
             practice.requireProblem(input.problemId());
+            // Foto inicial (corrección G): en esta misma transacción de escritura
+            // se congela la clasificación REVISADA vigente en este instante
+            // (nivel, versión —la misma huella que Catalog.reviewedLevel— y
+            // concepto primario). Sin revisión utilizable va todo a NULL:
+            // jamás una estimación provisional, que podría ser posterior a la
+            // decisión de abrir la sesión. Así queda también para las sesiones
+            // iniciadas vía AdaptiveDecisions, que pasan por aquí.
+            // Ventana READ COMMITTED (P3c): la transacción de escritura corre
+            // con el aislamiento por defecto y el SELECT de
+            // evidenceClassification es una foto coherente de un único
+            // instante (el de esa sentencia), pero no bloquea la fila de
+            // clasificación: una reclasificación concurrente que commitee
+            // entre ese SELECT y el INSERT no se ve en esta foto (la verá la
+            // sesión siguiente). La foto es, sin excepción, la vigente al
+            // ejecutar el SELECT de apertura, nunca una posterior al inicio.
+            Catalog.ClassificationEvidence reviewed = catalog.evidenceClassification(input.problemId());
+            Integer startLevel = null;
+            String startConcept = null;
+            String startVersion = null;
+            String primary = "REVIEWED".equals(reviewed.status()) && reviewed.level() != null
+                    && reviewed.version() != null && !reviewed.concepts().isEmpty()
+                    ? reviewed.concepts().getFirst() : null;
+            // P3(a): primario ausente o degenerado (vacío/>150) anula la
+            // tripleta completa; jamás una foto parcial nivel+versión sin
+            // concepto, que la evaluación temporal trataría como utilizable
+            // a medias (ancla sí, concepto no).
+            if (primary != null && !primary.isBlank()
+                    && primary.length() <= Catalog.MAX_CONCEPT_LENGTH) {
+                startLevel = reviewed.level();
+                startVersion = reviewed.version();
+                startConcept = primary;
+            }
             Session session = db.one("""
-                    INSERT INTO practice_session(problem_id,goal,minutes,review) VALUES (?,?,?,?)
+                    INSERT INTO practice_session(problem_id,goal,minutes,review,
+                        start_level,start_concept,start_classification_version)
+                    VALUES (?,?,?,?,?,?,?)
                     ON CONFLICT DO NOTHING RETURNING *
-                    """, this::sessionRow, input.problemId(), input.goal(), input.minutes(), input.review());
+                    """, this::sessionRow, input.problemId(), input.goal(), input.minutes(), input.review(),
+                    startLevel, startConcept, startVersion);
             if (session == null) throw Api.conflict("Ya tienes una sesión abierta. Termínala antes de iniciar otra.");
             return session;
         });
@@ -469,14 +506,15 @@ class Learning {
                 INSERT INTO learning_observation(session_id,problem_id,revision_id,language,started_at,finished_at,
                     is_review,autonomous,reflection_length,concept,classification_status,classification_source_version,
                     classification_version,classification_provenance,reviewed_source,policy_version,decision,category,
-                    reasons,evidence)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?::jsonb,?::jsonb)
+                    reasons,evidence,start_level,start_concept,start_classification_version)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?::jsonb,?::jsonb,?,?,?)
                 ON CONFLICT(session_id) DO NOTHING
                 """, finished.id(), finished.problemId(), revisionId, language == null ? null : language.name(),
                 finished.startedAt(), finished.finishedAt(), finished.review(), finished.autonomous(),
                 reflectionLength, concept, status, classification.sourceVersion(), classification.version(),
                 classification.provenance(), capture == null ? null : capture.reviewedSource(),
-                OBSERVATION_POLICY, decision, category, db.encode(reasons), evidenceNode.toString());
+                OBSERVATION_POLICY, decision, category, db.encode(reasons), evidenceNode.toString(),
+                finished.startLevel(), finished.startConcept(), finished.startClassificationVersion());
         if (inserted > 0 && !excluded && !finished.review()) {
             elo.afterObservation(finished.id(), classification);
         }
@@ -555,7 +593,8 @@ class Learning {
         return db.sql.query("""
                 SELECT id,session_id,problem_id,revision_id,language,started_at,finished_at,is_review,autonomous,
                     reflection_length,concept,classification_status,classification_source_version,classification_version,
-                    classification_provenance,reviewed_source,policy_version,decision,category,reasons,evidence,created_at
+                    classification_provenance,reviewed_source,policy_version,decision,category,reasons,evidence,created_at,
+                    start_level,start_concept,start_classification_version
                 FROM learning_observation
                 """ + where + "ORDER BY finished_at ASC,session_id ASC", this::learningObservationRow, args);
     }
@@ -574,7 +613,9 @@ class Learning {
                 row.getString("classification_source_version"), row.getString("classification_version"),
                 row.getString("classification_provenance"), row.getString("reviewed_source"),
                 row.getString("policy_version"), row.getString("decision"), row.getString("category"),
-                reasonList, db.node(row, "evidence"), row.getObject("created_at", OffsetDateTime.class));
+                reasonList, db.node(row, "evidence"), row.getObject("created_at", OffsetDateTime.class),
+                row.getObject("start_level", Integer.class), row.getString("start_concept"),
+                row.getString("start_classification_version"));
     }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
@@ -1255,6 +1296,8 @@ class Learning {
                 row.getString("goal"), row.getInt("minutes"), row.getBoolean("review"), row.getString("reflection"),
                 row.getObject("autonomous", Boolean.class), row.getObject("started_at", OffsetDateTime.class),
                 row.getObject("finished_at", OffsetDateTime.class),
-                ReviewRating.parse(row.getString("review_rating")));
+                ReviewRating.parse(row.getString("review_rating")),
+                row.getObject("start_level", Integer.class), row.getString("start_concept"),
+                row.getString("start_classification_version"));
     }
 }

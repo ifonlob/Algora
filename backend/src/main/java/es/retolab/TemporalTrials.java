@@ -20,10 +20,22 @@ import org.springframework.stereotype.Service;
  * mismo reto cuentan una sola vez; un representante no elegible no aporta).
  * Solo hay positivos elegibles en v1 —un UNKNOWN nunca se convierte en fallo—
  * así que con datos reales monoclasse el soporte es INSUFFICIENT con métricas
- * nulas. No recalibra nada ni escribe snapshots; solo lee.
+ * nulas. No recalibra nada ni escribe snapshots; solo lee. Cada extracción
+ * BKT/Elo se hace dentro de una única foto repetible de solo lectura
+ * ({@link Db#readSnapshot}): observaciones y anclas del mismo corte.
+ *
+ * <p><b>Foto inicial (corrección G).</b> El concepto del ensayo BKT es
+ * {@code start_concept} y la dificultad Elo se busca por
+ * {@code start_classification_version}: lo conocido al ABRIR la sesión, no lo
+ * congelado al cierre (una reclasificación durante la sesión no reescribe la
+ * predicción histórica). Una fila legada sin foto inicial ({@code start_*}
+ * NULL) se abstiene: en BKT se excluye del ensayo y en Elo entra con
+ * {@code difficulty=null}, aunque exista ancla por la versión del cierre.
+ * Las sombras en vivo ({@code BktShadow}/{@code EloShadow} a «ahora») no
+ * cambian: a ahora el cierre ya se conoce.
  *
  * <p><b>Elo.</b> La dificultad sale únicamente de una fila de {@code elo_anchor}
- * por (problema, {@code classification_version} congelada): si no existe,
+ * por (problema, {@code start_classification_version}): si no existe,
  * {@code difficulty=null} (abstención de TemporalEvaluation, que además consume
  * la primera oportunidad por problema). Nunca se inventa el nivel vigente.
  *
@@ -36,7 +48,8 @@ class TemporalTrials {
 
     private record ObsRow(int problemId, UUID sessionId, OffsetDateTime startedAt, OffsetDateTime finishedAt,
                           String concept, String decision, String category, String classificationStatus,
-                          String classificationVersion, String attemptId) {}
+                          String classificationVersion, String attemptId,
+                          String startConcept, String startClassificationVersion) {}
 
     private final Db db;
 
@@ -46,26 +59,30 @@ class TemporalTrials {
 
     TemporalEvaluation.Report bkt(OffsetDateTime from, OffsetDateTime until) {
         var window = window(from, until);
-        var trials = new ArrayList<TemporalEvaluation.ConceptTrial>();
-        for (ObsRow row : deduplicatedObservations()) {
-            if (!eligible(row) || row.concept() == null || !chronological(row)) continue;
-            trials.add(new TemporalEvaluation.ConceptTrial(
-                    attempt(row), Taxonomy.INSTANCE.canonicalName(row.concept())));
-        }
-        return TemporalEvaluation.bkt(window, trials);
+        return db.readSnapshot(() -> {
+            var trials = new ArrayList<TemporalEvaluation.ConceptTrial>();
+            for (ObsRow row : deduplicatedObservations()) {
+                if (!eligible(row) || row.startConcept() == null || !chronological(row)) continue;
+                trials.add(new TemporalEvaluation.ConceptTrial(
+                        attempt(row), Taxonomy.INSTANCE.canonicalName(row.startConcept())));
+            }
+            return TemporalEvaluation.bkt(window, trials);
+        });
     }
 
     TemporalEvaluation.Report elo(OffsetDateTime from, OffsetDateTime until) {
         var window = window(from, until);
-        Map<String, Double> anchors = frozenAnchors();
-        var trials = new ArrayList<TemporalEvaluation.EloTrial>();
-        for (ObsRow row : deduplicatedObservations()) {
-            if (!eligible(row) || !chronological(row)) continue;
-            Double difficulty = row.classificationVersion() == null ? null
-                    : anchors.get(row.problemId() + "|" + row.classificationVersion());
-            trials.add(new TemporalEvaluation.EloTrial(attempt(row), row.problemId(), difficulty));
-        }
-        return TemporalEvaluation.elo(window, trials);
+        return db.readSnapshot(() -> {
+            Map<String, Double> anchors = frozenAnchors();
+            var trials = new ArrayList<TemporalEvaluation.EloTrial>();
+            for (ObsRow row : deduplicatedObservations()) {
+                if (!eligible(row) || !chronological(row)) continue;
+                Double difficulty = row.startClassificationVersion() == null ? null
+                        : anchors.get(row.problemId() + "|" + row.startClassificationVersion());
+                trials.add(new TemporalEvaluation.EloTrial(attempt(row), row.problemId(), difficulty));
+            }
+            return TemporalEvaluation.elo(window, trials);
+        });
     }
 
     TemporalEvaluation.Report fsrs(OffsetDateTime from, OffsetDateTime until) {
@@ -99,7 +116,8 @@ class TemporalTrials {
     private List<ObsRow> deduplicatedObservations() {
         var rows = db.sql.query("""
                 SELECT problem_id,session_id,started_at,finished_at,concept,decision,category,
-                    classification_status,classification_version,evidence
+                    classification_status,classification_version,evidence,
+                    start_concept,start_classification_version
                 FROM learning_observation
                 ORDER BY finished_at ASC, session_id ASC
                 """, (row, n) -> new ObsRow(row.getInt("problem_id"),
@@ -108,7 +126,8 @@ class TemporalTrials {
                 row.getObject("finished_at", OffsetDateTime.class),
                 row.getString("concept"), row.getString("decision"), row.getString("category"),
                 row.getString("classification_status"), row.getString("classification_version"),
-                BktShadow.attemptIdOf(db.node(row, "evidence"))));
+                BktShadow.attemptIdOf(db.node(row, "evidence")),
+                row.getString("start_concept"), row.getString("start_classification_version")));
         boolean[] keep = BktShadow.deduplicatedKeep(rows.stream()
                 .map(r -> new BktShadow.ProjectionRow(r.problemId(), r.startedAt(), r.finishedAt(), r.attemptId()))
                 .toList());

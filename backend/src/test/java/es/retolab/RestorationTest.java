@@ -654,6 +654,84 @@ class RestorationTest {
     }
 
     @Test
+    void startFieldsTravelCompleteInV5AndPreV16CopyWithoutThemRestoresToNull() {
+        // G1: la copia v5 lleva la foto inicial completa; una copia sin esos
+        // campos (pre-V16) restaura a NULL sin ser rechazada.
+        var rich = seedRichSource();
+        jdbc.update("UPDATE practice_session SET start_level=2,start_concept='Bucles',"
+                + "start_classification_version='classver-1' WHERE id=?", rich.session116());
+        jdbc.update("UPDATE learning_observation SET start_level=2,start_concept='Bucles',"
+                + "start_classification_version='classver-1' WHERE session_id=?", rich.session116());
+        var copy = (ObjectNode) backup.export().deepCopy();
+        var sessionRow = tableRow(copy, "practice_session", "id", rich.session116().toString());
+        assertThat(sessionRow.path("start_level").asInt()).isEqualTo(2);
+        assertThat(observationRow(copy).path("start_concept").asText()).isEqualTo("Bucles");
+
+        var emptied = backup.delete(currentGeneration(), "BORRAR");
+        backup.restore(emptied.generation(), copy);
+        var restored = jdbc.queryForMap("""
+                SELECT start_level,start_concept,start_classification_version FROM learning_observation
+                WHERE session_id=?
+                """, rich.session116());
+        assertThat(restored.get("start_level")).isEqualTo(2);
+        assertThat(restored.get("start_concept")).isEqualTo("Bucles");
+        assertThat(restored.get("start_classification_version")).isEqualTo("classver-1");
+
+        for (var row : copy.path("tables").path("practice_session")) {
+            ((ObjectNode) row).remove("start_level");
+            ((ObjectNode) row).remove("start_concept");
+            ((ObjectNode) row).remove("start_classification_version");
+        }
+        var observation = observationRow(copy);
+        observation.remove("start_level");
+        observation.remove("start_concept");
+        observation.remove("start_classification_version");
+        var emptiedAgain = backup.delete(currentGeneration(), "BORRAR");
+        backup.restore(emptiedAgain.generation(), copy);
+        var legacy = jdbc.queryForMap("""
+                SELECT start_level,start_concept,start_classification_version FROM learning_observation
+                WHERE session_id=?
+                """, rich.session116());
+        assertThat(legacy.get("start_level")).isNull();
+        assertThat(legacy.get("start_concept")).isNull();
+        assertThat(legacy.get("start_classification_version")).isNull();
+    }
+
+    @Test
+    void mutatedStartLevelOutsideRangeIsRejected() {
+        seedRichSource();
+        var copy = (ObjectNode) backup.export().deepCopy();
+        observationRow(copy).put("start_level", 9);
+        assertRejectedAndDestinationUntouched(copy);
+    }
+
+    @Test
+    void mutatedObservationStartLevelMismatchWithSessionIsRejected() {
+        // P2-1: los start_* de la observación deben coincidir con los de SU
+        // sesión en la copia (ausente = NULL); cambiar solo la observación rechaza.
+        seedRichSource();
+        var copy = (ObjectNode) backup.export().deepCopy();
+        observationRow(copy).put("start_level", 2);
+        assertRejectedAndDestinationUntouched(copy);
+    }
+
+    @Test
+    void mutatedObservationStartConceptMismatchWithSessionIsRejected() {
+        seedRichSource();
+        var copy = (ObjectNode) backup.export().deepCopy();
+        observationRow(copy).put("start_concept", "Grafos");
+        assertRejectedAndDestinationUntouched(copy);
+    }
+
+    @Test
+    void mutatedObservationStartVersionMismatchWithSessionIsRejected() {
+        seedRichSource();
+        var copy = (ObjectNode) backup.export().deepCopy();
+        observationRow(copy).put("start_classification_version", "otra-version");
+        assertRejectedAndDestinationUntouched(copy);
+    }
+
+    @Test
     void mutatedEmptyEvidenceInIncludedObservationIsRejected() {
         var rich = seedRichSource();
         var copy = (ObjectNode) backup.export().deepCopy();

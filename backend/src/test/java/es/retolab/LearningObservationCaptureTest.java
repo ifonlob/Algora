@@ -160,6 +160,80 @@ class LearningObservationCaptureTest {
     }
 
     @Test
+    void startSessionFreezesReviewedSnapshotAndCaptureCopiesItDespiteReclassification() {
+        // Astra G: la foto inicial se congela al ABRIR la sesión; reclasificar
+        // durante la sesión cambia el cierre, pero no la foto de inicio y la
+        // observación copia exactamente esa foto inicial.
+        var fixture = reviewedFixture(601901, "b".repeat(64));
+        UUID sessionId = startSession(fixture.problemId(), false);
+        var atStart = jdbc.queryForMap("""
+                SELECT start_level,start_concept,start_classification_version FROM practice_session WHERE id=?
+                """, sessionId);
+        String expectedStartVersion = new Catalog(dbWrapper, practice)
+                .reviewedLevel(fixture.problemId()).version();
+        assertThat(atStart.get("start_level")).isEqualTo(1);
+        assertThat(atStart.get("start_concept")).isEqualTo("Bucles");
+        assertThat(atStart.get("start_classification_version")).isEqualTo(expectedStartVersion);
+
+        UUID runRevision = createRevision(fixture.problemId(), CODE);
+        execute(fixture, runRevision, "MATCH");
+        jdbc.update("UPDATE problem SET pedagogy='{\"level\":5,\"concepts\":[\"Grafos\"]}'::jsonb WHERE id=?",
+                fixture.problemId());
+        closeSession(sessionId, true, CODE);
+
+        var captured = jdbc.queryForMap("""
+                SELECT concept,classification_version,start_level,start_concept,start_classification_version
+                FROM learning_observation WHERE session_id=?
+                """, sessionId);
+        assertThat(captured.get("concept")).isEqualTo("Grafos");
+        assertThat(captured.get("classification_version"))
+                .isNotEqualTo(captured.get("start_classification_version"));
+        assertThat(captured.get("start_level")).isEqualTo(1);
+        assertThat(captured.get("start_concept")).isEqualTo("Bucles");
+        assertThat(captured.get("start_classification_version")).isEqualTo(expectedStartVersion);
+    }
+
+    @Test
+    void startSessionWithoutReviewedClassificationFreezesNullsNeverProvisional() {
+        // Sin revisión utilizable la foto inicial va íntegra a NULL: nunca la
+        // estimación provisional vigente, que podría no haber existido al decidir.
+        int problemId = 601902;
+        String fingerprint = "c".repeat(64);
+        jdbc.update("""
+                INSERT INTO problem(id,title,personal_only,pedagogy,catalog_topics)
+                VALUES (?, 'Reto sintético provisional', false, '{}'::jsonb,
+                    '{"concepts":[],"categories":[],"estimate":{"level":2,"concepts":["Bucles"]}}'::jsonb)
+                """, problemId);
+        jdbc.update("""
+                INSERT INTO problem_source(problem_id,fingerprint,current,metadata)
+                VALUES (?, ?, true, '{}'::jsonb)
+                """, problemId, fingerprint);
+
+        UUID sessionId = startSession(problemId, false);
+        var atStart = jdbc.queryForMap("""
+                SELECT start_level,start_concept,start_classification_version FROM practice_session WHERE id=?
+                """, sessionId);
+        assertThat(atStart.get("start_level")).isNull();
+        assertThat(atStart.get("start_concept")).isNull();
+        assertThat(atStart.get("start_classification_version")).isNull();
+    }
+
+    @Test
+    void startSessionWithDegeneratePrimaryConceptFreezesWholeTripletAsNull() {
+        // P3(a): primario revisado degenerado (vacío) ⇒ la foto inicial es la
+        // tripleta completa en NULL, nunca una foto parcial nivel+versión.
+        var fixture = fixture(601903, "d".repeat(64), "{\"level\":1,\"concepts\":[\"\"]}",
+                "d".repeat(64), null);
+        UUID sessionId = startSession(fixture.problemId(), false);
+        var atStart = jdbc.queryForMap("""
+                SELECT start_level,start_concept,start_classification_version FROM practice_session WHERE id=?
+                """, sessionId);
+        assertThat(atStart.get("start_level")).isNull();
+        assertThat(atStart.get("start_concept")).isNull();
+        assertThat(atStart.get("start_classification_version")).isNull();
+    }
+
+    @Test
     void capturesIncludedAutonomousObservationFrozenAtClose() {
         var fixture = reviewedFixture(601001, "a".repeat(64));
         var scenario = witnessScenario(fixture, false, true, "MATCH");

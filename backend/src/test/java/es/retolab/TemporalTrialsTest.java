@@ -76,22 +76,44 @@ class TemporalTrialsTest {
 
     private UUID observation(int problemId, String concept, OffsetDateTime startedAt,
                              OffsetDateTime finishedAt, String classificationVersion, String attemptId) {
+        // Captura posterior a V16: la foto inicial coincide con la del cierre salvo
+        // que el ensayo ejercite explícitamente la reclasificación durante la sesión.
+        return observation(problemId, concept, startedAt, finishedAt, classificationVersion, attemptId,
+                concept, classificationVersion);
+    }
+
+    private UUID observation(int problemId, String concept, OffsetDateTime startedAt,
+                             OffsetDateTime finishedAt, String classificationVersion, String attemptId,
+                             String startConcept, String startClassificationVersion) {
         UUID sessionId = UUID.randomUUID();
         jdbc.update("""
-                INSERT INTO practice_session(id,problem_id,goal,minutes,review,reflection,autonomous,started_at,finished_at)
-                VALUES (?,?,'',25,false,'reflexión sintética',true,?,?)
-                """, sessionId, problemId, startedAt, finishedAt);
+                INSERT INTO practice_session(id,problem_id,goal,minutes,review,reflection,autonomous,started_at,finished_at,
+                    start_level,start_concept,start_classification_version)
+                VALUES (?,?,'',25,false,'reflexión sintética',true,?,?,1,?,?)
+                """, sessionId, problemId, startedAt, finishedAt, startConcept, startClassificationVersion);
         String evidence = attemptId == null ? "[]"
                 : "[{\"executionId\":\"" + UUID.randomUUID() + "\",\"attemptId\":\"" + attemptId
                         + "\",\"testId\":\"" + UUID.randomUUID() + "\",\"outcome\":\"MATCH\"}]";
         jdbc.update("""
                 INSERT INTO learning_observation(session_id,problem_id,started_at,finished_at,is_review,
                     reflection_length,concept,classification_status,classification_source_version,
-                    classification_version,reviewed_source,policy_version,decision,category,reasons,evidence)
-                VALUES (?,?,?, ?,false,10,?,'REVIEWED',?,?,'src','oportunidades-v1','INCLUDED','AUTONOMOUS_SOLVED','["ok"]'::jsonb,CAST(? AS jsonb))
+                    classification_version,reviewed_source,policy_version,decision,category,reasons,evidence,
+                    start_level,start_concept,start_classification_version)
+                VALUES (?,?,?, ?,false,10,?,'REVIEWED',?,?,'src','oportunidades-v1','INCLUDED','AUTONOMOUS_SOLVED','["ok"]'::jsonb,CAST(? AS jsonb),
+                    ?,?,?)
                 """, sessionId, problemId, startedAt, finishedAt, concept,
-                classificationVersion == null ? null : "src", classificationVersion, evidence);
+                classificationVersion == null ? null : "src", classificationVersion, evidence,
+                startClassificationVersion == null && startConcept == null ? null : 1,
+                startConcept, startClassificationVersion);
         return sessionId;
+    }
+
+    private void anchor(int problemId, String version, int level, double difficulty) {
+        jdbc.update("""
+                INSERT INTO elo_anchor(problem_id,anchor_key,policy_version,reviewed_source,
+                    classification_source_version,classification_version,level,difficulty)
+                VALUES (?,?,'elo-v1','src','src',?,?,?)
+                """, problemId, version, version, level, difficulty);
     }
 
     private UUID reviewSession(int problemId, String rating, OffsetDateTime startedAt, OffsetDateTime finishedAt) {
@@ -177,6 +199,79 @@ class TemporalTrialsTest {
         assertThat(report.support()).isEqualTo(TemporalEvaluation.Support.INSUFFICIENT);
         assertThat(report.metrics()).isNull();
         assertThat(first).isNotNull();
+    }
+
+    @Test
+    void temporalPredictionsUseStartSnapshotNotClosingClassification() {
+        // Contraejemplo Astra G: la sesión se inició en nivel 1 (foto inicial
+        // v-inicio/Bucles) y se reclasificó a nivel 5 (cierre v-cierre/Grafos)
+        // durante la sesión. La predicción temporal debe usar el ancla de
+        // inicio (D800 → 0,909 con R=1200), no la del cierre (D1600 → 0,091),
+        // y el BKT debe atribuir el ensayo al concepto de inicio.
+        problem(580010);
+        problem(580011);
+        anchor(580010, "v-inicio", 1, 800);
+        anchor(580010, "v-cierre", 5, 1600);
+        anchor(580011, "v-inicio", 1, 800);
+        anchor(580011, "v-cierre", 5, 1600);
+        var first = observation(580010, "Bucles", T0, T0.plusHours(2), "v-inicio", null);
+        var second = observation(580011, "Grafos", T0.plusDays(1), T0.plusDays(1).plusHours(2),
+                "v-cierre", null, "Bucles", "v-inicio");
+
+        var bkt = trials.bkt(T0.minusDays(1), T0.plusDays(3));
+        assertThat(bkt.predictions()).extracting(TemporalEvaluation.Prediction::id)
+                .containsExactly(first.toString(), second.toString());
+        assertThat(bkt.predictions().get(0).model()).isCloseTo(0.41,
+                org.assertj.core.api.Assertions.offset(1e-12));
+        // Segundo ensayo: Bucles ya tiene un acierto previo revelado (solo si el
+        // concepto atribuido es el de inicio, no «Grafos» del cierre).
+        assertThat(bkt.predictions().get(1).model()).isCloseTo(0.696829268292683,
+                org.assertj.core.api.Assertions.offset(1e-9));
+
+        var elo = trials.elo(T0.minusDays(1), T0.plusDays(3));
+        assertThat(elo.predictions()).extracting(TemporalEvaluation.Prediction::id)
+                .containsExactly(first.toString(), second.toString());
+        assertThat(elo.predictions().get(0).model()).isCloseTo(0.9090909090909091,
+                org.assertj.core.api.Assertions.offset(1e-12));
+        assertThat(elo.predictions().get(1).model()).isGreaterThan(0.9);
+    }
+
+    @Test
+    void legacyObservationWithoutStartSnapshotAbstainsEvenIfClosingAnchorExists() {
+        problem(580012);
+        problem(580013);
+        anchor(580012, "v-cierre", 1, 800);
+        anchor(580013, "v-cierre", 1, 800);
+        observation(580012, "Bucles", T0, T0.plusHours(2), "v-cierre", null, null, null);
+        observation(580013, "Bucles", T0.plusDays(1), T0.plusDays(1).plusHours(2),
+                "v-cierre", null, null, null);
+
+        var bkt = trials.bkt(T0.minusDays(1), T0.plusDays(3));
+        assertThat(bkt.predictions()).isEmpty();
+        var elo = trials.elo(T0.minusDays(1), T0.plusDays(3));
+        assertThat(elo.predictions()).isEmpty();
+        assertThat(elo.abstentions()).isEqualTo(2);
+    }
+
+    @Test
+    void prefixPredictionsAreStableWhenLaterTrialsAreAddedOrClosingFieldsChange() {
+        problem(580014);
+        var first = observation(580014, "Bucles", T0, T0.plusHours(2), "v-inicio", null);
+        var before = trials.bkt(T0.minusDays(1), T0.plusDays(3));
+        assertThat(before.predictions()).singleElement().satisfies(prediction -> {
+            assertThat(prediction.id()).isEqualTo(first.toString());
+            assertThat(prediction.model()).isCloseTo(0.41,
+                    org.assertj.core.api.Assertions.offset(1e-12));
+        });
+
+        // Reclasificación posterior sobre los campos de cierre + ensayo nuevo:
+        // ninguna predicción de la ventana anterior puede cambiar.
+        jdbc.update("UPDATE learning_observation SET concept='Grafos',classification_version='v-cierre' "
+                + "WHERE session_id=?", first);
+        observation(580014, "Bucles", T0.plusDays(10), T0.plusDays(10).plusHours(2), "v-inicio", null);
+
+        var after = trials.bkt(T0.minusDays(1), T0.plusDays(3));
+        assertThat(after.predictions()).containsExactlyElementsOf(before.predictions());
     }
 
     @Test

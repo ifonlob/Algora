@@ -2,18 +2,26 @@ package es.retolab;
 
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.UUID;
+import java.util.Map;
 import org.springframework.stereotype.Service;
 
 /**
  * Evaluación comparada derivada del prototipo BKT (R-603), en modo sombra.
  *
- * <p>Lee las mismas observaciones elegibles que {@link BktShadow} —solo
- * {@code INCLUDED} resueltas con clasificación revisada y concepto
- * congelado, en orden {@code finished_at ASC, session_id ASC}— y las pasa
- * por {@link BktEvaluator}: predicción previa al intento, línea base de
- * tasa histórica previa suavizada, Brier/log loss y bandas con recuentos.
+ * <p>Lee el MISMO universo que {@link BktShadow}/{@code TemporalTrials}
+ * (corrección H + P2-2): deduplica con {@link BktShadow#deduplicatedKeep}
+ * sobre TODAS las filas de {@code learning_observation} en orden
+ * {@code finished_at ASC, session_id ASC} y solo después filtra las
+ * elegibles (solo {@code INCLUDED} resueltas con clasificación revisada y
+ * concepto congelado) por nombre CANÓNICO ({@code Taxonomy.canonicalName}).
+ * Deduplicar solo entre elegibles contaría una segunda fila cuyo testigo o
+ * sesión solapada ya consumió una primera fila no elegible (p. ej. EXCLUDED
+ * con el mismo testigo): la sombra la da por consumida y esta evaluación
+ * también (0), nunca 1. Pasa la serie por {@link BktEvaluator}:
+ * predicción previa al intento, línea base de tasa histórica previa
+ * suavizada, Brier/log loss y bandas con recuentos.
  * Es de solo lectura: la evaluación es derivada, no persiste nada, no
  * reproyecta el snapshot de sombra y no toca dashboard, {@code pedagogia-v1},
  * progreso ni fechas de repaso. Sin negativos fiables en v1, el veredicto
@@ -46,7 +54,8 @@ class BktEvaluation {
         }
     }
 
-    private record Applied(UUID sessionId, OffsetDateTime finishedAt, boolean correct) {}
+    private record ProjectionRow(int problemId, OffsetDateTime startedAt, OffsetDateTime finishedAt,
+                                 String concept, boolean eligible, boolean correct, String attemptId) {}
 
     private final Db db;
 
@@ -62,26 +71,38 @@ class BktEvaluation {
      * evaluado de los conceptos devueltos.
      */
     Report evaluate(String concept) {
+        // Una sola lectura de TODAS las filas (orden finished_at, session_id):
+        // la deduplicación corre sobre ese universo completo, como en la
+        // sombra y en la extracción temporal (P2-2); después se filtran las
+        // elegibles por nombre canónico. Los conceptos degenerados de una
+        // copia artesanal se filtran al enumerar; la petición explícita se
+        // valida y se canonicaliza.
+        var rows = allRows();
+        boolean[] keep = BktShadow.deduplicatedKeep(rows.stream()
+                .map(r -> new BktShadow.ProjectionRow(r.problemId(), r.startedAt(), r.finishedAt(), r.attemptId()))
+                .toList());
+        Map<String, List<Boolean>> outcomesByCanonical = new LinkedHashMap<>();
+        for (int i = 0; i < rows.size(); i++) {
+            if (!keep[i] || !rows.get(i).eligible()) continue;
+            var row = rows.get(i);
+            outcomesByCanonical.computeIfAbsent(Taxonomy.INSTANCE.canonicalName(row.concept()),
+                    ignored -> new ArrayList<>()).add(row.correct());
+        }
         List<String> concepts;
         int total;
         if (concept != null) {
             checkedConcept(concept);
-            concepts = List.of(concept);
+            concepts = List.of(Taxonomy.INSTANCE.canonicalName(concept));
             total = 1;
         } else {
-            String valid = " WHERE length(concept)<=150 AND btrim(concept)<>''";
-            total = db.sql.queryForObject("""
-                    SELECT count(*) FROM (SELECT DISTINCT concept FROM learning_observation WHERE """
-                    + BktShadow.ELIGIBLE + ") concepts" + valid, Integer.class);
-            concepts = db.sql.query("""
-                    SELECT DISTINCT concept FROM learning_observation WHERE """
-                    + BktShadow.ELIGIBLE + " AND length(concept)<=150 AND btrim(concept)<>''"
-                    + " ORDER BY concept LIMIT ?",
-                    (row, n) -> row.getString("concept"), MAX_CONCEPTS);
+            var all = outcomesByCanonical.keySet().stream().sorted().toList();
+            total = all.size();
+            concepts = all.subList(0, Math.min(MAX_CONCEPTS, all.size()));
         }
         var sequences = new ArrayList<BktEvaluator.ConceptSequence>(concepts.size());
         for (String name : concepts) {
-            sequences.add(new BktEvaluator.ConceptSequence(name, outcomesOf(name)));
+            sequences.add(new BktEvaluator.ConceptSequence(name,
+                    outcomesByCanonical.getOrDefault(name, List.of())));
         }
         var evaluation = BktEvaluator.evaluate(Bkt.SYNTHETIC_V1, sequences);
         return new Report(MODE, false, Bkt.VERSION, Bkt.SYNTHETIC_V1, BktEvaluator.BASELINE,
@@ -91,18 +112,30 @@ class BktEvaluation {
                 total > concepts.size());
     }
 
-    /** Resultados elegibles del concepto en orden cronológico (misma semántica que en sombra). */
-    private List<Boolean> outcomesOf(String concept) {
-        var applied = db.sql.query("""
-                SELECT session_id, finished_at, category FROM learning_observation
-                WHERE concept=? AND """ + BktShadow.ELIGIBLE + """
+    /**
+     * Todas las filas en orden cronológico, con la elegibilidad de la sombra
+     * evaluada en la proyección (misma regla que {@code BktShadow.ELIGIBLE}:
+     * INCLUDED + REVIEWED + concepto no degenerado + categoría resuelta). La
+     * deduplicación consume también las no elegibles, como en la sombra.
+     */
+    private List<ProjectionRow> allRows() {
+        return db.sql.query("""
+                SELECT problem_id,started_at,finished_at,concept,decision,category,classification_status,evidence
+                FROM learning_observation
                 ORDER BY finished_at ASC, session_id ASC
-                """, (row, n) -> new Applied(row.getObject("session_id", UUID.class),
-                row.getObject("finished_at", OffsetDateTime.class),
-                "AUTONOMOUS_SOLVED".equals(row.getString("category"))
-                        || "ASSISTED_SOLVED".equals(row.getString("category"))),
-                concept);
-        return applied.stream().map(Applied::correct).toList();
+                """, (row, n) -> {
+            String concept = row.getString("concept");
+            String category = row.getString("category");
+            boolean solved = "AUTONOMOUS_SOLVED".equals(category) || "ASSISTED_SOLVED".equals(category);
+            boolean eligible = "INCLUDED".equals(row.getString("decision"))
+                    && "REVIEWED".equals(row.getString("classification_status"))
+                    && concept != null && concept.length() <= 150 && !concept.isBlank() && solved;
+            return new ProjectionRow(row.getInt("problem_id"),
+                    row.getObject("started_at", OffsetDateTime.class),
+                    row.getObject("finished_at", OffsetDateTime.class),
+                    concept, eligible, solved,
+                    BktShadow.attemptIdOf(db.node(row, "evidence")));
+        });
     }
 
     private static void checkedConcept(String concept) {

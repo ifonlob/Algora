@@ -168,8 +168,12 @@ class HybridShadow {
     ShadowReport compute(OffsetDateTime computedAt) {
         var snapshot = learning.hybridSnapshot(computedAt);
         LocalDate today = computedAt.withOffsetSameInstant(ZoneOffset.UTC).toLocalDate();
+        // Identidad canónica en ambos lados (corrección H): el objetivo
+        // «Bucles» coincide con un primario «bucles»; lo desconocido se
+        // identifica por su texto normalizado.
         Set<String> goalConcepts = snapshot.preferences().concepts() == null
-                ? Set.of() : new HashSet<>(snapshot.preferences().concepts());
+                ? Set.of() : snapshot.preferences().concepts().stream()
+                        .map(Taxonomy.INSTANCE::conceptIdentity).collect(java.util.stream.Collectors.toSet());
 
         // Una lectura por modelo dueño, reutilizando sus servicios sombra.
         var elo = eloShadow.readSnapshot(computedAt);
@@ -228,7 +232,8 @@ class HybridShadow {
         }
         Double repaso = effectiveDue == null ? null : Hybrid.reviewUrgency(today, effectiveDue);
         Double novedad = coldStart ? null : Hybrid.novelty(source.lastActivityAt(), today);
-        Double objetivo = goalConcepts.isEmpty() ? null : (goalConcepts.contains(source.primaryConcept()) ? 1.0 : 0.0);
+        Double objetivo = goalConcepts.isEmpty() ? null
+                : (goalConcepts.contains(Taxonomy.INSTANCE.conceptIdentity(source.primaryConcept())) ? 1.0 : 0.0);
         return new Hybrid.Candidate(source.problemId(), source.title(), source.family(),
                 source.primaryConcept(), source.baseOrder(), necesidad, adecuacion, repaso, novedad, objetivo, preparation, true);
     }

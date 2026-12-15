@@ -1803,3 +1803,47 @@ Secuencia reproducida en PostgreSQL desechable, con las cabeceras de escritura d
   primero el reto practicado y NEXT conserva la exploración en segundo lugar.
 - Batería completa del backend (`./mvnw test`): **418 pruebas, 0 fallos,
   0 errores, 1 omitida**, BUILD SUCCESS.
+
+## Corrección A/B de la auditoría Astra — captura en el cierre normal (fase 1 backend, 2026-12-15)
+
+- Alcance: solo backend (`Practice`, `Learning`, `Backup`), migración aditiva
+  V15 sobre `official_result`, tests PG17 reales y `docs/learning-engine.md`.
+  Sin frontend, sin cambios en `pedagogia-v1`, sin formato de copia nuevo
+  (sigue v5). Base `e3a9a53`; sin commits en esta entrega.
+- Cambios: (1) V15 añade `declared_at` (servidor al declarar; legado `NULL`),
+  `client_operation_id`, `session_id` y `corrects_id` (FK diferidas), único
+  parcial `(problem_id, client_operation_id)` e índices parciales de captura
+  por revisión/sesión para `AC`; (2) `Practice.Declare` admite los tres
+  campos opcionales (constructor y JSON antiguos compatibles) con
+  idempotencia real por operación (secuencial y concurrente; mismo id con
+  payload distinto, 409) y validación de pertenencia de sesión/corrección;
+  (3) la captura `oportunidades-v2` acepta como testigo el AC anterior al
+  cierre sobre la revisión exacta o vinculado por `session_id` a igual
+  código/lenguaje que la revisión de cierre (`declared_at <= finishedAt`;
+  legado `NULL` por `submitted_on` UTC), sin deducir por texto y sin
+  reescribir observaciones con AC tardíos; (4) en el cierre, código omitido
+  (`null`) recupera el borrador y código explícitamente vacío/solo espacios
+  cierra sin revisión (`EXCLUDED sin_revision`); los repasos siguen
+  exigiendo código no blanco. `Backup` solo valida lo presente en copias
+  v1–v5 (unicidad sin nulos y enlaces del mismo reto).
+- RED (TDD): `explicitBlankCodeAtCloseDoesNotRecoverSavedDraft` fallaba por
+  la causa esperada (recuperaba el borrador; 2 pruebas, 1 fallo) y la nueva
+  API `Declare` no compilaba (4 sitios) antes de implementar.
+- GREEN: `./mvnw test -Dtest=LearningObservationCaptureTest,RestorationTest`
+  → **50 pruebas, 0 fallos**; con `SessionsReviewTest` adaptado al nuevo
+  contrato dirigido → **57 pruebas, 0 fallos**. Se elimina el doble
+  `PredeterminedPractice` del flujo AC feliz (hito A → AC con sesión →
+  cierre que crea revisión nueva con el código de A ⇒ `INCLUDED` con
+  `officialId`, autónoma y asistida) y se cubren: AC sin vínculo con igual
+  texto ⇒ `EXCLUDED`, legado `declared_at` nulo (cuenta/contraejemplo por
+  fecha), reintento secuencial y concurrente = 1 fila, mismo id distinto
+  payload = 409, AC tardío sin reescritura, `""` explícito tras `MATCH` con
+  borrador ⇒ sin revisión recuperada, `null` omitido ⇒ recupera, cierre sin
+  código ni borrador ⇒ `sin_revision`, WA/CE sin testigo ni negativo y
+  roundtrip de copia v5 con las columnas V15. La expectativa heredada
+  `nonReviewCloseWithBlankCodeFallsBackToDraftInsteadOfEmptyRevision` se
+  adaptó a código omitido (`null`).
+- Batería completa del backend (`./mvnw test`, JDK 21, PostgreSQL 17 vía
+  Testcontainers, Maven offline): **430 pruebas, 0 fallos, 0 errores,
+  1 omitida** (`HybridShadowTest.readOnlyModelBenchmark`, gated
+  preexistente), BUILD SUCCESS.

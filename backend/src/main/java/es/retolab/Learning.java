@@ -274,14 +274,24 @@ class Learning {
             }
             Language language = Language.orJava(input.language());
             String code = input.code();
-            if (code == null || code.isBlank()) {
-                code = null;
+            // Semántica de cierre (hallazgo B): código OMITIDO (null) recupera
+            // el borrador guardado, como hasta ahora (cierre desde Plan o con
+            // el editor aún sin enviar su contenido). Código EXPLÍCITAMENTE
+            // vacío o solo espacios ("" / "   ") significa «cierro sin
+            // código»: NO se recupera ningún borrador y la sesión se cierra
+            // sin revisión, de modo que la captura queda EXCLUDED
+            // sin_revision en vez de atribuir al cierre un contenido que el
+            // usuario acababa de vaciar. Los repasos ya exigen arriba código
+            // no blanco, así que esta distinción solo aplica fuera de repaso.
+            if (code == null) {
                 Practice.Draft draft = input.language() == null ? practice.latestDraft(current.problemId())
                         : practice.draft(current.problemId(), language);
                 if (draft != null && draft.code() != null && !draft.code().isBlank()) {
                     code = draft.code();
                     language = draft.language();
                 }
+            } else if (code.isBlank()) {
+                code = null;
             }
             UUID revision = code == null ? null
                     : practice.addRevision(current.problemId(), language, code, "Cierre de sesión", "MANUAL", null).id();
@@ -338,16 +348,43 @@ class Learning {
                 """, (row, n) -> new WitnessCapture(row.getObject("run_id", UUID.class),
                 row.getObject("attempt_id", UUID.class), row.getObject("test_id", UUID.class),
                 row.getString("outcome")), finished.id());
-        // Fase 6 (#60, oportunidades-v2): testigo oficial elegible = AC
-        // declarado sobre la revisión EXACTA de la sesión, registrado antes
-        // del cierre (submitted_on hasta la fecha de cierre UTC). Otros
+        // Fase 6 (#60) + corrección A (oportunidades-v2): testigo oficial
+        // elegible = AC declarado ANTES del cierre y (a) sobre la revisión
+        // EXACTA de la sesión, o (b) vinculado explícitamente a esta sesión
+        // (session_id), con la revisión enviada de igual código y lenguaje
+        // que la revisión de cierre. La vía (b) es la que hace alcanzable el
+        // AC en el cierre normal: cerrar crea una revisión nueva B, así que
+        // el AC sobre la revisión enviada A nunca coincide por UUID; sin
+        // session_id tampoco se deduce identidad por igualdad de texto.
+        // «Declarado antes del cierre»: declared_at <= finishedAt cuando el
+        // instante de registro se conoce (filas desde V15); en legado
+        // (declared_at NULL) submitted_on <= fecha UTC de cierre. Un AC
+        // declarado DESPUÉS del cierre no es testigo aquí ni reescribe esta
+        // observación histórica: queda solo en official_result. Otros
         // veredictos (WA/CE/…) no crean testigo ni cuentan como fallo. Si
         // hay testigo local y AC, es UNA sola oportunidad (abajo).
         UUID officialId = revisionId == null ? null : db.one("""
-                SELECT id FROM official_result
-                WHERE problem_id=? AND revision_id=? AND verdict='AC' AND submitted_on<=?
-                ORDER BY submitted_on,id LIMIT 1
+                SELECT id FROM (
+                    SELECT o.id AS id, 0 AS priority, o.submitted_on AS submitted_on
+                    FROM official_result o
+                    WHERE o.problem_id=? AND o.revision_id=? AND o.verdict='AC'
+                      AND ((o.declared_at IS NOT NULL AND o.declared_at<=?)
+                           OR (o.declared_at IS NULL AND o.submitted_on<=?))
+                    UNION ALL
+                    SELECT o.id, 1, o.submitted_on
+                    FROM official_result o
+                    JOIN revision sent ON sent.id=o.revision_id
+                    JOIN revision closing ON closing.id=?
+                    WHERE o.problem_id=? AND o.session_id=? AND o.verdict='AC'
+                      AND sent.language=closing.language AND sent.code=closing.code
+                      AND ((o.declared_at IS NOT NULL AND o.declared_at<=?)
+                           OR (o.declared_at IS NULL AND o.submitted_on<=?))
+                ) candidates
+                ORDER BY priority,submitted_on,id LIMIT 1
                 """, (row, n) -> row.getObject("id", UUID.class), finished.problemId(), revisionId,
+                finished.finishedAt(), finished.finishedAt()
+                        .withOffsetSameInstant(java.time.ZoneOffset.UTC).toLocalDate(),
+                revisionId, finished.problemId(), finished.id(), finished.finishedAt(),
                 finished.finishedAt().withOffsetSameInstant(java.time.ZoneOffset.UTC).toLocalDate());
         // Una sola consulta/foto para clasificación + versión + reviewed_source/stale:
         // dos sentencias separadas podían mezclar cortes si la clasificación cambiaba

@@ -107,6 +107,10 @@ export interface Official {
   date: string;
   reference: string;
   provenance: 'DECLARADO';
+  declaredAt?: string | null;
+  clientOperationId?: string | null;
+  sessionId?: string | null;
+  correctsId?: string | null;
 }
 /** Texto de compatibilidad con el juez derivado del perfil realmente usado en esa ejecución. */
 export function profileCompatibility(compiler: string): string {

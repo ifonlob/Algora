@@ -981,3 +981,57 @@ ellas, a las proyecciones BKT/Elo. La evidencia con `officialId` viaja en
 el JSON existente `learning_observation.evidence` de la copia v5 sin
 cambiar el formato (verificado por roundtrip en `RestorationTest` y en la
 captura). Sin recalibración de parámetros.
+
+## Corrección A/B de captura en el cierre normal (fase 1, 2026-12-15)
+
+La vía anterior (a) era inalcanzable en el cierre normal: cerrar crea una
+revisión nueva, así que un AC declarado antes sobre la revisión enviada
+nunca coincidía por UUID con la revisión de la sesión. El contrato
+`oportunidades-v2` vigente (sin cambiar el nombre de la política ni
+`pedagogia-v1`) es:
+
+- **Identidad explícita del envío.** `Practice.Declare` admite los campos
+  opcionales `clientOperationId`, `sessionId` y `correctsId` (aditivos;
+  el JSON antiguo y el constructor de cuatro argumentos siguen válidos).
+  V15 añade a `official_result`: `declared_at` (instante de registro fijado
+  por el servidor al insertar; en filas anteriores queda `NULL` =
+  desconocido, no se reconstruye desde `submitted_on`), `client_operation_id`,
+  `session_id` (FK a `practice_session`) y `corrects_id` (FK a
+  `official_result`, trazabilidad de correcciones), índice único parcial en
+  `(problem_id, client_operation_id)` e índices parciales de apoyo a la
+  captura por revisión y por sesión para veredicto `AC`.
+- **Idempotencia de la declaración.** Con `clientOperationId`, el mismo
+  `(problem_id, client_operation_id)` con igual payload (`revisionId`,
+  veredicto, fecha, referencia, `sessionId`, `correctsId`) devuelve la fila
+  existente — incluida la carrera concurrente, que captura la violación de
+  unicidad fuera de la transacción fallida y relee —; con payload distinto
+  es un conflicto 409. Sin `clientOperationId` se mantiene la inserción
+  libre anterior. Se valida la pertenencia al reto de la revisión enviada
+  y, si vienen, de la sesión y de la corrección. El DTO `Official` expone
+  los campos nuevos de forma aditiva.
+- **Testigo AC en captura (`Learning.captureObservation`).** Es testigo un
+  `AC` declarado **antes del cierre** cuando (a) recae sobre la revisión
+  exacta de la sesión, o (b) trae `session_id` igual a la sesión cerrada y
+  la revisión enviada tiene igual código y lenguaje que la revisión de
+  cierre, con prioridad determinista para (a). «Antes del cierre» es
+  `declared_at <= finishedAt` si el instante se conoce; para el legado con
+  `declared_at` nulo, `submitted_on <=` fecha UTC de cierre. Sin
+  `session_id` no se deduce identidad por igualdad de texto. Un AC tardío
+  no reescribe la observación ya capturada (queda en `official_result`).
+  `MATCH`+AC sigue siendo una sola oportunidad (`attemptId` local +
+  `officialId`); solo-AC lleva `official:{id}`; WA/CE no crean testigo ni
+  negativo; la autonomía sigue siendo exclusivamente la declarada.
+- **Semántica de cierre (B).** En `endSession`, código omitido (`null`)
+  recupera el borrador guardado como antes; código explícitamente vacío o
+  solo espacios cierra **sin revisión** (observación `EXCLUDED`
+  `sin_revision`) y nunca recupera un borrador descartado por el usuario.
+  Los repasos siguen exigiendo código no blanco.
+- **Copias.** `official_result` viaja como fila completa en la copia v5
+  (incluye las columnas V15); las copias v1–v5 anteriores a V15 restauran
+  con esas columnas a `NULL`. La validación de restauración solo añade lo
+  imprescindible para lo presente: unicidad parcial de
+  `(problem_id, client_operation_id)` sin nulos y existencia/pertenencia
+  de `session_id`/`corrects_id` cuando vienen. Las FK diferidas de V15
+  permiten el orden de inserción de la copia (oficiales antes que
+  sesiones y correcciones en cualquier orden). Sin cambio de formato de
+  copia (se mantiene v5 como último) ni de `pedagogia-v1`.

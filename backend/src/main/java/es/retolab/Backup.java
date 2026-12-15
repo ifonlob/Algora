@@ -218,6 +218,39 @@ class Backup {
         unique(rows, "execution_case", invalid, "execution_id", "position");
         unique(rows, "execution_case", invalid, "execution_id", "test_id");
         unique(rows, "official_result", invalid, "id");
+        // V15: idempotencia y trazabilidad de official_result. Las copias
+        // v1–v5 anteriores a V15 no traen las columnas nuevas (quedan null
+        // al poblar el recordset): solo se valida lo presente. La unicidad
+        // parcial (problem_id, client_operation_id) se comprueba omitiendo
+        // los nulos; session_id/corrects_id deben existir y ser del mismo
+        // reto. Las FK diferidas de V15 hacen el resto al confirmar.
+        idsOf(rows, "official_result", "id", invalid);
+        var officialProblemById = new java.util.HashMap<String, Integer>();
+        rows.path("official_result").forEach(r -> officialProblemById.put(
+                r.path("id").asText(), r.path("problem_id").asInt(-1)));
+        var clientOperations = new java.util.HashSet<String>();
+        rows.path("official_result").forEach(r -> {
+            JsonNode operation = r.path("client_operation_id");
+            if (!operation.isMissingNode() && !operation.isNull() && !operation.asText().isBlank()
+                    && !clientOperations.add(r.path("problem_id").asText() + "|" + operation.asText())) {
+                throw invalid.get();
+            }
+            JsonNode session = r.path("session_id");
+            if (!session.isMissingNode() && !session.isNull() && !session.asText().isBlank()) {
+                JsonNode linked = sessions.get(session.asText());
+                if (linked == null || linked.path("problem_id").asInt(-1) != r.path("problem_id").asInt(-2)) {
+                    throw invalid.get();
+                }
+            }
+            JsonNode corrects = r.path("corrects_id");
+            if (!corrects.isMissingNode() && !corrects.isNull() && !corrects.asText().isBlank()) {
+                Integer correctedProblem = officialProblemById.get(corrects.asText());
+                if (correctedProblem == null || corrects.asText().equals(r.path("id").asText())
+                        || correctedProblem != r.path("problem_id").asInt(-2)) {
+                    throw invalid.get();
+                }
+            }
+        });
         unique(rows, "tutoring", invalid, "id");
         for (String table : List.of("problem_source", "test_case", "draft", "revision", "study",
                 "classification_change", "execution", "official_result", "tutoring")) {

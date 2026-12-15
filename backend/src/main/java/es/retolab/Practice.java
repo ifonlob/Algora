@@ -12,6 +12,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 
 @Service
@@ -41,9 +42,29 @@ class Practice {
     record NewCase(@NotNull Origin origin, @NotBlank @Size(max = 100) String name,
                    @NotNull @Size(max = 65536) String stdin, @Size(max = 65536) String expected,
                    @Size(max = 2000) String validation) {}
+    /**
+     * Declaración de un resultado oficial. Los tres últimos campos son
+     * opcionales y aditivos (corrección A): {@code clientOperationId} es la
+     * clave de idempotencia de la operación de declaración (un UUID por
+     * intento de envío, reutilizado en reintentos); {@code sessionId} enlaza
+     * la declaración con la sesión en que se practicó el código enviado;
+     * {@code correctsId} señala qué declaración anterior corrige esta.
+     * El constructor de cuatro argumentos y el JSON antiguo sin estos
+     * campos siguen funcionando (quedan a null).
+     */
     record Declare(@NotNull UUID revisionId, @NotNull Verdict verdict, @NotNull @PastOrPresent LocalDate date,
-                   @NotBlank @Size(max = 250) String reference) {}
-    record Official(UUID id, UUID revisionId, Verdict verdict, LocalDate date, String reference, String provenance) {}
+                   @NotBlank @Size(max = 250) String reference,
+                   UUID clientOperationId, UUID sessionId, UUID correctsId) {
+        Declare(UUID revisionId, Verdict verdict, LocalDate date, String reference) {
+            this(revisionId, verdict, date, reference, null, null, null);
+        }
+    }
+    record Official(UUID id, UUID revisionId, Verdict verdict, LocalDate date, String reference, String provenance,
+                    OffsetDateTime declaredAt, UUID clientOperationId, UUID sessionId, UUID correctsId) {
+        Official(UUID id, UUID revisionId, Verdict verdict, LocalDate date, String reference, String provenance) {
+            this(id, revisionId, verdict, date, reference, provenance, null, null, null, null);
+        }
+    }
     record PersonalProblem(@NotBlank @Size(max = 200) String url, @NotBlank @Size(max = 300) String title,
                            @NotBlank @Size(max = 24000) String statement) {}
 
@@ -272,21 +293,98 @@ class Practice {
                 row.getString("validation"), row.getString("validated_for"), row.getObject("created_at", OffsetDateTime.class));
     }
 
+    /**
+     * Declara un resultado oficial sobre una revisión del reto. El instante
+     * de registro ({@code declared_at}) lo fija siempre el servidor al
+     * insertar; {@code date} sigue siendo la fecha declarada del envío.
+     * <p>
+     * Con {@code clientOperationId} la operación es idempotente por
+     * (reto, operación): un reintento con el mismo payload devuelve la fila
+     * ya registrada (también si dos reintentos concurrentes chocan en el
+     * índice único: se captura la violación fuera de la transacción fallida
+     * y se relee en una nueva); el mismo id con payload distinto es un
+     * conflicto 409. Sin id se mantiene la inserción libre de siempre.
+     */
     Official declare(int problem, UUID generation, Declare request) {
         Db.checkedText(request.reference(), 1000, "La referencia");
-        return db.write(generation, () -> {
-            revision(problem, request.revisionId());
-            return db.one("""
-                    INSERT INTO official_result(problem_id,revision_id,verdict,submitted_on,reference)
-                    VALUES (?,?,?,?,?) RETURNING id,revision_id,verdict,submitted_on,reference
-                    """, this::officialRow, problem, request.revisionId(), request.verdict().name(), request.date(),
-                    request.reference());
-        });
+        if (request.clientOperationId() == null) {
+            return db.write(generation, () -> insertOfficial(problem, request));
+        }
+        try {
+            return db.write(generation, () -> declareIdempotent(problem, request));
+        } catch (DataIntegrityViolationException race) {
+            Official existing = db.write(generation,
+                    () -> byClientOperation(problem, request.clientOperationId()));
+            if (existing == null) throw race;
+            if (samePayload(existing, request)) return existing;
+            throw Api.conflict("Esa operación de declaración ya se registró con otros datos. "
+                    + "Revisa el resultado ya guardado antes de declarar de nuevo.");
+        }
+    }
+
+    private Official declareIdempotent(int problem, Declare request) {
+        Official existing = byClientOperation(problem, request.clientOperationId());
+        if (existing != null) {
+            if (samePayload(existing, request)) return existing;
+            throw Api.conflict("Esa operación de declaración ya se registró con otros datos. "
+                    + "Revisa el resultado ya guardado antes de declarar de nuevo.");
+        }
+        return insertOfficial(problem, request);
+    }
+
+    private Official insertOfficial(int problem, Declare request) {
+        revision(problem, request.revisionId());
+        requireLinkedProblem(problem, request.sessionId(), "La sesión indicada no existe en este reto.",
+                "La sesión indicada no pertenece a este reto.");
+        requireLinkedProblem(problem, request.correctsId(),
+                "El resultado que se corrige no existe en este reto.",
+                "El resultado que se corrige no pertenece a este reto.", "official_result");
+        return db.one("""
+                INSERT INTO official_result(problem_id,revision_id,verdict,submitted_on,reference,
+                    declared_at,client_operation_id,session_id,corrects_id)
+                VALUES (?,?,?,?,?,now(),?,?,?)
+                RETURNING id,revision_id,verdict,submitted_on,reference,declared_at,client_operation_id,session_id,corrects_id
+                """, this::officialRow, problem, request.revisionId(), request.verdict().name(), request.date(),
+                request.reference(), request.clientOperationId(), request.sessionId(), request.correctsId());
+    }
+
+    /**
+     * Valida que un enlace opcional (sesión o corrección) exista y sea del
+     * mismo reto. La sesión no tiene por qué estar abierta: un AC declarado
+     * tras el cierre se guarda (no reescribe la observación ya capturada).
+     */
+    private void requireLinkedProblem(int problem, UUID linkedId, String missing, String otherProblem) {
+        requireLinkedProblem(problem, linkedId, missing, otherProblem, "practice_session");
+    }
+
+    private void requireLinkedProblem(int problem, UUID linkedId, String missing, String otherProblem, String table) {
+        if (linkedId == null) return;
+        Integer owner = db.one("SELECT problem_id FROM " + table + " WHERE id=?",
+                (row, ignored) -> row.getObject("problem_id", Integer.class), linkedId);
+        if (owner == null) throw Api.missing(missing);
+        if (owner != problem) throw Api.invalid(otherProblem);
+    }
+
+    private static boolean samePayload(Official existing, Declare request) {
+        return Objects.equals(existing.revisionId(), request.revisionId())
+                && existing.verdict() == request.verdict()
+                && Objects.equals(existing.date(), request.date())
+                && Objects.equals(existing.reference(), request.reference())
+                && Objects.equals(existing.sessionId(), request.sessionId())
+                && Objects.equals(existing.correctsId(), request.correctsId());
+    }
+
+    private Official byClientOperation(int problem, UUID clientOperationId) {
+        return db.one("""
+                SELECT id,revision_id,verdict,submitted_on,reference,declared_at,client_operation_id,session_id,corrects_id
+                FROM official_result WHERE problem_id=? AND client_operation_id=?
+                """, this::officialRow, problem, clientOperationId);
     }
 
     List<Official> official(int id, int page) {
         return db.sql.query("""
-                SELECT id,revision_id,verdict,submitted_on,reference FROM official_result WHERE problem_id=?
+                SELECT id,revision_id,verdict,submitted_on,reference,declared_at,client_operation_id,session_id,corrects_id
+                FROM official_result WHERE problem_id=?
                 ORDER BY submitted_on DESC,id LIMIT 30 OFFSET ?
                 """, this::officialRow, id, page * 30L);
     }
@@ -294,6 +392,9 @@ class Practice {
     private Official officialRow(ResultSet row, int ignored) throws SQLException {
         return new Official(row.getObject("id", UUID.class), row.getObject("revision_id", UUID.class),
                 Verdict.valueOf(row.getString("verdict")), row.getObject("submitted_on", LocalDate.class),
-                row.getString("reference"), "DECLARADO");
+                row.getString("reference"), "DECLARADO",
+                row.getObject("declared_at", OffsetDateTime.class),
+                row.getObject("client_operation_id", UUID.class), row.getObject("session_id", UUID.class),
+                row.getObject("corrects_id", UUID.class));
     }
 }

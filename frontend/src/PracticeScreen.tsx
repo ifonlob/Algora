@@ -10,7 +10,7 @@ import { defaultLanguage, isLanguage, languageIds, languages, solutionTemplate }
 import { SessionFinish } from './LearningScreens';
 import { AddTest, History, isActive, Notebook, Results, TestText, TutorPanel } from './PracticePanels';
 import type { Dashboard, Draft, ImportJob, Language, Official, ProblemDetail, Revision, Run, RunDetail, Scheme, Services,
-  Study, TestCase, Workspace } from './types';
+  Session, Study, TestCase, Workspace } from './types';
 import { Chip, CodeDiff, External, LoadState, Notice, levels, originName, schemeName, timestamp, workName } from './ui';
 
 type MobilePane = 'read' | 'code' | 'results';
@@ -48,9 +48,27 @@ export default function PracticeScreen(props: Props) {
   return <Workbench {...props} detail={detail.value} refresh={detail.reload} importJob={job} pollImport={imports.reload}/>;
 }
 
-function Workbench({ detail, refresh, importJob, pollImport, id, workspace, services, display, review, initialRun,
-  catalogHref, reloadServices }: Props & {
+function Workbench(props: Props & {
   detail: ProblemDetail; refresh: () => void; importJob?: ImportJob | null; pollImport: () => void;
+}) {
+  // La sesión se consulta antes de montar los borradores: en un repaso, el
+  // respaldo solo puede leerse si se conoce su sessionId (fase C). Al cambiar
+  // de sesión de repaso, la clave fuerza el remontaje de los hooks.
+  const dashboard = useRemote<Dashboard>('/dashboard');
+  const session = dashboard.value?.active?.problemId === props.id ? dashboard.value.active : null;
+  const reviewSessionId = props.review && session?.review ? session.id : null;
+  if (props.review && dashboard.loading && !session) return <div className="practice-empty">
+    <a className="inline-link" href={props.catalogHref}><ArrowLeft size={17}/> Catálogo</a>
+    <LoadState text="Comprobando la sesión de repaso…"/>
+  </div>;
+  return <WorkbenchInner key={props.review ? reviewSessionId ?? 'sin-sesion' : 'practica'} {...props}
+    dashboard={dashboard} session={session} reviewSessionId={reviewSessionId}/>;
+}
+
+function WorkbenchInner({ detail, refresh, importJob, pollImport, id, workspace, services, display, review, initialRun,
+  catalogHref, reloadServices, dashboard, session, reviewSessionId }: Props & {
+  detail: ProblemDetail; refresh: () => void; importJob?: ImportJob | null; pollImport: () => void;
+  dashboard: ReturnType<typeof useRemote<Dashboard>>; session: Session | null; reviewSessionId: string | null;
 }) {
   const problem = detail.problem;
   const base = `/problems/${id}`;
@@ -61,9 +79,9 @@ function Workbench({ detail, refresh, importJob, pollImport, id, workspace, serv
     const saved = stored<unknown>(languageKey, defaultLanguage);
     return isLanguage(saved) ? saved : defaultLanguage;
   });
-  const javaDraft = useDraft(id, workspace.generation, detail.drafts.JAVA, solutionTemplate('JAVA', scheme), review);
-  const cDraft = useDraft(id, workspace.generation, detail.drafts.C, solutionTemplate('C', scheme), review);
-  const cppDraft = useDraft(id, workspace.generation, detail.drafts.CPP, solutionTemplate('CPP', scheme), review);
+  const javaDraft = useDraft(id, workspace.generation, detail.drafts.JAVA, solutionTemplate('JAVA', scheme), review, reviewSessionId);
+  const cDraft = useDraft(id, workspace.generation, detail.drafts.C, solutionTemplate('C', scheme), review, reviewSessionId);
+  const cppDraft = useDraft(id, workspace.generation, detail.drafts.CPP, solutionTemplate('CPP', scheme), review, reviewSessionId);
   const drafts = { JAVA: javaDraft, C: cDraft, CPP: cppDraft };
   const draft = drafts[language];
   const { label: languageLabel, file } = languages[language];
@@ -94,8 +112,6 @@ function Workbench({ detail, refresh, importJob, pollImport, id, workspace, serv
   const result = useRemote<RunDetail>(actualRunId ? `/runs/${actualRunId}` : null);
   const run = result.value?.run.problemId === id ? result.value : undefined;
   const runRevision = useRemote<Revision>(run ? `${base}/revisions/${run.run.revisionId}` : null);
-  const dashboard = useRemote<Dashboard>('/dashboard');
-  const session = dashboard.value?.active?.problemId === id ? dashboard.value.active : null;
   const importing = importJob?.state === 'QUEUED' || importJob?.state === 'RUNNING';
   const tests = [...new Map([...detail.tests, ...additional].map(test => [test.id, test])).values()];
   const selected = tests.find(test => test.id === selectedId) ?? tests[0];
@@ -273,6 +289,7 @@ function Workbench({ detail, refresh, importJob, pollImport, id, workspace, serv
       <span>{session.review ? 'Repaso abierto' : 'Sesión abierta'} · {session.minutes} min{session.goal && ` · ${session.goal}`}</span>
       {session.review === review ? <SessionFinish key={session.id} session={session} workspace={workspace}
         solution={() => ({ code: draft.value.current, language })} onFinish={() => {
+          if (session.review) { javaDraft.discardLocalBackup(); cDraft.discardLocalBackup(); cppDraft.discardLocalBackup(); }
           dashboard.reload();
           void api<ProblemDetail>(base).then(next => { setStudy(next.study); refresh(); }, issue => setError(message(issue)));
         }}/> : <a className="inline-link" href={`#/reto/${id}${session.review ? '?repaso=1' : ''}`}>
@@ -299,7 +316,7 @@ function Workbench({ detail, refresh, importJob, pollImport, id, workspace, serv
             <Notebook study={study} onSave={saveStudy} detail={detail} blind={display.blind} savingStudy={savingStudy}/>
           </Activity>
           {reading === 'history' && <History id={id} workspace={workspace} language={language} onRestore={restore} onRun={showRun}
-            draftCode={language => drafts[language].code} reviewMode={review} onOfficial={recentOfficial.reload}
+            draftCode={language => drafts[language].code} reviewMode={review} onOfficial={recentOfficial.reload} sessionId={session?.id ?? null}
             canRestore={language => !restoring && !applying && !['pending', 'saving', 'changed'].includes(drafts[language].state)}/>}
         </div>
       </section>

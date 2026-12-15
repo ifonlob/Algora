@@ -232,7 +232,6 @@ export interface Dashboard {
   week: { executions: number; hints: number; reflections: number; reviews: number; corrections: number };
   recommenderPolicy?: string;
   fallbackFamilies?: string[];
-  fallbackReason?: string;
   coldStart?: boolean;
   decisionId?: string | null;
 }

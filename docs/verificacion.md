@@ -1913,3 +1913,81 @@ Secuencia reproducida en PostgreSQL desechable, con las cabeceras de escritura d
   **148 pruebas, 0 fallos, 0 errores, 1 omitida**. Los helpers de
   Bkt/Elo/Hybrid siembran ahora sesión y observación con la revisión testigo
   de su AC, como exige la ligadura.
+
+## Corrección G/H de la auditoría Astra — foto inicial y canonicalización (fase 4, 2026-12-15)
+
+- Alcance: solo backend (`Learning`, `TemporalTrials`/`TemporalEvaluation`,
+  `BktEvaluation`, `PrerequisiteGraph`, `Hybrid`/`HybridShadow`/
+  `RankingEvaluation`, `Taxonomy`, `Backup`), migración aditiva V16, tests
+  PG17 reales y documentación del contrato. Sin frontend. Base `85b9b06`
+  (A–F integradas; V15 incluida); sin commits en esta entrega.
+- G: V16 añade `start_level` (1–5), `start_concept` (1–150) y
+  `start_classification_version` (1–255) a `practice_session` y
+  `learning_observation`. `startSession` congela en su transacción de
+  escritura la clasificación revisada vigente (nivel, huella de
+  `Catalog.reviewedLevel` y concepto primario; sin revisión utilizable,
+  todo NULL, nunca provisional) y `captureObservation` copia la foto a la
+  observación sin tocar `pedagogia-v1`/`oportunidades-v2`.
+  `TemporalTrials` extrae BKT/Elo en una única foto repetible de solo
+  lectura por ensayo y usa la foto inicial (concepto y versión de ancla);
+  la fila legada con `start_*` NULL se abstiene. La copia v5 viaja completa;
+  la validación de restauración solo exige rango/longitud si el campo viene
+  presente (copias pre-V16 restauran a NULL).
+- H: `BktEvaluation` agrupa por nombre canónico y deduplica las filas
+  elegibles con la misma proyección que la sombra; `PrerequisiteGraph`
+  deduplica el conteo elegible sobre el universo elegible y el atribuible
+  sobre todas las filas con concepto (estado CON/SIN evidencia intacto);
+  objetivo y diversidad del híbrido comparan por `Taxonomy.conceptIdentity`
+  en ambos lados (desconocido = texto normalizado como identidad propia).
+- RED (contraejemplos Astra): diversidad híbrida `[1,2,3]` frente a
+  `[1,3,2]` y diversidad de ranking `3.0` frente a `2.0`; evaluación BKT
+  `totalConcepts=2`/`n=2` y grafo `eligible=2` frente a `1` con alias y
+  mismo testigo; extracción temporal imposible sin columnas V16. GREEN
+  dirigidas (`TemporalTrialsTest,TemporalEvaluationTest,BktEvaluationTest,
+  PrerequisiteGraphDbTest,HybridTest,HybridShadowTest,
+  LearningObservationCaptureTest,RestorationTest`): **475** en la batería
+  completa del backend (`./mvnw -o test`, JDK 21, PostgreSQL 17 vía
+  Testcontainers, Maven offline): **0 fallos, 0 errores, 1 omitida**
+  (`HybridShadowTest.readOnlyModelBenchmark`, gated preexistente), BUILD
+  SUCCESS. Incluye la sonda G (inicio nivel 1 → MATCH → reclasificar a
+  nivel 5 → cierre: predicción temporal con ancla de inicio `0,909` con
+  R=1200/D800, prefijo estable al añadir ensayos posteriores y abstención
+  legada), la copia v5 con `start_*` (roundtrip completo, copia sin campos
+  restaurando a NULL y `start_level=9` rechazado) y los alias
+  `Bucles`/`bucles` en evaluación, grafo, objetivo y diversidad.
+
+## Revisión matemática G/H — cierres P2/P3 previos a integración (2026-12-15)
+
+- P2-1 (copia): `Backup.validateCopiedTables` exige ahora que los tres
+  `start_*` de cada `learning_observation` coincidan con los de su
+  `practice_session` en la copia (ausente = NULL; pre-V16 NULL=NULL no
+  rechaza). RED: 3 mutaciones por campo solo en la observación restauraban
+  sin error; GREEN: rechazo `entrada_invalida` con destino y generación
+  intactos (`mutatedObservationStart{Level,Concept,Version}Mismatch…`).
+- P2-2 (universo de deduplicación): `BktEvaluation` deduplica sobre TODAS
+  las filas y filtra elegibles después, como `BktShadow`/`TemporalTrials`.
+  RED: primera fila EXCLUDED y segunda INCLUDED con el mismo testigo
+  contaba `n=1`; GREEN: test cruzado evaluación/sombra = **0** en ambas.
+  Comentarios de `BktEvaluation` y de esta sección de contrato
+  (`docs/learning-engine.md`) corregidos sin la afinidad sin matizar previa.
+- P3(a): primario revisado degenerado (vacío/>150/ausente) anula la tripleta
+  `start_*` completa en `Learning.startSession` (RED: foto parcial nivel=1;
+  GREEN: todo NULL, test dedicado). P3(c): ventana READ COMMITTED de la
+  foto inicial documentada en el código y en `learning-engine.md` (SELECT
+  único coherente en su instante, sin bloquear la clasificación; lo
+  concurrente posterior lo ve la sesión siguiente).
+- P3(b): el grafo conserva la deduplicación ciega al concepto de la sombra
+  (opción mínima coherente; no se introduce dedup por (reto,testigo,
+  concepto) solo en el grafo) con coma explícita en código y docs: un
+  testigo/solape compartido entre dos conceptos del mismo reto lo consume
+  la primera fila y el segundo puede perder su único elegible/atribuible y
+  bajar de estado (caso límite; fuera de él, el estado no cambia). Fijado
+  por test cruzado (`sharedWitnessAcrossConceptsIsConsumedByFirstRowLikeInShadow`:
+  Bucles CON_EVIDENCIA/1, Enteros SIN_DATOS/0 y sombra Enteros=0/Bucles=1).
+- GREEN: dirigidas afectadas (`RestorationTest,BktEvaluationTest,
+  LearningObservationCaptureTest,PrerequisiteGraphDbTest,
+  PrerequisiteGraphTest,BktShadowTest,TemporalTrialsTest`) **132/132**;
+  batería completa del backend (`./mvnw -o test`, JDK 21, PostgreSQL 17 vía
+  Testcontainers, Maven offline): **481 pruebas, 0 fallos, 0 errores,
+  1 omitida** (`HybridShadowTest.readOnlyModelBenchmark`, gated
+  preexistente), BUILD SUCCESS. Sin commits.

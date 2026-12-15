@@ -306,6 +306,7 @@ class Backup {
         }
         if (includes(version, "practice_session")) {
             rows.path("practice_session").forEach(s -> {
+                validateStartFields(s, invalid);
                 JsonNode sessionRevision = s.path("revision_id");
                 if (!sessionRevision.isMissingNode() && !sessionRevision.isNull()
                         && !sessionRevision.asText().isBlank()) {
@@ -337,10 +338,20 @@ class Backup {
         });
         if (includes(version, "learning_observation")) {
             rows.path("learning_observation").forEach(r -> {
+                validateStartFields(r, invalid);
                 JsonNode session = sessions.get(r.path("session_id").asText());
                 if (session == null || !problems.contains(r.path("problem_id").asText())
                         || session.path("problem_id").asInt(-1) != r.path("problem_id").asInt(-2)) {
                     throw invalid.get();
+                }
+                // P2-1 (revisión): la foto inicial de la observación es copia
+                // de la de SU sesión; los tres start_* deben coincidir campo a
+                // campo tratando ausente como NULL (copia pre-V16: NULL=NULL
+                // en ambos lados y no se rechaza).
+                for (String field : List.of("start_level", "start_concept", "start_classification_version")) {
+                    if (!java.util.Objects.equals(startFieldText(session, field), startFieldText(r, field))) {
+                        throw invalid.get();
+                    }
                 }
                 JsonNode revisionNode = r.path("revision_id");
                 JsonNode revision = null;
@@ -518,6 +529,39 @@ class Backup {
                 }
             });
         }
+    }
+
+    /**
+     * Foto inicial V16 (corrección G): las filas viajan completas en la copia
+     * v5 y solo se validan si los campos están presentes. Las copias pre-V16
+     * sin esos campos (o con NULL) restauran a NULL y nunca se rechazan por
+     * ello; un valor presente fuera de rango/longitud sí rechaza la copia.
+     */
+    private static void validateStartFields(JsonNode row, java.util.function.Supplier<Api> invalid) {
+        if (present(row, "start_level")) {
+            JsonNode level = row.path("start_level");
+            if (!level.isIntegralNumber() || level.asInt(-1) < 1 || level.asInt(-1) > 5) {
+                throw invalid.get();
+            }
+        }
+        if (present(row, "start_concept")) {
+            JsonNode concept = row.path("start_concept");
+            if (!concept.isTextual() || concept.asText().isBlank() || concept.asText().length() > 150) {
+                throw invalid.get();
+            }
+        }
+        if (present(row, "start_classification_version")) {
+            JsonNode version = row.path("start_classification_version");
+            if (!version.isTextual() || version.asText().isBlank() || version.asText().length() > 255) {
+                throw invalid.get();
+            }
+        }
+    }
+
+    /** Valor de un campo start_* como texto comparable; ausente o null = null (copias pre-V16). */
+    private static String startFieldText(JsonNode row, String field) {
+        JsonNode value = row.path(field);
+        return value.isMissingNode() || value.isNull() ? null : value.asText();
     }
 
     private static boolean present(JsonNode row, String field) {

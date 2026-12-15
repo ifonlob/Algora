@@ -39,7 +39,11 @@ final class TemporalEvaluation {
 
     record ConceptTrial(Attempt attempt, String concept) {}
 
-    /** Dificultad del ancla conocida al inicio; null representa primera oportunidad sin ancla. */
+    /**
+     * Dificultad del ancla conocida al inicio (por la versión de la foto inicial
+     * de la sesión, no por la clasificación congelada al cierre); null representa
+     * primera oportunidad sin ancla de inicio o fila legada sin foto inicial.
+     */
     record EloTrial(Attempt attempt, int problemId, Double difficulty) {}
 
     record ReviewTrial(String id, Instant predictAt, Instant availableAt, int problemId, Learning.ReviewRating rating) {

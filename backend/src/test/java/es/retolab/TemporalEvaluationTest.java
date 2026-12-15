@@ -66,6 +66,21 @@ class TemporalEvaluationTest {
     }
 
     @Test
+    void rankingDiversityTreatsCanonicalAliasesAsOneConcept() {
+        // Astra H: «Bucles»/«bucles» son un único concepto a efectos de
+        // diversidad en el top-3; los desconocidos conservan identidad normalizada.
+        var decision = new RankingEvaluation.Decision("alias", day(1), "hibrido-v2", "NEXT", 1, List.of(
+                new RankingEvaluation.Candidate(1, "Bucles"),
+                new RankingEvaluation.Candidate(2, "bucles"),
+                new RankingEvaluation.Candidate(3, "Arrays"),
+                new RankingEvaluation.Candidate(4, "Grafos"),
+                new RankingEvaluation.Candidate(5, "gráfos")));
+        var window = new Window(Origin.SYNTHETIC, day(0), day(5));
+        var result = RankingEvaluation.evaluate(window, List.of(decision), List.of()).getFirst();
+        assertThat(result.meanDistinctConceptsAt3()).isEqualTo(2.0);
+    }
+
+    @Test
     void eloUsesFrozenDifficultyAndDoesNotCountLaterAttemptsOnSameProblem() {
         var report = elo(new Window(Origin.SYNTHETIC, day(1), day(9)), List.of(
                 new EloTrial(new Attempt("later", day(4), day(5), true), 1, 1200.0),

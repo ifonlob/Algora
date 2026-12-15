@@ -900,11 +900,21 @@ una referencia por id, por nombre exacto o por nombre normalizado (trim,
 minúsculas, sin diacríticos) y `canonicalName` devuelve el nombre canónico o,
 si no resuelve, el texto original. Lo usan `BktShadow` (agrupa «bucles» con
 «Bucles»; «Bucles simples» no mapea y conserva su propia serie exacta),
-`PrerequisiteGraph.resolve`/`countsFor` (la readiness de un reto cuyo
-prerrequisito es Bucles cuenta la observación «bucles») y `HybridShadow`
+`PrerequisiteGraph.resolve`/`deduplicatedCounts` (la readiness de un reto cuyo
+prerrequisito es Bucles cuenta la observación «bucles», con conteos elegible y
+atribuible deduplicados como la sombra) y `HybridShadow`
 (preparación vía grafo y necesidad vía BKT sobre el concepto canónico). Las
 observaciones conservan su texto congelado: solo cambia la agrupación de la
-proyección; ningún hecho histórico se reescribe.
+proyección; ningún hecho histórico se reescribe. Desde la corrección H
+(fase 4 G/H) también lo usan `BktEvaluation` (enumera y agrupa por nombre
+canónico, deduplica sobre TODAS las filas —mismo universo que `BktShadow` y
+la extracción temporal— y solo después filtra las elegibles por concepto
+canónico, devuelve el nombre canónico y canonicaliza la petición explícita;
+un testigo/sesión consumido por una primera fila no elegible no cuenta la
+siguiente elegible en ninguna de las tres proyecciones) y el matching de objetivo/diversidad
+del híbrido vía `Taxonomy.conceptIdentity` (canónico si resuelve; si no, el
+texto normalizado como identidad propia), compartida por `HybridShadow`
+(objetivo), `Hybrid.rankFamily` y `RankingEvaluation` (diversidad).
 
 **Deduplicación de evidencias en proyección** (`BktShadow.deduplicatedKeep`,
 compartida por BKT, Elo y la extracción temporal). En el orden
@@ -929,8 +939,10 @@ semántica de captura ni tocar `Catalog`.
 `learning_observation` (observaciones canónicas ya deduplicadas) y desde
 `practice_session` (repasos valorados) hacia `TemporalEvaluation` sin fuga:
 `predictAt = started_at`, `availableAt = finished_at`, y solo entra lo
-disponible estrictamente antes de predecir. Elo usa dificultad solo si existe
-ancla `elo_anchor` por (problema, `classification_version` congelada); sin
+disponible estrictamente antes de predecir. Cada extracción BKT/Elo se hace
+en una única foto repetible de solo lectura (`Db.readSnapshot`):
+observaciones y anclas del mismo corte. Elo usa dificultad solo si existe
+ancla `elo_anchor` por (problema, `start_classification_version`); sin
 ella, `difficulty=null` (abstención, sin nivel vigente inventado). FSRS toma
 solo sesiones de repaso valoradas y la etiqueta es recuerdo declarado
 (`rating != AGAIN`). Con datos insuficientes o monoclasse el informe es
@@ -939,6 +951,36 @@ solo sesiones de repaso valoradas y la etiqueta es recuerdo declarado
 `GET /api/v1/learning/temporal/{bkt|elo|fsrs}?from=&until=` con la validación
 de ventana de `/evaluation` (`from < until`, `until` no futuro, 400 estable).
 No recalibra parámetros ni escribe snapshots.
+
+**Foto inicial de sesión (corrección G, migración V16).** Al abrir una sesión,
+`Learning.startSession` congela en `practice_session.start_level`,
+`start_concept` y `start_classification_version` la clasificación REVISADA
+vigente en ese instante (nivel, concepto primario y la misma huella que usa
+`Catalog.reviewedLevel`); sin revisión utilizable va todo a NULL, nunca una
+estimación provisional, y un primario revisado ausente o degenerado (vacío o
+>150) anula la tripleta completa, nunca una foto parcial. La foto se lee con
+una única sentencia dentro de la transacción de escritura (READ COMMITTED:
+coherente en su instante, sin bloquear la fila de clasificación; una
+reclasificación concurrente que commitee entre el SELECT y el INSERT la verá
+la sesión siguiente, nunca esta a posteriori). `captureObservation` copia esa foto a
+`learning_observation.start_*` sin tocar la clasificación de cierre
+(`oportunidades-v2` y `pedagogia-v1` intactos). La evaluación temporal
+atribuye el ensayo a `start_concept` y busca el ancla Elo por
+`start_classification_version`: una reclasificación durante la sesión no
+reescribe predicciones históricas (añadir ensayos posteriores tampoco altera
+las de una ventana anterior). Una fila legada con `start_*` NULL se abstiene
+(BKT: se excluye del ensayo; Elo: `difficulty=null`) aunque exista ancla por
+la versión del cierre. Las sombras en vivo (`BktShadow`/`EloShadow` a
+«ahora») conservan su semántica. La copia v5 lleva las filas completas con
+`start_*`; la validación de restauración comprueba rango/longitudes si están
+presentes **y** que los tres `start_*` de cada observación coincidan con los
+de su sesión en la copia (ausente = NULL; copias pre-V16: NULL=NULL, sin
+rechazo). Coma del grafo (P3b): su deduplicación es la misma proyección
+ciega al concepto que la sombra (por reto y testigo), así que un testigo
+compartido entre dos conceptos del mismo reto lo consume la primera fila y
+el segundo puede perder su único elegible/atribuible y bajar de estado; en
+el resto de casos solo corrige duplicados del mismo concepto. Semántica
+fijada por test cruzado grafo/sombra.
 
 ## Actividad por reto, familias no vacías y AC en captura (fase 6, #60, 2026-12-15)
 

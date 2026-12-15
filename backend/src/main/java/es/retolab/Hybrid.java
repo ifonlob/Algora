@@ -64,6 +64,9 @@ import java.util.Set;
  * {@code baseOrder} (orden de v2) y por id; después se difieren los retos
  * cuyo concepto primario ya apareció, conservando ese orden: no aparecen dos
  * retos del mismo concepto seguidos si hay una alternativa de otro concepto.
+ * La comparación de diversidad usa la identidad canónica
+ * ({@code Taxonomy.conceptIdentity}: «bucles» ≡ «Bucles»; un desconocido
+ * conserva su texto normalizado como identidad propia), nunca texto crudo.
  * Las categorías (REVIEW/REINFORCE/NEXT) nunca se mezclan: {@link #rankFamily}
  * rechaza familias mezcladas y {@link #rankAll} las concatena en el orden
  * REVIEW &gt; REINFORCE &gt; NEXT de v2. El híbrido solo reordena dentro de
@@ -229,7 +232,7 @@ final class Hybrid {
         var deferred = new ArrayList<ScoredCandidate>();
         Set<String> seenConcepts = new HashSet<>();
         for (ScoredCandidate candidate : scored) {
-            if (seenConcepts.add(candidate.primaryConcept())) {
+            if (seenConcepts.add(Taxonomy.INSTANCE.conceptIdentity(candidate.primaryConcept()))) {
                 diversified.add(candidate);
             } else {
                 deferred.add(candidate);

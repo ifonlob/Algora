@@ -326,6 +326,25 @@ class HybridShadowTest {
     }
 
     @Test
+    void goalFactorMatchesCanonicalAliases() throws Exception {
+        // Astra H: el objetivo «Bucles» coincide con el primario «bucles».
+        var now = OffsetDateTime.now(ZoneOffset.UTC);
+        classified(609301, List.of("bucles"), 1);
+        preferences(List.of("Bucles"));
+        // Actividad previa: sin ella el candidato caería en arranque en frío
+        // (factores null por diseño, no por el matching de objetivo).
+        observation(609301, "bucles", now.minusDays(20));
+        executionWitness(609301, "MATCH");
+
+        var report = hybrid.shadow(now);
+        var candidate = report.families().stream()
+                .flatMap(family -> family.hybrid().stream())
+                .filter(scored -> scored.problemId() == 609301)
+                .findFirst().orElseThrow();
+        assertThat(factor(candidate, "objetivo").value()).isEqualTo(1.0);
+    }
+
+    @Test
     void repasoUsesVigenteDateFirstAndFsrsProposalOnlyAsFallback() throws Exception {
         var now = OffsetDateTime.now(ZoneOffset.UTC);
         LocalDate today = now.withOffsetSameInstant(ZoneOffset.UTC).toLocalDate();

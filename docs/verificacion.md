@@ -1759,3 +1759,11 @@ Secuencia reproducida en PostgreSQL desechable, con las cabeceras de escritura d
   sesiones del mismo reto a/igual ventana ahora se deduplican por diseño.
 - UNKNOWN nunca cuenta como fallo: la elegibilidad v1 sigue siendo solo
   positivos revisados; lo no elegible o deduplicado no genera negativos.
+
+## Copias restaurables y reconstrucción exacta (R-608/R-610/R-611, fase 5, 2026-12-15)
+
+- Copia **v5** cuando existen anclas Elo: incluye la tabla `elo_anchor` portable (tupla completa); restore v5 la conserva y el rebuild respeta la fila fijada frente a reclasificaciones. v1–v4 siguen aceptándose (en v<5 las anclas se reconstruyen desde las observaciones, como antes).
+- Exportación ⊆ restauración: se mide tras cerrar trabajos interrumpidos, se rechazan tablas >20000 filas o copias >32 MiB UTF-8 (sin entregar nada), y se ejecuta la misma validación profunda sobre lo exportado antes de devolverlo.
+- Validación previa a cualquier escritura: conjunto exacto de tablas por versión (versión integral), PK/UNIQUE reales (incl. `learning_observation.id`/`session_id` por separado y `draft (problem_id,language)`), FK principales a problemas/sesiones, informe `adaptive_decision` completo (mode/calibrated, familias exactas, candidatos únicos con problema y concepto, `v2Suggestion` objeto o nula, `decided_at` = `computedAt`, `model_versions` coherente), elección (`chosen_at` dentro de la sesión, familia/repaso y opción ofrecida) y anclas (nivel 1–5, dificultad finita, longitudes). Todo rechazo es `Api.invalid` antes de abrir la transacción de restauración; el rollback transaccional queda como red.
+- `elo_anchor` entra en el conjunto personal: un destino solo con anclas ya no supera el chequeo de espacio vacío.
+- Pruebas: `RestorationTest` 19 (ancla portable v5 tras borrar/restaurar, informe manipulado rechazado sin tocar generación ni conteos, export rechazado con 20001 filas y con >32 MiB reales en UTF-8), más regresiones actualizadas en `EloShadowTest`, `LearningObservationCaptureTest` (reconstrucción desde v3/v2 sin anclas en la copia) e `HybridShadowTest` (91 dirigidas en verde).

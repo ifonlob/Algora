@@ -1,7 +1,7 @@
 import { Activity, lazy, Suspense, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { ArrowDownToLine, ArrowLeft, BookOpen, Braces, CodeXml, Copy, ExternalLink, GitBranch, NotebookPen,
-  Play, Save, Star, Terminal } from 'lucide-react';
+  Play, RotateCw, Save, Star, Terminal } from 'lucide-react';
 import type { Display } from './App';
 import { api, download, message, stored, useRemote, writeStored } from './api';
 import { useImport } from './CatalogScreen';
@@ -264,6 +264,11 @@ function Workbench({ detail, refresh, importJob, pollImport, id, workspace, serv
     {info && <Notice>{info}</Notice>}
     {compilerUnavailable && <Notice>El compilador de {languageLabel} no está disponible. Puedes seguir editando y guardando.</Notice>}
     {review && <Notice>Repaso: el borrador anterior está oculto. Los cambios de este repaso se guardan en este navegador; las ejecuciones y los hitos quedan en tu historial. <a href={`#/reto/${id}`}>Recuperar borrador anterior</a>.</Notice>}
+    {!session && dashboard.error && <div className="session-bar">
+      <Notice error>No se pudo comprobar si hay una sesión abierta para cerrar. Reintenta la consulta.
+        <button className="button compact" onClick={dashboard.reload}>
+          <RotateCw size={15}/> Reintentar consulta de sesión</button></Notice>
+    </div>}
     {session && <div className="session-bar">
       <span>{session.review ? 'Repaso abierto' : 'Sesión abierta'} · {session.minutes} min{session.goal && ` · ${session.goal}`}</span>
       {session.review === review ? <SessionFinish key={session.id} session={session} workspace={workspace}

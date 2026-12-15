@@ -137,7 +137,11 @@ class BktShadow {
             return null;
         }
         String attempt = evidence.get(0).path("attemptId").asText("");
-        return attempt.isBlank() ? null : attempt;
+        if (!attempt.isBlank()) return attempt;
+        // Fase 6 (#60): testigo solo oficial (oportunidades-v2) sin attemptId
+        // inventado: clave estable propia para la deduplicación de fase 4.
+        String official = evidence.get(0).path("officialId").asText("");
+        return official.isBlank() ? null : "official:" + official;
     }
 
     private final Db db;

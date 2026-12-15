@@ -27,7 +27,7 @@ class Learning {
     private static final String RULE_VERSION = "pedagogia-v1";
     /** R-507: política del recomendador (reglas explicables, sin ranking probabilístico). */
     static final String SUGGESTION_POLICY = "recomendaciones-v2";
-    static final String OBSERVATION_POLICY = "oportunidades-v1";
+    static final String OBSERVATION_POLICY = "oportunidades-v2";
     private static final int EVIDENCE_PAGE_SIZE = 30;
     private static final Set<String> EVIDENCE_OUTCOMES = Set.of("MATCH", "DIFFERENT", "OBSERVED", "COMPILE_ERROR",
             "RUNTIME_ERROR", "TIME_LIMIT", "MEMORY_LIMIT", "OUTPUT_LIMIT", "SERVICE_ERROR", "CANCELED");
@@ -313,7 +313,7 @@ class Learning {
         });
     }
 
-    // R-601 (oportunidades-v1): captura en modo sombra, misma transacción que el cierre.
+    // R-601 (oportunidades-v2 desde fase 6): captura en modo sombra, misma transacción que el cierre.
     // No alimenta pedagogia-v1 ni el dashboard. Sin backfill: solo se invoca tras cerrar
     // una sesión abierta; el retorno temprano de endSession no fabrica observaciones.
     // La categoría autónoma/asistida es la autonomía declarada al cerrar; no se infiere
@@ -338,6 +338,17 @@ class Learning {
                 """, (row, n) -> new WitnessCapture(row.getObject("run_id", UUID.class),
                 row.getObject("attempt_id", UUID.class), row.getObject("test_id", UUID.class),
                 row.getString("outcome")), finished.id());
+        // Fase 6 (#60, oportunidades-v2): testigo oficial elegible = AC
+        // declarado sobre la revisión EXACTA de la sesión, registrado antes
+        // del cierre (submitted_on hasta la fecha de cierre UTC). Otros
+        // veredictos (WA/CE/…) no crean testigo ni cuentan como fallo. Si
+        // hay testigo local y AC, es UNA sola oportunidad (abajo).
+        UUID officialId = revisionId == null ? null : db.one("""
+                SELECT id FROM official_result
+                WHERE problem_id=? AND revision_id=? AND verdict='AC' AND submitted_on<=?
+                ORDER BY submitted_on,id LIMIT 1
+                """, (row, n) -> row.getObject("id", UUID.class), finished.problemId(), revisionId,
+                finished.finishedAt().withOffsetSameInstant(java.time.ZoneOffset.UTC).toLocalDate());
         // Una sola consulta/foto para clasificación + versión + reviewed_source/stale:
         // dos sentencias separadas podían mezclar cortes si la clasificación cambiaba
         // entre ambas. La semántica replicada es la exacta de Catalog.evidenceClassification
@@ -370,7 +381,7 @@ class Learning {
         if (revisionId == null) {
             reasons.add("sin_revision");
             excluded = true;
-        } else if (witness == null) {
+        } else if (witness == null && officialId == null) {
             reasons.add("sin_testigo_elegible");
             excluded = true;
         }
@@ -407,6 +418,14 @@ class Learning {
             item.put("attemptId", witness.attemptId().toString());
             item.put("testId", witness.testId().toString());
             item.put("outcome", witness.outcome());
+            if (officialId != null) item.put("officialId", officialId.toString());
+        } else if (officialId != null) {
+            // Solo AC: outcome oficial sin attemptId inventado; la dedup de
+            // fase 4 usa official:{id} como testigo propio estable
+            // (BktShadow.attemptIdOf).
+            var item = evidenceNode.addObject();
+            item.put("officialId", officialId.toString());
+            item.put("outcome", "AC");
         }
         int reflectionLength = finished.reflection() == null ? 0 : finished.reflection().strip().length();
         int inserted = db.sql.update("""
@@ -628,13 +647,53 @@ class Learning {
         addPool(candidates, Hybrid.FAMILY_REINFORCE, computation.reinforcePool(), reviewDates);
         addPool(candidates, Hybrid.FAMILY_NEXT, computation.nextPool(), reviewDates);
         boolean cold = candidates.isEmpty() && data.activity().stream().allMatch(a -> a.runs().isEmpty());
-        if (candidates.isEmpty()) {
-            // Una ejecución reciente puede cerrar el arranque en frío sin aportar
-            // objetivos, repasos ni prerrequisitos para las familias convencionales.
+        if (cold) {
+            // Starter de arranque en frío: nivel 1 sin actividad, por id.
             var starters = computation.eligible().stream().filter(e -> level(e.activity()) == 1)
                     .filter(e -> e.activity().runs().isEmpty())
                     .sorted(Comparator.comparingInt(e -> e.activity().problem().id())).toList();
             addPool(candidates, Hybrid.FAMILY_NEXT, starters, reviewDates);
+        } else {
+            // Fase 6 (#60): fuera del arranque en frío, una familia híbrida no
+            // queda vacía por heredar las exclusiones de señal de v2
+            // (objetivo/observación/prerrequisito practicado). REVIEW vacío
+            // se respeta: no se inventan vencimientos. Los rellenos no
+            // repiten retos ya presentes en otra familia (la composición
+            // mostrada deduplica entre familias) y no alteran la referencia
+            // v2, que sigue publicándose tal cual en v2Suggestions.
+            var used = new HashSet<Integer>();
+            candidates.forEach(c -> used.add(c.problemId()));
+            if (computation.reinforcePool().isEmpty()) {
+                var reinforceFill = computation.eligible().stream()
+                        .filter(e -> !used.contains(e.activity().problem().id()))
+                        .filter(e -> !e.activity().autonomous().contains(e.activity().problem().id()))
+                        .filter(e -> !e.activity().runs().isEmpty())
+                        .sorted(Comparator
+                                .comparing((Eligible e) -> lastActivity(e),
+                                        Comparator.nullsLast(Comparator.reverseOrder()))
+                                .thenComparingInt(e -> level(e.activity()))
+                                .thenComparingInt(e -> e.activity().problem().id()))
+                        .toList();
+                addPool(candidates, Hybrid.FAMILY_REINFORCE, reinforceFill, reviewDates);
+                reinforceFill.forEach(e -> used.add(e.activity().problem().id()));
+            }
+            if (computation.nextPool().isEmpty()) {
+                var nextFill = computation.eligible().stream()
+                        .filter(e -> !used.contains(e.activity().problem().id()))
+                        .filter(e -> e.activity().runs().isEmpty())
+                        .sorted(Comparator.comparingInt((Eligible e) -> level(e.activity()))
+                                .thenComparingInt(e -> e.activity().problem().id()))
+                        .toList();
+                addPool(candidates, Hybrid.FAMILY_NEXT, nextFill, reviewDates);
+            }
+            if (candidates.isEmpty()) {
+                // Sin candidatos convencionales pero con actividad reciente
+                // (no es arranque en frío): exploración NEXT de nivel 1.
+                var starters = computation.eligible().stream().filter(e -> level(e.activity()) == 1)
+                        .filter(e -> e.activity().runs().isEmpty())
+                        .sorted(Comparator.comparingInt(e -> e.activity().problem().id())).toList();
+                addPool(candidates, Hybrid.FAMILY_NEXT, starters, reviewDates);
+            }
         }
         return new HybridSnapshot(List.copyOf(candidates), computation.suggestions(), prefs, computedAt, cold);
     }
@@ -693,7 +752,13 @@ class Learning {
     }
 
     private List<Evidence> activityEvidence() {
-        return db.sql.query("SELECT " + CASE_COLUMNS + """
+        // Fase 6 (#60): actividad por reto (3 últimas ejecuciones de cada
+        // problema en la ventana de 60 días), sin tope global que expulse a
+        // un reto practicado hace días si hubo >300 ejecuciones posteriores
+        // en otros retos (falso «sin actividad reciente»/novedad 1).
+        return db.sql.query("SELECT * FROM (SELECT " + CASE_COLUMNS + """
+                , ROW_NUMBER() OVER (PARTITION BY e.problem_id
+                    ORDER BY e.finished_at DESC,e.id DESC) AS rn
                 FROM execution e JOIN revision er ON er.id=e.revision_id
                 JOIN LATERAL (
                     SELECT test_id,attempt_id,result FROM execution_case
@@ -701,7 +766,8 @@ class Learning {
                     ORDER BY position LIMIT 1
                 ) c ON true JOIN test_case t ON t.id=c.test_id
                 WHERE e.state='DONE' AND e.finished_at>now()-interval '60 days'
-                ORDER BY e.finished_at DESC,e.id LIMIT 300
+                ) ranked WHERE ranked.rn<=3
+                ORDER BY finished_at DESC,id DESC
                 """, this::evidence);
     }
 

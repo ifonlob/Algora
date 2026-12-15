@@ -109,7 +109,7 @@ export function App() {
             {location === '/' && <Home blind={display.blind} />}
             {location === '/catalogo' && <CatalogScreen key={topic} blind={display.blind} initialConcept={topic} />}
             {location === '/progreso' && <Progress workspace={workspace} onWorkspace={setWorkspace} blind={display.blind} />}
-            {location === '/plan' && <Plan workspace={workspace} onWorkspace={setWorkspace} />}
+            {location === '/plan' && <Plan workspace={workspace} onWorkspace={setWorkspace} blind={display.blind} />}
             {location === '/ajustes' && <Settings workspace={workspace} services={services.value} display={display}
               onDisplay={setDisplay} onWorkspace={setWorkspace} reloadServices={services.reload}
               servicesLoading={services.loading} />}

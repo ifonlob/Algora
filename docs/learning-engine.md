@@ -42,7 +42,7 @@ reproducida en lectura no es una captura histórica y no alimenta los
 experimentos. La futura captura de R-601 guardará lo que se conocía al
 cerrar una sesión, sin rellenar a posteriori esa información.
 
-### Captura R-601 (`oportunidades-v1`, implementada en esta rama)
+### Captura R-601 (`oportunidades-v1`, implementada en esta rama; `oportunidades-v2` desde la fase 6, véase el apartado final)
 
 Al cerrar una sesión, en la misma transacción que el cierre, `Learning`
 inserta un hecho en `learning_observation` (migración aditiva `V8`; V7 está
@@ -939,3 +939,45 @@ solo sesiones de repaso valoradas y la etiqueta es recuerdo declarado
 `GET /api/v1/learning/temporal/{bkt|elo|fsrs}?from=&until=` con la validación
 de ventana de `/evaluation` (`from < until`, `until` no futuro, 400 estable).
 No recalibra parámetros ni escribe snapshots.
+
+## Actividad por reto, familias no vacías y AC en captura (fase 6, #60, 2026-12-15)
+
+**Actividad reciente por reto.** La actividad de 60 días
+(`Learning.activityEvidence`) ya no usa un `LIMIT 300` global: toma las
+3 últimas ejecuciones **de cada problema** (`ROW_NUMBER() OVER (PARTITION BY
+problem_id ORDER BY finished_at DESC, id DESC) <= 3`). Un reto practicado
+hace 10 días conserva su actividad aunque en otros retos haya habido más de
+300 ejecuciones posteriores: no aparece como «sin trabajo reciente» (NEXT) ni
+con novedad 1 por un recorte global ajeno.
+
+**Familias híbridas no vacías sin heredar exclusiones de v2.** En
+`hybridSnapshot`, fuera del arranque en frío, si el pool `NEXT` de v2 queda
+vacío se rellena como exploración con elegibles sin actividad reciente
+(orden nivel, id); si el pool `REINFORCE` queda vacío se rellena con
+elegibles sin aplicación autónoma vigente y con actividad reciente (orden:
+actividad más reciente, nivel, id). `REVIEW` vacío se respeta: no se
+inventan vencimientos. Los rellenos excluyen retos ya presentes en otra
+familia (la composición mostrada deduplica entre familias) y no alteran la
+referencia `recomendaciones-v2`, que se sigue publicando tal cual.
+
+**Política AC `oportunidades-v2` en captura (desde 2026-12-15).** Las
+capturas nuevas usan `policy_version='oportunidades-v2'`; las filas ya
+capturadas conservan su `oportunidades-v1`. El testigo elegible es (a) la
+ejecución local `MATCH` de la política anterior **o** (b) un resultado
+oficial declarado `AC` (`official_result verdict='AC'`) sobre la revisión
+**exacta** de la sesión (`revision_id`), con `submitted_on` hasta la fecha
+de cierre. Si hay ambos, hay **una sola** oportunidad: la evidencia registra
+el testigo local (`executionId`, `attemptId`, `testId`, `outcome`) más
+`officialId`. Si solo hay AC, la evidencia lleva `officialId` y
+`outcome='AC'`, sin `attemptId` inventado; la deduplicación de fase 4
+(`BktShadow.attemptIdOf`, compartida por BKT/Elo/temporal) lo trata como
+testigo propio estable `official:{id}`. Otros veredictos oficiales (WA, CE,
+…) no crean testigo ni cuentan como fallo conceptual: no existen negativos
+inventados. La autonomía sigue siendo exclusivamente la **declarada** al
+cerrar: un AC nunca convierte una sesión asistida en autónoma. La cascada
+`SESSION_W` de `pedagogia-v1` (`evidenceSessions`) **no cambia** en esta
+fase: el AC solo afecta a las oportunidades capturadas y, a través de
+ellas, a las proyecciones BKT/Elo. La evidencia con `officialId` viaja en
+el JSON existente `learning_observation.evidence` de la copia v5 sin
+cambiar el formato (verificado por roundtrip en `RestorationTest` y en la
+captura). Sin recalibración de parámetros.

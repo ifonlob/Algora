@@ -18,6 +18,41 @@ function StudyIllustration() {
   </svg>;
 }
 
+const fallbackFamilyNames: Record<string, string> = {
+  REVIEW: 'Repaso', REINFORCE: 'Refuerzo', NEXT: 'Reto siguiente',
+};
+
+/** Texto honesto del respaldo del motor, sin nombres técnicos de excepción. */
+function fallbackNoticeText(families: string[] | undefined): string | null {
+  const normalized = (families ?? []).map(family => family.toUpperCase());
+  if (!normalized.length) return null;
+  const parts: string[] = [];
+  if (normalized.includes('ALL')) {
+    parts.push('El motor adaptativo no está disponible temporalmente; se muestra la recomendación convencional.');
+  } else {
+    const concrete = normalized.filter(family => family in fallbackFamilyNames);
+    if (concrete.length) {
+      parts.push(`Recomendación convencional para ${concrete.map(family => fallbackFamilyNames[family]).join(', ')}: `
+        + 'el motor adaptativo no propuso una alternativa para esa familia.');
+    }
+  }
+  if (normalized.includes('CAPTURA')) {
+    parts.push('La sugerencia adaptativa se muestra, pero no quedó registrada para evaluación; '
+      + 'practicarla desde aquí no la vinculará a esa evaluación.');
+  }
+  return parts.join(' ');
+}
+
+/** Motivo neutro por familia para el modo sin pistas: no nombra conceptos ni niveles. */
+function blindReasonText(suggestion: Suggestion): string {
+  switch (suggestion.family) {
+    case 'REVIEW': return 'Un repaso recomendado para hoy. El motivo concreto está oculto mientras dure el modo sin pistas.';
+    case 'REINFORCE': return 'Una práctica adicional recomendada para hoy. El motivo concreto está oculto mientras dure el modo sin pistas.';
+    case 'NEXT': return 'Un reto siguiente recomendado para hoy. El motivo concreto está oculto mientras dure el modo sin pistas.';
+    default: return 'Una recomendación para hoy. El motivo concreto está oculto mientras dure el modo sin pistas.';
+  }
+}
+
 export function Home({ blind = false }: { blind?: boolean }) {
   const data = useRemote<Dashboard>('/learning/experiment/dashboard/main');
   const workspace = useRemote<Workspace>('/workspace');
@@ -104,14 +139,19 @@ export function Home({ blind = false }: { blind?: boolean }) {
             <button className="button" onClick={() => { setLinkError(''); setFailedSuggestion(null); data.reload(); workspace.reload(); }}>
               <RotateCw size={15}/> Recargar inicio</button></Notice>}
         </div></div>
-        {dashboard?.fallbackFamilies?.length ? <p className="muted">Sin motor adaptativo disponible para estas familias ({dashboard.fallbackFamilies.join(', ')}): se muestra la recomendación convencional.</p> : null}
+        {fallbackNoticeText(dashboard?.fallbackFamilies) && <p className="muted">{fallbackNoticeText(dashboard?.fallbackFamilies)}</p>}
         {!dashboard ? <LoadState error={data.error} retry={data.reload}/> :
+          dashboard.suggestions.length === 0 ? <Empty title="Aún sin recomendaciones"
+            action={<a className="button" href="#/catalogo"><BookOpen size={16}/> Explorar catálogo</a>}>
+            Todavía no hay evidencia suficiente para recomendar un reto. Explora el catálogo y practica
+            cualquier reto: tus próximas recomendaciones se construirán a partir de esa práctica.
+          </Empty> :
           <ul className="recommendation-list">{dashboard.suggestions.map((suggestion, index) => <li key={suggestion.kind}>
             <span className="recommendation-number">0{index + 1}</span>
             <div className="recommendation-copy">
               <p className="recommendation-kind">{suggestion.kind}</p>
               <h3>{suggestion.title ?? 'Datos insuficientes'}</h3>
-              <p>{suggestion.reason}</p>
+              <p>{blind ? blindReasonText(suggestion) : suggestion.reason}</p>
               {!blind && suggestion.policyVersion && <p className="mono muted">{suggestion.policyVersion}</p>}
               {suggestion.evidence.length > 0 && <p className="mono evidence">Evidencia: {suggestion.evidence.length} intento(s) reciente(s)</p>}
             </div>

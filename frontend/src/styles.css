@@ -6,6 +6,7 @@
   --tint: #eaf0ff;
   --line: #dce3ef;
   --line-strong: #b7c6de;
+  --control-line: #6b84ad;
   --ink: #172343;
   --muted: #52617b;
   --link: #244ba9;
@@ -41,6 +42,7 @@
   --tint: #24395c;
   --line: #354561;
   --line-strong: #637594;
+  --control-line: #6d84a8;
   --ink: #eff3ff;
   --muted: #b0bfdb;
   --link: #a4baff;
@@ -85,6 +87,8 @@ input:not([type='checkbox']), textarea, select {
   width: 100%; min-width: 0; border: 1px solid var(--line-strong); border-radius: 7px;
   padding: .55rem .65rem; background: var(--surface); color: var(--ink);
 }
+/* Borde de select con contraste >=3:1 sobre --surface en ambos temas (p. ej. la valoración FSRS). */
+select { border-color: var(--control-line); }
 textarea { resize: vertical; }
 input::placeholder, textarea::placeholder { color: var(--muted); opacity: 1; }
 input[type='checkbox'] { accent-color: var(--primary); width: 1rem; height: 1rem; flex-shrink: 0; margin: 0; }

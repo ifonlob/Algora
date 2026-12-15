@@ -37,6 +37,8 @@ export function Progress({ workspace, onWorkspace, blind }: SettingsProps & { bl
       </section>
       <section className="panel settings-panel">
         <h2>Habilidades</h2>
+        {blind ? <p>Hay evidencia de práctica registrada en los últimos 60 días. En el modo sin pistas no se identifican
+          los conceptos ni sus niveles; desactívalo en Ajustes para ver este detalle.</p> : <>
         <p>Se consideran los últimos 60 días. Los niveles más altos requieren varias prácticas, reflexiones y un repaso posterior.</p>
         <div className="table-scroll"><table><thead><tr><th scope="col">Habilidad</th><th scope="col">Evidencia observada</th><th scope="col">Retos practicados</th></tr></thead>
           <tbody>{dashboard.skills.map(skill => <tr key={skill.name}><th scope="row">{skill.name}</th><td>{skill.level}</td>
@@ -45,6 +47,7 @@ export function Progress({ workspace, onWorkspace, blind }: SettingsProps & { bl
         <details><summary>Cómo se construyen los niveles</summary>
           <p>Una ejecución con resultado del estudiante permite observar práctica. La aplicación autónoma requiere dos retos distintos con una muestra pública o prueba adicional validada superada durante la sesión, junto con reflexión y autonomía declarada. La consolidación exige además evidencia en un repaso de uno de esos retos. El uso de pistas no resta progreso.</p>
         </details>
+        </>}
       </section>
       <section className="panel settings-panel">
         <h2>Observaciones recientes</h2>
@@ -77,7 +80,9 @@ function AdaptiveComparison({ generation }: { generation: string }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const report = capture?.report ?? remote.value;
+  const reloading = remote.loading;
   async function saveComparison() {
+    if (reloading) return;
     const id = captureId ?? crypto.randomUUID();
     setCaptureId(id);
     setBusy(true); setError('');
@@ -87,7 +92,7 @@ function AdaptiveComparison({ generation }: { generation: string }) {
     finally { setBusy(false); }
   }
   async function choose(family: string, source: 'BASELINE' | 'HYBRID', problemId: number) {
-    if (!capture) return;
+    if (!capture || reloading) return;
     setBusy(true); setError('');
     try {
       const session = await api<Session>(`/learning/experiment/decisions/${capture.id}/choice`, {
@@ -107,14 +112,15 @@ function AdaptiveComparison({ generation }: { generation: string }) {
       ? <LoadState error={remote.loading ? undefined : remote.error} retry={remote.reload}/>
       : <>
         <p>Política {report.policyVersion} · estimaciones sin calibrar · {timestamp(report.computedAt)}</p>
-        {!capture ? <button className="button" type="button" disabled={busy} onClick={() => void saveComparison()}>
+        {reloading && <p role="status">Actualizando la comparativa; las acciones dependientes del informe anterior quedan deshabilitadas hasta recibir el informe nuevo.</p>}
+        {!capture ? <button className="button" type="button" disabled={busy || reloading} onClick={() => void saveComparison()}>
           Guardar comparativa para evaluación
         </button> : <p>Comparativa guardada. Si eliges practicar desde aquí, la sesión quedará vinculada a la evaluación local.</p>}
         {error && <Notice error>{error}</Notice>}
         {report.families.map(family => <section key={family.family}>
           <h3>{familyLabels[family.family]}</h3>
           <p>Vigente: {family.v2Suggestion?.title ?? 'Sin sugerencia'}</p>
-          {capture && family.v2Suggestion?.problemId != null && <button className="button" type="button" disabled={busy}
+          {capture && family.v2Suggestion?.problemId != null && <button className="button" type="button" disabled={busy || reloading}
             onClick={() => void choose(family.family, 'BASELINE', family.v2Suggestion!.problemId!)}>Practicar sugerencia vigente</button>}
           {!family.hybrid.length ? <p>Sin candidatos experimentales.</p> : <ol>
             {family.hybrid.map(candidate => <li key={candidate.problemId}>
@@ -126,7 +132,7 @@ function AdaptiveComparison({ generation }: { generation: string }) {
                   <li key={factor.name}>{factorLabels[factor.name] ?? factor.name}: {factor.value?.toLocaleString('es', {
                     maximumFractionDigits: 2,
                   })} de 1</li>)}</ul>
-                {capture ? <button className="button" type="button" disabled={busy}
+                {capture ? <button className="button" type="button" disabled={busy || reloading}
                   onClick={() => void choose(family.family, 'HYBRID', candidate.problemId)}>Practicar reto #{candidate.problemId}</button>
                   : <ProblemLink id={candidate.problemId} review={family.family === 'REVIEW'}>Abrir reto #{candidate.problemId}</ProblemLink>}
               </details>
@@ -138,7 +144,7 @@ function AdaptiveComparison({ generation }: { generation: string }) {
   </section>;
 }
 
-export function Plan({ workspace, onWorkspace }: SettingsProps) {
+export function Plan({ workspace, onWorkspace, blind }: SettingsProps & { blind: boolean }) {
   const dashboard = useRemote<Dashboard>('/learning/experiment/dashboard/main');
   const sessions = useRemote<Session[]>('/sessions');
   const coverage = useRemote<Coverage>('/catalog/coverage');
@@ -149,6 +155,7 @@ export function Plan({ workspace, onWorkspace }: SettingsProps) {
   const [reviewError, setReviewError] = useState('');
   const [startingReviewId, setStartingReviewId] = useState<number | null>(null);
   const active = dashboard.value?.active;
+  const closedSessions = sessions.value?.filter(s => s.finishedAt) ?? [];
 
   async function startReview(item: Challenge) {
     const current = dashboard.value;
@@ -194,7 +201,7 @@ export function Plan({ workspace, onWorkspace }: SettingsProps) {
     <div className="two-col">
       <section className="panel settings-panel">
         <div className="section-heading"><span className="section-icon"><Target size={19}/></span><h2>Objetivo y tiempo</h2></div>
-        <PreferenceForm key={workspace.generation} workspace={workspace} onWorkspace={onWorkspace}/>
+        <PreferenceForm key={workspace.generation} workspace={workspace} onWorkspace={onWorkspace} blind={blind}/>
       </section>
       <section className="panel settings-panel">
         <div className="section-heading"><span className="section-icon"><CalendarDays size={19}/></span><h2>Sesión de práctica</h2></div>
@@ -217,11 +224,14 @@ export function Plan({ workspace, onWorkspace }: SettingsProps) {
     </div>
     <section className="panel settings-panel">
       <h2>Rutas por tema</h2>
+      {blind ? <p>En el modo sin pistas no se muestran las rutas por tema. Puedes explorar cualquier reto desde el
+        catálogo; desactiva el modo sin pistas en Ajustes para ver las rutas por tema.</p> : <>
       <p>El tema aporta orientación conceptual. Las rutas usan las categorías oficiales y las etiquetas revisadas.</p>
       {!coverage.value ? <LoadState error={coverage.error} retry={coverage.reload}/> : (coverage.value.concepts ?? []).length ? (
         <div className="topic-links">{coverage.value.concepts.map(concept => <a className="button" key={concept}
           href={`#/catalogo?tema=${encodeURIComponent(concept)}`}>{concept} <ArrowRight size={14}/></a>)}</div>
       ) : <p>Aún no hay retos con conceptos revisados.</p>}
+      </>}
     </section>
     <section className="panel settings-panel">
       <h2>Repasos pendientes</h2>
@@ -237,10 +247,11 @@ export function Plan({ workspace, onWorkspace }: SettingsProps) {
     </section>
     <section className="panel settings-panel">
       <h2>Sesiones recientes</h2>
-      {sessions.value?.length ? <ul className="records">{sessions.value.filter(s => s.finishedAt).map(s =>
-        <li key={s.id}><div><ProblemLink id={s.problemId} review={s.review}>#{s.problemId} · {s.review ? 'Repaso' : 'Práctica'}</ProblemLink>
-          <p>{timestamp(s.finishedAt!)} · {s.minutes} minutos previstos</p>{s.reflection && <p className="preserve">{s.reflection}</p>}</div></li>)}</ul>
-        : <p>Aún no hay sesiones cerradas.</p>}
+      {!sessions.value ? <LoadState error={sessions.error} retry={sessions.reload}/> :
+        closedSessions.length ? <ul className="records">{closedSessions.map(s =>
+          <li key={s.id}><div><ProblemLink id={s.problemId} review={s.review}>#{s.problemId} · {s.review ? 'Repaso' : 'Práctica'}</ProblemLink>
+            <p>{timestamp(s.finishedAt!)} · {s.minutes} minutos previstos</p>{s.reflection && <p className="preserve">{s.reflection}</p>}</div></li>)}</ul>
+          : <p>Aún no hay sesiones cerradas.</p>}
     </section>
   </>;
 }
@@ -290,7 +301,7 @@ export function SessionFinish({ session, workspace, solution, onFinish }: {
   </details>;
 }
 
-function PreferenceForm({ workspace, onWorkspace }: SettingsProps) {
+function PreferenceForm({ workspace, onWorkspace, blind }: SettingsProps & { blind?: boolean }) {
   const prefs = workspace.preferences;
   const [version, setVersion] = useState(workspace.preferencesVersion);
   const [values, setValues] = useState<Preferences>(prefs);
@@ -317,12 +328,13 @@ function PreferenceForm({ workspace, onWorkspace }: SettingsProps) {
       <label>Minutos por sesión<input type="number" required min={5} max={180} value={values.minutes || ''} onChange={e => setValues({ ...values, minutes: Number(e.target.value) })}/></label>
       <label>Intervalos de repaso (días)<input required pattern="[0-9, ]+" value={intervals} onChange={e => setIntervals(e.target.value)}/></label>
     </div>
+    {blind ? <p className="muted">Tus conceptos guardados no se muestran mientras dure el modo sin pistas.</p> :
     <fieldset><legend>Conceptos que quiero practicar</legend><div className="checks">
       {workspace.skills.map(skill => <label className="check" key={skill}><input type="checkbox" checked={values.concepts.includes(skill)}
         disabled={values.concepts.length >= 10 && !values.concepts.includes(skill)} onChange={e => setValues({
           ...values, concepts: e.target.checked ? [...values.concepts, skill] : values.concepts.filter(item => item !== skill),
         })}/>{skill}</label>)}
-    </div></fieldset>
+    </div></fieldset>}
     <label>Recomendador principal
       <select value={values.recommender ?? 'hibrido-v2'} onChange={e => setValues({ ...values, recommender: e.target.value })}>
         <option value="hibrido-v2">Motor adaptativo (híbrido experimental)</option>

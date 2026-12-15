@@ -57,7 +57,7 @@ function normalize(text: string) {
  * COUNT: solo frases con marco verbal («el primer valor indica cuántos
  * casos…», «la primera línea contiene el número de casos»); la frase pelada
  * «número de casos» no basta.
- * SENTINEL: la palabra «centinela» o una terminación explícita con un cero
+ * SENTINEL: una terminación explícita con un cero
  * referido a un valor («termina con un cero», «termina cuando … 0»).
  * EOF: «hasta el fin de la entrada», «hasta EOF» o «sin número previo».
  * SINGLE: solo menciones explícitas a un único caso («un solo caso»).
@@ -87,7 +87,7 @@ const countPatterns: RegExp[] = [
 ];
 
 const sentinelPatterns: RegExp[] = [
-  /\bcentinela\b/,
+  /\bcentinela\s+(es\s+)?(cero|0)\b/,
   /\b(termina|finaliza|acaba|detiene)\s+con\s+(un\s+)?(cero|0)\b/,
   /\b(termina|finaliza|acaba|detiene|para)\s+cuando\b[^.]{0,50}\b(cero|0)\b/,
   /\bhasta\s+que\b[^.]{0,60}\b(un\s+)?(cero|0)\b/,
@@ -149,7 +149,15 @@ function hasUnguardedMatch(patterns: RegExp[], text: string): boolean {
  */
 export function detectScheme(detail: Pick<ProblemDetail, 'problem' | 'study' | 'reading' | 'source'>): Scheme {
   if (isScheme(detail.study?.inputScheme)) return detail.study.inputScheme;
-  if (isScheme(detail.problem?.scheme) && detail.problem.scheme !== 'GENERIC') return detail.problem.scheme;
+  const scheme = detail.problem?.scheme;
+  // El catálogo puede indicar centinela sin especificar su valor (reto 155).
+  // Solo la descripción de entrada puede justificar los ceros de la plantilla.
+  const input = normalize(detail.reading?.input ?? '');
+  const multi = hasUnguardedMatch(sentinelMultiPatterns, input);
+  const single = !multi && hasUnguardedMatch(sentinelPatterns, input);
+  if (scheme === 'SENTINEL_MULTI') return multi ? scheme : 'GENERIC';
+  if (scheme === 'SENTINEL') return single ? scheme : 'GENERIC';
+  if (isScheme(scheme) && scheme !== 'GENERIC') return scheme;
 
   const parts: string[] = [];
   const budget = { left: 20_000 };
@@ -157,9 +165,9 @@ export function detectScheme(detail: Pick<ProblemDetail, 'problem' | 'study' | '
   collectText(detail.source, parts, budget);
   const text = normalize(parts.join(' '));
   if (!text) return 'GENERIC';
-  if (hasUnguardedMatch(sentinelMultiPatterns, text)) return 'SENTINEL_MULTI';
+  if (multi) return 'SENTINEL_MULTI';
   if (hasUnguardedMatch(countPatterns, text)) return 'COUNT';
-  if (hasUnguardedMatch(sentinelPatterns, text)) return 'SENTINEL';
+  if (single) return 'SENTINEL';
   if (eofPatterns.some(pattern => pattern.test(text))) return 'EOF';
   if (singlePatterns.some(pattern => pattern.test(text))) return 'SINGLE';
   return 'GENERIC';

@@ -25,6 +25,14 @@ function detailWith(inputText: string | null, overrides: {
 }
 
 test.describe('detección de esquemas', () => {
+  test('el esquema de catálogo no basta para suponer el valor de parada (155 y 217)', () => {
+    const unknown = detailWith('Dos enteros por caso para las coordenadas de la esquina superior derecha. Consulta la condición de parada exacta en el original.', { problemScheme: 'SENTINEL' });
+    expect(detectScheme(unknown)).toBe('GENERIC');
+    expect(detectScheme(detailWith('Un número por línea, de hasta 1000. El cero termina la entrada.', { problemScheme: 'SENTINEL' }))).toBe('SENTINEL');
+    expect(detectScheme(detailWith(null, { problemScheme: 'SENTINEL_MULTI' }))).toBe('GENERIC');
+    expect(detectScheme(detailWith('El centinela es -1.'))).toBe('GENERIC');
+  });
+
   test('frases claras de cada esquema', () => {
     expect(detectScheme(detailWith('El primer número indica cuántos casos hay.'))).toBe('COUNT');
     expect(detectScheme(detailWith(countText))).toBe('COUNT');

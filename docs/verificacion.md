@@ -1848,6 +1848,46 @@ Secuencia reproducida en PostgreSQL desechable, con las cabeceras de escritura d
   1 omitida** (`HybridShadowTest.readOnlyModelBenchmark`, gated
   preexistente), BUILD SUCCESS.
 
+## Cierre técnico Astra y plantillas — 2026-12-15
+
+Base `develop` `0a0d0c3` (V17). Comprobación local de R-105, R-112 y
+R-611; F-004–007, F-014/015, INV-01 y alcance parcial de E2E-02.
+
+- **Instancia:** HTTP 200 tras reiniciar. Preferencia y política efectiva
+  `hibrido-v2`, `fallbackFamilies` vacío. Consultar el panel registra una
+  impresión. R-607 sigue pendiente de validación empírica.
+- **Java:** no estaba Zulu 7u352 en la ruta prevista. Se comprobó el JDK
+  local Zulu 7u285 con `java -version`, `javac -version` y la sonda aislada
+  antes de configurar `RETOLAB_SANDBOX_JDK7` en el entorno privado.
+  `/api/v1/services` confirma compilador y JVM 7 reales; no acredita
+  equivalencia de hardware o límites con el juez. Corrección del recuento
+  histórico: seis esquemas por cuatro variantes son **24**, no 36.
+- **Astra en la base:** Chromium, API real, PostgreSQL 17 desechable y
+  runner aislado. Reto 116, `public class solution`, muestra pública
+  `MATCH`. Tras editar el borrador, AC declarado en Historial sobre la
+  revisión anterior, con sesión y operación; reintento secuencial, una
+  fila oficial. Restituido el borrador inicial, cierre desde la interfaz,
+  una observación `INCLUDED` con ambos testigos y autonomía declarada.
+  Dos repasos sucesivos sin revelar el código anterior. Apertura por URL,
+  sesiones y ejecución vía API; no se consultó al juez.
+- **Catálogo real en Chromium, base y rama correctiva:** 595 contador,
+  149 EOF, 217 cero, 295 neutra. Tras recargar, 621 mantuvo texto y 635
+  vacío intencional, ambos con su misma versión de servidor. En 155 la
+  base proponía `valor == 0` solo por la etiqueta `SENTINEL`, aunque
+  la entrada describe dos enteros y no especifica la parada. Regresión
+  roja y verde en `templates-schemes.spec.ts`: la rama usa plantilla
+  neutra cuando la entrada no confirma la condición del catálogo.
+  La detección sigue siendo heurística; la elección manual prevalece.
+- **Recuperación:** restauración transaccional del volcado preventivo
+  permanente en PostgreSQL 17 sin red. Comparación local de multiconjuntos
+  por tabla proyectando V17 a las columnas de la copia V14: todas las
+  filas originales presentes, misma generación. No se restauró sobre
+  la instancia personal. No cubre almacenamiento local del navegador.
+- **Rama correctiva:** `scripts/task check` correcto (491 pruebas,
+  una omitida, cero fallos o errores, build correcto). Playwright
+  `templates-schemes.spec.ts` y `astra-j-frontend.spec.ts`: 26/26
+  entre pruebas directas y dobles HTTP, aparte del recorrido real anterior.
+
 ## Corrección E/F de la auditoría Astra — restauración profunda y destino limpio (fase 3 backend, 2026-12-15)
 
 - Alcance: solo backend (`Backup`, tests PG17 reales y esta nota). Sin

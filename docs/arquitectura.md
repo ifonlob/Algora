@@ -498,8 +498,19 @@ revisiones. El formato es una instantánea privada, no un API de intercambio ni 
 dos espacios. Excluye la caché, los trabajos de importación y la configuración
 secreta. La restauración valida el formato y las relaciones en una transacción;
 `learning_observation` forma parte de `PERSONAL` (espacio vacío y borrado).
+La validación previa a escribir es profunda por versión: coherencia de
+sesión/revisión/lenguaje y tiempos en observaciones, decisión/categoría/
+clasificación según la captura vigente, testigo válido en `execution_case` u
+`official_result` AC de la copia para toda observación `INCLUDED`, `D` y
+`anchor_key` de `elo_anchor` según `elo-v1`/`EloShadow.anchorKey`, y enlaces
+de `practice_session`, `execution_case` y `official_result` al mismo reto u
+a su ejecución/revisión; los campos ausentes en copias viejas se omiten.
 `Backup.restore` considera ocupadas también las preferencias distintas de las
-predeterminadas. Las lee bajo el mismo bloqueo exclusivo de `workspace` que
+predeterminadas —con una excepción: un destino cuya única personalidad sean
+impresiones automáticas mostradas (`adaptive_decision` con captura
+`shown` de `dashboardMain`, sin ninguna elección) no bloquea la restauración
+y esas filas se sustituyen dentro de la misma transacción; una elección o una
+captura explícita sí mantienen el rechazo—. Las lee bajo el mismo bloqueo exclusivo de `workspace` que
 usa el guardado de preferencias. Si el guardado se confirma primero, se
 rechaza la restauración; si la restauración gana, el guardado con la
 generación anterior se rechaza. Los valores predeterminados explícitos se

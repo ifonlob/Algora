@@ -261,7 +261,15 @@ function WorkbenchInner({ detail, refresh, importJob, pollImport, id, workspace,
                 run ? 'Sin veredicto de prueba' : 'Sin ejecutar'}
               {run && !matchesEditor && (passedPublic || passedExtra || hasErrors) ? ' · revisión anterior' : ''}
             </Chip>
-            <Chip>{official ? `Oficial: ${official.verdict} declarado` : 'Oficial: no registrado'}</Chip>
+            {recentOfficial.error && !official ? <>
+              <Chip tone="warn">Oficial: no disponible</Chip>
+              <button className="button compact" type="button" onClick={recentOfficial.reload}>
+                <RotateCw size={14}/> Reintentar oficial</button>
+            </> : recentOfficial.loading && !official ? <Chip>Oficial: consultando…</Chip>
+              : official ? <Chip tone={official.verdict === 'AC' ? 'ok' : 'neutral'}>
+                {`Oficial: ${official.verdict} declarado · revisión ${official.revisionId.slice(0, 8)} · ${official.date}`}
+              </Chip>
+              : <Chip>Oficial: no registrado</Chip>}
           </div>
         </div>
         <div className="actions wrap">

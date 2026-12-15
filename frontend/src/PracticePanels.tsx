@@ -182,12 +182,13 @@ export function History({ id, workspace, language, draftCode, canRestore, onRest
         <button className="button" onClick={() => onRun(run.id)}>Ver resultado</button></li>)}</ul>
     </>}
     <h3>Resultado oficial</h3>
-    {!official.value?.length ? <p className="muted">No hay un resultado oficial registrado.</p> :
+    {official.error ? <LoadState error={official.error} retry={official.reload}/> :
+      !official.value ? <p className="muted" role="status">Consultando resultados oficiales…</p> :
+      !official.value.length ? <p className="muted">No hay un resultado oficial registrado.</p> :
       <ul className="records">{official.value.map(item => <li key={item.id}>
         <div><strong>{item.verdict} · Declarado por mí</strong><p>{item.date} · {item.reference}</p>
           <small className="mono">Revisión {item.revisionId.slice(0, 8)}</small></div>
       </li>)}</ul>}
-    {official.error && <Notice error>{official.error}</Notice>}
     <div className="stack">
       <button className="button primary" type="button" disabled={!selection || working}
         onClick={() => setConfirmQuickAc(true)}>Confirmar aceptación del juez</button>

@@ -75,8 +75,10 @@ class EloShadowTest {
     void cleanup() {
         jdbc.update("DELETE FROM elo_shadow_snapshot");
         jdbc.update("DELETE FROM elo_anchor");
+        jdbc.update("DELETE FROM official_result");
         jdbc.update("DELETE FROM learning_observation");
         jdbc.update("DELETE FROM practice_session");
+        jdbc.update("DELETE FROM revision");
         jdbc.update("DELETE FROM study");
         jdbc.update("DELETE FROM problem_source");
         jdbc.update("DELETE FROM problem");
@@ -109,17 +111,27 @@ class EloShadowTest {
                              String concept, String reviewedSource, String classificationSourceVersion,
                              String classificationVersion, OffsetDateTime finishedAt) {
         UUID sessionId = UUID.randomUUID();
+        // Testigo oficial AC genuino (E): una INCLUDED sin testigo válido ya
+        // no supera la validación de exportación/restauración.
+        var officialId = UUID.randomUUID();
+        var witnessRevision = UUID.randomUUID();
+        jdbc.update("INSERT INTO revision(id,problem_id,code,name,kind,language) "
+                + "VALUES (?,?, 'class Solution {}','Testigo','RUN','JAVA')", witnessRevision, problemId);
+        jdbc.update("INSERT INTO official_result(id,problem_id,revision_id,verdict,submitted_on,reference) "
+                + "VALUES (?, ?, ?, 'AC', ?, 'ref-testigo')", officialId, problemId, witnessRevision,
+                finishedAt.toLocalDate());
+        String evidence = "[{\"officialId\":\"" + officialId + "\",\"outcome\":\"AC\"}]";
         jdbc.update("""
-                INSERT INTO practice_session(id,problem_id,goal,minutes,review,reflection,autonomous,started_at,finished_at)
-                VALUES (?,?,'',25,false,'reflexión sintética',true,?,?)
-                """, sessionId, problemId, finishedAt.minusHours(1), finishedAt);
+                INSERT INTO practice_session(id,problem_id,revision_id,goal,minutes,review,reflection,autonomous,started_at,finished_at)
+                VALUES (?,?,?,'',25,false,'reflexión sintética',true,?,?)
+                """, sessionId, problemId, witnessRevision, finishedAt.minusHours(1), finishedAt);
         jdbc.update("""
-                INSERT INTO learning_observation(session_id,problem_id,started_at,finished_at,is_review,
+                INSERT INTO learning_observation(session_id,problem_id,revision_id,started_at,finished_at,is_review,
                     reflection_length,concept,classification_status,classification_source_version,
                     classification_version,reviewed_source,policy_version,decision,category,reasons,evidence)
-                VALUES (?,?,?, ?,false,10,?,?,?,?,?, 'oportunidades-v1',?,?,'["ok"]'::jsonb,'[]'::jsonb)
-                """, sessionId, problemId, finishedAt.minusHours(1), finishedAt, concept, status,
-                classificationSourceVersion, classificationVersion, reviewedSource, decision, category);
+                VALUES (?,?,?,?,?,false,10,?,?,?,?,?, 'oportunidades-v1',?,?,'["ok"]'::jsonb,CAST(? AS jsonb))
+                """, sessionId, problemId, witnessRevision, finishedAt.minusHours(1), finishedAt, concept, status,
+                classificationSourceVersion, classificationVersion, reviewedSource, decision, category, evidence);
         return sessionId;
     }
 

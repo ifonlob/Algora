@@ -13,6 +13,16 @@ import { Chip, Empty, LoadState, Notice, ProblemLink, Title, timestamp } from '.
 
 type SettingsProps = { workspace: Workspace; onWorkspace: (workspace: Workspace) => void };
 
+/** Resumen sin pistas derivado del dato real: no afirma evidencia si las habilidades no la muestran. */
+function BlindSkillsSummary({ dashboard }: { dashboard: Dashboard }) {
+  const hasEvidence = dashboard.skills.some(skill =>
+    skill.practiced.length > 0 || skill.autonomous.length > 0 || skill.reviewed.length > 0);
+  return <p>{hasEvidence
+    ? 'Hay evidencia de práctica registrada en los últimos 60 días.'
+    : 'Aún no hay evidencia de práctica registrada en los últimos 60 días.'}{' '}
+    En el modo sin pistas no se identifican los conceptos ni sus niveles; desactívalo en Ajustes para ver este detalle.</p>;
+}
+
 export function Progress({ workspace, onWorkspace, blind }: SettingsProps & { blind: boolean }) {
   const data = useRemote<Dashboard>('/learning/experiment/dashboard/main');
   const [error, setError] = useState('');
@@ -39,8 +49,7 @@ export function Progress({ workspace, onWorkspace, blind }: SettingsProps & { bl
       </section>
       <section className="panel settings-panel">
         <h2>Habilidades</h2>
-        {blind ? <p>Hay evidencia de práctica registrada en los últimos 60 días. En el modo sin pistas no se identifican
-          los conceptos ni sus niveles; desactívalo en Ajustes para ver este detalle.</p> : <>
+        {blind ? <BlindSkillsSummary dashboard={dashboard}/> : <>
         <p>Se consideran los últimos 60 días. Los niveles más altos requieren varias prácticas, reflexiones y un repaso posterior.</p>
         <div className="table-scroll"><table><thead><tr><th scope="col">Habilidad</th><th scope="col">Evidencia observada</th><th scope="col">Retos practicados</th></tr></thead>
           <tbody>{dashboard.skills.map(skill => <tr key={skill.name}><th scope="row">{skill.name}</th><td>{skill.level}</td>

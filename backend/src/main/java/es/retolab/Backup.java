@@ -119,12 +119,31 @@ class Backup {
                 preferences.concepts(), preferences.intervals(), false, preferences.dismissed(), preferences.recommender());
         return db.replace(generation, () -> {
             requireIdle();
+            // F (AUDITORIA-ASTRA): la impresión automática mostrada
+            // (model_versions.capture = CAPTURE_SHOWN, la que crea
+            // GET /learning/experiment/dashboard/main al abrir Inicio) sin
+            // ninguna adaptive_choice no es actividad del usuario y no bloquea
+            // la restauración: se sustituye atómicamente dentro de esta misma
+            // transacción por las filas de la copia (reemplazar el cuaderno).
+            // Decisión: cualquier adaptive_choice, una captura explícita del
+            // usuario (PUT /decisions, incluidas las legadas sin sufijo, que
+            // cuentan como explícitas) o el resto de tablas PERSONAL sí
+            // mantienen el rechazo de espacio ocupado.
+            boolean onlyShownDecisions = PERSONAL.stream()
+                    .filter(table -> !"adaptive_decision".equals(table))
+                    .noneMatch(this::hasRows)
+                    && !Boolean.TRUE.equals(db.sql.queryForObject(
+                        "SELECT EXISTS(SELECT 1 FROM adaptive_decision "
+                                + "WHERE COALESCE(model_versions->>'capture','') <> ?)",
+                        Boolean.class, AdaptiveDecisions.CAPTURE_SHOWN));
             if (!Learning.Preferences.defaults().equals(learning.workspace().preferences())
-                    || PERSONAL.stream().anyMatch(this::hasRows)
+                    || !onlyShownDecisions
                     || Boolean.TRUE.equals(db.sql.queryForObject(
                         "SELECT EXISTS(SELECT 1 FROM test_case WHERE origin<>'PUBLIC')", Boolean.class))) {
                 throw Api.conflict("La restauración requiere un espacio sin datos personales. Exporta el trabajo actual antes de vaciarlo.");
             }
+            db.sql.update("DELETE FROM adaptive_decision WHERE model_versions->>'capture' = ?",
+                    AdaptiveDecisions.CAPTURE_SHOWN);
             // Conserva una única instantánea coherente, incluidos los tests históricos y sus referencias.
             db.sql.update("DELETE FROM test_case");
             db.sql.update("DELETE FROM problem_source");
@@ -206,6 +225,17 @@ class Backup {
         }
         unique(rows, "learning_observation", invalid, "id");
         unique(rows, "learning_observation", invalid, "session_id");
+        // E (AUDITORIA-ASTRA): mapas de la copia para validar coherencia de
+        // contenido (no solo existencia) ANTES de escribir nada.
+        var revisionsById = new java.util.HashMap<String, JsonNode>();
+        rows.path("revision").forEach(r -> revisionsById.put(r.path("id").asText(), r));
+        var executionsById = new java.util.HashMap<String, JsonNode>();
+        rows.path("execution").forEach(r -> executionsById.put(r.path("id").asText(), r));
+        var attemptsById = new java.util.HashMap<String, JsonNode>();
+        rows.path("execution_case").forEach(r -> {
+            String attempt = r.path("attempt_id").asText();
+            if (!attempt.isBlank()) attemptsById.put(attempt, r);
+        });
         // PK/FK principales del resto de tablas (rechazo antes de escribir).
         unique(rows, "problem_source", invalid, "problem_id", "fingerprint");
         unique(rows, "test_case", invalid, "id");
@@ -226,8 +256,13 @@ class Backup {
         // reto. Las FK diferidas de V15 hacen el resto al confirmar.
         idsOf(rows, "official_result", "id", invalid);
         var officialProblemById = new java.util.HashMap<String, Integer>();
-        rows.path("official_result").forEach(r -> officialProblemById.put(
-                r.path("id").asText(), r.path("problem_id").asInt(-1)));
+        var officialVerdictById = new java.util.HashMap<String, String>();
+        var officialsById = new java.util.HashMap<String, JsonNode>();
+        rows.path("official_result").forEach(r -> {
+            officialProblemById.put(r.path("id").asText(), r.path("problem_id").asInt(-1));
+            officialVerdictById.put(r.path("id").asText(), r.path("verdict").asText());
+            officialsById.put(r.path("id").asText(), r);
+        });
         var clientOperations = new java.util.HashSet<String>();
         rows.path("official_result").forEach(r -> {
             JsonNode operation = r.path("client_operation_id");
@@ -239,6 +274,15 @@ class Backup {
             if (!session.isMissingNode() && !session.isNull() && !session.asText().isBlank()) {
                 JsonNode linked = sessions.get(session.asText());
                 if (linked == null || linked.path("problem_id").asInt(-1) != r.path("problem_id").asInt(-2)) {
+                    throw invalid.get();
+                }
+            }
+            JsonNode officialRevision = r.path("revision_id");
+            if (!officialRevision.isMissingNode() && !officialRevision.isNull()
+                    && !officialRevision.asText().isBlank()) {
+                JsonNode linkedRevision = revisionsById.get(officialRevision.asText());
+                if (linkedRevision == null
+                        || linkedRevision.path("problem_id").asInt(-1) != r.path("problem_id").asInt(-2)) {
                     throw invalid.get();
                 }
             }
@@ -260,12 +304,164 @@ class Backup {
                 });
             }
         }
+        if (includes(version, "practice_session")) {
+            rows.path("practice_session").forEach(s -> {
+                JsonNode sessionRevision = s.path("revision_id");
+                if (!sessionRevision.isMissingNode() && !sessionRevision.isNull()
+                        && !sessionRevision.asText().isBlank()) {
+                    JsonNode linked = revisionsById.get(sessionRevision.asText());
+                    if (linked == null
+                            || linked.path("problem_id").asInt(-1) != s.path("problem_id").asInt(-2)) {
+                        throw invalid.get();
+                    }
+                }
+                if (present(s, "started_at") && present(s, "finished_at")) {
+                    try {
+                        if (OffsetDateTime.parse(s.path("finished_at").asText())
+                                .isBefore(OffsetDateTime.parse(s.path("started_at").asText()))) {
+                            throw invalid.get();
+                        }
+                    } catch (RuntimeException e) {
+                        if (e instanceof Api) throw e;
+                        throw invalid.get();
+                    }
+                }
+            });
+        }
+        rows.path("execution_case").forEach(c -> {
+            JsonNode execution = executionsById.get(c.path("execution_id").asText());
+            if (execution == null
+                    || execution.path("problem_id").asInt(-1) != c.path("problem_id").asInt(-2)) {
+                throw invalid.get();
+            }
+        });
         if (includes(version, "learning_observation")) {
             rows.path("learning_observation").forEach(r -> {
-                if (!sessions.containsKey(r.path("session_id").asText())
-                        || !problems.contains(r.path("problem_id").asText())) {
+                JsonNode session = sessions.get(r.path("session_id").asText());
+                if (session == null || !problems.contains(r.path("problem_id").asText())
+                        || session.path("problem_id").asInt(-1) != r.path("problem_id").asInt(-2)) {
                     throw invalid.get();
                 }
+                JsonNode revisionNode = r.path("revision_id");
+                JsonNode revision = null;
+                if (!revisionNode.isMissingNode() && !revisionNode.isNull()
+                        && !revisionNode.asText().isBlank()) {
+                    revision = revisionsById.get(revisionNode.asText());
+                    if (revision == null
+                            || revision.path("problem_id").asInt(-1) != r.path("problem_id").asInt(-2)) {
+                        throw invalid.get();
+                    }
+                }
+                // Idioma de la revisión si ambos están presentes (en v1 el
+                // lenguaje se normaliza a JAVA antes de validar y esta tabla
+                // ni siquiera forma parte de la copia).
+                if (revision != null && present(r, "language") && present(revision, "language")
+                        && !r.path("language").asText().equals(revision.path("language").asText())) {
+                    throw invalid.get();
+                }
+                if (present(r, "started_at") && present(r, "finished_at")) {
+                    try {
+                        if (OffsetDateTime.parse(r.path("finished_at").asText())
+                                .isBefore(OffsetDateTime.parse(r.path("started_at").asText()))) {
+                            throw invalid.get();
+                        }
+                    } catch (RuntimeException e) {
+                        if (e instanceof Api) throw e;
+                        throw invalid.get();
+                    }
+                }
+                // Coherencia decisión/categoría/clasificación/concepto según
+                // V8 y la captura vigente (Learning.captureObservation).
+                String decision = r.path("decision").asText();
+                String category = r.path("category").asText();
+                boolean included = "INCLUDED".equals(decision);
+                if (included) {
+                    if (!Set.of("AUTONOMOUS_SOLVED", "ASSISTED_SOLVED", "REVIEW").contains(category)) {
+                        throw invalid.get();
+                    }
+                    if (!present(r, "concept") || r.path("concept").asText().isBlank()) {
+                        throw invalid.get();
+                    }
+                    if (("AUTONOMOUS_SOLVED".equals(category) || "ASSISTED_SOLVED".equals(category))
+                            && !"REVIEWED".equals(r.path("classification_status").asText())) {
+                        throw invalid.get();
+                    }
+                } else if ("EXCLUDED".equals(decision)) {
+                    if (!"INSUFFICIENT_EVIDENCE".equals(category)) {
+                        throw invalid.get();
+                    }
+                } else {
+                    throw invalid.get();
+                }
+                JsonNode evidence = r.path("evidence");
+                if (evidence.isMissingNode() || !evidence.isArray()) {
+                    throw invalid.get();
+                }
+                boolean validWitness = false;
+                for (JsonNode item : evidence) {
+                    if (!item.isObject()) throw invalid.get();
+                    String outcome = item.path("outcome").asText();
+                    boolean captureOutcome = "MATCH".equals(outcome) || "AC".equals(outcome);
+                    if (item.hasNonNull("outcome") && !captureOutcome) throw invalid.get();
+                    // P1 (revisión independiente): ligadura del testigo a la
+                    // observación. Toda referencia afirmada debe existir en
+                    // la copia, ser del mismo problema, estar ligada a esta
+                    // observación y tener el outcome que produce la captura
+                    // (con attemptId ⇒ MATCH; solo officialId ⇒ AC; ambos ⇒
+                    // MATCH). Una referencia inválida rechaza la copia
+                    // aunque otro campo del mismo ítem sí sea válido.
+                    boolean claimedAttempt = item.hasNonNull("attemptId")
+                            && !item.path("attemptId").asText().isBlank();
+                    boolean claimedOfficial = item.hasNonNull("officialId")
+                            && !item.path("officialId").asText().isBlank();
+                    if (claimedAttempt) {
+                        if (!"MATCH".equals(outcome)) throw invalid.get();
+                        JsonNode attemptCase = attemptsById.get(item.path("attemptId").asText());
+                        if (attemptCase == null
+                                || attemptCase.path("problem_id").asInt(-1) != r.path("problem_id").asInt(-2)
+                                || !"MATCH".equals(attemptCase.path("result").path("outcome").asText())) {
+                            throw invalid.get();
+                        }
+                        if (item.hasNonNull("executionId")
+                                && !item.path("executionId").asText().equals(
+                                        attemptCase.path("execution_id").asText())) {
+                            throw invalid.get();
+                        }
+                        if (item.hasNonNull("testId")
+                                && !item.path("testId").asText().equals(
+                                        attemptCase.path("test_id").asText())) {
+                            throw invalid.get();
+                        }
+                    }
+                    if (claimedOfficial) {
+                        if (!claimedAttempt && !"AC".equals(outcome)) throw invalid.get();
+                        JsonNode official = officialsById.get(item.path("officialId").asText());
+                        if (official == null
+                                || official.path("problem_id").asInt(-1) != r.path("problem_id").asInt(-2)
+                                || !"AC".equals(official.path("verdict").asText())) {
+                            throw invalid.get();
+                        }
+                        // Si la copia trae los campos (generación V15: la
+                        // clave session_id está presente aunque sea null),
+                        // el AC debe ser el de la revisión de la observación
+                        // o el vinculado a su sesión, como en la captura.
+                        // En copias anteriores sin esos campos no se exige.
+                        if (official.has("session_id")) {
+                            boolean revisionMatches = r.hasNonNull("revision_id")
+                                    && official.hasNonNull("revision_id")
+                                    && official.path("revision_id").asText()
+                                            .equals(r.path("revision_id").asText());
+                            boolean sessionMatches = official.hasNonNull("session_id")
+                                    && official.path("session_id").asText()
+                                            .equals(r.path("session_id").asText());
+                            if (!revisionMatches && !sessionMatches) throw invalid.get();
+                        }
+                    }
+                    if (included && captureOutcome && (claimedAttempt || claimedOfficial)) {
+                        validWitness = true;
+                    }
+                }
+                if (included && !validWitness) throw invalid.get();
             });
         }
         if (version >= 4) {
@@ -296,8 +492,37 @@ class Backup {
                         || a.path("policy_version").asText().length() > 100) {
                     throw invalid.get();
                 }
+                // E: con elo-v1, D es exactamente el mapeo por nivel y la
+                // clave sigue la preferencia de EloShadow.anchorKey sobre
+                // los campos presentes de la fila (sin exigir campos
+                // ausentes/null en copias antiguas).
+                if (Elo.VERSION.equals(a.path("policy_version").asText())) {
+                    if (Double.compare(difficulty, Elo.INITIAL_V1.difficultyForLevel(level)) != 0) {
+                        throw invalid.get();
+                    }
+                    String expectedKey = null;
+                    for (String field : List.of("classification_version", "reviewed_source",
+                            "classification_source_version")) {
+                        JsonNode candidate = a.path(field);
+                        if (!candidate.isMissingNode() && !candidate.isNull() && candidate.isTextual()) {
+                            String text = candidate.asText();
+                            if (!text.isBlank() && text.length() <= 255) {
+                                expectedKey = text;
+                                break;
+                            }
+                        }
+                    }
+                    if (expectedKey != null && !expectedKey.equals(a.path("anchor_key").asText())) {
+                        throw invalid.get();
+                    }
+                }
             });
         }
+    }
+
+    private static boolean present(JsonNode row, String field) {
+        JsonNode value = row.path(field);
+        return !value.isMissingNode() && !value.isNull();
     }
 
     private static java.util.Set<String> idsOf(JsonNode rows, String table, String field,

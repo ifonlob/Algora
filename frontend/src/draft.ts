@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, ApiError, message, stored, writeStored } from './api';
 import type { Draft, Language } from './types';
 
-type Recovery = { version: string | null; code: string; at: number };
+type Recovery = { version: string | null; code: string; at: number; beforeTemplate?: boolean };
 type SaveState = 'clean' | 'pending' | 'saving' | 'saved' | 'local' | 'error' | 'conflict' | 'changed';
 
 const tabKey = 'retolab:draft-tab';
@@ -44,9 +44,15 @@ export function useDraft(id: number, generation: string, initial: Draft, templat
   // si no hay, se empieza en la plantilla de esta sesión (nunca en la de otra).
   const serverCode = !review && initial.version !== null ? initial.code ?? '' : null;
   const initialCode = backup?.code ?? serverCode ?? template;
-  const [recoveries] = useState(() => knowsReviewSession
+  const [copies, setCopies] = useState(() => knowsReviewSession
     ? otherRecoveries(prefix, key).filter(item => item.code !== initialCode) : []);
   const [code, setCode] = useState(initialCode);
+  const recoveries = copies.filter(item => !item.beforeTemplate);
+  const reviewCopies = copies.filter(item => item.beforeTemplate && item.code !== code);
+  // La procedencia importa: ni siquiera un respaldo idéntico a la plantilla es virgen.
+  const untouched = useRef(!backup && serverCode === null);
+  const changingTemplate = useRef(false);
+  const [pauseSave, setPauseSave] = useState(false);
   const initialConflict = !review && backup && backup.version !== initial.version && backup.code !== initial.code;
   const [state, setState] = useState<SaveState>(initialConflict ? 'conflict' :
     backup ? review ? 'local' : backup.code === serverCode ? 'saved' : 'pending'
@@ -89,7 +95,7 @@ export function useDraft(id: number, generation: string, initial: Draft, templat
   }, [backup, persist, review, serverCode]);
 
   const save = useCallback(async () => {
-    if (review || inFlight.current || state === 'conflict' || state === 'changed') return;
+    if (review || changingTemplate.current || inFlight.current || state === 'conflict' || state === 'changed') return;
     if (lastSaved.current === value.current) {
       clear(key); setState('saved'); return;
     }
@@ -125,12 +131,13 @@ export function useDraft(id: number, generation: string, initial: Draft, templat
   }, [generation, key, language, path, persist, prefix, readPath, review, state]);
 
   useEffect(() => {
-    if (state !== 'pending') return;
+    if (state !== 'pending' || pauseSave) return;
     const timer = window.setTimeout(() => void save(), 650);
     return () => window.clearTimeout(timer);
-  }, [code, save, state]);
+  }, [code, pauseSave, save, state]);
 
   function edit(next: string) {
+    untouched.current = false;
     value.current = next;
     setCode(next);
     persist(next);
@@ -139,6 +146,7 @@ export function useDraft(id: number, generation: string, initial: Draft, templat
   }
 
   function install(draft: Draft) {
+    untouched.current = draft.version === null;
     base.current = draft.version;
     lastSaved.current = draft.version === null ? null : draft.code ?? '';
     value.current = draft.version === null ? template : draft.code ?? '';
@@ -167,7 +175,38 @@ export function useDraft(id: number, generation: string, initial: Draft, templat
     }
   }
 
+  const templateBlocked = !knowsReviewSession || state === 'saving' || state === 'conflict' || state === 'changed';
+
+  async function replaceCode(next: string, fromTemplate: boolean,
+    prepare: (current: string, protect: boolean) => Promise<boolean>) {
+    if (templateBlocked || inFlight.current || changingTemplate.current) return false;
+    const current = value.current;
+    const protect = !untouched.current && current !== next;
+    changingTemplate.current = true;
+    setPauseSave(true);
+    try {
+      if (!await prepare(current, protect) || !active.current || current !== value.current) return false;
+      if (current === next) return true;
+      if (review && protect && !copies.some(item => item.beforeTemplate && item.code === current)) {
+        const copy = { version: null, code: current, at: Date.now(), beforeTemplate: true };
+        if (!writeStored(prefix + crypto.randomUUID(), copy)) {
+          setFailure('No se pudo respaldar el código anterior del repaso. El editor no ha cambiado.');
+          return false;
+        }
+        setCopies(items => [copy, ...items]);
+      }
+      edit(next);
+      untouched.current = fromTemplate;
+      setFailure('');
+      return true;
+    } finally {
+      changingTemplate.current = false;
+      setPauseSave(false);
+    }
+  }
+
   return { code, value, state, server, failure, backedUp, recoveries, edit, save, install, keepMine, recover,
+    templateBlocked, replaceCode, reviewCopies,
     discardLocalBackup, version: base.current };
 }
 
@@ -252,7 +291,8 @@ export function archivedLocalBackups(): LocalBackupItem[] {
 export function clearStoredBackups() {
   try {
     for (const key of Object.keys(localStorage)) {
-      if (key.startsWith('retolab:draft:') || key.startsWith('retolab:language:') || key.startsWith('retolab:archive:')) {
+      if (key.startsWith('retolab:draft:') || key.startsWith('retolab:language:') ||
+          key.startsWith('retolab:archive:') || key.startsWith('algora:submission:')) {
         localStorage.removeItem(key);
       }
     }

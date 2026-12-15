@@ -2133,3 +2133,51 @@ R-611; F-004–007, F-014/015, INV-01 y alcance parcial de E2E-02.
   batería completa del backend: **491 pruebas, 0 fallos, 0 errores,
   1 omitida** (`HybridShadowTest.readOnlyModelBenchmark`, gated
   preexistente), BUILD SUCCESS.
+
+## Flujo de práctica tras Astra
+
+2026-12-15 · base `c951db5` → `fix/flujo-practica-astra`. R-105/R-611,
+F-004–007 y F-010–014, F-017, NF-011, INV-01/04–06/14. En Chromium
+contra la instalación local, la elección de otro reto devolvía 409 por
+sesión activa, seleccionar EOF solo alteraba la previsualización y el AC
+solo aparecía en Historial. Las pruebas previas abrían el editor por URL,
+partían sin sesión conflictiva, pulsaban Aplicar y buscaban AC en Historial.
+
+**Reproducción de la regresión integrada.** Usar exclusivamente PostgreSQL
+17 desechable recién sembrado, con muestras de la selección inicial, API,
+runner aislado y web de la misma revisión. Esperar a que termine la importación.
+Desde `frontend`, indicar la URL y la generación comprobada de esa base:
+
+```bash
+RETOLAB_E2E_URL="$URL_DE_PRUEBA" ALGORA_E2E_GENERATION="$GENERACION_DE_PRUEBA" \
+  ./node_modules/.bin/playwright test tests/flujo-real.spec.ts --workers=1
+```
+
+Chromium, Java 21 para el servidor, Zulu 7u285 para las soluciones,
+Flyway V18, Bubblewrap y cgroups: **5/5**. Solo se sustituye el formulario
+del juez externo; el AC es una declaración de prueba. Resultados:
+
+- Inicio → recomendado 116 → escritura → Plan 217 → suspensión → retomar
+  116 → plantilla con revisión recuperable → MATCH → preparar envío →
+  editar y recargar → declarar AC anterior → reintentar → volver al
+  código aceptado → cierre sin repaso. En PostgreSQL, sesión `101a2621`,
+  revisión enviada `f467f8b8`, operación `eea61a1d`, una observación
+  `71a897ba` con ambos testigos. BKT contó una observación correcta,
+  Elo una aplicación y el híbrido reflejó la necesidad del concepto.
+  No se exige que cambie el primer recomendado.
+- AC sin ejecución en 635: un testigo oficial, `ASSISTED_SOLVED` sin
+  autonomía declarada, actualización de BKT y Elo, sin valoración FSRS.
+- Seis esquemas en Java, C y C++, lector rápido, recargas y revisión del
+  borrador vacío. El cambio de plantilla no acredita por sí solo que un
+  esqueleto sin completar resuelva el reto.
+- Repaso directo protegido hasta conocer la sesión, recuperación de código
+  local, otro repaso aislado, cancelación, cambio desde Inicio y Catálogo,
+  reintento de la misma decisión, pestaña obsoleta y dos reanudaciones
+  concurrentes (200/409). Una traza reveló que la lista de suspendidas
+  podía llegar antes que la activa: se espera a conocer ambas para retomar.
+
+Revisiones independientes de arquitectura y seguridad. Pruebas sobre
+pausas, testigos incompatibles y rollback de copias; limpieza de metadatos
+de envío verificada con borrado explícito en una base desechable aparte.
+La suite anterior de 45 casos de frontend incluye dobles HTTP y se
+contabiliza aparte. R-607 sigue pendiente: no se evaluó eficacia pedagógica.

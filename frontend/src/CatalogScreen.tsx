@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { sessionHref, useSessionSwitch } from './SessionSwitch';
 import { ArrowDownToLine, ArrowRight, BookOpen, CalendarClock, ChevronRight, CircleCheck, FolderOpen, RotateCw, Search, Star } from 'lucide-react';
 import { api, message, stored, useRemote, writeStored } from './api';
 import { Chip, Empty, LoadState, Notice, Pagination, ProblemLink, Title, levels, workName } from './ui';
@@ -65,6 +66,7 @@ export function Home({ blind = false }: { blind?: boolean }) {
     }
   }, [importStatus.value?.id, importStatus.value?.state, data.reload, coverage.reload]);
   const dashboard = data.value;
+  const sessions = useSessionSwitch(workspace.value, dashboard?.active, data.reload);
   const resume = dashboard?.resume;
   const [linkError, setLinkError] = useState('');
   const [failedSuggestion, setFailedSuggestion] = useState<Suggestion | null>(null);
@@ -86,15 +88,18 @@ export function Home({ blind = false }: { blind?: boolean }) {
           setLinkError('Tu cuaderno aún no está disponible para vincular la práctica; no se ha abierto el reto. Recarga el inicio e inténtalo de nuevo.');
           return;
         }
-        const session = await api<Session>(`/learning/experiment/decisions/${dashboard.decisionId}/choice`, {
-          method: 'PUT', generation: workspace.value.generation,
-          data: { family: suggestion.family, source: suggestion.policyVersion === 'hibrido-v2' ? 'HYBRID' : 'BASELINE',
-            problemId: suggestion.problemId },
+        const generation = workspace.value.generation;
+        await sessions.change({
+          problemId: suggestion.problemId, review: suggestion.family === 'REVIEW',
+          create: () => api<Session>(`/learning/experiment/decisions/${dashboard.decisionId}/choice`, {
+            method: 'PUT', generation,
+            data: { family: suggestion.family, source: suggestion.policyVersion === 'hibrido-v2' ? 'HYBRID' : 'BASELINE',
+              problemId: suggestion.problemId },
+          }),
         });
-        window.location.hash = `/reto/${session.problemId}${session.review || suggestion.family === 'REVIEW' ? '?repaso=1' : ''}`;
         return;
       }
-      window.location.hash = `/reto/${suggestion.problemId}${suggestion.family === 'REVIEW' ? '?repaso=1' : ''}`;
+      await sessions.change({ problemId: suggestion.problemId, review: suggestion.family === 'REVIEW' });
     } catch (issue) {
       setFailedSuggestion(suggestion);
       setLinkError(`No se pudo vincular tu práctica con la recomendación mostrada y sigues en Inicio. ${message(issue)}`);
@@ -107,6 +112,10 @@ export function Home({ blind = false }: { blind?: boolean }) {
     <Title title="Tu espacio de práctica" action={<a className="button" href="#/catalogo"><BookOpen size={17}/> Explorar catálogo</a>}>
       Resuelve retos en Java, C o C++, comprueba tus ejemplos y retoma cada intento donde lo dejaste.
     </Title>
+    {sessions.controls}
+    {dashboard?.active && <div className="session-bar"><a className="inline-link" href={sessionHref(dashboard.active)}>
+      Continuar o finalizar #{dashboard.active.problemId}</a></div>}
+    {sessions.suspendedList}
     <div className="home-top">
       <section className="continue">
         <div className="continue-copy">
@@ -123,9 +132,10 @@ export function Home({ blind = false }: { blind?: boolean }) {
       <section className="panel review-card">
         <div className="section-heading"><span className="section-icon"><CalendarClock size={20}/></span><h2>Repasos pendientes</h2></div>
         {!dashboard ? <LoadState error={data.error} retry={data.reload} /> : dashboard.reviews.length ? <ul className="simple-list">
-          {dashboard.reviews.slice(0, 3).map(item => <li key={item.id}><a href={`#/reto/${item.id}?repaso=1`}>
+          {dashboard.reviews.slice(0, 3).map(item => <li key={item.id}><button className="text-button" disabled={!workspace.value || sessions.busy}
+            onClick={() => void sessions.change({ problemId: item.id, review: true })}>
             <span><span className="mono muted">#{item.id}</span> {item.title}</span><ChevronRight size={16}/>
-          </a></li>)}
+          </button></li>)}
         </ul> : <div className="review-empty"><CircleCheck size={18}/><div><strong>Estás al día</strong><p>Programa un repaso después de una sesión y aparecerá aquí cuando toque.</p></div></div>}
         <a className="inline-link" href="#/plan">Ver plan de práctica <ArrowRight size={16}/></a>
       </section>

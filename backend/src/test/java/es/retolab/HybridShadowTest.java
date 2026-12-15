@@ -519,6 +519,12 @@ class HybridShadowTest {
         var choice = new AdaptiveDecisions.Selection("REINFORCE", AdaptiveDecisions.Source.BASELINE, 609501);
         var session = decisions.start(generation, id, choice);
         assertThat(decisions.start(generation, id, choice).id()).isEqualTo(session.id());
+        learning.pauseSession(session.id(), generation);
+        assertThatThrownBy(() -> decisions.start(generation, id, choice))
+                .isInstanceOfSatisfying(Api.class, e -> assertThat(e.status).isEqualTo(409));
+        assertThat(decisions.followUp(id).outcome()).isEqualTo(AdaptiveDecisions.Outcome.PENDING);
+        assertThat(learning.resumeSession(session.id(), generation)).isEqualTo(session);
+        assertThat(decisions.start(generation, id, choice)).isEqualTo(session);
         assertThat(decisions.followUp(id).outcome()).isEqualTo(AdaptiveDecisions.Outcome.PENDING);
         var chosenAt = jdbc.queryForObject("SELECT chosen_at FROM adaptive_choice WHERE decision_id=?",
                 OffsetDateTime.class, id);

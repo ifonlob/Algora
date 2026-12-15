@@ -329,6 +329,19 @@ class WorkspaceApi {
         return learning.startSession(workspace, request);
     }
 
+    @GetMapping("/sessions/paused")
+    List<Learning.Session> pausedSessions() { return learning.pausedSessions(); }
+
+    @PutMapping("/sessions/{id}/pause")
+    Learning.Session pauseSession(@PathVariable UUID id, @RequestHeader(Api.WORKSPACE) UUID workspace) {
+        return learning.pauseSession(id, workspace);
+    }
+
+    @PutMapping("/sessions/{id}/resume")
+    Learning.Session resumeSession(@PathVariable UUID id, @RequestHeader(Api.WORKSPACE) UUID workspace) {
+        return learning.resumeSession(id, workspace);
+    }
+
     @PutMapping("/sessions/{id}")
     Learning.Session endSession(@PathVariable UUID id, @RequestHeader(Api.WORKSPACE) UUID workspace,
                                 @Valid @RequestBody Learning.EndSession request) {

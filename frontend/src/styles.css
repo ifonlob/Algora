@@ -360,6 +360,8 @@ tbody td { color: var(--muted); }
 .tutor-body { display: grid; gap: .75rem; padding-top: .27rem; }
 .tutor-answer { border: 1px solid var(--line); border-radius: 8px; background: var(--inset); padding: .72rem; display: grid; gap: .47rem; }
 .session-bar { border: 1px solid var(--line); background: var(--surface); border-radius: 8px; padding: .5rem .7rem; font-size: .86rem; }
+.practice-dialog { width: min(34rem, 94vw); border: 1px solid var(--line); border-radius: var(--radius); padding: 1.25rem; background: var(--surface); color: var(--ink); }
+.practice-dialog::backdrop { background: rgb(12 22 48 / 55%); }
 .session-finish .stack { padding-top: .45rem; }
 .mobile-tabs { display: none; }
 

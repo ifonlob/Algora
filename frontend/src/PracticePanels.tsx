@@ -49,6 +49,7 @@ export function Notebook({ study, onSave, detail, blind, savingStudy }: {
       inputScheme: (e.target.value || null) as Scheme | null,
     })}><option value="">Usar sugerencia del catálogo</option>
       {Object.entries(schemeName).map(([v, name]) => <option value={v} key={v}>{name}</option>)}</select></label>
+    <p className="muted">Guardar esta preferencia no sustituye tu código. Para cambiar el editor, elige el esquema en Plantillas.</p>
     <details><summary>Importar enunciado personal</summary>
       <p className="muted">Pega texto que puedas conservar para tu práctica. Puedes incluir entrada, salida y restricciones. Se guarda como texto.</p>
       <label>Enunciado privado<textarea rows={5} maxLength={24000} value={values.privateStatement}
@@ -82,11 +83,12 @@ export function Notebook({ study, onSave, detail, blind, savingStudy }: {
 
 function tags(input: string) { return [...new Set(input.split(',').map(value => value.trim()).filter(Boolean))].slice(0, 12); }
 
-export function History({ id, workspace, language, draftCode, canRestore, onRestore, onRun, reviewMode, onOfficial,
+export function History({ id, workspace, language, draftCode, canRestore, onRestore, onRun, reviewMode, official,
   sessionId }: {
   id: number; workspace: Workspace; language: Language; draftCode: (language: Language) => string;
   canRestore: (language: Language) => boolean;
-  onRestore: (revision: Revision) => Promise<void>; onRun: (id: string) => void; reviewMode: boolean; onOfficial: () => void;
+  onRestore: (revision: Revision) => Promise<void>; onRun: (id: string) => void; reviewMode: boolean;
+  official: ReturnType<typeof useRemote<Official[]>>;
   sessionId?: string | null;
 }) {
   const base = `/problems/${id}`;
@@ -94,7 +96,6 @@ export function History({ id, workspace, language, draftCode, canRestore, onRest
   const [show, setShow] = useState(!reviewMode);
   const revisions = useRemote<Revision[]>(show ? `${base}/revisions?page=${page}` : null);
   const runs = useRemote<Run[]>(show ? `${base}/runs?page=${page}` : null);
-  const official = useRemote<Official[]>(`${base}/official`);
   const [selection, select] = useState('');
   const revision = useRemote<Revision>(selection ? `${base}/revisions/${selection}` : null);
   const selected = revision.value;
@@ -131,7 +132,7 @@ export function History({ id, workspace, language, draftCode, canRestore, onRest
         reference: 'Confirmación rápida desde el editor', clientOperationId,
         ...(sessionId ? { sessionId } : {}),
       } });
-      official.reload(); onOfficial(); setConfirmQuickAc(false); setQuickOperation(null);
+      official.reload(); setConfirmQuickAc(false); setQuickOperation(null);
       setStatus({ error: false, text: `Aceptación del juez (AC) registrada para la revisión ${selection.slice(0, 8)}, con fecha de hoy. `
         + `Si hay una sesión abierta, su vinculación con esta revisión depende de cerrar esa sesión con ese mismo código; `
         + 'el registro por sí solo no garantiza aprendizaje automático. Ya aparece en la lista oficial.' });
@@ -207,7 +208,7 @@ export function History({ id, workspace, language, draftCode, canRestore, onRest
         await api(`${base}/official`, { ...write, data: { revisionId: selection, verdict, date, reference,
           clientOperationId, ...(sessionId ? { sessionId } : {}) } });
         setDeclareOperation(null);
-        official.reload(); onOfficial(); setReference('');
+        official.reload(); setReference('');
       }, 'Resultado oficial declarado.'); }}>
         <p className="muted">Selecciona arriba la revisión exacta que enviaste al juez.</p>
         <div className="form-grid">

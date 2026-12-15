@@ -196,6 +196,8 @@ Conservar tema y tamaño de fuente del editor en el navegador. El tema de CodeMi
 
 ### Acciones
 
+Junto a «Ejecutar muestras», mostrar «Enviar al juez» y «Confirmar aceptación del juez». La declaración manual permite inspeccionar la revisión antes de aceptar. En Plantillas, indicar que elegir aplica; en Notas, que la preferencia no sustituye el código. Ante otra sesión activa, explicar en el diálogo qué se conserva al suspenderla. El repaso sin sesión identificada es una vista previa de solo lectura.
+
 Distinguir ejecutar muestras, ejecutar entrada personalizada, cancelar y exportar según lo que exista. No etiquetar una ejecución local como envío oficial. Documentar atajos reales y no interceptar los del navegador o tecnologías de asistencia sin una razón clara.
 
 ### Pruebas y resultados

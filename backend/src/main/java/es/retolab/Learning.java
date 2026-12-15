@@ -170,9 +170,20 @@ class Learning {
      */
     record HybridSource(int problemId, String title, String family, String primaryConcept,
                         LocalDate reviewAt, OffsetDateTime lastActivityAt, int baseOrder) {}
-    /** Foto de datos del comparador sombra R-609: pools v2, sugerencias v2 elegidas y preferencias. */
+    /**
+     * Foto de datos del comparador sombra R-609: pools v2, sugerencias v2
+     * elegidas y preferencias. {@code fsrsByProblem} (K1) es la única lectura
+     * FSRS de la foto, por problema elegible sin fecha vigente: la consumen
+     * el pool REVIEW de {@link #hybridSnapshot} y {@code HybridShadow} sin
+     * releer {@code FsrsShadow.readState} para el mismo candidato.
+     */
     record HybridSnapshot(List<HybridSource> candidates, List<Suggestion> v2Suggestions,
-                          Preferences preferences, OffsetDateTime computedAt, boolean coldStart) {}
+                          Preferences preferences, OffsetDateTime computedAt, boolean coldStart,
+                          Map<Integer, FsrsShadow.ProblemShadow> fsrsByProblem) {
+        HybridSnapshot {
+            fsrsByProblem = fsrsByProblem == null ? Map.of() : Map.copyOf(fsrsByProblem);
+        }
+    }
     private record ActivityData(Challenge resume, List<Challenge> due, Map<Integer, LocalDate> dueDates,
                                 List<Activity> activity, List<Skill> skills, List<Observation> observations) {}
     private record SessionEvidence(int problemId, boolean subsequentReview) {}
@@ -650,9 +661,12 @@ class Learning {
                 SELECT p.id,p.title,st.review_at FROM draft d JOIN problem p ON p.id=d.problem_id
                 LEFT JOIN study st ON st.problem_id=p.id ORDER BY d.updated_at DESC LIMIT 1
                 """, this::challenge);
+        // I1: sin LIMIT previo al filtro de elegibilidad de computeSuggestions
+        // (muestra, nivel, no aparcado): truncar aquí expulsaba vencidos
+        // activos tras 40 aparcados. Se leen todos en el mismo orden.
         List<Challenge> due = db.sql.query("""
                 SELECT p.id,p.title,st.review_at FROM study st JOIN problem p ON p.id=st.problem_id
-                WHERE st.review_at<=CURRENT_DATE ORDER BY st.review_at,p.id LIMIT 40
+                WHERE st.review_at<=CURRENT_DATE ORDER BY st.review_at,p.id
                 """, this::challenge);
         var recent = activityEvidence();
         Set<Integer> autonomous = new HashSet<>();
@@ -719,9 +733,17 @@ class Learning {
                     reviewDates.put(row.getInt(1), row.getObject(2, LocalDate.class));
                     return null;
                 });
+        // K1: una sola lectura FSRS por elegible sin fecha vigente en esta foto.
+        var fsrsByProblem = new HashMap<Integer, FsrsShadow.ProblemShadow>();
+        for (Eligible eligible : computation.eligible()) {
+            int problemId = eligible.activity().problem().id();
+            if (reviewDates.get(problemId) == null) {
+                fsrsByProblem.put(problemId, fsrs.readState(problemId, computedAt));
+            }
+        }
         var candidates = new ArrayList<HybridSource>();
         addReviewPool(candidates, computation, reviewDates,
-                computedAt.withOffsetSameInstant(java.time.ZoneOffset.UTC).toLocalDate(), computedAt);
+                computedAt.withOffsetSameInstant(java.time.ZoneOffset.UTC).toLocalDate(), fsrsByProblem);
         addPool(candidates, Hybrid.FAMILY_REINFORCE, computation.reinforcePool(), reviewDates);
         addPool(candidates, Hybrid.FAMILY_NEXT, computation.nextPool(), reviewDates);
         boolean cold = candidates.isEmpty() && data.activity().stream().allMatch(a -> a.runs().isEmpty());
@@ -773,7 +795,7 @@ class Learning {
                 addPool(candidates, Hybrid.FAMILY_NEXT, starters, reviewDates);
             }
         }
-        return new HybridSnapshot(List.copyOf(candidates), computation.suggestions(), prefs, computedAt, cold);
+        return new HybridSnapshot(List.copyOf(candidates), computation.suggestions(), prefs, computedAt, cold, fsrsByProblem);
     }
 
     private static void addPool(List<HybridSource> candidates, String family, List<Eligible> pool,
@@ -788,7 +810,7 @@ class Learning {
 
     private void addReviewPool(List<HybridSource> candidates, SuggestionComputation computation,
                                Map<Integer, LocalDate> reviewDates, LocalDate today,
-                               OffsetDateTime computedAt) {
+                               Map<Integer, FsrsShadow.ProblemShadow> fsrsByProblem) {
         record Due(Eligible eligible, LocalDate effective) {}
         var entries = new ArrayList<Due>();
         var conventional = new HashSet<Integer>();
@@ -805,8 +827,8 @@ class Learning {
             if (reviewDates.get(problemId) != null) {
                 continue; // fecha vigente presente (futura incluida): manda y nunca se sustituye por FSRS
             }
-            var shadow = fsrs.readState(problemId, computedAt);
-            if (!FsrsShadow.STATUS_CON_PROPUESTA.equals(shadow.status())
+            var shadow = fsrsByProblem.get(problemId);
+            if (shadow == null || !FsrsShadow.STATUS_CON_PROPUESTA.equals(shadow.status())
                     || shadow.proposedReviewAt() == null
                     || shadow.proposedReviewAt().isAfter(today)) {
                 continue; // sin valoración utilizable o propuesta aún futura

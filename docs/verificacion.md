@@ -1991,3 +1991,58 @@ Secuencia reproducida en PostgreSQL desechable, con las cabeceras de escritura d
   Testcontainers, Maven offline): **481 pruebas, 0 fallos, 0 errores,
   1 omitida** (`HybridShadowTest.readOnlyModelBenchmark`, gated
   preexistente), BUILD SUCCESS. Sin commits.
+
+## Bloque final I + J-backend + K (auditoría Astra, 2026-12-15)
+
+- Alcance: solo backend Java/PostgreSQL (`Learning`, `FsrsShadow`,
+  `HybridShadow`, `AdaptiveDecisionApi`, `AdaptiveDecisions`,
+  `RankingEvaluation`) y sus tests; sin frontend, sin migraciones y sin
+  commits. Base `992fb84`.
+- I1 (cola sin truncar): `Learning.activityData` ya no lleva `LIMIT 40` en
+  la consulta de vencidos previa al filtro de elegibilidad de
+  `computeSuggestions`. RED: 40 aparcados vencidos + 1 activo vencido ⇒ el
+  activo no aparecía en `reviews` ni en la sugerencia `REVIEW`. GREEN:
+  `RecommendationsTest#fortyParkedDueProblemsDoNotHideThe41stActiveDueProblem`.
+- I2+K2 (listado FSRS por el corte y por lotes): `FsrsShadow.report` sin
+  problema filtra por `finished_at < computedAt` (estricto) antes de contar
+  y limitar a 200, lee todas las valoraciones disponibles en una sola
+  consulta agrupada en memoria (replay con el orden `finished_at`/UUID sin
+  signo de PostgreSQL) y los `review_at` en una sola consulta. RED: corte
+  con valoraciones solo posterior y exactamente en el corte ⇒ total 3 en vez
+  de 1. GREEN:
+  `FsrsShadowTest#listingUniverseIsFilteredByCutBeforeCounting` (la igualdad
+  exacta sigue fuera) y `listingIsBoundedAt200WithTotalAndTruncated` con el
+  fixture sembrado antes del corte (201/200 tras el corte).
+- J-backend (explicaciones honestas): «toca repasar este ejercicio» solo
+  con factor `repaso == 1.0`; «Exploración inicial…» solo con `coldStart`
+  real de la familia; fuera de frío y sin frase sobre umbral, texto neutro
+  sobre clasificación del catálogo y señales disponibles, sin afirmar
+  ausencia de evidencia. `fallbackReason` (nombre de la excepción) sale del
+  JSON público de `dashboardMain`; el motivo sigue en el log. RED: fecha a
+  30 días (urgencia ≈0,667) producía «toca repasar…» y el fallback exponía
+  `fallbackReason`. GREEN: tres regresiones nuevas en `HybridShadowTest`
+  (futura neutra, vencida a 1.0, frío) y `$.fallbackReason` ausente en
+  `persistentReadFailureKeepsFallbackAndBoundsRetries`.
+- K1 (lectura FSRS única por foto): `Learning.hybridSnapshot` calcula una
+  vez el mapa problema→`ProblemShadow` de los elegibles sin fecha vigente,
+  lo pasa a `addReviewPool` y lo expone en `HybridSnapshot`;
+  `HybridShadow` lo consume sin releer. Mismo ranking: la batería de
+  `HybridShadowTest` pasa sin cambiar expectativas, salvo el fixture de
+  pausa de `restoreBetweenModelReadsKeepsOneCompleteGeneration`, que ahora
+  inyecta el `FsrsShadow` pausado en `Learning` (donde ocurre la única
+  lectura) conservando la aserción de generación completa.
+- K3 (cohortes): `AdaptiveDecisions.evaluate` incluye
+  `model_versions.observations` en la clave de cohorte
+  (`…:obs=<valor|sin-registrar>`) y `RankingEvaluation.Result` lleva el
+  campo constante `measure` = «coincidencia con la elección registrada».
+  RED: `measure()` inexistente (error de compilación del test nuevo).
+  GREEN: `evaluateSeparatesObservationsVersionAndDeclaresChoiceMatchMeasure`
+  (dos decisiones idénticas salvo versión de observaciones en cohortes
+  separadas) y expectativas de cohorte actualizadas en los tests de
+  frío/origen mostrado.
+- Ejecución (JDK 21, PostgreSQL 17 vía Testcontainers, Maven offline):
+  dirigidas `RecommendationsTest,FsrsShadowTest,FsrsShadowReplayTest,
+  HybridShadowTest,TemporalEvaluationTest,HybridTest` verdes tras el ajuste
+  del fixture K1; batería completa `./mvnw -o test`: **487 pruebas
+  (+6 sobre las 481 de la base), 0 fallos, 0 errores, 1 omitida**
+  (`readOnlyModelBenchmark`, gated preexistente), BUILD SUCCESS.

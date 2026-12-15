@@ -626,7 +626,14 @@ ancla en el último cierre valorado, nunca en `computedAt`.
 **Fallback honesto y comparación.** Sin ninguna valoración el estado es
 `SIN_VALORACIONES`: no hay propuesta, intervalo ni fecha inventada (visible
 al consultar un problema existente sin valoraciones; el listado sin
-parámetro solo incluye problemas calculables). Con valoraciones, la lectura
+parámetro solo incluye problemas calculables). El universo del listado se
+filtra por el corte estricto (`finished_at < computedAt`) **antes** de contar
+y limitar a 200: un reto valorado solo tras el corte —o exactamente en él—
+no aparece, no cuenta en `totalProblems` y no consume plaza, aunque su
+consulta individual siga siendo `SIN_VALORACIONES`. El listado lee todas las
+valoraciones disponibles en una sola consulta (agrupadas en memoria, con el
+replay por problema y su orden `finished_at`/UUID sin signo) y los
+`review_at` vigentes en otra única consulta. Con valoraciones disponibles, la lectura
 devuelve siempre la propuesta junto al `study.review_at` vigente y el
 `deltaDays` entre ambas (nulo si falta alguna de las dos), sin escribir
 ninguna: es solo lectura sombra y jamás toca la programación vigente.
@@ -642,7 +649,10 @@ vigente futura nunca se sustituye por FSRS (manda la vigente y el reto ni se
 evalúa por FSRS); sin valoración no hay entrada. Esto no escribe
 `study.review_at`: el `HybridSource` conserva la fecha vigente (nula en los
 incorporados por FSRS) y el factor `repaso` sigue derivando su fecha efectiva
-de la misma propuesta en `HybridShadow`.
+de la misma propuesta en `HybridShadow`. La foto calcula una sola vez el
+mapa problema→`ProblemShadow` de los elegibles sin fecha vigente y lo expone
+en `HybridSnapshot`; tanto el pool `REVIEW` como `HybridShadow` lo consumen
+sin releer FSRS por candidato (mismo ranking resultante).
 
 **Guarda anti-NaN.** Señalada en la revisión de R-604: la curva de olvido de
 `Fsrs7` solo acota la estabilidad por abajo, y con una estabilidad finita
@@ -864,7 +874,7 @@ El seguimiento distingue: sin elección o sesión abierta = `PENDING`; sesión c
 
 Con autorización expresa del propietario (2026-12-12), `hibrido-v2` es el recomendador principal **por defecto** (`Preferences.recommender`, defecto `hibrido-v2` también para preferencias antiguas sin el campo) y `recomendaciones-v2` queda como referencia comparativa y fallback. No es una validación científica: los parámetros siguen sin calibrar y la eficacia no está demostrada (deciden R-607/R-610 con datos reales).
 
-`GET /learning/experiment/dashboard/main` es la foto del dashboard (Inicio, Plan y Progreso) con las sugerencias ya compuestas por el motor activo: por familia toma el primer candidato del ranking híbrido (con sus factores presentes convertidos en códigos y una frase derivada solo de ellos), y si una familia no tiene candidato híbrido conserva la sugerencia v2 marcándola en `fallbackFamilies`; si el híbrido falla por completo devuelve v2 con `fallbackFamilies=["ALL"]` y el motivo, sin ocultar el error. En arranque en frío el híbrido no inventa dominio/Elo/recuerdo: sus factores están ausentes y las sugerencias NEXT son la cohorte de exploración separada, con la frase honesta correspondiente. FSRS influye en el factor de repaso híbrido: cuando no hay fecha vigente usa su propuesta como fecha efectiva (la vigente siempre manda), **sin modificar** `study.review_at`; el calendario convencional sigue siendo la fuente de `due` y se conserva como respaldo.
+`GET /learning/experiment/dashboard/main` es la foto del dashboard (Inicio, Plan y Progreso) con las sugerencias ya compuestas por el motor activo: por familia toma el primer candidato del ranking híbrido (con sus factores presentes convertidos en códigos y una frase derivada solo de ellos), y si una familia no tiene candidato híbrido conserva la sugerencia v2 marcándola en `fallbackFamilies`; si el híbrido falla por completo devuelve v2 con `fallbackFamilies=["ALL"]` (el motivo queda en el log del servidor; el JSON público no expone el nombre de la excepción). En arranque en frío el híbrido no inventa dominio/Elo/recuerdo: sus factores están ausentes y las sugerencias NEXT son la cohorte de exploración separada, con la frase honesta correspondiente. Las explicaciones siguen dos reglas de honestidad: «toca repasar este ejercicio» solo sale con factor `repaso == 1.0` (fecha vencida o de hoy; una fecha futura, con urgencia <1, no se anuncia como vencida), y «Exploración inicial…» solo en arranque en frío real de la familia (`coldStart`); fuera de él y sin ninguna frase sobre umbral se usa un texto neutro —ordena por la clasificación del catálogo y las señales disponibles, sin destacar ninguna— que no afirma ausencia de evidencia ni falta de personalización, tampoco con factores presentes pero bajos. FSRS influye en el factor de repaso híbrido: cuando no hay fecha vigente usa su propuesta como fecha efectiva (la vigente siempre manda), **sin modificar** `study.review_at`; el calendario convencional sigue siendo la fuente de `due` y se conserva como respaldo. La cola convencional de vencidos (`due`) ya no lleva `LIMIT 40` previo al filtro de elegibilidad (muestra, nivel, no aparcado): 40 retos aparcados vencidos no pueden expulsar al siguiente activo vencido de la lista ni de la sugerencia `REVIEW`.
 
 Si las familias convencionales todavía no aportan candidatos tras las primeras ejecuciones, NEXT mantiene la exploración con retos elegibles de nivel 1 sin actividad reciente. Fuera del arranque en frío usa los factores que realmente estén disponibles. El informe híbrido que consumen la comparación y el dashboard se calcula en una transacción `REPEATABLE READ`. Si una proyección concurrente invalida esa transacción (`SQLSTATE 40001`), se repite con una foto nueva, hasta un total de tres intentos. El reintento solo abarca el informe; la captura de la decisión es posterior.
 
@@ -883,11 +893,16 @@ queda persistido en `model_versions.capture`: la ruta del dashboard guarda
 `decisiones-adaptativas-v1:explicit` (las filas legadas sin sufijo u otro valor
 se tratan como explícitas). La evaluación lee lo guardado y deriva la cohorte
 de cada decisión como `policyVersion + (coldStart ? ":cold-start" : "") +
-(shown ? ":shown" : "")`: la oferta mostrada y la comparativa explícita nunca
+(shown ? ":shown" : "") + ":obs=" + (model_versions.observations || "sin-registrar")`:
+la oferta mostrada y la comparativa explícita nunca
 se agrupan, ni siquiera en la misma ventana y familia, porque sus tops no son
-comparables. Usa además la baseline real de `model_versions.baseline` y agrupa
+comparables, y dos decisiones idénticas salvo la versión de observaciones
+guardada tampoco se agrupan (sin valor persistido se declara `sin-registrar`,
+nunca la versión vigente). Usa además la baseline real de `model_versions.baseline` y agrupa
 por (política de cohorte, baseline, familia) con `Result.baselinePolicy` salido
-del grupo; la captura sintética de
+del grupo; cada `Result` lleva el campo constante `measure` =
+«coincidencia con la elección registrada», que declara que la evaluación
+mide coincidencia con la elección observada, no eficacia pedagógica. La captura sintética de
 `RankingEvaluation.capture()` conserva su separación cold-start y su baseline
 por defecto `recomendaciones-v2` vía el constructor secundario compatible.
 

@@ -169,13 +169,18 @@ class AdaptiveDecisions {
             var savedBaseline = versions.path("baseline").asText();
             String baselinePolicy = savedBaseline.isBlank() ? Learning.SUGGESTION_POLICY : savedBaseline;
             boolean shownCapture = CAPTURE_SHOWN.equals(versions.path("capture").asText());
+            // K3: la cohorte incluye la versión de observaciones guardada;
+            // sin valor persistido se declara «sin-registrar», nunca la vigente.
+            var savedObservations = versions.path("observations").asText();
+            String observationsPolicy = savedObservations.isBlank() ? "sin-registrar" : savedObservations;
             var at = rs.getObject("decided_at", OffsetDateTime.class).toInstant();
             for (var family : report.path("families")) {
                 String name = family.path("family").asText();
                 String key = id + ":" + name;
                 String policy = report.path("policyVersion").asText()
                         + (family.path("coldStart").asBoolean(false) ? ":cold-start" : "")
-                        + (shownCapture ? ":shown" : "");
+                        + (shownCapture ? ":shown" : "")
+                        + ":obs=" + observationsPolicy;
                 var candidates = family.path("hybrid").valueStream().map(c -> new RankingEvaluation.Candidate(
                         c.path("problemId").asInt(), c.path("primaryConcept").asText())).toList();
                 var baseline = family.path("v2Suggestion").path("problemId");

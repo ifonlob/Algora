@@ -715,7 +715,7 @@ class HybridShadowTest {
             assertThat(result.getStatus()).isEqualTo(200);
             if (path.endsWith("/main")) {
                 assertThat(body.path("recommenderPolicy").asText())
-                        .as("fallback %s: %s", body.path("fallbackFamilies"), body.path("fallbackReason"))
+                        .as("fallback %s", body.path("fallbackFamilies"))
                         .isEqualTo("hibrido-v2");
                 assertThat(body.path("decisionId").isTextual()).isTrue();
             } else {
@@ -981,12 +981,16 @@ class HybridShadowTest {
             }
         };
         var elo = new EloShadow(dbWrapper, pausedCatalog);
-        var rank = new HybridShadow(dbWrapper, learning, catalog, bktShadow, eloShadow, pausedFsrs,
+        // K1: la única lectura FSRS de la foto híbrida ocurre en
+        // Learning.hybridSnapshot; la pausa se inyecta ahí (misma expectativa:
+        // la petición en vuelo conserva la generación antigua completa).
+        var pausedLearning = new Learning(dbWrapper, catalog, practice, eloShadow, pausedFsrs);
+        var rank = new HybridShadow(dbWrapper, pausedLearning, catalog, bktShadow, eloShadow, pausedFsrs,
                 new PrerequisiteGraph(dbWrapper));
-        var api = new WorkspaceApi(catalog, practice, null, null, learning, null,
+        var api = new WorkspaceApi(catalog, practice, null, null, pausedLearning, null,
                 backup, null, null, null, bktShadow, null, elo, fsrsShadow, rank, null);
-        var dashboard = new AdaptiveDecisionApi(new AdaptiveDecisions(dbWrapper, learning, rank),
-                learning, rank, fsrsShadow, dbWrapper);
+        var dashboard = new AdaptiveDecisionApi(new AdaptiveDecisions(dbWrapper, pausedLearning, rank),
+                pausedLearning, rank, fsrsShadow, dbWrapper);
         var mvc = MockMvcBuilders.standaloneSetup(api, dashboard).setControllerAdvice(new ApiErrors())
                 .setMessageConverters(new MappingJackson2HttpMessageConverter(dbWrapper.json)).build();
         try (var executor = Executors.newSingleThreadExecutor()) {
@@ -1128,10 +1132,85 @@ class HybridShadowTest {
                 .andExpect(jsonPath("$.recommenderPolicy").value("recomendaciones-v2"))
                 .andExpect(jsonPath("$.fallbackFamilies[0]").value("ALL"))
                 .andExpect(jsonPath("$.suggestions[0].problemId").value(609631))
+                .andExpect(jsonPath("$.fallbackReason").doesNotExist())
                 .andExpect(jsonPath("$.decisionId").value(nullValue()));
         assertThat(counter.get()).isEqualTo(attempts);
         assertThat(jdbc.queryForObject("SELECT count(*) FROM adaptive_decision", Integer.class)).isZero();
         assertThat(jdbc.queryForObject("SELECT count(*) FROM elo_anchor", Integer.class)).isZero();
+    }
+
+    @Test
+    void futureReviewDateDoesNotClaimDueReviewAndUsesNeutralExplanationOutsideColdStart() throws Exception {
+        // J: una fecha a 30 días da urgencia ≈0,667 (>0,25 histórico) pero no
+        // está vencida ni es hoy: no puede decir «toca repasar». Sin ninguna
+        // frase sobre umbral y fuera de arranque en frío, la explicación es
+        // neutra y no afirma ausencia de evidencia ni falta de personalización.
+        var now = OffsetDateTime.now(ZoneOffset.UTC);
+        LocalDate today = now.withOffsetSameInstant(ZoneOffset.UTC).toLocalDate();
+        classified(609641, List.of("Bucles"), 1);
+        preferences(List.of());
+        executionAt(609641, now, "MATCH");
+        studyReviewAt(609641, today.plusDays(30));
+
+        var candidate = hybrid.shadow(now).families().get(1).hybrid().stream()
+                .filter(c -> c.problemId() == 609641).findFirst().orElseThrow();
+        assertThat(factor(candidate, "repaso").value()).isBetween(0.25, 0.99);
+        assertThat(factor(candidate, "repaso").value()).isLessThan(1.0);
+
+        var decisions = new AdaptiveDecisions(dbWrapper, learning, hybrid);
+        var body = dbWrapper.parse(recommendationEndpoints(decisions)
+                .perform(get("/api/v1/learning/experiment/dashboard/main"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.coldStart").value(false))
+                .andReturn().getResponse().getContentAsString());
+        assertThat(body.path("fallbackReason").isMissingNode()).isTrue();
+        var shown = body.path("suggestions").valueStream()
+                .filter(s -> s.path("problemId").asInt() == 609641).findFirst().orElseThrow();
+        assertThat(shown.path("reason").asText())
+                .doesNotContain("toca repasar este ejercicio")
+                .doesNotContain("Exploración inicial")
+                .doesNotContain("no hay evidencias")
+                .contains("clasificación del catálogo")
+                .contains("señales disponibles");
+    }
+
+    @Test
+    void dueReviewDateClaimsReviewOnlyAtUrgencyOne() throws Exception {
+        // J: con factor repaso == 1.0 (vencido) sí procede «toca repasar».
+        var now = OffsetDateTime.now(ZoneOffset.UTC);
+        LocalDate today = now.withOffsetSameInstant(ZoneOffset.UTC).toLocalDate();
+        classified(609642, List.of("Bucles"), 1);
+        preferences(List.of());
+        executionAt(609642, now, "MATCH");
+        studyReviewAt(609642, today.minusDays(1));
+
+        var candidate = hybrid.shadow(now).families().get(0).hybrid().stream()
+                .filter(c -> c.problemId() == 609642).findFirst().orElseThrow();
+        assertThat(factor(candidate, "repaso").value()).isEqualTo(1.0);
+
+        var decisions = new AdaptiveDecisions(dbWrapper, learning, hybrid);
+        var body = dbWrapper.parse(recommendationEndpoints(decisions)
+                .perform(get("/api/v1/learning/experiment/dashboard/main"))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString());
+        var shown = body.path("suggestions").valueStream()
+                .filter(s -> s.path("problemId").asInt() == 609642 && "REVIEW".equals(s.path("family").asText()))
+                .findFirst().orElseThrow();
+        assertThat(shown.path("reason").asText()).contains("toca repasar este ejercicio");
+    }
+
+    @Test
+    void coldStartKeepsExplorationExplanation() throws Exception {
+        // J: «Exploración inicial…» solo en arranque en frío real.
+        classified(609643, List.of("Bucles"), 1);
+        preferences(List.of());
+        var decisions = new AdaptiveDecisions(dbWrapper, learning, hybrid);
+        var body = dbWrapper.parse(recommendationEndpoints(decisions)
+                .perform(get("/api/v1/learning/experiment/dashboard/main"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.coldStart").value(true))
+                .andReturn().getResponse().getContentAsString());
+        assertThat(body.path("suggestions").get(0).path("reason").asText())
+                .contains("Exploración inicial")
+                .contains("aún no hay evidencias para personalizar");
     }
 
     @EnabledIfSystemProperty(named = "algora.benchmark", matches = "true")
@@ -1253,6 +1332,12 @@ class HybridShadowTest {
 
     private void insertStoredDecision(UUID id, OffsetDateTime decidedAt, boolean coldStart,
                                       String baseline, String capture, int hybridProblem) throws Exception {
+        insertStoredDecision(id, decidedAt, coldStart, baseline, capture, hybridProblem, null);
+    }
+
+    private void insertStoredDecision(UUID id, OffsetDateTime decidedAt, boolean coldStart,
+                                      String baseline, String capture, int hybridProblem,
+                                      String observations) throws Exception {
         var candidate = new Hybrid.ScoredCandidate(hybridProblem, "Sintético", "NEXT", "Arrays", 0,
                 0.5, 0.55, Hybrid.PERSONALIZACION_PRESENTE,
                 List.of(new Hybrid.FactorContribution("novedad", 1.0, Hybrid.WEIGHT_NOVEDAD, true)));
@@ -1260,11 +1345,16 @@ class HybridShadowTest {
                 HybridShadow.WEIGHTS, List.of(),
                 List.of(new HybridShadow.FamilyComparison("NEXT", List.of(candidate), null, 1, false, coldStart)),
                 decidedAt);
+        var versions = new java.util.LinkedHashMap<String, String>();
+        versions.put("hybrid", Hybrid.VERSION);
+        versions.put("baseline", baseline);
+        versions.put("capture", capture);
+        if (observations != null) versions.put("observations", observations);
         jdbc.update("""
                 INSERT INTO adaptive_decision(id,decided_at,model_versions,report)
                 VALUES (?,?,?::jsonb,?::jsonb)
                 """, id, decidedAt,
-                dbWrapper.encode(Map.of("hybrid", Hybrid.VERSION, "baseline", baseline, "capture", capture)),
+                dbWrapper.encode(versions),
                 dbWrapper.encode(report));
     }
 
@@ -1283,9 +1373,29 @@ class HybridShadowTest {
                 .filter(r -> r.family().equals("NEXT")).toList();
         assertThat(results).extracting(r -> r.policy() + "|" + r.baselinePolicy() + "|" + r.decisions())
                 .containsExactlyInAnyOrder(
-                        "hibrido-v2:cold-start:shown|baseline-sintetica-v9|1",
-                        "hibrido-v2|baseline-sintetica-v9|1",
-                        "hibrido-v2|otra-baseline-v1|1");
+                        "hibrido-v2:cold-start:shown:obs=sin-registrar|baseline-sintetica-v9|1",
+                        "hibrido-v2:obs=sin-registrar|baseline-sintetica-v9|1",
+                        "hibrido-v2:obs=sin-registrar|otra-baseline-v1|1");
+    }
+
+    @Test
+    void evaluateSeparatesObservationsVersionAndDeclaresChoiceMatchMeasure() throws Exception {
+        // K3: dos decisiones idénticas salvo model_versions.observations van
+        // en cohortes separadas; el resultado declara que mide coincidencia
+        // con la elección registrada, no eficacia pedagógica.
+        var now = OffsetDateTime.now(ZoneOffset.UTC);
+        insertStoredDecision(UUID.randomUUID(), now.minusDays(2).minusHours(1), false, "baseline-sintetica-v9",
+                "decisiones-adaptativas-v1:explicit", 609751, "oportunidades-v1");
+        insertStoredDecision(UUID.randomUUID(), now.minusDays(1).minusHours(1), false, "baseline-sintetica-v9",
+                "decisiones-adaptativas-v1:explicit", 609751, "oportunidades-v2");
+        var decisions = new AdaptiveDecisions(dbWrapper, learning, hybrid);
+        var results = decisions.evaluate(now.minusDays(3), now.plusMinutes(1)).stream()
+                .filter(r -> r.family().equals("NEXT")).toList();
+        assertThat(results).extracting(r -> r.policy() + "|" + r.decisions()).containsExactlyInAnyOrder(
+                "hibrido-v2:obs=oportunidades-v1|1",
+                "hibrido-v2:obs=oportunidades-v2|1");
+        assertThat(results).allSatisfy(r ->
+                assertThat(r.measure()).isEqualTo("coincidencia con la elección registrada"));
     }
 
     @Test
@@ -1394,8 +1504,8 @@ class HybridShadowTest {
         assertThat(results).extracting(r -> r.policy() + "|" + r.decisions() + "|" + r.paired()
                         + "|" + r.hybridMatches() + "|" + r.baselineMatches())
                 .containsExactlyInAnyOrder(
-                        "hibrido-v2:shown|1|1|1|0",
-                        "hibrido-v2|1|1|1|0");
+                        "hibrido-v2:shown:obs=" + Learning.OBSERVATION_POLICY + "|1|1|1|0",
+                        "hibrido-v2:obs=" + Learning.OBSERVATION_POLICY + "|1|1|1|0");
     }
 
     private record ChoiceAttempt(Learning.Session session, Exception failure) {}

@@ -206,7 +206,7 @@ test('Inicio: fallback ALL y sugerencias vacías se explican sin nombres técnic
     contentType: 'application/json',
     body: JSON.stringify({
       ...dashboardStub({ suggestions: [], fallbackFamilies: ['ALL'] }),
-      fallbackReason: 'DataAccessException', decisionId: null,
+      decisionId: null,
     }),
   }));
 

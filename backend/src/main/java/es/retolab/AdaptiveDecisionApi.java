@@ -71,8 +71,9 @@ class AdaptiveDecisionApi {
             log.warn("Recomendador híbrido no disponible; se usa la referencia convencional ({}; SQLSTATE={})",
                     failure.getClass().getSimpleName(), sqlState(failure));
             // La transacción anterior se revirtió: leer la referencia en una foto nueva.
+            // J: el motivo queda solo en el log del servidor; el JSON público no
+            // expone el nombre de la excepción.
             var node = conventionalDashboard(db.readSnapshot(learning::dashboard), List.of("ALL"));
-            node.put("fallbackReason", failure.getClass().getSimpleName());
             return node;
         }
         if (snapshot.report() == null) return conventionalDashboard(snapshot.baseline(), List.of());
@@ -109,7 +110,8 @@ class AdaptiveDecisionApi {
             if (top != null) seen.add(top.problemId());
             if (top != null) {
                 suggestions.add(hybridSuggestion(family.family(), top,
-                        v2 != null && top.problemId() == v2.problemId() ? v2.evidence() : List.of()));
+                        v2 != null && top.problemId() == v2.problemId() ? v2.evidence() : List.of(),
+                        family.coldStart()));
             } else if (v2 != null && v2.problemId() != null && seen.add(v2.problemId())) {
                 suggestions.add(v2);
                 fallback.add(family.family());
@@ -145,7 +147,7 @@ class AdaptiveDecisionApi {
     }
 
     private Learning.Suggestion hybridSuggestion(String family, Hybrid.ScoredCandidate top,
-                                                 List<Learning.Evidence> evidence) {
+                                                 List<Learning.Evidence> evidence, boolean coldStart) {
         var codes = new ArrayList<String>();
         var phrases = new ArrayList<String>();
         for (var factor : top.factors()) {
@@ -156,7 +158,9 @@ class AdaptiveDecisionApi {
                         ? "necesitas reforzar este concepto según la estimación de conocimiento" : null;
                 case "adecuacion" -> factor.value() >= 0.75
                         ? "la dificultad encaja con tu nivel estimado" : null;
-                case "repaso" -> factor.value() > 0.25 ? "toca repasar este ejercicio" : null;
+                // J: solo urgencia 1.0 (vencido o hoy) afirma que toca repasar;
+                // una fecha futura da urgencia <1 y no se anuncia como vencida.
+                case "repaso" -> factor.value() == 1.0 ? "toca repasar este ejercicio" : null;
                 case "novedad" -> factor.value() >= 0.5 ? "no has trabajado esto recientemente" : null;
                 case "objetivo" -> factor.value() > 0 ? "está entre tus objetivos declarados" : null;
                 case "grafo_prerrequisitos" -> factor.value() > 0
@@ -166,9 +170,15 @@ class AdaptiveDecisionApi {
             };
             if (phrase != null) phrases.add(phrase);
         }
-        String reason = phrases.isEmpty()
+        // J: la exploración inicial solo se afirma en arranque en frío real
+        // de la familia; fuera de él, sin frase sobre umbral, texto neutro que
+        // no afirma ausencia de evidencia ni falta de personalización —tampoco
+        // cuando hay factores presentes pero bajos—.
+        String reason = !phrases.isEmpty()
+                ? "El motor adaptativo lo ordena primero porque " + String.join(", ", phrases) + "."
+                : coldStart
                 ? "Exploración inicial: aún no hay evidencias para personalizar; es un reto sencillo clasificado."
-                : "El motor adaptativo lo ordena primero porque " + String.join(", ", phrases) + ".";
+                : "El motor adaptativo lo ordena primero por la clasificación del catálogo y las señales disponibles, sin destacar ninguna en particular.";
         var kind = switch (family) {
             case "REVIEW" -> "Consolidación";
             case "REINFORCE" -> "Refuerzo";

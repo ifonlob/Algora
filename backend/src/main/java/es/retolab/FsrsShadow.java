@@ -6,7 +6,10 @@ import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
 import java.util.UUID;
 import org.springframework.stereotype.Service;
 
@@ -326,8 +329,9 @@ class FsrsShadow {
     /**
      * Lectura en sombra. Con problema: su estado recalculado (404 si no existe
      * en el catálogo; {@code SIN_VALORACIONES} si existe pero nadie lo valoró).
-     * Sin problema: todos los problemas con valoraciones, en orden de id y
-     * acotados a {@link #MAX_PROBLEMS} con {@code totalProblems}/{@code truncated}.
+     * Sin problema: todos los problemas con valoraciones disponibles en el
+     * corte estricto, en orden de id y acotados a {@link #MAX_PROBLEMS} con
+     * {@code totalProblems}/{@code truncated} (conteo y límite tras el corte).
      * Se recalcula sobre una foto de solo lectura sin consultar la caché.
      */
     ShadowReport shadow(Integer problemId, OffsetDateTime computedAt) {
@@ -342,18 +346,46 @@ class FsrsShadow {
             ProblemShadow single = readState(problemId, computedAt);
             return new ShadowReport(MODE, false, VERSION, POLICY, List.of(single), 1, false, computedAt);
         }
-        String universe = """
-                SELECT DISTINCT problem_id FROM practice_session
+        // I2+K2: el universo se acota por el corte estricto ANTES de contar y
+        // limitar, y todas las valoraciones disponibles se leen en una sola
+        // consulta (agrupadas en memoria; replay() reaplica corte y orden
+        // PG_UUID_ORDER). Un reto valorado solo tras el corte no consume plaza.
+        Map<Integer, List<RatedReview>> ratedByProblem = new TreeMap<>();
+        db.sql.query("""
+                SELECT problem_id,id,finished_at,review_rating FROM practice_session
                 WHERE review AND finished_at IS NOT NULL AND review_rating IS NOT NULL
-                """;
-        int total = db.sql.queryForObject("SELECT count(*) FROM (" + universe + ") problems",
-                Integer.class);
-        List<Integer> ids = db.sql.query("SELECT problem_id FROM (" + universe + ") problems"
-                + " ORDER BY problem_id LIMIT ?",
-                (row, n) -> row.getInt("problem_id"), MAX_PROBLEMS);
-        var problems = new ArrayList<ProblemShadow>(ids.size());
-        for (int id : ids) {
-            problems.add(readState(id, computedAt));
+                    AND finished_at<?
+                ORDER BY finished_at ASC, id ASC
+                """, (row, n) -> {
+            int id = row.getInt("problem_id");
+            Learning.ReviewRating rating;
+            try {
+                rating = Learning.ReviewRating.parse(row.getString("review_rating"));
+            } catch (IllegalArgumentException unknown) {
+                // Misma defensa que readState ante una copia artesanal: un rating
+                // desconocido no crea problema en el universo ni consume plaza.
+                rating = null;
+            }
+            if (rating != null) {
+                ratedByProblem.computeIfAbsent(id, ignored -> new ArrayList<>())
+                        .add(new RatedReview(row.getObject("id", UUID.class),
+                                row.getObject("finished_at", OffsetDateTime.class), rating));
+            }
+            return null;
+        }, computedAt);
+        Map<Integer, LocalDate> reviewAtByProblem = new HashMap<>();
+        db.sql.query("SELECT problem_id,review_at FROM study",
+                (row, n) -> {
+                    reviewAtByProblem.put(row.getInt("problem_id"),
+                            row.getObject("review_at", LocalDate.class));
+                    return null;
+                });
+        int total = ratedByProblem.size();
+        var problems = new ArrayList<ProblemShadow>(Math.min(MAX_PROBLEMS, total));
+        for (var entry : ratedByProblem.entrySet()) {
+            if (problems.size() >= MAX_PROBLEMS) break;
+            int id = entry.getKey();
+            problems.add(replay(id, entry.getValue(), reviewAtByProblem.get(id), computedAt));
         }
         return new ShadowReport(MODE, false, VERSION, POLICY, problems, total, total > problems.size(), computedAt);
     }

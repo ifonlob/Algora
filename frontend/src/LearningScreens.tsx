@@ -248,12 +248,13 @@ export function Plan({ workspace, onWorkspace, blind }: SettingsProps & { blind:
       <h2>Repasos pendientes</h2>
       {reviewError && <Notice error>{reviewError}</Notice>}
       {!dashboard.value ? <LoadState error={dashboard.error} retry={dashboard.reload}/> :
-        dashboard.value.reviews.length ? <ul className="simple-list">{dashboard.value.reviews.map(item =>
+        dashboard.value.reviews.length ? <><ul className="simple-list">{dashboard.value.reviews.slice(0, 12).map(item =>
           <li key={item.id}><button type="button" className="text-button review-start"
             disabled={startingReviewId !== null} aria-label={`Iniciar repaso del reto ${item.id}: ${item.title}`}
             onClick={() => void startReview(item)}>
             <span>#{item.id} · {item.title}{startingReviewId === item.id ? ' · Iniciando…' : ''}</span><RotateCcw size={16}/>
-          </button></li>)}</ul> :
+          </button></li>)}</ul>
+          {dashboard.value.reviews.length > 12 && <p className="muted">Y {dashboard.value.reviews.length - 12} más vencidos: encuéntralos en el catálogo.</p>}</> :
           <Empty title="No hay repasos vencidos">Marca un reto para repasar o programa la fecha al terminar una sesión.</Empty>}
     </section>
     <section className="panel settings-panel">

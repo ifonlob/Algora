@@ -8,8 +8,15 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
 
-/** Comparación offline de decisiones congeladas. La elección observada no mide aprendizaje. */
+/**
+ * Comparación offline de decisiones congeladas. La elección observada no
+ * mide aprendizaje: cada {@link Result} declara en {@code measure} que mide
+ * coincidencia con la elección registrada, no eficacia pedagógica.
+ */
 final class RankingEvaluation {
+    /** Qué mide cada resultado de la evaluación de rankings (constante). */
+    static final String MEASURE = "coincidencia con la elección registrada";
+
     private RankingEvaluation() {}
 
     record Candidate(int problemId, String concept) {}
@@ -44,7 +51,13 @@ final class RankingEvaluation {
     record Result(TemporalEvaluation.Origin origin, String policy, String baselinePolicy, String family,
                   TemporalEvaluation.Support support, int decisions, int pending, int hybridAvailable,
                   int baselineAvailable, int paired, int hybridMatches, int baselineMatches, int agreement,
-                  Double meanDistinctConceptsAt3) {}
+                  Double meanDistinctConceptsAt3, String measure) {
+        Result {
+            if (measure == null || measure.isBlank()) {
+                throw new IllegalArgumentException("La medida de la evaluación debe declararse");
+            }
+        }
+    }
 
     private static String policyFor(HybridShadow.ShadowReport report, HybridShadow.FamilyComparison family) {
         return family.coldStart() ? report.policyVersion() + ":cold-start" : report.policyVersion();
@@ -110,7 +123,7 @@ final class RankingEvaluation {
                     : TemporalEvaluation.Support.INSUFFICIENT;
             results.add(new Result(window.origin(), key.policy(), key.baselinePolicy(), key.family(), support,
                     rows.size(), pending, hybridAvailable, baselineAvailable, paired, hybridMatches, baselineMatches,
-                    agreement, hybridAvailable == 0 ? null : (double) diversity / hybridAvailable));
+                    agreement, hybridAvailable == 0 ? null : (double) diversity / hybridAvailable, MEASURE));
         });
         return List.copyOf(results);
     }

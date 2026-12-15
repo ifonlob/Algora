@@ -108,6 +108,8 @@ class HybridShadow {
     private final Catalog catalog;
     private final BktShadow bktShadow;
     private final EloShadow eloShadow;
+    // Residual solo por compatibilidad de cableado: no se lee. La única
+    // fuente FSRS del ranking es el mapa de la foto (HybridSnapshot.fsrsByProblem).
     private final FsrsShadow fsrsShadow;
     private final PrerequisiteGraph graph;
 
@@ -182,14 +184,9 @@ class HybridShadow {
         for (Learning.HybridSource source : snapshot.candidates()) {
             necesidadByConcept.computeIfAbsent(source.primaryConcept(), concept -> necesidad(concept));
         }
-        Map<Integer, FsrsShadow.ProblemShadow> fsrsByProblem = new HashMap<>();
-        for (Learning.HybridSource source : snapshot.candidates()) {
-            // FSRS solo se consulta donde falta la fecha vigente: es el fallback documentado.
-            if (source.reviewAt() == null) {
-                fsrsByProblem.computeIfAbsent(source.problemId(),
-                        problemId -> fsrsShadow.readState(problemId, computedAt));
-            }
-        }
+        // K1: la foto ya calculó una vez el mapa FSRS de los elegibles sin
+        // fecha vigente; aquí solo se consume, sin releer por candidato.
+        Map<Integer, FsrsShadow.ProblemShadow> fsrsByProblem = snapshot.fsrsByProblem();
 
         Map<String, List<Hybrid.Candidate>> candidatesByFamily = new LinkedHashMap<>();
         for (String family : Hybrid.FAMILY_ORDER) {

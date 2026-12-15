@@ -1767,3 +1767,39 @@ Secuencia reproducida en PostgreSQL desechable, con las cabeceras de escritura d
 - Validación previa a cualquier escritura: conjunto exacto de tablas por versión (versión integral), PK/UNIQUE reales (incl. `learning_observation.id`/`session_id` por separado y `draft (problem_id,language)`), FK principales a problemas/sesiones, informe `adaptive_decision` completo (mode/calibrated, familias exactas, candidatos únicos con problema y concepto, `v2Suggestion` objeto o nula, `decided_at` = `computedAt`, `model_versions` coherente), elección (`chosen_at` dentro de la sesión, familia/repaso y opción ofrecida) y anclas (nivel 1–5, dificultad finita, longitudes). Todo rechazo es `Api.invalid` antes de abrir la transacción de restauración; el rollback transaccional queda como red.
 - `elo_anchor` entra en el conjunto personal: un destino solo con anclas ya no supera el chequeo de espacio vacío.
 - Pruebas: `RestorationTest` 19 (ancla portable v5 tras borrar/restaurar, informe manipulado rechazado sin tocar generación ni conteos, export rechazado con 20001 filas y con >32 MiB reales en UTF-8), más regresiones actualizadas en `EloShadowTest`, `LearningObservationCaptureTest` (reconstrucción desde v3/v2 sin anclas en la copia) e `HybridShadowTest` (91 dirigidas en verde).
+
+## Fase 6 #60 — Actividad por reto, familias no vacías y AC en captura (2026-12-15)
+
+- Alcance: solo backend (`Learning`, `BktShadow.attemptIdOf`), sus tests y
+  esta documentación junto a `docs/learning-engine.md`. Sin migración, sin
+  recalibración, sin tocar `evidenceSessions`/`SESSION_W` de `pedagogia-v1`
+  ni el frontend. PostgreSQL 17 vía Testcontainers; sin base real/personal.
+- Cambios: (1) `activityEvidence` pasa del `LIMIT 300` global a las 3 últimas
+  ejecuciones por problema en 60 días (`ROW_NUMBER() PARTITION BY problem_id`);
+  (2) `hybridSnapshot` rellena `NEXT` (sin actividad reciente, nivel/id) y
+  `REINFORCE` (sin aplicación autónoma vigente y con actividad reciente,
+  actividad/nivel/id) solo cuando el pool v2 está vacío y no hay arranque en
+  frío, sin duplicar retos entre familias y sin tocar la referencia v2
+  (`REVIEW` vacío se respeta); (3) capturas nuevas con política
+  `oportunidades-v2`: testigo local `MATCH` o AC oficial sobre la revisión
+  exacta de la sesión registrada antes del cierre (una sola oportunidad si
+  hay ambos, con `officialId` en la evidencia; solo AC ⇒ `outcome='AC'` sin
+  `attemptId`, deduplicado como `official:{id}`); WA/otros veredictos no
+  crean testigo; la autonomía sigue siendo la declarada. Las filas viejas
+  conservan `oportunidades-v1` y la evidencia oficial viaja en el JSON ya
+  existente de la copia v5.
+- RED (TDD): 7 fallos por la causa esperada — actividad del reto expulsada
+  del top-300 (tamaño 0), `NEXT`/`REINFORCE` híbridos vacíos sin relleno,
+  AC sin MATCH ⇒ `EXCLUDED`, MATCH+AC sin `officialId` y política aún
+  `oportunidades-v1` —; WA y AC en otra revisión ya eran guardas verdes.
+- GREEN dirigido: `./mvnw test -Dtest=HybridShadowTest,ObservationsTest,LearningObservationCaptureTest,RecommendationsTest,RestorationTest` →
+  **134 pruebas, 0 fallos, 0 errores, 1 omitida** (benchmark gated).
+  Incluye los casos de AC (sin MATCH ⇒ INCLUDED y BKT=1; MATCH+AC ⇒ una
+  oportunidad; otra revisión no cuenta; WA sin testigo; asistida con AC
+  sigue `ASSISTED`; recierre idempotente) y el roundtrip de copia con
+  `officialId`. La expectativa heredada de
+  `firstCompletedSessionKeepsExplorationWithoutGoalsOrDueReviews` se
+  actualizó: sin aplicación autónoma vigente, el relleno REINFORCE muestra
+  primero el reto practicado y NEXT conserva la exploración en segundo lugar.
+- Batería completa del backend (`./mvnw test`): **418 pruebas, 0 fallos,
+  0 errores, 1 omitida**, BUILD SUCCESS.

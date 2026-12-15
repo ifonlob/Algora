@@ -186,6 +186,21 @@ class HybridShadowTest {
         return code;
     }
 
+    /** Ejecución DONE aislada en un instante dado (actividad reciente de 60 días). */
+    private void executionAt(int problemId, OffsetDateTime finishedAt, String outcome) {
+        var revision = practice.addRevision(problemId, Language.JAVA, "class Solution {}",
+                "Ejecución de prueba", "RUN", null);
+        var execution = jdbc.queryForObject("""
+                INSERT INTO execution(id,problem_id,revision_id,source_version,request_hash,state,comparator,profile,created_at,finished_at)
+                VALUES (gen_random_uuid(),?,?,?,'fixture','DONE','lf-exacto-v1','{}'::jsonb,?,?) RETURNING id
+                """, UUID.class, problemId, revision.id(), fingerprint(problemId), finishedAt, finishedAt);
+        jdbc.update("""
+                INSERT INTO execution_case(problem_id,execution_id,test_id,attempt_id,position,result)
+                SELECT ?,?,id,gen_random_uuid(),0,jsonb_build_object('outcome',?::text)
+                FROM test_case WHERE problem_id=?
+                """, problemId, execution, outcome, problemId);
+    }
+
     private static void waitFor(CountDownLatch latch) {
         try {
             if (!latch.await(15, TimeUnit.SECONDS)) throw new AssertionError("Barrera de prueba sin liberar");
@@ -604,8 +619,17 @@ class HybridShadowTest {
                 .andExpect(status().isOk()).andExpect(jsonPath("$.recommenderPolicy").value("hibrido-v2"))
                 .andExpect(jsonPath("$.fallbackFamilies").isEmpty())
                 .andExpect(jsonPath("$.coldStart").value(false))
-                .andExpect(jsonPath("$.suggestions[0].problemId").value(609612))
                 .andReturn().getResponse().getContentAsString());
+        // Fase 6 (#60): sin aplicación autónoma vigente en 609611 (asistida o
+        // sin MATCH), REINFORCE se rellena con ese reto practicado y NEXT
+        // conserva la exploración; con aplicación autónoma, NEXT es primero.
+        var shown = after.path("suggestions").valueStream()
+                .map(s -> s.path("family").asText() + ":" + s.path("problemId").asInt()).toList();
+        if (autonomous && eligible) {
+            assertThat(shown).containsExactly("NEXT:609612");
+        } else {
+            assertThat(shown).containsExactly("REINFORCE:609611", "NEXT:609612");
+        }
         var newId = UUID.fromString(after.path("decisionId").asText());
         assertThat(newId).isNotEqualTo(coldId);
         mvc.perform(get("/api/v1/learning/experiment/dashboard/main"))
@@ -1429,5 +1453,89 @@ class HybridShadowTest {
             assertThat(family.truncated()).isFalse();
         });
         assertThat(learning.dashboard().suggestions()).isEmpty();
+    }
+
+    @Test
+    void recentActivityOutsideGlobalTop300IsNotNewForThatProblem() throws Exception {
+        var now = OffsetDateTime.now(ZoneOffset.UTC);
+        int practiced = 609901, busy = 609902;
+        classified(practiced, List.of("Bucles"), 1);
+        classified(busy, List.of("Arrays"), 1);
+        preferences(List.of("Bucles"));
+        // El reto practicado hace 10 días recibe >300 ejecuciones posteriores
+        // en otro reto: con el LIMIT 300 global perdería su actividad.
+        executionAt(practiced, now.minusDays(10), "MATCH");
+        for (int i = 0; i < 305; i++) executionAt(busy, now.minusMinutes(30).plusSeconds(i), "MATCH");
+
+        assertThat(learning.problemEvidence(practiced, 0).activity()).hasSize(1);
+        assertThat(learning.problemEvidence(busy, 0).activity()).hasSizeLessThanOrEqualTo(3);
+        assertThat(learning.dashboard().suggestions()).noneSatisfy(s -> {
+            assertThat(s.family()).isEqualTo("NEXT");
+            assertThat(s.problemId()).isEqualTo(practiced);
+        });
+
+        var report = hybrid.shadow(now);
+        var reinforce = report.families().get(1).hybrid().stream()
+                .filter(c -> c.problemId() == practiced).findFirst().orElseThrow();
+        assertThat(factor(reinforce, "novedad").value()).isNotEqualTo(1.0);
+        assertThat(factor(reinforce, "novedad").value()).isCloseTo(10.0 / 60.0, offset(0.02));
+        assertThat(report.families().get(2).hybrid()).extracting(Hybrid.ScoredCandidate::problemId)
+                .doesNotContain(practiced);
+    }
+
+    @Test
+    void nextFamilyIsFilledByExplorationOutsideColdStartWhenV2NextIsEmpty() throws Exception {
+        var now = OffsetDateTime.now(ZoneOffset.UTC);
+        classified(609911, List.of("Bucles"), 1);
+        classified(609912, List.of("Enteros"), 1);
+        classified(609913, List.of("Entrada y salida"), 2);
+        preferences(List.of("Bucles"));
+        executionAt(609911, now.minusDays(1), "MATCH");
+
+        var snapshot = learning.hybridSnapshot(now);
+        assertThat(snapshot.coldStart()).isFalse();
+        assertThat(snapshot.candidates()).extracting(Learning.HybridSource::family)
+                .doesNotContain("REVIEW");
+        var next = snapshot.candidates().stream()
+                .filter(c -> "NEXT".equals(c.family()))
+                .sorted(java.util.Comparator.comparingInt(Learning.HybridSource::baseOrder)).toList();
+        // Exploración: elegibles sin actividad reciente, por nivel e id.
+        assertThat(next).extracting(Learning.HybridSource::problemId)
+                .containsExactly(609912, 609913);
+        // La referencia v2 no cambia: sin señal NEXT, v2 no sugiere NEXT.
+        assertThat(snapshot.v2Suggestions()).noneSatisfy(s ->
+                assertThat(s.family()).isEqualTo("NEXT"));
+        // Sin duplicar retos entre familias.
+        assertThat(snapshot.candidates()).extracting(Learning.HybridSource::problemId)
+                .doesNotHaveDuplicates();
+    }
+
+    @Test
+    void reinforceFamilyIsFilledByRecentActivityWhenV2ReinforceIsEmpty() throws Exception {
+        var now = OffsetDateTime.now(ZoneOffset.UTC);
+        classified(609921, List.of("Bucles"), 2);
+        classified(609922, List.of("Arrays"), 1);
+        classified(609923, List.of("Enteros"), 1);
+        preferences(List.of());
+        var recent = now.minusDays(1);
+        executionAt(609921, recent, "MATCH");
+        executionAt(609922, recent, "MATCH");
+        executionAt(609923, now.minusDays(5), "MATCH");
+
+        var snapshot = learning.hybridSnapshot(now);
+        assertThat(snapshot.coldStart()).isFalse();
+        assertThat(snapshot.candidates()).extracting(Learning.HybridSource::family)
+                .doesNotContain("REVIEW");
+        var reinforce = snapshot.candidates().stream()
+                .filter(c -> "REINFORCE".equals(c.family()))
+                .sorted(java.util.Comparator.comparingInt(Learning.HybridSource::baseOrder)).toList();
+        // Con actividad reciente y sin aplicación autónoma vigente: actividad
+        // reciente (más reciente primero), nivel e id.
+        assertThat(reinforce).extracting(Learning.HybridSource::problemId)
+                .containsExactly(609922, 609921, 609923);
+        assertThat(snapshot.v2Suggestions()).noneSatisfy(s ->
+                assertThat(s.family()).isEqualTo("REINFORCE"));
+        assertThat(snapshot.candidates()).extracting(Learning.HybridSource::problemId)
+                .doesNotHaveDuplicates();
     }
 }

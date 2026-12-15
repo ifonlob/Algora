@@ -36,7 +36,7 @@ curl -fsS "$RETOLAB_E2E_URL/api/v1/problems/116" | jq -e '.problem.id == 116'
 generation=$(psql -XAt -v ON_ERROR_STOP=1 -c 'SELECT generation FROM workspace')
 ALGORA_CI_FRESH_GENERATION="$generation" python3 ../scripts/ci/persistence.py
 psql -X -v ON_ERROR_STOP=1 -f ../scripts/ci/catalog-fixture.sql
-./node_modules/.bin/playwright test tests/adaptive-decision.spec.ts tests/audit-regressions.spec.ts tests/catalogo.spec.ts tests/ci-tutor.spec.ts \
+./node_modules/.bin/playwright test tests/adaptive-decision.spec.ts tests/practice-flow.spec.ts tests/audit-regressions.spec.ts tests/catalogo.spec.ts tests/ci-tutor.spec.ts \
   --forbid-only --retries=0
 ./node_modules/.bin/playwright test tests/practica.spec.ts --grep @sin-runner \
   --forbid-only --retries=0

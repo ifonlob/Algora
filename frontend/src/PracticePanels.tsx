@@ -102,6 +102,22 @@ export function History({ id, workspace, language, draftCode, canRestore, onRest
   const [reference, setReference] = useState('');
   const [status, setStatus] = useState<{ error: boolean; text: string }>();
   const [working, setWorking] = useState(false);
+  const [confirmQuickAc, setConfirmQuickAc] = useState(false);
+  const write = { method: 'POST', generation: workspace.generation };
+
+  async function confirmQuickAcceptance() {
+    if (!selection || working) return;
+    setWorking(true); setStatus(undefined);
+    try {
+      await api(`${base}/official`, { ...write, data: {
+        revisionId: selection, verdict: 'AC', date: dateInput(),
+        reference: 'Confirmación rápida desde el editor',
+      } });
+      official.reload(); onOfficial(); setConfirmQuickAc(false);
+      setStatus({ error: false, text: 'Aceptación del juez (AC) registrada para la revisión seleccionada, con fecha de hoy. Ya aparece en la lista oficial.' });
+    } catch (issue) { setStatus({ error: true, text: message(issue) }); }
+    finally { setWorking(false); }
+  }
 
   async function perform(action: () => Promise<unknown>, text: string) {
     setWorking(true); setStatus(undefined);
@@ -109,7 +125,6 @@ export function History({ id, workspace, language, draftCode, canRestore, onRest
     catch (issue) { setStatus({ error: true, text: message(issue) }); }
     finally { setWorking(false); }
   }
-  const write = { method: 'POST', generation: workspace.generation };
   return <div className="stack history">
     <h2>Historial de trabajo</h2>
     {!show ? <Notice>Las revisiones previas están ocultas durante el repaso. <button className="button" onClick={() => setShow(true)}>Mostrar historial</button></Notice> : <>
@@ -122,7 +137,7 @@ export function History({ id, workspace, language, draftCode, canRestore, onRest
       </form>
       {!revisions.value ? <LoadState error={revisions.error} retry={revisions.reload}/> : <>
         {revisions.value.length === 0 ? <p className="muted">Se crea una revisión al ejecutar o guardar un hito.</p> :
-          <label>Revisión para comparar<select value={selection} onChange={e => select(e.target.value)}>
+          <label>Revisión para comparar<select value={selection} onChange={e => { select(e.target.value); setConfirmQuickAc(false); }}>
             <option value="">Selecciona una revisión</option>{selection && !revisions.value.some(r => r.id === selection) && <option value={selection}>Revisión seleccionada</option>}
             {revisions.value.map(item => <option value={item.id} key={item.id}>{item.name} · {languages[item.language].label} · {timestamp(item.createdAt)}</option>)}
           </select></label>}
@@ -151,6 +166,17 @@ export function History({ id, workspace, language, draftCode, canRestore, onRest
           <small className="mono">Revisión {item.revisionId.slice(0, 8)}</small></div>
       </li>)}</ul>}
     {official.error && <Notice error>{official.error}</Notice>}
+    <div className="stack">
+      <button className="button primary" type="button" disabled={!selection || working}
+        onClick={() => setConfirmQuickAc(true)}>Confirmar aceptación del juez</button>
+      {!selection && <p className="muted">Acción rápida: selecciona arriba la revisión exacta aceptada por el juez para registrar su AC con fecha de hoy.</p>}
+      {confirmQuickAc && selection && <Notice>
+        Vas a registrar el AC de la revisión seleccionada con fecha de hoy ({dateInput()}). Solo regístralo si el juez lo aceptó.
+        {' '}<button className="button compact" type="button" disabled={working} onClick={() => void confirmQuickAcceptance()}>
+          {working ? 'Registrando…' : 'Sí, registrar AC de hoy'}</button>{' '}
+        <button className="button compact" type="button" disabled={working} onClick={() => setConfirmQuickAc(false)}>Cancelar</button>
+      </Notice>}
+    </div>
     {show && <details><summary>Registrar envío manualmente</summary>
       <form className="stack" onSubmit={e => { e.preventDefault(); void perform(async () => {
         await api(`${base}/official`, { ...write, data: { revisionId: selection, verdict, date, reference } });

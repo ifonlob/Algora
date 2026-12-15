@@ -17,7 +17,7 @@ import org.springframework.stereotype.Service;
 
 @Service
 class Practice {
-    enum Scheme { GENERIC, COUNT, SENTINEL, EOF, SINGLE }
+    enum Scheme { GENERIC, COUNT, SENTINEL, SENTINEL_MULTI, EOF, SINGLE }
     enum Work { NEW, ACTIVE, PARKED, REVIEW }
     enum Origin { PUBLIC, PERSONAL, VALIDATED, PROPOSED }
     enum Verdict { AC, WA, PE, CE, RTE, TLE, MLE, RF, OTRO }

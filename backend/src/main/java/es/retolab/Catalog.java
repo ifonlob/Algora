@@ -363,6 +363,21 @@ class Catalog {
         return value >= 1 && value <= 5 ? value : null;
     }
 
+    /**
+     * Esquema de entrada declarado en la pedagogía revisada. Un valor
+     * desconocido o futuro (p. ej. de una revisión posterior del catálogo)
+     * no debe romper el catálogo: se degrada a GENERIC, que es la plantilla
+     * neutra, en vez de propagar el IllegalArgumentException de valueOf.
+     */
+    static Practice.Scheme resolveScheme(String scheme) {
+        if (scheme == null) return Practice.Scheme.GENERIC;
+        try {
+            return Practice.Scheme.valueOf(scheme);
+        } catch (IllegalArgumentException e) {
+            return Practice.Scheme.GENERIC;
+        }
+    }
+
     static String evidenceSource(String sourceVersion) {
         if (sourceVersion == null || SOURCE_HASH.matcher(sourceVersion).matches()) return sourceVersion;
         return "sha256:" + Db.hash(sourceVersion);
@@ -391,7 +406,7 @@ class Catalog {
         var due = row.getObject("review_at", java.time.LocalDate.class);
         return new Problem(id, row.getString("title"), row.getInt("volume"), statement(id), state,
                 row.getBoolean("starter"), hasSample, concepts, classification, provenance, provisional, needsReview,
-                Practice.Scheme.valueOf(scheme), row.getBoolean("favorite"), Practice.Work.valueOf(row.getString("work")),
+                resolveScheme(scheme), row.getBoolean("favorite"), Practice.Work.valueOf(row.getString("work")),
                 due != null && !due.isAfter(java.time.LocalDate.now()), db.node(row, "stats"));
     }
 

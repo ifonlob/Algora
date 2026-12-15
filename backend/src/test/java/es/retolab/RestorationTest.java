@@ -267,6 +267,28 @@ class RestorationTest {
     }
 
     @Test
+    void backupRestoresStudyWithSentinelMultiInputScheme() {
+        UUID gen = currentGeneration();
+        practice.updateStudy(problemId, gen, new Practice.Study(
+                null, Practice.Work.ACTIVE, false, "notas", null, null,
+                Practice.Scheme.SENTINEL_MULTI, null, ""));
+
+        var export = backup.export();
+        var studyRow = export.path("tables").path("study").valueStream()
+                .filter(r -> r.path("problem_id").asInt() == problemId)
+                .findFirst().orElseThrow();
+        assertThat(studyRow.path("input_scheme").asText()).isEqualTo("SENTINEL_MULTI");
+
+        var emptied = backup.delete(currentGeneration(), "BORRAR");
+        backup.restore(emptied.generation(), export);
+
+        assertThat(practice.study(problemId).inputScheme()).isEqualTo(Practice.Scheme.SENTINEL_MULTI);
+        assertThat(jdbc.queryForObject(
+                "SELECT input_scheme FROM study WHERE problem_id = ?", String.class, problemId))
+                .isEqualTo("SENTINEL_MULTI");
+    }
+
+    @Test
     void backupFormatV1Compatibility() {
         // v1 genuino derivado de una exportación real: sin learning_observation
         // ni tablas adaptativas/Elo (includes()), sin language en

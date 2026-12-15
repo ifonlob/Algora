@@ -36,18 +36,27 @@ export function useDraft(id: number, generation: string, initial: Draft, templat
   const key = prefix + tabId;
   const [backup] = useState(() => knowsReviewSession ? stored<Recovery | null>(key, null)
     ?? (previousTabId ? stored<Recovery | null>(prefix + previousTabId, null) : null) : null);
+  // La plantilla inicial solo se usa cuando no hay trabajo previo: sin respaldo
+  // local y sin borrador del servidor (`version == null`). Si el servidor
+  // devuelve un borrador —aunque su código sea "" (vacío intencional guardado)—
+  // se respeta tal cual y no se aplica ninguna plantilla. En repaso el borrador
+  // del servidor está oculto a propósito: manda el respaldo de ESTA sesión y,
+  // si no hay, se empieza en la plantilla de esta sesión (nunca en la de otra).
+  const serverCode = !review && initial.version !== null ? initial.code ?? '' : null;
+  const initialCode = backup?.code ?? serverCode ?? template;
   const [recoveries] = useState(() => knowsReviewSession
-    ? otherRecoveries(prefix, key).filter(item => item.code !== initial.code) : []);
-  const [code, setCode] = useState(backup?.code ?? (review ? null : initial.code) ?? template);
+    ? otherRecoveries(prefix, key).filter(item => item.code !== initialCode) : []);
+  const [code, setCode] = useState(initialCode);
   const initialConflict = !review && backup && backup.version !== initial.version && backup.code !== initial.code;
   const [state, setState] = useState<SaveState>(initialConflict ? 'conflict' :
-    backup && backup.code !== initial.code ? review ? 'local' : 'pending' : initial.code === null || review ? 'clean' : 'saved');
+    backup ? review ? 'local' : backup.code === serverCode ? 'saved' : 'pending'
+      : serverCode !== null ? 'saved' : 'clean');
   const [server, setServer] = useState<Draft | null>(initialConflict ? initial : null);
   const [failure, setFailure] = useState('');
   const [backedUp, setBackedUp] = useState(true);
   const value = useRef(code);
   const base = useRef(initialConflict ? backup.version : initial.version);
-  const lastSaved = useRef(review ? null : initial.code);
+  const lastSaved = useRef(review ? null : serverCode);
   const inFlight = useRef(false);
   const copiedRecovery = useRef(false);
   const active = useRef(true);
@@ -75,9 +84,9 @@ export function useDraft(id: number, generation: string, initial: Draft, templat
   }, []);
 
   useEffect(() => {
-    if (!copiedRecovery.current && backup && (review || backup.code !== initial.code)) persist(value.current);
+    if (!copiedRecovery.current && backup && (review || backup.code !== serverCode)) persist(value.current);
     copiedRecovery.current = true;
-  }, [backup, initial.code, persist, review]);
+  }, [backup, persist, review, serverCode]);
 
   const save = useCallback(async () => {
     if (review || inFlight.current || state === 'conflict' || state === 'changed') return;
@@ -131,13 +140,13 @@ export function useDraft(id: number, generation: string, initial: Draft, templat
 
   function install(draft: Draft) {
     base.current = draft.version;
-    lastSaved.current = draft.code;
-    value.current = draft.code ?? template;
+    lastSaved.current = draft.version === null ? null : draft.code ?? '';
+    value.current = draft.version === null ? template : draft.code ?? '';
     setCode(value.current);
     setServer(null);
     setFailure('');
     clear(key);
-    setState(draft.code === null ? 'clean' : 'saved');
+    setState(draft.version === null ? 'clean' : 'saved');
   }
 
   function keepMine() {

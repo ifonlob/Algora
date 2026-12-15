@@ -1,4 +1,4 @@
-export type Scheme = 'GENERIC' | 'COUNT' | 'SENTINEL' | 'EOF' | 'SINGLE';
+export type Scheme = 'GENERIC' | 'COUNT' | 'SENTINEL' | 'SENTINEL_MULTI' | 'EOF' | 'SINGLE';
 export type Language = 'JAVA' | 'C' | 'CPP';
 export type Work = 'NEW' | 'ACTIVE' | 'PARKED' | 'REVIEW';
 export type Origin = 'PUBLIC' | 'PERSONAL' | 'VALIDATED' | 'PROPOSED';

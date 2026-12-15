@@ -103,6 +103,28 @@ class CatalogCoverageInventoryTest {
         }
     }
 
+    private static String pedagogyWithScheme(String scheme) {
+        return "{\"level\":2,\"concepts\":[\"Bucles\"],\"confidence\":\"ALTA\","
+                + "\"reason\":\"Revisión sintética\",\"summary\":\"Resumen sintético\","
+                + "\"scheme\":\"" + scheme + "\"}";
+    }
+
+    @Test
+    void unknownPedagogySchemeFallsBackToGenericWithoutBreakingCatalog() {
+        problem(301, FP_A, pedagogyWithScheme("ESQUEMA_FUTURO_DESCONOCIDO"), FP_A, null, true, false);
+
+        assertThat(catalog.detail(301).problem().scheme()).isEqualTo(Practice.Scheme.GENERIC);
+        assertThat(catalog.list(new Catalog.Query(null, null, null, null, null, false, false, false, 0))
+                .items()).extracting(Catalog.Problem::id).contains(301);
+    }
+
+    @Test
+    void sentinelMultiPedagogySchemeResolvesFromCatalog() {
+        problem(302, FP_B, pedagogyWithScheme("SENTINEL_MULTI"), FP_B, null, true, false);
+
+        assertThat(catalog.detail(302).problem().scheme()).isEqualTo(Practice.Scheme.SENTINEL_MULTI);
+    }
+
     private Map<Integer, Catalog.InventoryEntry> byId(Catalog.CoverageInventory inventory) {
         var map = new java.util.LinkedHashMap<Integer, Catalog.InventoryEntry>();
         for (var entry : inventory.entries()) map.put(entry.id(), entry);

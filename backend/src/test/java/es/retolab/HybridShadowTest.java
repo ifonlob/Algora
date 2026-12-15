@@ -497,7 +497,7 @@ class HybridShadowTest {
         ((com.fasterxml.jackson.databind.node.ObjectNode) invalidCopy.path("tables").path("adaptive_choice").get(0))
                 .put("family", "REVIEW");
         assertThatThrownBy(() -> backup.restore(empty.generation(), invalidCopy))
-                .isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class);
+                .isInstanceOf(Api.class);
         var restored = backup.restore(empty.generation(), copy);
         assertThat(decisions.capture(restored.generation(), id)).isEqualTo(saved);
         assertThat(decisions.followUp(id).sessionId()).isEqualTo(session.id());

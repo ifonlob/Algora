@@ -390,7 +390,12 @@ class LearningObservationCaptureTest {
         witnessScenario(fixture, false, true, "MATCH");
         var before = observations(fixture.problemId());
 
-        var copy = backup.export();
+        var exported = backup.export();
+        var copy = (com.fasterxml.jackson.databind.node.ObjectNode) exported.deepCopy();
+        copy.put("version", 3);
+        ((com.fasterxml.jackson.databind.node.ObjectNode) copy.path("tables")).remove("elo_anchor");
+        ((com.fasterxml.jackson.databind.node.ObjectNode) copy.path("tables")).remove("adaptive_decision");
+        ((com.fasterxml.jackson.databind.node.ObjectNode) copy.path("tables")).remove("adaptive_choice");
         assertThat(copy.path("version").asInt()).isEqualTo(3);
         assertThat(copy.path("tables").path("learning_observation")).hasSize(1);
 
@@ -410,6 +415,9 @@ class LearningObservationCaptureTest {
         var copy = (ObjectNode) backup.export().deepCopy();
         copy.put("version", 2);
         ((ObjectNode) copy.path("tables")).remove("learning_observation");
+        ((ObjectNode) copy.path("tables")).remove("adaptive_decision");
+        ((ObjectNode) copy.path("tables")).remove("adaptive_choice");
+        ((ObjectNode) copy.path("tables")).remove("elo_anchor");
 
         var empty = backup.delete(currentGeneration(), "BORRAR");
         backup.restore(empty.generation(), copy);

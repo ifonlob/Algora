@@ -81,6 +81,10 @@ class RestorationTest {
 
     @BeforeEach
     void cleanup() {
+        jdbc.update("DELETE FROM adaptive_choice");
+        jdbc.update("DELETE FROM adaptive_decision");
+        jdbc.update("DELETE FROM elo_anchor");
+        jdbc.update("DELETE FROM problem WHERE id >= 900000");
         jdbc.update("DELETE FROM draft WHERE problem_id = ?", problemId);
         jdbc.update("DELETE FROM revision WHERE problem_id = ?", problemId);
         jdbc.update("DELETE FROM study WHERE problem_id = ?", problemId);
@@ -382,6 +386,84 @@ class RestorationTest {
 
         JsonNode executions = export.path("tables").path("execution");
         assertThat(executions.isArray()).isTrue();
+    }
+
+    @Test
+    void eloAnchorIsPortableInV5AndSurvivesDeleteAndRestore() {
+        jdbc.update("""
+                INSERT INTO elo_anchor(problem_id,anchor_key,policy_version,reviewed_source,level,difficulty)
+                VALUES (116,'key-v1','elo-v1','src-original',2,1000.0)
+                """);
+        var export = backup.export();
+        assertThat(export.path("version").asInt()).isEqualTo(5);
+        assertThat(export.path("tables").path("elo_anchor").size()).isEqualTo(1);
+        assertThat(export.path("tables").path("elo_anchor").get(0).path("level").asInt()).isEqualTo(2);
+        var emptied = backup.delete(currentGeneration(), "BORRAR");
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM elo_anchor", Integer.class)).isZero();
+        var restored = backup.restore(emptied.generation(), export);
+        assertThat(restored.generation()).isNotEqualTo(emptied.generation());
+        var anchor = jdbc.queryForMap("""
+                SELECT anchor_key,policy_version,reviewed_source,level,difficulty FROM elo_anchor WHERE problem_id=116
+                """);
+        assertThat(anchor.get("anchor_key")).isEqualTo("key-v1");
+        assertThat(anchor.get("policy_version")).isEqualTo("elo-v1");
+        assertThat(anchor.get("reviewed_source")).isEqualTo("src-original");
+        assertThat(((Number) anchor.get("level")).intValue()).isEqualTo(2);
+        assertThat(((Number) anchor.get("difficulty")).doubleValue()).isEqualTo(1000.0);
+    }
+
+    @Test
+    void invalidAdaptiveReportIsRejectedBeforeAnyWrite() {
+        var report = """
+                {"mode":"shadow","calibrated":false,"policyVersion":"hibrido-v2",
+                 "computedAt":"2026-12-12T00:00:00Z",
+                 "families":[{"family":"REVIEW","hybrid":[],"v2Suggestion":null},
+                             {"family":"REINFORCE","hybrid":[],"v2Suggestion":null},
+                             {"family":"NEXT","hybrid":[],"v2Suggestion":null}]}
+                """;
+        jdbc.update("INSERT INTO adaptive_decision(id,decided_at,model_versions,report) VALUES (?,?,?::jsonb,?::jsonb)",
+                UUID.randomUUID(), OffsetDateTime.parse("2026-12-12T00:00:00Z"),
+                "{\"hybrid\":\"hibrido-v2\",\"baseline\":\"recomendaciones-v2\"}", report);
+        var export = backup.export();
+        assertThat(export.path("version").asInt()).isEqualTo(4);
+        var tampered = export.deepCopy();
+        ((com.fasterxml.jackson.databind.node.ObjectNode) tampered.path("tables").path("adaptive_decision").get(0)
+                .path("report")).put("mode", "live");
+        var emptied = backup.delete(currentGeneration(), "BORRAR");
+        int problems = jdbc.queryForObject("SELECT count(*) FROM problem", Integer.class);
+        assertThatThrownBy(() -> backup.restore(emptied.generation(), tampered))
+                .isInstanceOf(Api.class);
+        assertThat(currentGeneration()).isEqualTo(emptied.generation());
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM problem", Integer.class)).isEqualTo(problems);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM adaptive_decision", Integer.class)).isZero();
+    }
+
+    @Test
+    void exportRefusesTablesOverRestoreLimit() {
+        try {
+            var batch = new java.util.ArrayList<Object[]>();
+            for (int i = 0; i < 20001; i++) batch.add(new Object[]{900000 + i, "bulk-" + i});
+            jdbc.batchUpdate("INSERT INTO problem(id,title,personal_only) VALUES (?,?,false)", batch);
+            assertThatThrownBy(() -> backup.export()).isInstanceOf(Api.class);
+        } finally {
+            jdbc.update("DELETE FROM problem WHERE id >= 900000");
+        }
+    }
+
+    @Test
+    void exportRefusesCopiesOver32MiBInUtf8Bytes() {
+        try {
+            var batch = new java.util.ArrayList<Object[]>();
+            // 600 x 64 KiB en UTF-8 (á = 2 bytes): supera 32 MiB sin tocar límites de columna.
+            String payload = "á".repeat(32768);
+            for (int i = 0; i < 600; i++) batch.add(new Object[]{116, "bulk", "x", payload});
+            jdbc.batchUpdate("""
+                    INSERT INTO test_case(problem_id,origin,name,stdin,expected) VALUES (?,'PERSONAL',?,?,?)
+                    """, batch);
+            assertThatThrownBy(() -> backup.export()).isInstanceOf(Api.class);
+        } finally {
+            jdbc.update("DELETE FROM test_case WHERE problem_id = 116 AND name = 'bulk'");
+        }
     }
 
     @Test

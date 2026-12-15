@@ -425,9 +425,15 @@ class EloShadowTest {
         seedLegacySnapshot(first, BASE);
         var before = shadow.shadow();
 
-        var copy = backup.export();
+        var exported = backup.export();
+        // La exportación actual es v5 con anclas portables; este escenario
+        // cubre la reconstrucción desde v3 (sin anclas en la copia).
+        var copy = (com.fasterxml.jackson.databind.node.ObjectNode) exported.deepCopy();
+        copy.put("version", 3);
+        ((com.fasterxml.jackson.databind.node.ObjectNode) copy.path("tables")).remove("elo_anchor");
+        ((com.fasterxml.jackson.databind.node.ObjectNode) copy.path("tables")).remove("adaptive_decision");
+        ((com.fasterxml.jackson.databind.node.ObjectNode) copy.path("tables")).remove("adaptive_choice");
         assertThat(copy.path("version").asInt()).isEqualTo(3);
-        // Ni anclas ni snapshot entran en la copia v3.
         assertThat(copy.path("tables").has("elo_anchor")).isFalse();
         assertThat(copy.path("tables").has("elo_shadow_snapshot")).isFalse();
         assertThat(copy.path("tables").path("learning_observation")).hasSize(3);

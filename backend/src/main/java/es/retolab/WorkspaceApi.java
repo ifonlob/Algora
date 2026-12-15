@@ -364,7 +364,7 @@ class WorkspaceApi {
 
     @GetMapping("/backup")
     ResponseEntity<JsonNode> export() {
-        return ResponseEntity.ok().header("Content-Disposition", "attachment; filename=\"algora-copia-v3.json\"").body(backup.export());
+        return ResponseEntity.ok().header("Content-Disposition", "attachment; filename=\"algora-copia.json\"").body(backup.export());
     }
 
     @PostMapping("/backup")

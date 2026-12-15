@@ -2046,3 +2046,50 @@ Secuencia reproducida en PostgreSQL desechable, con las cabeceras de escritura d
   del fixture K1; batería completa `./mvnw -o test`: **487 pruebas
   (+6 sobre las 481 de la base), 0 fallos, 0 errores, 1 omitida**
   (`readOnlyModelBenchmark`, gated preexistente), BUILD SUCCESS.
+
+## Plantillas por esquema de entrada (frontend, 2026-12-15)
+
+- Causa raíz: el esquema salía solo de `pedigogy.scheme` (casi siempre
+  `GENERIC`); la plantilla Java usaba `resolverCaso(in)` con un centinela
+  que siempre devolvía `false` y un EOF sin aviso de consumo; y la
+  plantilla inicial se decidía por `initial.code == null`, no por la
+  existencia del borrador.
+- Corrección: detección conservadora desde el enunciado (nunca desde las
+  muestras; condición cero explícita para centinelas; guarda de negación;
+  `GENERIC` ante la duda), plantillas Java con `static Scanner in` y
+  `casoDePrueba()` para los seis esquemas (C/C++ con `SENTINEL_MULTI`),
+  aplicación inicial solo sin borrador del servidor (`version == null`;
+  un `""` guardado se respeta), selector con Automática/manual y
+  restablecer con confirmación y revisión previa, persistencia de la
+  elección manual en la ficha, y en repaso solo respaldo local por sesión.
+- Evidencia: compilación de las 36 variantes generadas con
+  `javac --release 7`, `gcc -std=c17` y `g++ -std=c++11` (sin JDK 7 real
+  en este entorno: nivel de bytecode/API 7 sobre JDK moderno);
+  `templates-schemes.spec.ts` **14/14** contra preview con dobles solo
+  HTTP (detección, aplicación inicial, `""` respetado, confirmación,
+  repaso sin historial ni ficha, cambio de lenguaje). Revisión
+  independiente: APTO tras cerrar los falsos positivos del detector.
+
+## Esquema SENTINEL_MULTI (plantillas por esquema, 2026-12-15)
+
+- Alcance: solo backend. Base `6913fda`, rama
+  `fix/templates-input-schemes`, sin commits en esta entrega. Migración
+  aditiva V17: sustituye el CHECK de `study.input_scheme` (patrón DO-block
+  de V9) para admitir `SENTINEL_MULTI` junto a los cinco valores de V1;
+  `Practice.Scheme` gana el mismo valor exacto. Las copias v1–v5 anteriores
+  restauran igual; una copia con `SENTINEL_MULTI` exige BD ≥ V17.
+- Catálogo tolerante: `Catalog.resolveScheme` degrada a `GENERIC` cualquier
+  `pedagogy.scheme` ausente o desconocido (RED previo:
+  `IllegalArgumentException: No enum constant …ESQUEMA_FUTURO_DESCONOCIDO`
+  al leer el catálogo) en vez de romper la lectura con un 500.
+- Copia de seguridad: `Backup.validateCopiedTables` no valida
+  `input_scheme` por lista blanca (sin cambios); la restauración lo admite
+  por el CHECK V17 al poblar `study` vía `jsonb_populate_recordset`.
+  Verificado por roundtrip completo exportar → borrar → restaurar.
+- Ejecución (PostgreSQL 17 vía Testcontainers, `./mvnw test`): dirigidas
+  nuevas (roundtrip en `Practice`, esquema desconocido y `SENTINEL_MULTI`
+  en catálogo, restauración de copia) **4/4**; clases
+  `PracticeTest,CatalogCoverageInventoryTest,RestorationTest` **80/80**;
+  batería completa del backend: **491 pruebas, 0 fallos, 0 errores,
+  1 omitida** (`HybridShadowTest.readOnlyModelBenchmark`, gated
+  preexistente), BUILD SUCCESS.

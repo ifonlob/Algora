@@ -6,7 +6,7 @@ import type { Display } from './App';
 import { api, download, message, stored, useRemote, writeStored } from './api';
 import { useImport } from './CatalogScreen';
 import { useDraft } from './draft';
-import { defaultLanguage, isLanguage, languageIds, languages, solutionTemplate } from './languages';
+import { defaultLanguage, detectScheme, isLanguage, languageIds, languages, solutionTemplate } from './languages';
 import { SessionFinish } from './LearningScreens';
 import { AddTest, History, isActive, Notebook, Results, TestText, TutorPanel } from './PracticePanels';
 import type { Dashboard, Draft, ImportJob, Language, Official, ProblemDetail, Revision, Run, RunDetail, Scheme, Services,
@@ -73,7 +73,13 @@ function WorkbenchInner({ detail, refresh, importJob, pollImport, id, workspace,
   const problem = detail.problem;
   const base = `/problems/${id}`;
   const [study, setStudy] = useState(detail.study);
-  const scheme = study.inputScheme ?? problem.scheme;
+  // Esquema efectivo: elección guardada en la ficha o detección conservadora
+  // del enunciado (solo para la plantilla inicial y la opción automática; la
+  // detección no se persiste sola). `detectScheme` ya prioriza la ficha y el
+  // esquema revisado del problema sobre el texto.
+  const detectedScheme = detectScheme(detail);
+  const scheme = study.inputScheme ?? detectedScheme;
+  const automaticScheme = scheme;
   const languageKey = `retolab:language:${workspace.generation}:${id}:${review ? 'repaso' : 'practica'}`;
   const [language, setLanguage] = useState<Language>(() => {
     const saved = stored<unknown>(languageKey, defaultLanguage);
@@ -98,7 +104,8 @@ function WorkbenchInner({ detail, refresh, importJob, pollImport, id, workspace,
   const [restoring, setRestoring] = useState(false);
   const [error, setError] = useState('');
   const [info, setInfo] = useState('');
-  const [templateScheme, setTemplateScheme] = useState<Scheme>();
+  const [templateScheme, setTemplateScheme] = useState<Scheme | ''>('');
+  const effectiveTemplateScheme = templateScheme || automaticScheme;
   const [fast, setFast] = useState(false);
   const [applying, setApplying] = useState(false);
   const [testsPage, setTestsPage] = useState(1);
@@ -217,13 +224,33 @@ function WorkbenchInner({ detail, refresh, importJob, pollImport, id, workspace,
   }
 
   async function applyTemplate() {
+    const target = solutionTemplate(language, effectiveTemplateScheme, fast);
+    const current = draft.value.current;
     setApplying(true); setError('');
     try {
-      if (draft.state !== 'clean' && draft.value.current !== '') {
-        await api(`${base}/revisions`, { method: 'POST', generation: workspace.generation,
-          data: { name: 'Antes de aplicar plantilla', code: draft.value.current, language } });
+      if (current !== target) {
+        if (!window.confirm(review
+          ? 'Se sustituirá el contenido del editor de este lenguaje en este repaso; '
+            + 'no se guardará una revisión en tu historial y tu código actual solo quedará '
+            + 'en el respaldo local de esta sesión.'
+          : 'Se sustituirá el contenido del editor de este lenguaje; '
+            + 'antes se guardará una revisión con tu código actual.')) return;
+        if (!review && current !== '') {
+          await api(`${base}/revisions`, { method: 'POST', generation: workspace.generation,
+            data: { name: 'Antes de aplicar plantilla', code: current, language } });
+        }
       }
-      draft.edit(solutionTemplate(language, templateScheme ?? scheme, fast));
+      // La elección manual se persiste en la ficha (conservando el resto) para
+      // que la próxima vez sea la automática-en-ficha. Restablecer solo toca el
+      // editor del lenguaje actual; no modifica otros lenguajes ni sus borradores.
+      // En repaso no se persiste nada en la ficha ni en el historial normal:
+      // la plantilla se aplica solo vía `draft.edit` (respaldo local de la sesión).
+      if (!review && templateScheme) {
+        const saved = await api<Study>(`${base}/study`, { method: 'PUT', generation: workspace.generation,
+          data: { ...study, inputScheme: templateScheme } });
+        setStudy(saved);
+      }
+      draft.edit(target);
       setInfo('Plantilla aplicada. Revisa el formato de entrada antes de resolver el caso.');
     } catch (issue) { setError(message(issue)); }
     finally { setApplying(false); }
@@ -374,12 +401,16 @@ function WorkbenchInner({ detail, refresh, importJob, pollImport, id, workspace,
               <ExternalLink size={16}/> Enviar en el juez</a>
             <details className="templates"><summary>Plantillas</summary>
               <div className="stack">
-                <label>Esquema<select value={templateScheme ?? scheme} onChange={e => setTemplateScheme(e.target.value as Scheme)}>
+                <label>Esquema<select value={templateScheme} disabled={applying || restoring}
+                  onChange={e => setTemplateScheme(e.target.value as Scheme | '')}>
+                  <option value="">Automática (tu ficha o el enunciado) — {schemeName[automaticScheme]}</option>
                   {Object.entries(schemeName).map(([key, name]) => <option value={key} key={key}>{name}</option>)}
                 </select></label>
                 {language === 'JAVA' && <label className="check"><input type="checkbox" checked={fast} onChange={e => setFast(e.target.checked)}/> Usar lector por tokens con BufferedReader</label>}
-                <p className="muted">Fuente: {study.inputScheme ? 'tu ficha' : problem.scheme === 'GENERIC' ? 'formato por revisar' : 'revisión de las fuentes oficiales'}. La plantilla prepara la lectura.</p>
-                <details><summary>Previsualizar plantilla</summary><pre className="code-diff">{solutionTemplate(language, templateScheme ?? scheme, fast)}</pre></details>
+                <p className="muted">Automática: {schemeName[automaticScheme]}. {study.inputScheme
+                  ? 'Es tu elección guardada en la ficha.'
+                  : 'Se detecta del enunciado solo para elegir la plantilla inicial; no se guarda sola.'} La plantilla prepara la lectura.</p>
+                <details><summary>Previsualizar plantilla</summary><pre className="code-diff">{solutionTemplate(language, effectiveTemplateScheme, fast)}</pre></details>
                 <button className="button" disabled={applying || restoring} onClick={() => void applyTemplate()}>Aplicar plantilla</button>
               </div>
             </details>

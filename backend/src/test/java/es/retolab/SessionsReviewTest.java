@@ -152,7 +152,10 @@ class SessionsReviewTest {
     }
 
     @Test
-    void nonReviewCloseWithBlankCodeFallsBackToDraftInsteadOfEmptyRevision() {
+    // Corrección B: solo el código OMITIDO (null) recupera el borrador; un
+    // "" explícito cierra sin revisión (ver LearningObservationCaptureTest
+    // explicitBlankCodeAtCloseDoesNotRecoverSavedDraft).
+    void nonReviewCloseWithOmittedCodeFallsBackToDraftInsteadOfEmptyRevision() {
         var fixture = reviewedFixture(508002, "b".repeat(64));
         jdbc.update("""
                 INSERT INTO draft(problem_id,language,version,code) VALUES (?,'JAVA',gen_random_uuid(),?)
@@ -160,7 +163,7 @@ class SessionsReviewTest {
         var session = startSession(fixture.problemId(), false);
 
         var finished = learning.endSession(session.id(), currentGeneration(),
-                new Learning.EndSession(REFLECTION, true, false, "", null));
+                new Learning.EndSession(REFLECTION, true, false, null, null));
 
         assertThat(finished.finishedAt()).isNotNull();
         assertThat(finished.revisionId()).isNotNull();

@@ -1,6 +1,7 @@
 package es.retolab;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -280,6 +281,57 @@ class LearningObservationCaptureTest {
     }
 
     @Test
+    void explicitBlankCodeAtCloseDoesNotRecoverSavedDraft() {
+        var fixture = reviewedFixture(601050, "1".repeat(63) + "a");
+        UUID sessionId = startSession(fixture.problemId(), false);
+        UUID runRevision = createRevision(fixture.problemId(), CODE);
+        execute(fixture, runRevision, "MATCH");
+        practice.save(fixture.problemId(), currentGeneration(),
+                new Practice.SaveDraft(null, CODE, Language.JAVA));
+
+        var closed = closeSession(sessionId, true, "");
+
+        assertThat(closed.revisionId()).isNull();
+        assertThat(observations(fixture.problemId())).singleElement().satisfies(row -> {
+            assertThat(row.decision()).isEqualTo("EXCLUDED");
+            assertThat(row.reasons()).containsExactly("sin_revision");
+            assertThat(row.revisionId()).isNull();
+            assertThat(row.evidence()).isEmpty();
+        });
+        assertThat(new BktShadow(dbWrapper).readState("Bucles").observations()).isZero();
+
+        // Solo espacios equivale a vacío explícito: tampoco recupera el borrador.
+        var blank = reviewedFixture(601068, "1".repeat(63) + "c");
+        UUID blankSession = startSession(blank.problemId(), false);
+        practice.save(blank.problemId(), currentGeneration(),
+                new Practice.SaveDraft(null, CODE, Language.JAVA));
+        assertThat(closeSession(blankSession, true, "   ").revisionId()).isNull();
+        assertThat(observations(blank.problemId())).singleElement().satisfies(row ->
+                assertThat(row.reasons()).containsExactly("sin_revision"));
+    }
+
+    @Test
+    void omittedCodeAtCloseRecoversSavedDraft() {
+        var fixture = reviewedFixture(601051, "1".repeat(63) + "b");
+        UUID sessionId = startSession(fixture.problemId(), false);
+        UUID runRevision = createRevision(fixture.problemId(), CODE);
+        execute(fixture, runRevision, "MATCH");
+        practice.save(fixture.problemId(), currentGeneration(),
+                new Practice.SaveDraft(null, CODE, Language.JAVA));
+
+        var closed = closeSession(sessionId, true, null);
+
+        assertThat(closed.revisionId()).isNotNull();
+        assertThat(jdbc.queryForObject("SELECT code FROM revision WHERE id=?",
+                String.class, closed.revisionId())).isEqualTo(CODE);
+        assertThat(observations(fixture.problemId())).singleElement().satisfies(row -> {
+            assertThat(row.decision()).isEqualTo("INCLUDED");
+            assertThat(row.category()).isEqualTo("AUTONOMOUS_SOLVED");
+            assertThat(row.revisionId()).isEqualTo(closed.revisionId());
+        });
+    }
+
+    @Test
     void onlyDifferentRunIsExcludedWithoutEligibleWitness() {
         var fixture = reviewedFixture(601007, "2".repeat(64));
         witnessScenario(fixture, false, true, "DIFFERENT");
@@ -427,68 +479,58 @@ class LearningObservationCaptureTest {
         assertThat(learning.dashboard().ruleVersion()).isEqualTo("pedagogia-v1");
     }
 
-    // Fase 6 (#60): al cerrar, la revisión de la sesión ya existe como fila
-    // (el AC oficial puede declararse sobre ella antes del cierre); el doble
-    // de Practice devuelve esa revisión predeterminada en vez de crear otra.
-    private static class PredeterminedPractice extends Practice {
-        UUID predetermined;
-
-        PredeterminedPractice(Db db) {
-            super(db);
-        }
-
-        @Override
-        Practice.Revision addRevision(int problem, Language language, String code, String name, String kind,
-                                      UUID restoredFrom) {
-            if (predetermined != null) {
-                return new Practice.Revision(predetermined, code, name, kind, restoredFrom,
-                        OffsetDateTime.now(java.time.ZoneOffset.UTC), language);
-            }
-            return super.addRevision(problem, language, code, name, kind, restoredFrom);
-        }
+    // Fase 1 (corrección A/B de AUDITORIA-ASTRA): sin doble de Practice. El
+    // flujo real es hito A → AC declarado sobre A (con sessionId si procede)
+    // → al cerrar con el código de A se crea una revisión de cierre nueva B
+    // con igual código/lenguaje que A pero distinto UUID.
+    private UUID milestone(Fixture fixture, String code) {
+        return practice.milestone(fixture.problemId(), currentGeneration(),
+                new Practice.Milestone(code, "Hito sintético", Language.JAVA)).id();
     }
 
-    private Learning learningForRevision(UUID revisionId) {
-        var predetermined = new PredeterminedPractice(dbWrapper);
-        predetermined.predetermined = revisionId;
-        return new Learning(dbWrapper, new Catalog(dbWrapper, practice), predetermined);
+    private Practice.Official declareViaApi(int problemId, UUID revisionId, Practice.Verdict verdict,
+                                            UUID sessionId, UUID clientOperationId) {
+        return declareViaApi(problemId, revisionId, verdict, sessionId, clientOperationId,
+                "referencia sintética");
     }
 
-    private UUID declareOfficial(int problemId, UUID revisionId, String verdict) {
-        return declareOfficialOn(problemId, revisionId, verdict,
-                java.time.LocalDate.now(java.time.ZoneOffset.UTC).minusDays(1));
+    private Practice.Official declareViaApi(int problemId, UUID revisionId, Practice.Verdict verdict,
+                                            UUID sessionId, UUID clientOperationId, String reference) {
+        return practice.declare(problemId, currentGeneration(),
+                new Practice.Declare(revisionId, verdict, java.time.LocalDate.now(java.time.ZoneOffset.UTC),
+                        reference, clientOperationId, sessionId, null));
     }
 
-    private UUID declareOfficialOn(int problemId, UUID revisionId, String verdict, java.time.LocalDate date) {
+    /** Fila legada (pre-V15): sin declared_at (NULL = desconocido) ni client_operation_id. */
+    private UUID declareLegacyOfficial(int problemId, UUID revisionId, String verdict, UUID sessionId,
+                                       java.time.LocalDate date) {
         return jdbc.queryForObject("""
-                INSERT INTO official_result(problem_id,revision_id,verdict,submitted_on,reference)
-                VALUES (?,?,?,?,?) RETURNING id
-                """, UUID.class, problemId, revisionId, verdict, date, "referencia sintética");
-    }
-
-    private Learning.Session closeWith(Learning learner, UUID sessionId, boolean autonomous) {
-        return learner.endSession(sessionId, currentGeneration(),
-                new Learning.EndSession(REFLECTION, autonomous, false, CODE, Language.JAVA));
+                INSERT INTO official_result(problem_id,revision_id,verdict,submitted_on,reference,session_id)
+                VALUES (?,?,?,?,?,?) RETURNING id
+                """, UUID.class, problemId, revisionId, verdict, date, "referencia sintética", sessionId);
     }
 
     @Test
     void officialAcWithoutLocalMatchIsIncludedWithOfficialWitnessAndCountsOnceInBkt() {
-        var fixture = reviewedFixture(601020, "a".repeat(63) + "0");
+        var fixture = reviewedFixture(601052, "2".repeat(63) + "a");
         UUID sessionId = startSession(fixture.problemId(), false);
-        UUID revisionId = createRevision(fixture.problemId(), CODE);
-        execute(fixture, revisionId, "DIFFERENT");
-        UUID officialId = declareOfficial(fixture.problemId(), revisionId, "AC");
+        UUID revisionA = milestone(fixture, CODE);
+        execute(fixture, revisionA, "DIFFERENT");
+        var official = declareViaApi(fixture.problemId(), revisionA, Practice.Verdict.AC,
+                sessionId, UUID.randomUUID());
 
-        var closed = closeWith(learningForRevision(revisionId), sessionId, true);
-        assertThat(closed.revisionId()).isEqualTo(revisionId);
+        var closed = closeSession(sessionId, true, CODE);
+        assertThat(closed.revisionId()).isNotNull().isNotEqualTo(revisionA);
 
         assertThat(observations(fixture.problemId())).singleElement().satisfies(row -> {
             assertThat(row.decision()).isEqualTo("INCLUDED");
             assertThat(row.category()).isEqualTo("AUTONOMOUS_SOLVED");
+            assertThat(row.autonomous()).isTrue();
             assertThat(row.policyVersion()).isEqualTo("oportunidades-v2");
+            assertThat(row.revisionId()).isEqualTo(closed.revisionId());
             assertThat(row.evidence()).hasSize(1);
             var item = row.evidence().get(0);
-            assertThat(item.path("officialId").asText()).isEqualTo(officialId.toString());
+            assertThat(item.path("officialId").asText()).isEqualTo(official.id().toString());
             assertThat(item.path("outcome").asText()).isEqualTo("AC");
             assertThat(item.has("attemptId")).isFalse();
             assertThat(item.has("executionId")).isFalse();
@@ -496,22 +538,23 @@ class LearningObservationCaptureTest {
         assertThat(new BktShadow(dbWrapper).readState("Bucles").observations()).isEqualTo(1);
 
         // Recierre idempotente: ni segunda oportunidad ni BKT duplicado.
-        closeWith(learningForRevision(revisionId), sessionId, true);
+        closeSession(sessionId, true, CODE);
         assertThat(observations(fixture.problemId())).hasSize(1);
         assertThat(new BktShadow(dbWrapper).readState("Bucles").observations()).isEqualTo(1);
     }
 
     @Test
     void localMatchPlusOfficialAcIsSingleOpportunityWithBothWitnesses() {
-        var fixture = reviewedFixture(601021, "a".repeat(63) + "1");
+        var fixture = reviewedFixture(601053, "2".repeat(63) + "b");
         UUID sessionId = startSession(fixture.problemId(), false);
-        UUID revisionId = createRevision(fixture.problemId(), CODE);
-        UUID runId = execute(fixture, revisionId, "MATCH");
+        UUID revisionA = milestone(fixture, CODE);
+        UUID runId = execute(fixture, revisionA, "MATCH");
         UUID attemptId = jdbc.queryForObject(
                 "SELECT attempt_id FROM execution_case WHERE execution_id=?", UUID.class, runId);
-        UUID officialId = declareOfficial(fixture.problemId(), revisionId, "AC");
+        var official = declareViaApi(fixture.problemId(), revisionA, Practice.Verdict.AC,
+                sessionId, UUID.randomUUID());
 
-        closeWith(learningForRevision(revisionId), sessionId, true);
+        closeSession(sessionId, true, CODE);
 
         assertThat(observations(fixture.problemId())).singleElement().satisfies(row -> {
             assertThat(row.decision()).isEqualTo("INCLUDED");
@@ -519,20 +562,53 @@ class LearningObservationCaptureTest {
             var item = row.evidence().get(0);
             assertThat(item.path("executionId").asText()).isEqualTo(runId.toString());
             assertThat(item.path("attemptId").asText()).isEqualTo(attemptId.toString());
-            assertThat(item.path("officialId").asText()).isEqualTo(officialId.toString());
+            assertThat(item.path("officialId").asText()).isEqualTo(official.id().toString());
         });
         assertThat(new BktShadow(dbWrapper).readState("Bucles").observations()).isEqualTo(1);
     }
 
     @Test
-    void officialAcForAnotherRevisionDoesNotCount() {
-        var fixture = reviewedFixture(601022, "a".repeat(63) + "2");
+    void assistedSessionWithOfficialAcStaysAssisted() {
+        var fixture = reviewedFixture(601054, "2".repeat(63) + "c");
         UUID sessionId = startSession(fixture.problemId(), false);
-        UUID revisionId = createRevision(fixture.problemId(), CODE);
-        UUID otherRevision = createRevision(fixture.problemId(), "class Otra {}");
-        declareOfficial(fixture.problemId(), otherRevision, "AC");
+        UUID revisionA = milestone(fixture, CODE);
+        declareViaApi(fixture.problemId(), revisionA, Practice.Verdict.AC, sessionId, UUID.randomUUID());
 
-        closeWith(learningForRevision(revisionId), sessionId, true);
+        closeSession(sessionId, false, CODE);
+
+        assertThat(observations(fixture.problemId())).singleElement().satisfies(row -> {
+            assertThat(row.decision()).isEqualTo("INCLUDED");
+            assertThat(row.category()).isEqualTo("ASSISTED_SOLVED");
+            assertThat(row.autonomous()).isFalse();
+        });
+    }
+
+    @Test
+    void officialAcWithoutSessionLinkDoesNotCountEvenWhenClosingTextMatches() {
+        var fixture = reviewedFixture(601055, "2".repeat(63) + "d");
+        UUID sessionId = startSession(fixture.problemId(), false);
+        UUID revisionA = milestone(fixture, CODE);
+        // AC sobre A sin vincular la sesión: no se deduce por igualdad de texto.
+        declareViaApi(fixture.problemId(), revisionA, Practice.Verdict.AC, null, UUID.randomUUID());
+
+        closeSession(sessionId, true, CODE);
+
+        assertThat(observations(fixture.problemId())).singleElement().satisfies(row -> {
+            assertThat(row.decision()).isEqualTo("EXCLUDED");
+            assertThat(row.reasons()).containsExactly("sin_testigo_elegible");
+            assertThat(row.evidence()).isEmpty();
+        });
+        assertThat(new BktShadow(dbWrapper).readState("Bucles").observations()).isZero();
+    }
+
+    @Test
+    void officialAcForAnotherRevisionDoesNotCount() {
+        var fixture = reviewedFixture(601056, "2".repeat(63) + "e");
+        UUID sessionId = startSession(fixture.problemId(), false);
+        UUID otherRevision = createRevision(fixture.problemId(), "class Otra {}");
+        declareViaApi(fixture.problemId(), otherRevision, Practice.Verdict.AC, null, UUID.randomUUID());
+
+        closeSession(sessionId, true, CODE);
 
         assertThat(observations(fixture.problemId())).singleElement().satisfies(row -> {
             assertThat(row.decision()).isEqualTo("EXCLUDED");
@@ -544,12 +620,12 @@ class LearningObservationCaptureTest {
 
     @Test
     void officialWaDoesNotCreateWitnessNorNegative() {
-        var fixture = reviewedFixture(601023, "a".repeat(63) + "3");
+        var fixture = reviewedFixture(601057, "2".repeat(63) + "f");
         UUID sessionId = startSession(fixture.problemId(), false);
-        UUID revisionId = createRevision(fixture.problemId(), CODE);
-        declareOfficial(fixture.problemId(), revisionId, "WA");
+        UUID revisionA = milestone(fixture, CODE);
+        declareViaApi(fixture.problemId(), revisionA, Practice.Verdict.WA, sessionId, UUID.randomUUID());
 
-        closeWith(learningForRevision(revisionId), sessionId, true);
+        closeSession(sessionId, true, CODE);
 
         assertThat(observations(fixture.problemId())).singleElement().satisfies(row -> {
             assertThat(row.decision()).isEqualTo("EXCLUDED");
@@ -561,12 +637,12 @@ class LearningObservationCaptureTest {
 
     @Test
     void officialCeOnExactRevisionCreatesNeitherWitnessNorConceptualNegative() {
-        var fixture = reviewedFixture(601026, "a".repeat(63) + "6");
+        var fixture = reviewedFixture(601058, "3".repeat(63) + "a");
         UUID sessionId = startSession(fixture.problemId(), false);
-        UUID revisionId = createRevision(fixture.problemId(), CODE);
-        declareOfficial(fixture.problemId(), revisionId, "CE");
+        UUID revisionA = milestone(fixture, CODE);
+        declareViaApi(fixture.problemId(), revisionA, Practice.Verdict.CE, sessionId, UUID.randomUUID());
 
-        closeWith(learningForRevision(revisionId), sessionId, true);
+        closeSession(sessionId, true, CODE);
 
         assertThat(observations(fixture.problemId())).singleElement().satisfies(row -> {
             assertThat(row.decision()).isEqualTo("EXCLUDED");
@@ -581,15 +657,15 @@ class LearningObservationCaptureTest {
 
     @Test
     void officialAcSubmittedAfterClosingDateDoesNotCountAsWitness() {
-        var fixture = reviewedFixture(601027, "a".repeat(63) + "7");
+        var fixture = reviewedFixture(601059, "3".repeat(63) + "b");
         UUID sessionId = startSession(fixture.problemId(), false);
-        UUID revisionId = createRevision(fixture.problemId(), CODE);
-        execute(fixture, revisionId, "DIFFERENT");
-        // Registrado tras la fecha UTC de cierre: no es testigo de esta captura.
-        declareOfficialOn(fixture.problemId(), revisionId, "AC",
+        UUID revisionA = milestone(fixture, CODE);
+        execute(fixture, revisionA, "DIFFERENT");
+        // Legado (declared_at NULL) con fecha posterior al cierre UTC: no cuenta.
+        declareLegacyOfficial(fixture.problemId(), revisionA, "AC", sessionId,
                 java.time.LocalDate.now(java.time.ZoneOffset.UTC).plusDays(1));
 
-        closeWith(learningForRevision(revisionId), sessionId, true);
+        closeSession(sessionId, true, CODE);
 
         assertThat(observations(fixture.problemId())).singleElement().satisfies(row -> {
             assertThat(row.decision()).isEqualTo("EXCLUDED");
@@ -601,20 +677,197 @@ class LearningObservationCaptureTest {
     }
 
     @Test
-    void backupRoundTripKeepsOfficialEvidenceWithoutFormatChange() {
-        var fixture = reviewedFixture(601025, "a".repeat(63) + "5");
+    void legacyOfficialAcWithoutDeclaredAtCountsWhenSubmittedOnOrBeforeClose() {
+        var fixture = reviewedFixture(601060, "3".repeat(63) + "c");
         UUID sessionId = startSession(fixture.problemId(), false);
-        UUID revisionId = createRevision(fixture.problemId(), CODE);
-        UUID officialId = declareOfficial(fixture.problemId(), revisionId, "AC");
-        closeWith(learningForRevision(revisionId), sessionId, true);
+        UUID revisionA = milestone(fixture, CODE);
+        UUID officialId = declareLegacyOfficial(fixture.problemId(), revisionA, "AC", sessionId,
+                java.time.LocalDate.now(java.time.ZoneOffset.UTC));
+
+        closeSession(sessionId, true, CODE);
+
+        assertThat(observations(fixture.problemId())).singleElement().satisfies(row -> {
+            assertThat(row.decision()).isEqualTo("INCLUDED");
+            assertThat(row.category()).isEqualTo("AUTONOMOUS_SOLVED");
+            assertThat(row.evidence().get(0).path("officialId").asText()).isEqualTo(officialId.toString());
+        });
+    }
+
+    @Test
+    void declareDtoAcceptsOldJsonWithoutNewFieldsAndNewJsonWithThem() throws Exception {
+        // El ObjectMapper de la app (Spring Boot) trae el módulo JavaTime que
+        // este mapper de test no registra por defecto.
+        var mapper = new ObjectMapper()
+                .registerModule(new com.fasterxml.jackson.datatype.jsr310.JavaTimeModule());
+        UUID revisionId = UUID.randomUUID();
+        var legacy = mapper.readValue("""
+                {"revisionId":"%s","verdict":"AC","date":"2026-12-15","reference":"referencia sintética"}
+                """.formatted(revisionId), Practice.Declare.class);
+        assertThat(legacy.clientOperationId()).isNull();
+        assertThat(legacy.sessionId()).isNull();
+        assertThat(legacy.correctsId()).isNull();
+        assertThat(legacy.revisionId()).isEqualTo(revisionId);
+
+        UUID operation = UUID.randomUUID();
+        UUID session = UUID.randomUUID();
+        UUID corrects = UUID.randomUUID();
+        var current = mapper.readValue("""
+                {"revisionId":"%s","verdict":"WA","date":"2026-12-15","reference":"referencia sintética",
+                 "clientOperationId":"%s","sessionId":"%s","correctsId":"%s"}
+                """.formatted(revisionId, operation, session, corrects), Practice.Declare.class);
+        assertThat(current.clientOperationId()).isEqualTo(operation);
+        assertThat(current.sessionId()).isEqualTo(session);
+        assertThat(current.correctsId()).isEqualTo(corrects);
+    }
+
+    @Test
+    void declareRetryWithSameClientOperationReturnsSameRowOnce() {
+        var fixture = reviewedFixture(601061, "3".repeat(63) + "d");
+        UUID revisionA = milestone(fixture, CODE);
+        UUID clientOperation = UUID.randomUUID();
+
+        var first = declareViaApi(fixture.problemId(), revisionA, Practice.Verdict.AC, null, clientOperation);
+        var retry = declareViaApi(fixture.problemId(), revisionA, Practice.Verdict.AC, null, clientOperation);
+
+        assertThat(retry.id()).isEqualTo(first.id());
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM official_result WHERE problem_id=? AND client_operation_id=?",
+                Integer.class, fixture.problemId(), clientOperation)).isOne();
+    }
+
+    @Test
+    void concurrentDeclareRetryWithSameClientOperationReturnsSameRowOnce() throws Exception {
+        var fixture = reviewedFixture(601062, "3".repeat(63) + "e");
+        UUID sessionId = startSession(fixture.problemId(), false);
+        UUID revisionA = milestone(fixture, CODE);
+        UUID clientOperation = UUID.randomUUID();
+        UUID generation = currentGeneration();
+        var request = new Practice.Declare(revisionA, Practice.Verdict.AC,
+                java.time.LocalDate.now(java.time.ZoneOffset.UTC), "referencia sintética",
+                clientOperation, sessionId, null);
+
+        var executor = Executors.newFixedThreadPool(2);
+        var ready = new CountDownLatch(2);
+        var go = new CountDownLatch(1);
+        var futures = new ArrayList<java.util.concurrent.Future<Practice.Official>>();
+        try {
+            for (int i = 0; i < 2; i++) {
+                futures.add(executor.submit(() -> {
+                    ready.countDown();
+                    go.await(10, TimeUnit.SECONDS);
+                    return practice.declare(fixture.problemId(), generation, request);
+                }));
+            }
+            assertThat(ready.await(10, TimeUnit.SECONDS)).isTrue();
+            go.countDown();
+            var first = futures.get(0).get(30, TimeUnit.SECONDS);
+            var second = futures.get(1).get(30, TimeUnit.SECONDS);
+            assertThat(second.id()).isEqualTo(first.id());
+        } finally {
+            executor.shutdownNow();
+        }
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM official_result WHERE problem_id=? AND client_operation_id=?",
+                Integer.class, fixture.problemId(), clientOperation)).isOne();
+    }
+
+    @Test
+    void declareSameClientOperationWithDifferentPayloadConflicts() {
+        var fixture = reviewedFixture(601063, "3".repeat(63) + "f");
+        UUID revisionA = milestone(fixture, CODE);
+        UUID clientOperation = UUID.randomUUID();
+        declareViaApi(fixture.problemId(), revisionA, Practice.Verdict.AC, null, clientOperation);
+
+        assertThatThrownBy(() -> declareViaApi(fixture.problemId(), revisionA, Practice.Verdict.AC,
+                null, clientOperation, "otra referencia"))
+                .isInstanceOfSatisfying(Api.class, error -> assertThat(error.status).isEqualTo(409));
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM official_result WHERE client_operation_id=?",
+                Integer.class, clientOperation)).isOne();
+    }
+
+    @Test
+    void declareRejectsSessionOrCorrectionFromAnotherProblem() {
+        var fixture = reviewedFixture(601064, "4".repeat(63) + "a");
+        var other = reviewedFixture(601065, "4".repeat(63) + "b");
+        UUID sessionId = startSession(fixture.problemId(), false);
+        UUID revisionA = milestone(fixture, CODE);
+        UUID otherRevision = milestone(other, CODE);
+        UUID otherSession = jdbc.queryForObject("""
+                INSERT INTO practice_session(problem_id,goal,minutes,review,finished_at)
+                VALUES (?,'ajena',25,false,now()) RETURNING id
+                """, UUID.class, other.problemId());
+        var otherOfficial = declareViaApi(other.problemId(), otherRevision, Practice.Verdict.AC,
+                null, UUID.randomUUID());
+
+        assertThatThrownBy(() -> declareViaApi(fixture.problemId(), revisionA, Practice.Verdict.AC,
+                otherSession, UUID.randomUUID()))
+                .isInstanceOf(Api.class);
+        assertThatThrownBy(() -> declareViaApi(fixture.problemId(), revisionA, Practice.Verdict.AC,
+                UUID.randomUUID(), UUID.randomUUID()))
+                .isInstanceOf(Api.class);
+        assertThatThrownBy(() -> practice.declare(fixture.problemId(), currentGeneration(),
+                new Practice.Declare(revisionA, Practice.Verdict.AC,
+                        java.time.LocalDate.now(java.time.ZoneOffset.UTC), "referencia sintética",
+                        UUID.randomUUID(), sessionId, otherOfficial.id())))
+                .isInstanceOf(Api.class);
+
+        // Corrección del mismo reto: válida y trazable.
+        var original = declareViaApi(fixture.problemId(), revisionA, Practice.Verdict.WA,
+                null, UUID.randomUUID());
+        var correction = practice.declare(fixture.problemId(), currentGeneration(),
+                new Practice.Declare(revisionA, Practice.Verdict.AC,
+                        java.time.LocalDate.now(java.time.ZoneOffset.UTC), "referencia sintética",
+                        UUID.randomUUID(), sessionId, original.id()));
+        assertThat(jdbc.queryForObject("SELECT corrects_id FROM official_result WHERE id=?",
+                UUID.class, correction.id())).isEqualTo(original.id());
+    }
+
+    @Test
+    void lateOfficialAcAfterCloseDoesNotRewriteObservation() {
+        var fixture = reviewedFixture(601066, "4".repeat(63) + "c");
+        UUID sessionId = startSession(fixture.problemId(), false);
+        UUID revisionA = milestone(fixture, CODE);
+
+        var closed = closeSession(sessionId, true, CODE);
+        var before = observations(fixture.problemId());
+        assertThat(before).singleElement().satisfies(row -> {
+            assertThat(row.decision()).isEqualTo("EXCLUDED");
+            assertThat(row.reasons()).containsExactly("sin_testigo_elegible");
+        });
+
+        var late = declareViaApi(fixture.problemId(), revisionA, Practice.Verdict.AC,
+                sessionId, UUID.randomUUID());
+        jdbc.update("""
+                UPDATE official_result SET declared_at=(SELECT finished_at FROM practice_session WHERE id=?)
+                    + interval '1 minute' WHERE id=?
+                """, sessionId, late.id());
+        closeSession(sessionId, true, CODE);
+
+        assertThat(closed.revisionId()).isNotNull();
+        assertThat(observations(fixture.problemId())).isEqualTo(before);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM official_result WHERE id=?",
+                Integer.class, late.id())).isOne();
+    }
+
+    @Test
+    void backupRoundTripKeepsOfficialEvidenceWithoutFormatChange() {
+        var fixture = reviewedFixture(601067, "4".repeat(63) + "d");
+        UUID sessionId = startSession(fixture.problemId(), false);
+        UUID revisionA = milestone(fixture, CODE);
+        UUID clientOperation = UUID.randomUUID();
+        var official = declareViaApi(fixture.problemId(), revisionA, Practice.Verdict.AC,
+                sessionId, clientOperation);
+        closeSession(sessionId, true, CODE);
         var before = observations(fixture.problemId());
         assertThat(before).singleElement().satisfies(row ->
                 assertThat(row.evidence().get(0).path("officialId").asText())
-                        .isEqualTo(officialId.toString()));
+                        .isEqualTo(official.id().toString()));
 
         var exported = backup.export();
         assertThat(exported.path("tables").path("learning_observation").get(0).path("evidence").get(0)
-                .path("officialId").asText()).isEqualTo(officialId.toString());
+                .path("officialId").asText()).isEqualTo(official.id().toString());
+        var copiedOfficial = exported.path("tables").path("official_result").get(0);
+        assertThat(copiedOfficial.path("client_operation_id").asText()).isEqualTo(clientOperation.toString());
+        assertThat(copiedOfficial.path("session_id").asText()).isEqualTo(sessionId.toString());
+        assertThat(copiedOfficial.path("declared_at").isNull()).isFalse();
 
         var empty = backup.delete(currentGeneration(), "BORRAR");
         backup.restore(empty.generation(), exported);
@@ -622,18 +875,29 @@ class LearningObservationCaptureTest {
     }
 
     @Test
-    void assistedSessionWithOfficialAcStaysAssisted() {
-        var fixture = reviewedFixture(601024, "a".repeat(63) + "4");
-        UUID sessionId = startSession(fixture.problemId(), false);
-        UUID revisionId = createRevision(fixture.problemId(), CODE);
-        declareOfficial(fixture.problemId(), revisionId, "AC");
+    void backupRejectsCorrectsPointingToAnotherProblemOrItself() {
+        var fixtureA = reviewedFixture(601070, "5".repeat(63) + "a");
+        var fixtureB = reviewedFixture(601071, "5".repeat(63) + "b");
+        var officialA = declareViaApi(fixtureA.problemId(), milestone(fixtureA, CODE), Practice.Verdict.AC,
+                null, UUID.randomUUID()).id();
+        var officialB = declareViaApi(fixtureB.problemId(), milestone(fixtureB, CODE), Practice.Verdict.AC,
+                null, UUID.randomUUID()).id();
+        var exported = backup.export();
 
-        closeWith(learningForRevision(revisionId), sessionId, false);
-
-        assertThat(observations(fixture.problemId())).singleElement().satisfies(row -> {
-            assertThat(row.decision()).isEqualTo("INCLUDED");
-            assertThat(row.category()).isEqualTo("ASSISTED_SOLVED");
-            assertThat(row.autonomous()).isFalse();
-        });
+        for (String target : List.of(officialB.toString(), officialA.toString())) {
+            var mutated = exported.deepCopy();
+            for (var row : mutated.path("tables").path("official_result")) {
+                if (row.path("id").asText().equals(officialA.toString())) {
+                    ((ObjectNode) row).put("corrects_id", target);
+                }
+            }
+            var empty = backup.delete(currentGeneration(), "BORRAR");
+            org.assertj.core.api.Assertions.assertThatThrownBy(
+                    () -> backup.restore(empty.generation(), mutated))
+                    .isInstanceOf(es.retolab.Api.class);
+            // El rechazo es previo a escribir: la copia íntegra sí restaura después.
+            backup.restore(empty.generation(), exported.deepCopy());
+            backup.delete(currentGeneration(), "BORRAR");
+        }
     }
 }

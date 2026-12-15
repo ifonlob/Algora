@@ -1,8 +1,10 @@
 import { useState } from 'react';
 import type { FormEvent } from 'react';
 import { ArrowRight, CalendarDays, Download, LockKeyhole, Play, RotateCcw, Target, Upload } from 'lucide-react';
-import { api, ApiError, message, useRemote } from './api';
+import { api, ApiError, download, message, useRemote } from './api';
 import { ImportCenter } from './CatalogScreen';
+import { archiveLocalBackups, archivedLocalBackups, clearStoredBackups, collectLocalBackups } from './draft';
+import type { LocalBackupItem } from './draft';
 import { languageIds, languages } from './languages';
 import type { Display } from './App';
 import { profileCompatibility } from './types';
@@ -433,6 +435,14 @@ export function Settings({ workspace, services, display, onDisplay, onWorkspace,
   const [pending, setPending] = useState(false);
   const [file, setFile] = useState<File>();
   const [confirmation, setConfirmation] = useState('');
+  const [archived, setArchived] = useState<LocalBackupItem[]>(() => archivedLocalBackups());
+  const [restoreArchive, setRestoreArchive] = useState<LocalBackupItem[]>([]);
+
+  function downloadArchive(items: LocalBackupItem[]) {
+    download('algora-respaldos-locales.json', JSON.stringify({
+      formato: 'algora-respaldos-locales-v1', exportadoEn: new Date().toISOString(), respaldos: items,
+    }, null, 2), 'application/json;charset=utf-8');
+  }
 
   async function transfer(operation: 'restore' | 'delete') {
     setPending(true); setStatus(undefined);
@@ -442,16 +452,31 @@ export function Settings({ workspace, services, display, onDisplay, onWorkspace,
         return;
       }
       const data: unknown = operation === 'restore' ? JSON.parse(await file!.text()) : { confirmation };
+      // Fase D (AUDITORIA-ASTRA): los respaldos locales se recogen antes, pero
+      // solo se archivan (nunca se borran) si la restauración tiene éxito.
+      // Si falla, no se archiva ni se borra nada.
+      const snapshot = operation === 'restore' ? collectLocalBackups() : [];
       const updated = await api<Workspace>(operation === 'restore' ? '/backup' : '/personal-data/deletion',
         { method: 'POST', generation: workspace.generation, data });
-      try {
-        for (const key of Object.keys(localStorage)) {
-          if (key.startsWith('retolab:draft:') || key.startsWith('retolab:language:')) localStorage.removeItem(key);
+      let restoredText = 'Copia restaurada.';
+      if (operation === 'restore') {
+        const moved = archiveLocalBackups(snapshot);
+        setRestoreArchive(moved);
+        setArchived(archivedLocalBackups());
+        if (moved.length) {
+          restoredText = `Copia restaurada. ${moved.length} respaldo(s) local(es) anterior(es) se archivaron sin borrarse; `
+            + 'puedes descargarlos desde el aviso de esta pantalla o desde Ajustes.';
         }
-      } catch { /* El navegador puede impedir el acceso al almacenamiento. */ }
+        if (moved.length < snapshot.length) {
+          restoredText += ' Algunos respaldos no pudieron archivarse y se conservan en este navegador.';
+        }
+      } else {
+        clearStoredBackups();
+        setRestoreArchive([]); setArchived([]);
+      }
       onWorkspace(updated);
       setConfirmation(''); setFile(undefined);
-      setStatus({ text: operation === 'restore' ? 'Copia restaurada.' : 'Datos personales borrados.', error: false });
+      setStatus({ text: operation === 'restore' ? restoredText : 'Datos personales borrados.', error: false });
     } catch (issue) {
       setStatus({ text: issue instanceof SyntaxError ? 'El archivo no contiene un JSON válido.' : message(issue), error: true });
     } finally { setPending(false); }
@@ -503,6 +528,15 @@ export function Settings({ workspace, services, display, onDisplay, onWorkspace,
           <button className="button danger" disabled={pending || confirmation !== 'BORRAR'}>Borrar datos personales</button>
         </form>
       </details>
+      {restoreArchive.length > 0 && <Notice>
+        Tus respaldos locales anteriores a la restauración se conservaron archivados ({restoreArchive.length}).
+        {' '}<button className="button compact" type="button" onClick={() => downloadArchive(restoreArchive)}>
+          <Download size={16}/> Descargar respaldos locales archivados</button>
+      </Notice>}
+      {restoreArchive.length === 0 && archived.length > 0 && <p>
+        <button className="button compact" type="button" onClick={() => downloadArchive(archived)}>
+          <Download size={16}/> Descargar respaldos locales archivados ({archived.length})</button>
+      </p>}
       {status && <Notice error={status.error}>{status.text}</Notice>}
     </section>
   </>;

@@ -17,7 +17,7 @@ class AdaptiveDecisions {
     record Capture(UUID id, JsonNode report) {}
     record Selection(String family, Source source, int problemId) {}
     record FollowUp(UUID sessionId, UUID observationId, Outcome outcome, String witness) {}
-    private record Choice(UUID sessionId, Selection selection, boolean finished) {}
+    private record Choice(UUID sessionId, Selection selection) {}
 
     // Origen de la captura en model_versions.capture. La evaluación separa la
     // oferta mostrada del dashboard (:shown) de la comparativa explícita PUT
@@ -106,14 +106,16 @@ class AdaptiveDecisions {
             var capture = stored(id, true);
             if (capture == null) throw Api.missing("No existe esa comparativa guardada.");
             var existing = db.one("""
-                    SELECT c.session_id,c.family,c.source,s.problem_id,s.finished_at IS NOT NULL FROM adaptive_choice c
+                    SELECT c.session_id,c.family,c.source,s.problem_id FROM adaptive_choice c
                     JOIN practice_session s ON s.id=c.session_id WHERE c.decision_id=?
                     """, (rs, n) -> new Choice(rs.getObject(1, UUID.class),
-                    new Selection(rs.getString(2), Source.valueOf(rs.getString(3)), rs.getInt(4)), rs.getBoolean(5)), id);
+                    new Selection(rs.getString(2), Source.valueOf(rs.getString(3)), rs.getInt(4))), id);
             if (existing != null) {
                 if (!selection.equals(existing.selection())) throw Api.conflict("La comparativa ya tiene una elección distinta.");
-                if (existing.finished()) throw Api.conflict("Esa comparativa ya se practicó en una sesión cerrada.");
-                return learning.session(existing.sessionId());
+                var session = learning.lockSession(existing.sessionId());
+                if (session.finishedAt() != null) throw Api.conflict("Esa comparativa ya se practicó en una sesión cerrada.");
+                if (session.pausedAt() != null) throw Api.conflict("Esta sesión está en pausa. Reanúdala para continuar.");
+                return session;
             }
             var family = capture.report().path("families").valueStream()
                     .filter(f -> f.path("family").asText().equals(selection.family())).findFirst();

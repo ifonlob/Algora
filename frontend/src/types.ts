@@ -183,6 +183,7 @@ export interface Workspace { generation: string; preferencesVersion: string; pre
 export type ReviewRating = 'AGAIN' | 'HARD' | 'GOOD' | 'EASY';
 export interface Session {
   id: string;
+  pausedAt?: string | null;
   problemId: number;
   goal: string;
   minutes: number;

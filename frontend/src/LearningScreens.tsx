@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { useSessionSwitch } from './SessionSwitch';
 import type { FormEvent } from 'react';
 import { ArrowRight, CalendarDays, Download, LockKeyhole, Play, RotateCcw, Target, Upload } from 'lucide-react';
 import { api, ApiError, download, message, useRemote } from './api';
@@ -71,7 +72,7 @@ export function Progress({ workspace, onWorkspace, blind }: SettingsProps & { bl
             </div><button className="button" onClick={() => void dismiss(item.category)}>Descartar</button>
           </li>)}</ul>}
       </section>
-      {!blind && <AdaptiveComparison key={workspace.generation} generation={workspace.generation}/>}
+      {!blind && <AdaptiveComparison key={workspace.generation} workspace={workspace} active={dashboard.active} refresh={data.reload}/>}
     </>}
   </>;
 }
@@ -83,7 +84,9 @@ const factorLabels: Record<string, string> = {
   grafo_prerrequisitos: 'Evidencia en prerrequisitos directos',
 };
 
-function AdaptiveComparison({ generation }: { generation: string }) {
+function AdaptiveComparison({ workspace, active, refresh }: { workspace: Workspace; active: Session | null; refresh: () => void }) {
+  const { generation } = workspace;
+  const switching = useSessionSwitch(workspace, active, refresh);
   const [open, setOpen] = useState(false);
   const remote = useRemote<HybridComparison>(open ? '/learning/hybrid/shadow' : null);
   const [capture, setCapture] = useState<{ id: string; report: HybridComparison }>();
@@ -106,15 +109,17 @@ function AdaptiveComparison({ generation }: { generation: string }) {
     if (!capture || reloading) return;
     setBusy(true); setError('');
     try {
-      const session = await api<Session>(`/learning/experiment/decisions/${capture.id}/choice`, {
-        method: 'PUT', generation, data: { family, source, problemId },
+      await switching.change({ problemId, review: family === 'REVIEW',
+        create: () => api<Session>(`/learning/experiment/decisions/${capture.id}/choice`, {
+          method: 'PUT', generation, data: { family, source, problemId },
+        }),
       });
-      window.location.hash = `/reto/${session.problemId}${session.review || family === 'REVIEW' ? '?repaso=1' : ''}`;
     } catch (issue) { setError(message(issue)); }
     finally { setBusy(false); }
   }
   return <section className="panel settings-panel">
     <h2>Comparación experimental</h2>
+    {switching.controls}
     <p>Consulta aquí el motor configurado en tu plan y su referencia convencional. Comparar no cambia el progreso ni las fechas de repaso.</p>
     <button className="button" type="button" aria-expanded={open} onClick={() => setOpen(value => !value)}>
       {open ? 'Ocultar comparación' : 'Consultar comparación'}
@@ -166,6 +171,7 @@ export function Plan({ workspace, onWorkspace, blind }: SettingsProps & { blind:
   const [reviewError, setReviewError] = useState('');
   const [startingReviewId, setStartingReviewId] = useState<number | null>(null);
   const active = dashboard.value?.active;
+  const switching = useSessionSwitch(workspace, active, dashboard.reload);
   const closedSessions = sessions.value?.filter(s => s.finishedAt) ?? [];
 
   async function startReview(item: Challenge) {
@@ -177,18 +183,16 @@ export function Plan({ workspace, onWorkspace, blind }: SettingsProps & { blind:
     setReviewError('');
     try {
       if (current.decisionId && suggestion) {
-        const session = await api<Session>(`/learning/experiment/decisions/${current.decisionId}/choice`, {
-          method: 'PUT', generation: workspace.generation,
-          data: { family: 'REVIEW', source: suggestion.policyVersion === 'hibrido-v2' ? 'HYBRID' : 'BASELINE',
-            problemId: item.id },
+        await switching.change({ problemId: item.id, review: true,
+          create: () => api<Session>(`/learning/experiment/decisions/${current.decisionId}/choice`, {
+            method: 'PUT', generation: workspace.generation,
+            data: { family: 'REVIEW', source: suggestion.policyVersion === 'hibrido-v2' ? 'HYBRID' : 'BASELINE',
+              problemId: item.id },
+          }),
         });
-        window.location.hash = `/reto/${session.problemId}?repaso=1`;
         return;
       }
-      const session = await api<Session>('/sessions', { method: 'POST', generation: workspace.generation, data: {
-        problemId: item.id, goal: workspace.preferences.goal, minutes: workspace.preferences.minutes, review: true,
-      } });
-      window.location.hash = `/reto/${session.problemId}?repaso=1`;
+      await switching.change({ problemId: item.id, review: true });
     } catch (issue) {
       setReviewError(`No se pudo iniciar el repaso de #${item.id} y sigues en el Plan. ${message(issue)}`);
     } finally {
@@ -199,16 +203,15 @@ export function Plan({ workspace, onWorkspace, blind }: SettingsProps & { blind:
   async function start() {
     setWorking(true); setError('');
     try {
-      const session = await api<Session>('/sessions', { method: 'POST', generation: workspace.generation, data: {
-        problemId: Number(problemId), goal: workspace.preferences.goal, minutes: workspace.preferences.minutes, review,
-      } });
-      window.location.hash = `/reto/${session.problemId}${session.review ? '?repaso=1' : ''}`;
+      await switching.change({ problemId: Number(problemId), review });
     } catch (issue) { setError(message(issue)); }
     finally { setWorking(false); }
   }
 
   return <>
     <Title title="Plan de práctica">Define un objetivo alcanzable y vuelve a comprobar lo que recuerdas.</Title>
+    {switching.controls}
+    {switching.suspendedList}
     <div className="two-col">
       <section className="panel settings-panel">
         <div className="section-heading"><span className="section-icon"><Target size={19}/></span><h2>Objetivo y tiempo</h2></div>
@@ -216,7 +219,7 @@ export function Plan({ workspace, onWorkspace, blind }: SettingsProps & { blind:
       </section>
       <section className="panel settings-panel">
         <div className="section-heading"><span className="section-icon"><CalendarDays size={19}/></span><h2>Sesión de práctica</h2></div>
-        {active ? <>
+        {active && <>
           <p><strong>Sesión abierta: #{active.problemId}</strong> · {active.minutes} min{active.review ? ' · Repaso' : ''}</p>
           {active.goal && <p>{active.goal}</p>}
           <a className="button primary" href={`#/reto/${active.problemId}${active.review ? '?repaso=1' : ''}`}>
@@ -224,13 +227,14 @@ export function Plan({ workspace, onWorkspace, blind }: SettingsProps & { blind:
           </a>
           {active.review ? <p className="muted">Cierra el repaso desde su editor para registrar el código que practicaste.</p> :
             <SessionFinish key={active.id} session={active} workspace={workspace} onFinish={() => { dashboard.reload(); sessions.reload(); }}/>}
-        </> : <form className="stack" onSubmit={event => { event.preventDefault(); void start(); }}>
+        </>}
+        <form className="stack" onSubmit={event => { event.preventDefault(); void start(); }}>
           <p>Reserva {workspace.preferences.minutes} minutos. Puedes elegir cualquier reto de tu catálogo.</p>
           <label>ID del reto<input type="number" min={100} max={999999} required value={problemId} placeholder="595" onChange={e => setProblemId(e.target.value)}/></label>
           <label className="check"><input type="checkbox" checked={review} onChange={e => setReview(e.target.checked)}/> Empezar como repaso, con el código anterior oculto</label>
-          <button className="button primary" disabled={working}><Play size={16}/> Iniciar sesión</button>
+          <button className="button primary" disabled={working || switching.busy || !dashboard.value}><Play size={16}/> Iniciar sesión</button>
           {error && <Notice error>{error}</Notice>}
-        </form>}
+        </form>
       </section>
     </div>
     <section className="panel settings-panel">

@@ -94,6 +94,8 @@ class ApiErrors {
 
 @Component
 class LocalApiFilter extends OncePerRequestFilter {
+    private static final Pattern SESSION_TRANSITION =
+            Pattern.compile("/api/v1/sessions/[0-9a-fA-F-]{36}/(?:pause|resume)");
     private static final Pattern LOCAL = Pattern.compile("(?:localhost|127\\.0\\.0\\.1)(?::[0-9]{1,5})?");
     private final ObjectMapper json;
 
@@ -126,8 +128,14 @@ class LocalApiFilter extends OncePerRequestFilter {
                     reject(response, new Api(413, "tamano", "La solicitud supera el tamaño permitido."));
                     return;
                 }
+                boolean transition = "PUT".equals(request.getMethod())
+                        && SESSION_TRANSITION.matcher(request.getRequestURI()).matches();
+                if (transition && length != 0) {
+                    reject(response, Api.invalid("La pausa y la reanudación no admiten cuerpo."));
+                    return;
+                }
                 String type = request.getContentType();
-                if (type == null || !type.toLowerCase(java.util.Locale.ROOT).startsWith("application/json")) {
+                if (!transition && (type == null || !type.toLowerCase(java.util.Locale.ROOT).startsWith("application/json"))) {
                     reject(response, new Api(415, "formato", "Envía los datos como JSON."));
                     return;
                 }

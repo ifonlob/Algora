@@ -100,7 +100,7 @@ test('flujo completo: Inicio → editor → confirmar AC → cerrar sesión sin 
   const selectedRevision = await revisionSelect.inputValue();
 
   // Confirmación visible en dos pasos: registra AC de hoy sin tocar el formulario genérico.
-  const quickAc = page.getByRole('button', { name: 'Confirmar aceptación del juez', exact: true });
+  const quickAc = page.locator('.history').getByRole('button', { name: 'Confirmar aceptación del juez', exact: true });
   await expect(quickAc).toBeEnabled();
   await quickAc.click();
   await expect(page.getByText(/Vas a registrar el AC de la revisión seleccionada con fecha de hoy/)).toBeVisible();

@@ -152,8 +152,39 @@ class Backup {
                 if (!includes(version, table)) continue;
                 String columns = table.equals("problem") ? "(" + PROBLEM_COLUMNS + ")" : "";
                 String selection = table.equals("problem") ? PROBLEM_COLUMNS : "record.*";
-                db.sql.update("INSERT INTO " + table + columns + " SELECT " + selection
-                        + " FROM jsonb_populate_recordset(NULL::" + table + ", ?::jsonb) record", db.encode(rows.get(table)));
+                try {
+                    db.sql.update("INSERT INTO " + table + columns + " SELECT " + selection
+                            + " FROM jsonb_populate_recordset(NULL::" + table + ", ?::jsonb) record", db.encode(rows.get(table)));
+                } catch (org.springframework.dao.DataIntegrityViolationException invalid) {
+                    // PostgreSQL valida los multirrangos y la unicidad entre filas.
+                    if (!table.equals("practice_session")) throw invalid;
+                    throw Api.invalid("La copia contiene sesiones o intervalos de pausa no válidos.");
+                }
+            }
+            // Tras convertir los multirrangos, upper devuelve el extremo del último
+            // tramo. Validar aquí (no en un CHECK temporal) mantiene el rollback.
+            if (Boolean.TRUE.equals(db.sql.queryForObject("""
+                    SELECT EXISTS (SELECT FROM practice_session WHERE finished_at IS NULL
+                        AND (paused_at > statement_timestamp() OR upper(paused_periods) > statement_timestamp()))
+                    """, Boolean.class))) {
+                throw Api.invalid("La copia contiene una sesión abierta con una pausa en el futuro.");
+            }
+            // Comprobar cada testigo, incluso si hay otro válido en el mismo ítem.
+            // executionId es opcional; el intento identifica la ejecución real.
+            if (Boolean.TRUE.equals(db.sql.queryForObject("""
+                    SELECT EXISTS (
+                        SELECT FROM learning_observation o
+                        JOIN practice_session s ON s.id=o.session_id
+                        CROSS JOIN LATERAL jsonb_array_elements(o.evidence) AS witness(item)
+                        LEFT JOIN execution_case c ON c.attempt_id=nullif(btrim(item->>'attemptId'),'')::uuid
+                        LEFT JOIN execution e ON e.id=c.execution_id
+                        LEFT JOIN official_result ac ON ac.id=nullif(btrim(item->>'officialId'),'')::uuid
+                        WHERE s.paused_periods IS NOT NULL AND (
+                            s.paused_periods @> e.created_at OR s.paused_periods @> e.finished_at
+                            OR s.paused_periods @> ac.declared_at)
+                    )
+                    """, Boolean.class))) {
+                throw Api.invalid("La copia contiene una evidencia registrada durante una pausa de su sesión.");
             }
             db.sql.update("""
                     INSERT INTO study(problem_id,version,work,favorite,notes,private_statement,personal_title)
@@ -316,9 +347,14 @@ class Backup {
                         throw invalid.get();
                     }
                 }
-                if (present(s, "started_at") && present(s, "finished_at")) {
+                if (present(s, "paused_at") && (present(s, "finished_at") || present(s, "revision_id")
+                        || present(s, "review_rating") || present(s, "reflection") || present(s, "autonomous"))) {
+                    throw invalid.get();
+                }
+                String boundary = present(s, "paused_at") ? "paused_at" : "finished_at";
+                if (present(s, "started_at") && present(s, boundary)) {
                     try {
-                        if (OffsetDateTime.parse(s.path("finished_at").asText())
+                        if (OffsetDateTime.parse(s.path(boundary).asText())
                                 .isBefore(OffsetDateTime.parse(s.path("started_at").asText()))) {
                             throw invalid.get();
                         }
@@ -340,7 +376,7 @@ class Backup {
             rows.path("learning_observation").forEach(r -> {
                 validateStartFields(r, invalid);
                 JsonNode session = sessions.get(r.path("session_id").asText());
-                if (session == null || !problems.contains(r.path("problem_id").asText())
+                if (session == null || present(session, "paused_at") || !problems.contains(r.path("problem_id").asText())
                         || session.path("problem_id").asInt(-1) != r.path("problem_id").asInt(-2)) {
                     throw invalid.get();
                 }

@@ -346,6 +346,8 @@ Roles: ai-engineer, research, backend, database, frontend, QA. Requisitos F-002,
 | R-610 | EN CURSO — infraestructura en `feature/r-609-senales`: cortes estrictos `availableAt < predictAt` para BKT/Elo/FSRS con Brier/log loss frente a referencia determinista, comparación de rankings congelados por pares informativos y captura inmutable de decisiones/elecciones (V14) con copia v4; escenarios sintéticos identificados y abstención sin soporte. No HECHA: sin datos reales suficientes no hay conclusión de eficacia (deciden R-607/R-611). | P2 / L | R-602, R-608, R-605, R-609 |
 | R-611 | EN CURSO — activación experimental en `feature/activacion-motor-adaptativo`: `hibrido-v2` como recomendador principal predeterminado (`GET /learning/experiment/dashboard/main` compone Inicio/Plan/Progreso desde el ranking híbrido, con `recomendaciones-v2` de referencia y fallback visible por familia, captura idempotente de la decisión mostrada y sugerencia extra de repaso FSRS sin tocar `study.review_at`); selector reversible en el plan (`Preferences.recommender`, defecto híbrido). No HECHA: activación experimental autorizada por el propietario sin eficacia demostrada; R-607 sigue decidiendo la continuidad con datos. | P2 / L | R-509, R-603, R-609, R-610, R-607 |
 
+Seguimiento de R-105 y R-611: [regresión del flujo de práctica](docs/verificacion.md#flujo-de-práctica-tras-astra). R-607 permanece pendiente de validación empírica.
+
 ### Secuencia de PR del motor adaptativo
 
 Cada fila tiene una rama desde `develop` y un PR revisable. La rama se abre

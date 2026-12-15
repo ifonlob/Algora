@@ -39,6 +39,8 @@ class Learning {
             JOIN execution_case c ON c.execution_id=e.id JOIN test_case t ON t.id=c.test_id
             WHERE e.problem_id=s.problem_id AND e.state='DONE' AND e.source_version=src.fingerprint
               AND er.language=r.language AND er.code=r.code AND e.finished_at BETWEEN s.started_at AND s.finished_at
+              AND (s.paused_periods @> e.created_at) IS NOT TRUE
+              AND (s.paused_periods @> e.finished_at) IS NOT TRUE
               AND t.origin IN ('PUBLIC','VALIDATED') AND c.result->>'outcome'='MATCH'
               AND NOT EXISTS (SELECT 1 FROM execution_case other WHERE other.execution_id=e.id
                               AND COALESCE(other.result->>'outcome','') NOT IN ('MATCH','OBSERVED'))
@@ -114,7 +116,7 @@ class Learning {
     record Session(UUID id, int problemId, UUID revisionId, String goal, int minutes, boolean review,
                    String reflection, Boolean autonomous, OffsetDateTime startedAt, OffsetDateTime finishedAt,
                    ReviewRating reviewRating, Integer startLevel, String startConcept,
-                   String startClassificationVersion) {}
+                   String startClassificationVersion, OffsetDateTime pausedAt) {}
     record Skill(String name, String level, List<Integer> practiced, List<Integer> autonomous, List<Integer> reviewed) {}
     record TestEvidence(UUID testId, UUID attemptId, String origin, String outcome) {}
     record Evidence(UUID runId, int problemId, UUID revisionId, OffsetDateTime at, Language language,
@@ -244,11 +246,49 @@ class Learning {
     }
 
     Session activeSession() {
-        return db.one("SELECT * FROM practice_session WHERE finished_at IS NULL", this::sessionRow);
+        return db.one("SELECT * FROM practice_session WHERE finished_at IS NULL AND paused_at IS NULL", this::sessionRow);
     }
 
-    Session session(UUID id) {
-        return db.one("SELECT * FROM practice_session WHERE id=?", this::sessionRow, id);
+    List<Session> pausedSessions() {
+        return db.sql.query("""
+                SELECT * FROM practice_session WHERE finished_at IS NULL AND paused_at IS NOT NULL
+                ORDER BY paused_at DESC, id
+                """, this::sessionRow);
+    }
+
+    Session lockSession(UUID id) {
+        Session current = db.one("SELECT * FROM practice_session WHERE id=? FOR UPDATE", this::sessionRow, id);
+        if (current == null) throw Api.missing("No existe la sesión.");
+        return current;
+    }
+
+    Session pauseSession(UUID id, UUID generation) {
+        return db.write(generation, () -> {
+            Session current = lockSession(id);
+            if (current.finishedAt() != null) throw Api.conflict("La sesión ya está cerrada.");
+            if (current.pausedAt() != null) return current;
+            return db.one("UPDATE practice_session SET paused_at=statement_timestamp() WHERE id=? RETURNING *",
+                    this::sessionRow, id);
+        });
+    }
+
+    Session resumeSession(UUID id, UUID generation) {
+        try {
+            return db.write(generation, () -> {
+                Session current = lockSession(id);
+                if (current.finishedAt() != null) throw Api.conflict("La sesión ya está cerrada.");
+                if (current.pausedAt() == null) return current;
+                // El índice de activa arbitra también dos reanudaciones de filas distintas.
+                return db.one("""
+                        UPDATE practice_session SET paused_at=NULL,
+                            paused_periods=coalesce(paused_periods, '{}'::tstzmultirange)
+                                + tstzmultirange(tstzrange(paused_at, statement_timestamp(), '[)'))
+                        WHERE id=? RETURNING *
+                        """, this::sessionRow, id);
+            });
+        } catch (org.springframework.dao.DuplicateKeyException conflict) {
+            throw Api.conflict("Pausa o termina la sesión activa antes de reanudar otra.");
+        }
     }
 
     List<Session> sessions(int page) {
@@ -299,7 +339,15 @@ class Learning {
                     ON CONFLICT DO NOTHING RETURNING *
                     """, this::sessionRow, input.problemId(), input.goal(), input.minutes(), input.review(),
                     startLevel, startConcept, startVersion);
-            if (session == null) throw Api.conflict("Ya tienes una sesión abierta. Termínala antes de iniciar otra.");
+            if (session == null) {
+                if (Boolean.TRUE.equals(db.sql.queryForObject("""
+                        SELECT EXISTS (SELECT FROM practice_session WHERE problem_id=? AND review=?
+                            AND finished_at IS NULL AND paused_at IS NOT NULL)
+                        """, Boolean.class, input.problemId(), input.review()))) {
+                    throw Api.conflict("Esta sesión está en pausa. Reanúdala para continuar.");
+                }
+                throw Api.conflict("Ya tienes una sesión activa. Páusala o termínala antes de iniciar otra.");
+            }
             return session;
         });
     }
@@ -311,9 +359,9 @@ class Learning {
         // de duración, muestras ni resultados: solo vale la declarada.
         ReviewRating rating = parseReviewRating(input.reviewRating());
         return db.write(generation, () -> {
-            Session current = db.one("SELECT * FROM practice_session WHERE id=? FOR UPDATE", this::sessionRow, id);
-            if (current == null) throw Api.missing("No existe la sesión.");
+            Session current = lockSession(id);
             if (current.finishedAt() != null) return current;
+            if (current.pausedAt() != null) throw Api.conflict("Reanuda la sesión antes de cerrarla.");
             if (!current.review() && rating != null) {
                 throw Api.invalid("La valoración AGAIN/HARD/GOOD/EASY solo se registra al cerrar un repaso.");
             }
@@ -344,7 +392,7 @@ class Learning {
             UUID revision = code == null ? null
                     : practice.addRevision(current.problemId(), language, code, "Cierre de sesión", "MANUAL", null).id();
             Session finished = db.one("""
-                    UPDATE practice_session SET finished_at=now(),revision_id=?,reflection=?,autonomous=?,review_rating=?
+                    UPDATE practice_session SET finished_at=statement_timestamp(),revision_id=?,reflection=?,autonomous=?,review_rating=?
                     WHERE id=? RETURNING *
                     """, this::sessionRow, revision, input.reflection(), input.autonomous(),
                     rating == null ? null : rating.name(), id);
@@ -407,19 +455,19 @@ class Learning {
         // «Declarado antes del cierre»: declared_at <= finishedAt cuando el
         // instante de registro se conoce (filas desde V15); en legado
         // (declared_at NULL) submitted_on <= fecha UTC de cierre. Un AC
-        // declarado DESPUÉS del cierre no es testigo aquí ni reescribe esta
+        // declarado en pausa o DESPUÉS del cierre no es testigo aquí ni reescribe esta
         // observación histórica: queda solo en official_result. Otros
         // veredictos (WA/CE/…) no crean testigo ni cuentan como fallo. Si
         // hay testigo local y AC, es UNA sola oportunidad (abajo).
         UUID officialId = revisionId == null ? null : db.one("""
-                SELECT id FROM (
-                    SELECT o.id AS id, 0 AS priority, o.submitted_on AS submitted_on
+                SELECT candidates.id FROM (
+                    SELECT o.id AS id, 0 AS priority, o.submitted_on, o.declared_at
                     FROM official_result o
                     WHERE o.problem_id=? AND o.revision_id=? AND o.verdict='AC'
                       AND ((o.declared_at IS NOT NULL AND o.declared_at<=?)
                            OR (o.declared_at IS NULL AND o.submitted_on<=?))
                     UNION ALL
-                    SELECT o.id, 1, o.submitted_on
+                    SELECT o.id, 1, o.submitted_on, o.declared_at
                     FROM official_result o
                     JOIN revision sent ON sent.id=o.revision_id
                     JOIN revision closing ON closing.id=?
@@ -428,12 +476,14 @@ class Learning {
                       AND ((o.declared_at IS NOT NULL AND o.declared_at<=?)
                            OR (o.declared_at IS NULL AND o.submitted_on<=?))
                 ) candidates
-                ORDER BY priority,submitted_on,id LIMIT 1
+                JOIN practice_session s ON s.id=?
+                WHERE (s.paused_periods @> candidates.declared_at) IS NOT TRUE
+                ORDER BY priority,submitted_on,candidates.id LIMIT 1
                 """, (row, n) -> row.getObject("id", UUID.class), finished.problemId(), revisionId,
                 finished.finishedAt(), finished.finishedAt()
                         .withOffsetSameInstant(java.time.ZoneOffset.UTC).toLocalDate(),
                 revisionId, finished.problemId(), finished.id(), finished.finishedAt(),
-                finished.finishedAt().withOffsetSameInstant(java.time.ZoneOffset.UTC).toLocalDate());
+                finished.finishedAt().withOffsetSameInstant(java.time.ZoneOffset.UTC).toLocalDate(), finished.id());
         // Una sola consulta/foto para clasificación + versión + reviewed_source/stale:
         // dos sentencias separadas podían mezclar cortes si la clasificación cambiaba
         // entre ambas. La semántica replicada es la exacta de Catalog.evidenceClassification
@@ -1320,6 +1370,6 @@ class Learning {
                 row.getObject("finished_at", OffsetDateTime.class),
                 ReviewRating.parse(row.getString("review_rating")),
                 row.getObject("start_level", Integer.class), row.getString("start_concept"),
-                row.getString("start_classification_version"));
+                row.getString("start_classification_version"), row.getObject("paused_at", OffsetDateTime.class));
     }
 }

@@ -1,6 +1,6 @@
 import { Activity, lazy, Suspense, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent } from 'react';
-import { ArrowDownToLine, ArrowLeft, BookOpen, Braces, CodeXml, Copy, ExternalLink, GitBranch, NotebookPen,
+import { ArrowDownToLine, ArrowLeft, BookOpen, Braces, CodeXml, Copy, GitBranch, NotebookPen,
   Play, RotateCw, Save, Star, Terminal } from 'lucide-react';
 import type { Display } from './App';
 import { api, download, message, stored, useRemote, writeStored } from './api';
@@ -8,6 +8,8 @@ import { useImport } from './CatalogScreen';
 import { useDraft } from './draft';
 import { defaultLanguage, detectScheme, isLanguage, languageIds, languages, solutionTemplate } from './languages';
 import { SessionFinish } from './LearningScreens';
+import { JudgeActions } from './JudgeActions';
+import { useSessionSwitch } from './SessionSwitch';
 import { AddTest, History, isActive, Notebook, Results, TestText, TutorPanel } from './PracticePanels';
 import type { Dashboard, Draft, ImportJob, Language, Official, ProblemDetail, Revision, Run, RunDetail, Scheme, Services,
   Session, Study, TestCase, Workspace } from './types';
@@ -71,6 +73,9 @@ function WorkbenchInner({ detail, refresh, importJob, pollImport, id, workspace,
   dashboard: ReturnType<typeof useRemote<Dashboard>>; session: Session | null; reviewSessionId: string | null;
 }) {
   const problem = detail.problem;
+  const switching = useSessionSwitch(workspace, dashboard.value?.active, dashboard.reload, dashboard.reload);
+  const linkedSession = session?.review === review ? session.id : null;
+  const previewReview = review && !reviewSessionId;
   const base = `/problems/${id}`;
   const [study, setStudy] = useState(detail.study);
   // Esquema efectivo: elección guardada en la ficha o detección conservadora
@@ -104,10 +109,11 @@ function WorkbenchInner({ detail, refresh, importJob, pollImport, id, workspace,
   const [restoring, setRestoring] = useState(false);
   const [error, setError] = useState('');
   const [info, setInfo] = useState('');
-  const [templateScheme, setTemplateScheme] = useState<Scheme | ''>('');
+  const [templates, setTemplates] = useState<Partial<Record<Language, { scheme: Scheme | ''; fast: boolean }>>>({});
+  const { scheme: templateScheme, fast } = templates[language] ?? { scheme: '', fast: false };
   const effectiveTemplateScheme = templateScheme || automaticScheme;
-  const [fast, setFast] = useState(false);
   const [applying, setApplying] = useState(false);
+  const templateDisabled = applying || restoring || savingStudy || draft.templateBlocked;
   const [testsPage, setTestsPage] = useState(1);
   const [moreTests, setMoreTests] = useState(detail.tests.length >= 30);
   const [testLoading, setTestLoading] = useState(false);
@@ -126,7 +132,7 @@ function WorkbenchInner({ detail, refresh, importJob, pollImport, id, workspace,
   const running = !!run && isActive(run.run.state);
   const matchesEditor = runRevision.value?.language === language && runRevision.value.code === draft.code;
   const compilerUnavailable = !!services && !services.runner.profiles[language];
-  const runCanStart = !compilerUnavailable && !posting && !running && !restoring && !applying
+  const runCanStart = !previewReview && !compilerUnavailable && !posting && !running && !restoring && !applying
     && !(actualRunId && result.loading && !run);
   const passedPublic = run?.run.state === 'DONE' && run.cases.some(item => item.test.origin === 'PUBLIC')
     && run.cases.filter(item => item.test.origin === 'PUBLIC').every(item => item.result?.outcome === 'MATCH');
@@ -223,37 +229,37 @@ function WorkbenchInner({ detail, refresh, importJob, pollImport, id, workspace,
     } finally { setRestoring(false); }
   }
 
-  async function applyTemplate() {
-    const target = solutionTemplate(language, effectiveTemplateScheme, fast);
-    const current = draft.value.current;
-    setApplying(true); setError('');
+  async function applyTemplate(nextScheme: Scheme | '', nextFast: boolean, previousCode?: string) {
+    if (templateDisabled) return;
+    const recovering = previousCode !== undefined;
+    const target = previousCode ?? solutionTemplate(language, nextScheme || automaticScheme, nextFast);
+    const savePreference = !review && nextScheme && nextScheme !== templateScheme && nextScheme !== study.inputScheme;
+    setApplying(true); setError(''); setInfo('');
+    if (savePreference) setSavingStudy(true);
     try {
-      if (current !== target) {
-        if (!window.confirm(review
+      const applied = await draft.replaceCode(target, !recovering, async (current, protect) => {
+        if (protect && !window.confirm(review
           ? 'Se sustituirá el contenido del editor de este lenguaje en este repaso; '
             + 'no se guardará una revisión en tu historial y tu código actual solo quedará '
             + 'en el respaldo local de esta sesión.'
           : 'Se sustituirá el contenido del editor de este lenguaje; '
-            + 'antes se guardará una revisión con tu código actual.')) return;
-        if (!review && current !== '') {
+            + 'antes se guardará una revisión con tu código actual.')) return false;
+        if (protect && !review) {
           await api(`${base}/revisions`, { method: 'POST', generation: workspace.generation,
             data: { name: 'Antes de aplicar plantilla', code: current, language } });
         }
-      }
-      // La elección manual se persiste en la ficha (conservando el resto) para
-      // que la próxima vez sea la automática-en-ficha. Restablecer solo toca el
-      // editor del lenguaje actual; no modifica otros lenguajes ni sus borradores.
-      // En repaso no se persiste nada en la ficha ni en el historial normal:
-      // la plantilla se aplica solo vía `draft.edit` (respaldo local de la sesión).
-      if (!review && templateScheme) {
-        const saved = await api<Study>(`${base}/study`, { method: 'PUT', generation: workspace.generation,
-          data: { ...study, inputScheme: templateScheme } });
-        setStudy(saved);
-      }
-      draft.edit(target);
-      setInfo('Plantilla aplicada. Revisa el formato de entrada antes de resolver el caso.');
+        if (savePreference) {
+          const saved = await api<Study>(`${base}/study`, { method: 'PUT', generation: workspace.generation,
+            data: { ...study, inputScheme: nextScheme } });
+          setStudy(saved);
+        }
+        return true;
+      });
+      if (!applied) return;
+      setTemplates(items => ({ ...items, [language]: recovering ? undefined : { scheme: nextScheme, fast: nextFast } }));
+      setInfo(recovering ? 'Código del repaso recuperado.' : 'Plantilla aplicada. Revisa el formato de entrada antes de resolver el caso.');
     } catch (issue) { setError(message(issue)); }
-    finally { setApplying(false); }
+    finally { setApplying(false); if (savePreference) setSavingStudy(false); }
   }
 
   async function loadMoreTests() {
@@ -308,17 +314,28 @@ function WorkbenchInner({ detail, refresh, importJob, pollImport, id, workspace,
             aria-keyshortcuts="Control+Enter Meta+Enter">
             <Play size={17}/>{posting ? 'Enviando…' : 'Ejecutar muestras'} <kbd>Ctrl ↵</kbd>
           </button>
+          <JudgeActions key={`${id}:${language}:${reviewSessionId ?? review}`} id={id} generation={workspace.generation}
+            language={language} code={draft.code} sessionId={linkedSession}
+            review={review} disabled={dashboard.loading || !!dashboard.error || restoring || applying || (review && !reviewSessionId)}
+            onOfficial={recentOfficial.reload}/>
         </div>
       </div>
     </header>
     {error && <Notice error>{error}</Notice>}
     {info && <Notice>{info}</Notice>}
     {compilerUnavailable && <Notice>El compilador de {languageLabel} no está disponible. Puedes seguir editando y guardando.</Notice>}
-    {review && <Notice>Repaso: el borrador anterior está oculto. Los cambios de este repaso se guardan en este navegador; las ejecuciones y los hitos quedan en tu historial. <a href={`#/reto/${id}`}>Recuperar borrador anterior</a>.</Notice>}
+    {previewReview ? <Notice>Vista previa de repaso: el borrador anterior está oculto. Inicia o retoma el repaso para editar con respaldo local.</Notice>
+      : review && <Notice>Repaso: el borrador anterior está oculto. Los cambios de este repaso se guardan en este navegador; las ejecuciones y los hitos quedan en tu historial. <a href={`#/reto/${id}`}>Recuperar borrador anterior</a>.</Notice>}
     {!session && dashboard.error && <div className="session-bar">
       <Notice error>No se pudo comprobar si hay una sesión abierta para cerrar. Reintenta la consulta.
         <button className="button compact" onClick={dashboard.reload}>
           <RotateCw size={15}/> Reintentar consulta de sesión</button></Notice>
+    </div>}
+    {switching.controls}
+    {!linkedSession && dashboard.value && <div className="session-bar actions wrap">
+      <span>{review ? 'Repaso sin iniciar' : 'Práctica libre · sin sesión en este modo'}</span>
+      <button className="button compact" disabled={switching.busy}
+        onClick={() => void switching.change({ problemId: id, review })}>Iniciar o retomar sesión</button>
     </div>}
     {session && <div className="session-bar">
       <span>{session.review ? 'Repaso abierto' : 'Sesión abierta'} · {session.minutes} min{session.goal && ` · ${session.goal}`}</span>
@@ -341,8 +358,8 @@ function WorkbenchInner({ detail, refresh, importJob, pollImport, id, workspace,
         aria-labelledby={compact ? 'tab-read' : undefined} aria-label="Enunciado, notas e historial">
         <div className="read-tabs" aria-label="Sección del reto">
           <button className="text-button" aria-pressed={reading === 'statement'} onClick={() => setReading('statement')}><BookOpen size={16}/> Enunciado</button>
-          <button className="text-button" aria-pressed={reading === 'notes'} onClick={() => setReading('notes')}><NotebookPen size={16}/> Notas</button>
-          <button className="text-button" aria-pressed={reading === 'history'} onClick={() => setReading('history')}><GitBranch size={16}/> Historial</button>
+          <button className="text-button" disabled={previewReview} aria-pressed={reading === 'notes'} onClick={() => setReading('notes')}><NotebookPen size={16}/> Notas</button>
+          <button className="text-button" disabled={previewReview} aria-pressed={reading === 'history'} onClick={() => setReading('history')}><GitBranch size={16}/> Historial</button>
         </div>
         <div className="reading-body">
           {reading === 'statement' && <Statement detail={detail} study={study} selected={selected} blind={display.blind}
@@ -351,7 +368,7 @@ function WorkbenchInner({ detail, refresh, importJob, pollImport, id, workspace,
             <Notebook study={study} onSave={saveStudy} detail={detail} blind={display.blind} savingStudy={savingStudy}/>
           </Activity>
           {reading === 'history' && <History id={id} workspace={workspace} language={language} onRestore={restore} onRun={showRun}
-            draftCode={language => drafts[language].code} reviewMode={review} onOfficial={recentOfficial.reload} sessionId={session?.id ?? null}
+            draftCode={language => drafts[language].code} reviewMode={review} official={recentOfficial} sessionId={linkedSession}
             canRestore={language => !restoring && !applying && !['pending', 'saving', 'changed'].includes(drafts[language].state)}/>}
         </div>
       </section>
@@ -391,27 +408,35 @@ function WorkbenchInner({ detail, refresh, importJob, pollImport, id, workspace,
           </details>}
           <div className="editor-area"><Suspense fallback={<LoadState text="Cargando editor…"/>}>
             <CodeEditor key={language} language={language} code={draft.code} theme={display.theme} font={display.font}
-              disabled={restoring || applying} onChange={draft.edit}/>
+              disabled={restoring || applying || previewReview} onChange={draft.edit}/>
           </Suspense></div>
           <div className="editor-foot actions wrap">
             <button className="button compact" onClick={() => download(file, draft.code)}><ArrowDownToLine size={16}/> Descargar</button>
             <button className="button compact" onClick={() => void navigator.clipboard.writeText(draft.code)
               .then(() => setInfo('Código copiado.'), () => setError(`No se pudo copiar. Puedes descargar ${file}.`))}><Copy size={16}/> Copiar</button>
-            <a className="button compact" href={`https://aceptaelreto.com/problem/send.php?id=${id}`} target="_blank" rel="noreferrer">
-              <ExternalLink size={16}/> Enviar en el juez</a>
-            <details className="templates"><summary>Plantillas</summary>
+            <details className="templates" aria-busy={applying}><summary>Plantillas</summary>
               <div className="stack">
-                <label>Esquema<select value={templateScheme} disabled={applying || restoring}
-                  onChange={e => setTemplateScheme(e.target.value as Scheme | '')}>
+                <p id="template-help" className="muted">Al elegir, se aplica la plantilla a {languageLabel}. {review
+                  ? 'Solo en este repaso, sin cambiar tu ficha.'
+                  : 'El esquema manual también se guarda en tu ficha. En Notas puedes cambiar la preferencia sin tocar el código.'}</p>
+                {review && !reviewSessionId && <Notice error>Abre una sesión de repaso para poder respaldar el código antes de cambiar de plantilla.</Notice>}
+                {/* Los bloqueos transitorios se validan en applyTemplate sin quitar el foco de teclado. */}
+                <label>Esquema<select value={templateScheme} aria-disabled={templateDisabled} aria-describedby="template-help"
+                  onChange={e => void applyTemplate(e.target.value as Scheme | '', fast)}>
                   <option value="">Automática (tu ficha o el enunciado) — {schemeName[automaticScheme]}</option>
                   {Object.entries(schemeName).map(([key, name]) => <option value={key} key={key}>{name}</option>)}
                 </select></label>
-                {language === 'JAVA' && <label className="check"><input type="checkbox" checked={fast} onChange={e => setFast(e.target.checked)}/> Usar lector por tokens con BufferedReader</label>}
+                {language === 'JAVA' && <label className="check"><input type="checkbox" checked={fast} aria-disabled={templateDisabled}
+                  aria-describedby="template-help" onChange={e => void applyTemplate(templateScheme, e.target.checked)}/> Usar lector por tokens con BufferedReader</label>}
                 <p className="muted">Automática: {schemeName[automaticScheme]}. {study.inputScheme
                   ? 'Es tu elección guardada en la ficha.'
                   : 'Se detecta del enunciado solo para elegir la plantilla inicial; no se guarda sola.'} La plantilla prepara la lectura.</p>
                 <details><summary>Previsualizar plantilla</summary><pre className="code-diff">{solutionTemplate(language, effectiveTemplateScheme, fast)}</pre></details>
-                <button className="button" disabled={applying || restoring} onClick={() => void applyTemplate()}>Aplicar plantilla</button>
+                <button className="button" aria-disabled={templateDisabled} onClick={() => void applyTemplate(templateScheme, fast)}>Restablecer plantilla</button>
+                {review && draft.reviewCopies.map((item, index) => <button key={item.at + index} className="button compact"
+                  disabled={templateDisabled} onClick={() => void applyTemplate('', false, item.code)}>
+                  Recuperar código anterior · {timestamp(new Date(item.at).toISOString())}
+                </button>)}
               </div>
             </details>
           </div>
@@ -433,11 +458,11 @@ function WorkbenchInner({ detail, refresh, importJob, pollImport, id, workspace,
             <Notice>El enunciado cambió. Vuelve a verificar esta prueba y guárdala como una prueba nueva.</Notice>}
           <Results run={run} selected={selected} matchesEditor={matchesEditor} onCancel={() => void cancel()}
             failure={result.error} onRetry={result.reload}/>
-          <AddTest id={id} workspace={workspace} onAdd={test => { setAdditional(tests => [...tests, test]); setSelectedId(test.id); }}/>
+          {!previewReview && <AddTest id={id} workspace={workspace} onAdd={test => { setAdditional(tests => [...tests, test]); setSelectedId(test.id); }}/>}
           {result.loading && !run && <LoadState text="Consultando ejecución…"/>}
-          <TutorPanel id={id} workspace={workspace} services={services} language={language} code={draft.code} run={run?.run}
+          {!previewReview && <TutorPanel id={id} workspace={workspace} services={services} language={language} code={draft.code} run={run?.run}
             onApply={draft.edit} reviewMode={review} editorBusy={restoring || applying}
-            reloadServices={reloadServices}/>
+            reloadServices={reloadServices}/>}
         </section>
       </div>
     </div>

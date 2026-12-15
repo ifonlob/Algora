@@ -272,7 +272,7 @@ test('A: el reintento tras perder la respuesta reutiliza clientOperationId; una 
   await expect(revisionSelect).toBeVisible();
   await revisionSelect.selectOption(revisionA);
 
-  const quick = page.getByRole('button', { name: 'Confirmar aceptación del juez', exact: true });
+  const quick = page.locator('.history').getByRole('button', { name: 'Confirmar aceptación del juez', exact: true });
   await expect(quick).toBeEnabled();
   await quick.click();
   const confirm = page.getByRole('button', { name: 'Sí, registrar AC de hoy' });

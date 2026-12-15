@@ -250,7 +250,8 @@ los registros de versiones anteriores se conservan aparte.
 ## Contrato de la aplicación
 
 La API local está en `/api/v1`. Los cambios requieren
-`X-RetoLab: 1`, JSON y `X-RetoLab-Workspace` (UUID de `GET /workspace`).
+`X-RetoLab: 1` y `X-RetoLab-Workspace` (UUID de `GET /workspace`).
+Los `POST` y `PUT` requieren JSON salvo las dos transiciones sin cuerpo de sesión.
 
 Los GET de listas grandes aceptan `page` a partir de cero. Los errores
 incluyen `code`, `detail` y `diagnosticId`; `409` indica desactualización,
@@ -286,16 +287,57 @@ cuaderno. La versión cambia al guardar; si falta se recibe `428` y, si ya no es
 vigente, `409 preferencias_en_conflicto`. Así, una pestaña abierta no puede
 deshacer un cambio guardado en otra, incluida una revocación del permiso de IA.
 
+**Pausa y reanudación (R-611, V18).** `Session.pausedAt` es un instante
+o `null`. Solo la sesión con `finishedAt` y `pausedAt` nulos es activa en
+el dashboard. `GET /sessions/paused` devuelve todas las pausadas, sin
+paginación, de la pausa más reciente a la más antigua (desempate por UUID).
+`PUT /sessions/{id}/pause` y `PUT /sessions/{id}/resume` requieren la
+generación y cuerpo de longitud cero, sin necesidad de `Content-Type`.
+Devuelven `200` y la misma `Session` actualizada; repetir la transición
+no cambia el instante ni duplica efectos. No escriben borradores,
+revisiones, observaciones ni fechas de repaso. Una elección adaptativa
+sigue pendiente, vinculada a la misma sesión, con su foto inicial intacta.
+
+La escritura bloquea la fila y comprueba la generación (`409 espacio_cambiado`).
+Dos índices parciales garantizan una activa global y una sin terminar
+por `(problem_id, review)`. Sesión desconocida: `404 no_encontrado`.
+Pausar o reanudar una cerrada, cerrar una pausada, reanudar con otra activa
+o iniciar una sesión duplicada devuelve `409 conflicto`. Tampoco el
+reintento de una elección adaptativa reanuda implícitamente: hay que
+reanudar por el UUID original.
+
+`practice_session.paused_at` marca la pausa en curso. Al reanudar se
+acumula `[pausa, reanudación)` en `paused_periods` (`tstzmultirange`):
+las ejecuciones solicitadas (`created_at`) o finalizadas (`finished_at`)
+en esos intervalos no sirven de testigo local para esa sesión ni en la
+captura al cierre ni en las consultas de progreso. Un AC declarado durante
+la pausa (`declared_at`) tampoco cuenta en el cierre, aunque se reintente
+después: se conserva el resultado oficial y su operación original. Sin
+`declared_at` se mantiene la regla de fecha de las declaraciones antiguas.
+No se altera `started_at` ni se pierde un testigo anterior.
+Las copias conservan ambos campos en la fila de sesión sin cambiar de
+formato; los ausentes en copias anteriores a V18 se restauran a `NULL`.
+En sesiones sin terminar, la restauración compara `paused_at` y el extremo
+superior del último intervalo con el reloj de PostgreSQL. Una fecha futura
+rechaza la copia con `400 entrada_invalida` y revierte toda la restauración.
+Tras insertar las filas y antes de confirmar, PostgreSQL contrasta cada
+testigo de `learning_observation.evidence` con las pausas de su propia
+sesión. Resuelve `attemptId` mediante `execution_case` aunque se omita
+`executionId`, y `officialId` mediante `official_result`. Si la solicitud
+o finalización de la ejecución, o la declaración del AC, cae en una pausa,
+se rechaza toda la copia con `400 entrada_invalida`, incluso si otro testigo
+es válido. Un `declared_at` histórico nulo se conserva sin inferir un instante.
+
 Al cerrar una sesión de repaso mediante `PUT /sessions/{id}`, hay que enviar el
 código y el lenguaje del editor de repaso. En una sesión ordinaria sigue siendo
 posible cerrar usando el borrador guardado. R-604 añade a ese cierre el campo
 opcional `reviewRating` (`AGAIN`/`HARD`/`GOOD`/`EASY`, solo en repasos):
 contrato completo en la sección de unidad y valoración del repaso.
 
-Precisión del cierre (R-508): un código vacío o solo con espacios se trata como
-ausente —en el repaso devuelve `400 entrada_invalida` con el mismo mensaje y la
-sesión permanece abierta, sin crear revisión ni observación; en la sesión
-ordinaria se usa el borrador guardado en lugar de crear una revisión vacía—.
+Precisión del cierre (R-508, corrección B): un código vacío o solo con espacios
+en el repaso devuelve `400 entrada_invalida` y la sesión permanece abierta,
+sin crear revisión ni observación. En sesión ordinaria solo el código omitido
+o nulo recupera el borrador; el vacío explícito cierra sin revisión.
 El cierre repetido de una sesión ya cerrada sigue devolviendo esa sesión sin
 efectos (sin revisión, sin reprogramación y sin segunda observación R-601), y
 la respuesta al iniciar un repaso no incluye la revisión anterior (`revisionId`

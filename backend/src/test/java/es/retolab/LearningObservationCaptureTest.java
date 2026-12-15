@@ -585,6 +585,30 @@ class LearningObservationCaptureTest {
     }
 
     @Test
+    void acDeclaredDuringFirstPauseIsPreservedButNotCountedAfterRetry() {
+        var fixture = reviewedFixture(601099, "7".repeat(64));
+        var generation = currentGeneration();
+        UUID session = startSession(fixture.problemId(), false);
+        UUID revision = milestone(fixture, CODE);
+        UUID operation = UUID.randomUUID();
+        learning.pauseSession(session, generation);
+        var official = declareViaApi(fixture.problemId(), revision, Practice.Verdict.AC, session, operation);
+        learning.resumeSession(session, generation);
+        learning.pauseSession(session, generation);
+        learning.resumeSession(session, generation);
+        assertThat(declareViaApi(fixture.problemId(), revision, Practice.Verdict.AC, session, operation))
+                .isEqualTo(official);
+        closeSession(session, true, CODE);
+        closeSession(session, true, CODE);
+        assertThat(jdbc.queryForObject("SELECT id FROM official_result WHERE session_id=?", UUID.class, session))
+                .isEqualTo(official.id());
+        assertThat(observations(fixture.problemId())).singleElement().satisfies(row -> {
+            assertThat(row.decision()).isEqualTo("EXCLUDED");
+            assertThat(row.evidence()).isEmpty();
+        });
+    }
+
+    @Test
     void officialAcWithoutLocalMatchIsIncludedWithOfficialWitnessAndCountsOnceInBkt() {
         var fixture = reviewedFixture(601052, "2".repeat(63) + "a");
         UUID sessionId = startSession(fixture.problemId(), false);
@@ -919,6 +943,52 @@ class LearningObservationCaptureTest {
         assertThat(observations(fixture.problemId())).isEqualTo(before);
         assertThat(jdbc.queryForObject("SELECT count(*) FROM official_result WHERE id=?",
                 Integer.class, late.id())).isOne();
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"created_at", "finished_at", "declared_at"})
+    void restoreRollsBackWhenOneOfTwoWitnessesFallsWithinAPause(String field) {
+        var fixture = reviewedFixture(601098, "8".repeat(64));
+        var generation = currentGeneration();
+        UUID session = startSession(fixture.problemId(), false);
+        UUID revision = milestone(fixture, CODE);
+        var first = learning.pauseSession(session, generation).pausedAt();
+        learning.resumeSession(session, generation);
+        execute(fixture, revision, "MATCH");
+        var second = learning.pauseSession(session, generation).pausedAt();
+        learning.resumeSession(session, generation);
+        var official = declareViaApi(fixture.problemId(), revision, Practice.Verdict.AC, session, UUID.randomUUID());
+        closeSession(session, true, CODE);
+        var copy = backup.export();
+        var witness = (ObjectNode) copy.at("/tables/learning_observation/0/evidence/0");
+        assertThat(witness.hasNonNull("attemptId")).isTrue();
+        assertThat(witness.path("officialId").asText()).isEqualTo(official.id().toString());
+        // El identificador redundante no es obligatorio: resolver por el intento.
+        witness.remove("executionId");
+        var invalid = copy.deepCopy();
+        String table = field.equals("declared_at") ? "official_result" : "execution";
+        ((ObjectNode) invalid.at("/tables/" + table + "/0")).put(field,
+                (field.equals("created_at") ? first : second).toString());
+        var empty = backup.delete(generation, "BORRAR");
+        assertThatThrownBy(() -> backup.restore(empty.generation(), invalid))
+                .isInstanceOfSatisfying(Api.class, e -> {
+                    assertThat(e.status).isEqualTo(400);
+                    assertThat(e.code).isEqualTo("entrada_invalida");
+                });
+        assertThat(currentGeneration()).isEqualTo(empty.generation());
+        assertThat(observations(fixture.problemId())).isEmpty();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM practice_session", Integer.class)).isZero();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM official_result", Integer.class)).isZero();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM execution", Integer.class)).isZero();
+
+        if (field.equals("declared_at")) {
+            ((ObjectNode) copy.at("/tables/official_result/0")).putNull("declared_at");
+        }
+        backup.restore(empty.generation(), copy);
+        assertThat(observations(fixture.problemId())).singleElement()
+                .satisfies(row -> assertThat(row.decision()).isEqualTo("INCLUDED"));
+        assertThat(jdbc.queryForObject("SELECT declared_at IS NULL FROM official_result WHERE id=?",
+                Boolean.class, official.id())).isEqualTo(field.equals("declared_at"));
     }
 
     @Test

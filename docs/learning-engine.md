@@ -1,7 +1,7 @@
 # Motor de aprendizaje adaptativo
 
 Diseño de experimentos locales para F-013–015. Los incrementos, estados y
-dependencias están en el [roadmap](../ROADMAP.md#secuencia-de-pr-del-motor-adaptativo).
+dependencias están en el [roadmap](../ROADMAP.md#motor-adaptativo-estado-y-decisiones-pendientes).
 
 ## Evidencias y reconstrucción
 
@@ -42,7 +42,9 @@ reproducida en lectura no es una captura histórica y no alimenta los
 experimentos. La futura captura de R-601 guardará lo que se conocía al
 cerrar una sesión, sin rellenar a posteriori esa información.
 
-### Captura R-601 (`oportunidades-v1`, implementada en esta rama; `oportunidades-v2` desde la fase 6, véase el apartado final)
+### Captura R-601: oportunidades-v1
+
+La política posterior `oportunidades-v2` se describe al final de esta guía.
 
 Al cerrar una sesión, en la misma transacción que el cierre, `Learning`
 inserta un hecho en `learning_observation` (migración aditiva `V8`; V7 está
@@ -249,7 +251,7 @@ lote) está en [arquitectura](arquitectura.md#revisión-de-clasificaciones-con-p
   decisiones registradas con selección aleatoria; el historial libre de
   Algora no permite ese contrafactual.
 
-## Prototipo BKT en modo sombra (R-602, implementado en rama)
+## Prototipo BKT en modo sombra (R-602)
 
 Núcleo puro `es.retolab.Bkt` (sin BD ni aleatoriedad) con la formulación
 exacta anterior: predicción `p(1-S)+(1-p)G`; acierto
@@ -301,7 +303,7 @@ pequeño es evidencia insuficiente para interpretar el número: el
 estado expone predicción y conteos y no se inventan intervalos de
 confianza en esta PR.
 
-## Señales estáticas léxicas (R-606, `señales-v1`, implementado en rama)
+## Señales estáticas léxicas (R-606, `señales-v1`)
 
 Núcleo puro `es.retolab.StaticSignals` (sin BD, sin red, sin ejecutar ni
 compilar el código analizado y sin dependencias nuevas de parsing): un
@@ -378,7 +380,7 @@ resolución de nombres, tipos ni expansión de macros):
   cosa en código no compilable (el analizador no exige que el código
   compile: analiza también borradores rotos, y lo declara con
   `braceBalanced`).
-### Evaluación comparada (R-603, implementada en rama)
+### Evaluación comparada (R-603)
 
 Núcleo puro `BktEvaluator` + lectura derivada `BktEvaluation`
 (`GET /api/v1/learning/bkt/evaluation[?concept=…]`, solo lectura, sin
@@ -426,7 +428,7 @@ reproyecta el snapshot de sombra ni toca dashboard, progreso ni repasos.
   elegibles en v1, sin clase de fallo— la evaluación real es siempre
   `INSUFFICIENT_SUPPORT`: resultado «no concluyente» honesto, no un fallo.
   La incorporación o rechazo de BKT sigue siendo decisión de R-607.
-## Grafo de prerrequisitos ejecutado (R-506, implementado en rama)
+## Grafo de prerrequisitos ejecutado (R-506)
 
 `PrerequisiteGraph` expone en modo informativo el grafo canónico de la
 taxonomía inyectada (`Taxonomy.INSTANCE` en producción; cualquier taxonomía
@@ -479,7 +481,7 @@ todo se deriva del artefacto `taxonomia-v1` y de `learning_observation`.
   deniega retos ni marca problemas como prohibidos, y ningún flujo
   existente (catálogo, plan, selección) consulta este servicio. El grafo
   ordena, valida y describe; usarlo para recomendar es R-507/R-609.
-## Prototipo Elo adaptativo en modo sombra (R-608, implementado en rama)
+## Prototipo Elo adaptativo en modo sombra (R-608)
 
 Núcleo puro `es.retolab.Elo` (sin BD ni aleatoriedad) con la formulación
 fijada arriba: `E=1/(1+10^((D−R)/400))` y `R'=R+K(S−E)`, calculada con la
@@ -577,7 +579,7 @@ número sin interpretar: sin datos de uso el experimento es no
 concluyente y R-608 no queda HECHA (validar utilidad/activación es
 R-610/R-611).
 
-## Prototipo FSRS en sombra (R-605, implementado en rama)
+## Prototipo FSRS en sombra (R-605)
 
 Sobre las valoraciones explícitas que R-604 ya almacena, `es.retolab.FsrsShadow`
 prototipa FSRS-7 (política `fsrs-v1`, sin calibrar) en modo sombra, con el
@@ -691,7 +693,7 @@ endpoint de escritura, ni UI (la valoración ya se captura por API desde
 R-604). La decisión de incorporación, rechazo o continuidad es R-607; con los
 datos monousuario actuales el experimento es no concluyente.
 
-## Unidad y valoración del repaso (R-604, decisión en rama)
+## Unidad y valoración del repaso (R-604)
 
 **Unidad de repaso: el problema, no el concepto.** Lo que se vuelve a
 presentar y se valora es el planteamiento de un reto concreto —su idea
@@ -776,7 +778,7 @@ cualquier activación quedan para R-605. La UI aún no pide la valoración:
 capturarla en pantalla es un incremento visual posterior (R-611), fuera de
 esta decisión.
 
-## Recomendador híbrido en sombra (R-609, implementado en rama)
+## Recomendador híbrido en sombra (R-609)
 
 Comparativa en sombra (`hibrido-v1`) de la fórmula ponderada experimental
 de ROADMAP §8.2 contra las reglas vigentes `recomendaciones-v2` (R-507),

@@ -16,7 +16,7 @@ seguimiento del aprendizaje basado en evidencias.
 
 - Catálogo de problemas con importación y muestras públicas de Acepta el
   Reto; editor CodeMirror 6 con plantillas por lenguaje.
-- Ejecución aislada con Bubblewrap y cgroups v2 (Java 7 real o emulado con
+- Ejecución aislada con Bubblewrap y cgroups v2 (Java 7 real o un perfil aproximado con
   `--release 7`, GCC C17, G++ C++11), con límites de tiempo, memoria y salida.
 - Sesiones de práctica y repaso: una sola activa, suspensión y reanudación
   desde Inicio, Plan, Progreso y Catálogo conservando borrador y contexto;
@@ -31,7 +31,7 @@ seguimiento del aprendizaje basado en evidencias.
   y fallback visibles; comparativa experimental y evaluación temporal en
   sombra. R-607 (eficacia pedagógica del recomendador) sigue pendiente de
   validación empírica: las estimaciones son hipótesis sin calibrar.
-- Copias privadas del cuaderno (formatos 1 y 2) con restauración validada.
+- Copias privadas del cuaderno con restauración validada y lectura de formatos anteriores.
 - Tutor IA opcional con consentimiento por consulta; la práctica, el
   guardado y la ejecución funcionan sin proveedor de IA.
 
@@ -68,6 +68,5 @@ seguimiento del aprendizaje basado en evidencias.
 
 ### Instalación
 
-Véase el apartado «Despliegue local con el paquete compilado» del README y
-`docs/distribucion.md`. Antes de actualizar, exporta la copia privada del
-cuaderno desde Ajustes y guárdala fuera del paquete.
+Véase la [guía de distribución](docs/distribucion.md). Antes de actualizar,
+exporta la copia privada del cuaderno desde Ajustes y guárdala fuera del paquete.

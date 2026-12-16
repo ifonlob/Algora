@@ -9,7 +9,7 @@
 | Base | Descripción funcional facilitada el 5 de diciembre de 2026 |
 | Alcance actual | Aplicación local, privada, monousuario, en español |
 | Estado | Especificación de referencia propuesta; contrastar con el repositorio |
-| Documentos relacionados | `AGENTS.md`, `DESIGN.md`, `ARCHITECTURE.md`, `ROADMAP.md`, `PRODUCT.md`, `README.md`, `docs/arquitectura.md`, `docs/verificacion.md` |
+| Documentos relacionados | `DESIGN.md`, `ARCHITECTURE.md`, `ROADMAP.md`, `PRODUCT.md`, `README.md`, `docs/arquitectura.md`, `docs/verificacion.md` |
 
 ## 0. Cómo utilizar esta especificación
 
@@ -144,7 +144,7 @@ Atajos: `Ctrl+Enter`/`⌘+Enter` ejecutan muestras; comprobar su interacción co
 
 | Lenguaje | Archivo | Convención del programa | Perfil local documentado |
 |---|---|---|---|
-| Java | `solution.java` | Clase `solution`, sin paquete | OpenJDK 17; `javac --release 7` |
+| Java | `solution.java` | Clase `solution`, sin paquete | JDK 7 real configurable; OpenJDK 17 con `javac --release 7` como aproximación |
 | C | `solution.c` | Punto de entrada `main` | GCC, C17 |
 | C++ | `solution.cpp` | Punto de entrada `main` | G++, C++11 |
 
@@ -299,11 +299,11 @@ Evaluar BKT por habilidad como opción, sin retirar las reglas explicables hasta
 
 ## 19. F-017 — Copias, restauración y borrado personal
 
-**BASE.** Exportación JSON privada con catálogo, muestras almacenadas, borradores, revisiones, pruebas, ejecuciones, veredictos, consultas, sesiones y relaciones. Excluye credenciales, caché y trabajos de importación. Restauración exige espacio sin datos personales; no fusiona dos cuadernos. Admite formato 2 y antiguo formato 1 (código antiguo recuperado como Java). Valida relaciones y deshabilita permiso de envío al tutor. Borrado personal con confirmación; pestañas antiguas detectadas.
+**BASE.** Exportación JSON privada con catálogo, muestras almacenadas, borradores, revisiones, pruebas, ejecuciones, veredictos, consultas, sesiones y relaciones. Excluye credenciales, caché y trabajos de importación. Restauración exige espacio sin datos personales; no fusiona dos cuadernos. Lee los formatos 1–5; el código del formato 1 se recupera como Java. Valida relaciones y deshabilita permiso de envío al tutor. Borrado personal con confirmación; pestañas antiguas detectadas.
 
 **NORMA.** La copia informa qué contiene y su carácter privado. Validar tamaño, estructura, versiones, referencias y restricciones antes de confirmar restauración; no realizar restauraciones parciales silenciosas. La política de atomicidad y recuperación ante fallo se verifica con pruebas. Conservar compatibilidad documentada y no renombrar identificadores heredados sin migración. Tras restaurar/reiniciar, invalidar contextos antiguos, volver a requerir consentimiento remoto y reconciliar almacenamiento local. No exportar ni restaurar secretos como parte del cuaderno. Ofrecer exportación antes del borrado sin convertirla en acción automática hacia terceros.
 
-**Aceptación:** exportar y restaurar formato 2 en espacio limpio; comprobar relaciones, código y lenguajes; importar formato 1 y recuperar Java; rechazar referencias rotas y espacios no vacíos; probar rollback ante error; impedir guardado desde pestaña de generación antigua; verificar que permisos remotos quedan deshabilitados.
+**Aceptación:** exportar y restaurar el formato vigente en un espacio limpio; comprobar relaciones, código y lenguajes; leer los formatos admitidos y recuperar como Java el código del formato 1; rechazar referencias rotas y espacios no vacíos; probar rollback ante error; impedir guardado desde pestaña de generación antigua; verificar que permisos remotos quedan deshabilitados.
 
 ## 20. F-018 — Evolución: Visual Lab y recursos didácticos
 

@@ -12,7 +12,7 @@ cuándo falta evidencia. La primera ayuda es una pregunta corta; enviar código
 a un proveedor de IA es voluntario.
 
 Plataforma web, con espacio de práctica Operate y textos de enunciado Read.
-Stack elegido dentro de la propuesta del encargo: React, TypeScript, Vite,
+Stack: React, TypeScript, Vite,
 CodeMirror 6, Spring Boot, PostgreSQL y un ejecutor local Linux con Bubblewrap y
 cgroups v2. Interfaz y documentación de uso en español. Véase [README.md](README.md)
 para instalación y [docs/verificacion.md](docs/verificacion.md) para cobertura.

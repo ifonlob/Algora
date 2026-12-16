@@ -1,6 +1,6 @@
 # Arquitectura y fuentes
 
-> Revisión documental: 5 de diciembre de 2026 (base histórica). R-201 añade una consulta de fuentes y una inspección estática del catálogo el 6 de diciembre de 2026, sin ejecutar la aplicación.
+> Referencia de componentes, fuentes y contratos del producto. Los recuentos con fecha son históricos.
 
 ## Relación con la documentación maestra
 
@@ -485,7 +485,7 @@ score descendente, orden base de v2 (`baseOrder`) e id; después se difieren
 los conceptos primarios repetidos tras las alternativas (diversidad por
 concepto). La semántica exacta de cada factor, su condición de ausencia y
 la fuente única que lo alimenta (sin doble cómputo) están en
-[learning-engine](learning-engine.md#recomendador-híbrido-en-sombra-r-609-implementado-en-rama).
+[learning-engine](learning-engine.md#recomendador-híbrido-en-sombra-r-609).
 El factor de grafo (`grafo_prerrequisitos`, R-506) queda diferido por decisión
 de alcance y declarado en `deferredFactors`, sin peso, aunque su código ya
 está en esta base (merge #31 vía `develop`). La comparativa reutiliza el
@@ -533,7 +533,7 @@ referencias acotadas del testigo de R-505 (solo ids y `outcome`). Índices
 de reconstrucción por `(problem_id, finished_at, session_id)` y
 `(finished_at, session_id)`. No se infiere autonomía desde el tutor: la
 categoría usa la declaración del cierre y no tutorías `DONE` nivel 5.
-El contrato completo está en [learning-engine](learning-engine.md#captura-r-601-oportunidades-v1-implementada-en-esta-rama).
+El contrato completo está en [learning-engine](learning-engine.md#captura-r-601-oportunidades-v1).
 
 La copia JSON `retolab-workspace`, `version: 3`, contiene `settings`,
 `exportedAt` y `tables`: `problem`, `problem_source`, `test_case`, `draft`,
@@ -610,7 +610,7 @@ Contrato técnico de la taxonomía (el pedagógico, en [learning-engine](learnin
   transition, guess, slip)` finitos en [0,1]; `predict`, `update` por
   acierto/fallo y `replay` secuencial determinista que devuelve la serie
   de estados posteriores. Fórmulas y rechazo de probabilidad cero según
-  [learning-engine](learning-engine.md#prototipo-bkt-en-modo-sombra-r-602-implementado-en-rama).
+  [learning-engine](learning-engine.md#prototipo-bkt-en-modo-sombra-r-602).
   Política `bkt-v1` con el vector sintético (0.30, 0.15, 0.20, 0.10) sin
   calibrar como defecto.
 - **Elegibilidad**: solo `learning_observation` `INCLUDED` con
@@ -648,7 +648,7 @@ Contrato técnico de la taxonomía (el pedagógico, en [learning-engine](learnin
   patrón exacto de cada señal en su javadoc y la tabla de mapeo a
   conceptos de `taxonomia-v1` como propuestas `status: "propuesta"`
   (sin nivel ni confianza) en
-  [learning-engine](learning-engine.md#señales-estáticas-léxicas-r-606-señales-v1-implementado-en-rama),
+  [learning-engine](learning-engine.md#señales-estáticas-léxicas-r-606-señales-v1),
   incluidos sus falsos positivos/negativos conocidos.
 - **Lectura**: `GET /api/v1/problems/{id}/revisions/{revisionId}/signals`
   reutiliza `Practice.revision(id, revisionId)` (404 si la revisión no
@@ -694,7 +694,7 @@ Contrato técnico de la taxonomía (el pedagógico, en [learning-engine](learnin
   de las predicciones previas emitidas, no un intervalo de confianza
   (no hay ninguno en v1). No entra en la copia ni alimenta dashboard,
   `pedagogia-v1`, progreso o repasos. Contrato pedagógico completo en
-  [learning-engine](learning-engine.md#evaluación-comparada-r-603-implementada-en-rama).
+  [learning-engine](learning-engine.md#evaluación-comparada-r-603).
 - **Sintéticos**: `es.retolab.BktSynthetic` (semilla fija `60320261211`)
   genera perfiles con fallos solo para el arnés de pruebas; no se cablea a
   endpoints ni escribe en tablas de aprendizaje, y ningún resultado
@@ -702,7 +702,7 @@ Contrato técnico de la taxonomía (el pedagógico, en [learning-engine](learnin
 ### Grafo de prerrequisitos consultable (R-506)
 
 Contrato técnico (el pedagógico, en
-[learning-engine](learning-engine.md#grafo-de-prerrequisitos-ejecutado-r-506-implementado-en-rama)):
+[learning-engine](learning-engine.md#grafo-de-prerrequisitos-ejecutado-r-506)):
 
 - **Clase**: `es.retolab.PrerequisiteGraph` (`@Service`), construida desde la
   `Taxonomy` inyectada (`INSTANCE` en producción vía el constructor con `Db`;
@@ -747,7 +747,7 @@ Contrato técnico (el pedagógico, en
   dificultades finitas; `expected(R,D)`, `update(params,R,D,S)` con
   `S∈{0,1}` y `replay` secuencial determinista. `E` satura a 0/1 en
   double ante diferencias finitas extremas (documentado en
-  [learning-engine](learning-engine.md#prototipo-elo-adaptativo-en-modo-sombra-r-608-implementado-en-rama)).
+  [learning-engine](learning-engine.md#prototipo-elo-adaptativo-en-modo-sombra-r-608)).
   Política `elo-v1` sin calibrar: K=32, rating inicial 1200, anclas por
   nivel revisado 800/1000/1200/1400/1600 (el volumen nunca ancla).
 - **Elegibilidad (distinta de BKT)**: solo la primera candidata por
@@ -797,7 +797,7 @@ Contrato técnico (el pedagógico, en
 
 ### Prototipo FSRS en sombra (R-605)
 
-Decisión y semántica completa en [learning-engine](learning-engine.md#prototipo-fsrs-en-sombra-r-605-implementado-en-rama).
+Decisión y semántica completa en [learning-engine](learning-engine.md#prototipo-fsrs-en-sombra-r-605).
 
 - **Servicio**: `es.retolab.FsrsShadow` (patrón BKT/Elo). Por problema replaya
   SOLO sesiones de repaso cerradas con valoración explícita (`review=true`,
@@ -864,7 +864,7 @@ Decisión y semántica completa en [learning-engine](learning-engine.md#prototip
 
 ### Unidad y valoración del repaso (R-604)
 
-Decisión pedagógica en [learning-engine](learning-engine.md#unidad-y-valoración-del-repaso-r-604-decisión-en-rama):
+Decisión pedagógica en [learning-engine](learning-engine.md#unidad-y-valoración-del-repaso-r-604):
 la unidad es el problema (su planteamiento) y la valoración es una
 autodeclaración de recuperación (`AGAIN`/`HARD`/`GOOD`/`EASY`), nunca
 derivada de duración, muestras o resultados, y no evidencia de dominio.

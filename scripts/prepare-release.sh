@@ -33,7 +33,7 @@ git archive "$commit" -- backend/{pom.xml,mvnw,.mvn/wrapper/maven-wrapper.proper
     frontend/{package.json,package-lock.json,index.html,tsconfig.json,vite.config.ts,public/algora.svg} \
     'frontend/src/*.ts' 'frontend/src/*.tsx' 'frontend/src/*.css' \
     runner/{server.py,sandbox.sh} scripts/start-release.sh docs/distribucion.md docs/THIRD-PARTY-NOTICES.md \
-    .env.example compose.yaml LICENSE | tar -xf - -C "$tmp"
+    .env.example compose.yaml LICENSE CHANGELOG.md | tar -xf - -C "$tmp"
 [[ -z $(find "$tmp" -type l -print -quit) ]] || die "Entrada de compilación enlazada."
 (cd "$tmp/backend" && ./mvnw -B -Dmaven.test.skip=true -Dproject.build.outputTimestamp="$epoch" package)
 (cd "$tmp/frontend" && npm ci --no-fund --no-audit && npm run build)
@@ -65,11 +65,9 @@ jar tf "$pkg/backend/algora.jar" | grep -qx 'BOOT-INF/classes/taxonomia-v1.json'
 jar tf "$pkg/backend/algora.jar" | grep -qx 'BOOT-INF/classes/application.yml' \
     || die 'El JAR no contiene application.yml.'
 chmod 755 "$pkg/scripts/start-release.sh"
-previous=$(git describe --tags --match 'v[0-9]*' --abbrev=0 "$commit^" 2>/dev/null || true)
-range=${previous:+$previous..}$commit
 {
     printf '# Algora %s\n\nRevisión: %s.\n\n' "$version" "$commit"
-    git log --no-merges --format='- %s (%h)' "$range"
+    cat "$tmp/CHANGELOG.md"
 } > "$pkg/CHANGELOG.md"
 (cd "$pkg" && find . -type f -print0 | sort -z | xargs -0 sha256sum) > "$tmp/internal-sums"
 mv "$tmp/internal-sums" "$pkg/SHA256SUMS"

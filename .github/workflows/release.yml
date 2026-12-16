@@ -4,10 +4,17 @@ on:
     branches: [develop, main]
     paths:
       - '.github/workflows/release.yml'
+      - 'backend/pom.xml'
       - 'backend/mvnw'
       - 'backend/.mvn/wrapper/maven-wrapper.properties'
+      - 'backend/src/main/resources/**'
+      - 'frontend/package.json'
+      - 'frontend/package-lock.json'
+      - 'runner/**'
       - 'scripts/*-release.sh'
       - 'docs/distribucion.md'
+      - 'docs/THIRD-PARTY-NOTICES.md'
+      - 'LICENSE'
   workflow_dispatch:
     inputs:
       version:

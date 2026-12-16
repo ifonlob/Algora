@@ -58,7 +58,7 @@ cd frontend
 RETOLAB_E2E_URL=http://127.0.0.1:5174 npm run test:e2e
 ```
 
-Para verificar la caída del ejecutor, arranca el JAR `backend/target/retolab-0.1.0.jar` con la base desechable y el puerto de API configurados, sin proceso de ejecución ni `RETOLAB_RUNNER_TOKEN`. Usa `scripts/verificar.py` con `--solo-fallo-ejecutor`. Confirma la existencia y versión del JAR antes de usarlo; los comandos y nombres proceden del registro original.
+Para verificar la caída del ejecutor, arranca el JAR `backend/target/retolab-1.0.0.jar` con la base desechable y el puerto de API configurados, sin proceso de ejecución ni `RETOLAB_RUNNER_TOKEN`. Usa `scripts/verificar.py` con `--solo-fallo-ejecutor`. Confirma la existencia y versión del JAR antes de usarlo; los comandos y nombres proceden del registro original.
 
 ### Proveedor IA usado en la prueba
 

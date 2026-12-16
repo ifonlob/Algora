@@ -12,7 +12,7 @@ Este documento distingue tres tipos de decisiones:
 - **Norma:** comportamiento de diseño que debe respetar cualquier implementación nueva.
 - **Propuesta:** valor o funcionalidad que debe contrastarse con el repositorio y validarse antes de incorporarse.
 
-La fuente de tokens implementados es [`frontend/src/styles.css`](frontend/src/styles.css). Los valores nuevos de este documento son propuestas hasta que se incorporen y comprueben en dicha fuente. SPEC.md determina el alcance funcional; AGENTS.md determina el flujo de trabajo. No simular funcionalidades ausentes para satisfacer una propuesta visual.
+La fuente de tokens implementados es [`frontend/src/styles.css`](frontend/src/styles.css). Los valores nuevos de este documento son propuestas hasta que se incorporen y comprueben en dicha fuente. La [especificación](SPEC.md) determina el alcance funcional; la [guía de contribución](docs/development-workflow.md) describe cómo probar y presentar los cambios. No simular funcionalidades ausentes para satisfacer una propuesta visual.
 
 ## 2. Visión y usuarios
 

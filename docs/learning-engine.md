@@ -42,7 +42,9 @@ reproducida en lectura no es una captura histórica y no alimenta los
 experimentos. La futura captura de R-601 guardará lo que se conocía al
 cerrar una sesión, sin rellenar a posteriori esa información.
 
-### Captura R-601 (`oportunidades-v1`; véase también `oportunidades-v2` al final)
+### Captura R-601: oportunidades-v1
+
+La política posterior `oportunidades-v2` se describe al final de esta guía.
 
 Al cerrar una sesión, en la misma transacción que el cierre, `Learning`
 inserta un hecho en `learning_observation` (migración aditiva `V8`; V7 está

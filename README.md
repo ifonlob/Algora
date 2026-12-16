@@ -164,7 +164,7 @@ compilada; desde fuentes, Vite sirve la web y reenvía `/api` al backend local.
 ## Instalación
 
 - **Comunes:** Linux x86-64, Java 21+, Python 3.10+, Bash y Docker con Compose (acceso a la imagen de PostgreSQL 17). Los ejemplos de instalación usan GNU tar y coreutils.
-- **Desde fuentes:** también Git, `curl`, Node.js 22.12 o posterior de la serie 22 (o 24+), y npm. No necesitas instalar Maven: el repositorio incluye el wrapper.
+- **Desde fuentes:** JDK 21+ (no solo el runtime), Git, `curl`, `unzip`, Node.js 22.12 o posterior de la serie 22 (o 24+) y npm. No necesitas instalar Maven: el wrapper descarga y verifica el ZIP fijado.
 - **Para ejecutar soluciones:** usuario sin privilegios con sesión de systemd y cgroups v2, Bubblewrap, `/usr/bin/dash` y la disposición de bibliotecas de Debian/Ubuntu x86-64. Para Java, OpenJDK 17 o un JDK 7 completo configurado; para C/C++, GCC, G++, binutils y cabeceras (`build-essential` en Debian/Ubuntu).
 
 ### Instalación desde la release v1.0.0
@@ -190,7 +190,7 @@ libres** antes de iniciar: por defecto Compose puede reutilizar la base `retolab
 ./scripts/start-release.sh
 ```
 
-Abre **http://127.0.0.1:8741**. Si quieres el perfil Java 7 real, descomenta
+Abre **http://127.0.0.1:8741** (puerto por defecto). Si quieres el perfil Java 7 real, descomenta
 `RETOLAB_SANDBOX_JDK7` en tu `.env` apuntando a un JDK 7 completo: el arranque
 lo transmitirá al runner y **Ajustes → Compiladores locales** mostrará el
 perfil verificado. Antes de actualizar, exporta la copia privada del cuaderno
@@ -212,7 +212,7 @@ también `RETOLAB_WEB_PORT`. Luego ejecuta:
 ./scripts/dev
 ```
 
-Abre **http://127.0.0.1:5173**. La primera vez se descargan las dependencias y,
+Abre **http://127.0.0.1:5173** (puerto por defecto). La primera vez se descargan las dependencias y,
 si están disponibles, las muestras de las fichas iniciales. `Ctrl+C` detiene la aplicación;
 `docker compose stop db` pausa PostgreSQL conservando el volumen.
 

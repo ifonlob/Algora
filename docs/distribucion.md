@@ -2,8 +2,8 @@
 
 ## Preparar desde el repositorio
 
-En Linux con Git (historial y etiquetas), Bash, GNU tar/coreutils, JDK 21 y
-Node 24 con npm, desde una revisión de confianza:
+En Linux con Git, Bash, GNU tar/coreutils, `unzip`, JDK 21 y Node 24 con npm,
+desde una revisión de confianza:
 
 ```bash
 ./scripts/prepare-release.sh 1.2.0-rc.1 "$PWD/entrega-rc1"
@@ -14,11 +14,10 @@ tar -tzf algora-1.2.0-rc.1.tar.gz
 
 El destino debe ser nuevo y su directorio padre debe existir. La compilación
 usa los fuentes, auxiliares, guía y manifiestos de `HEAD`, el wrapper Maven y `npm ci`. Usa un
-checkout limpio para preparar una entrega formal. El changelog contiene los
-asuntos de los commits sin merges desde la etiqueta anterior alcanzable (todo
-el historial si es la primera); revisa los textos antes de compartir. No
-incluye autores, correos ni cuerpos de commit. La versión del paquete puede
-diferir de las versiones internas del JAR y de npm.
+checkout limpio para preparar una entrega formal. El changelog del paquete
+incluye la revisión y el `CHANGELOG.md` público de ese commit. No incorpora
+automáticamente mensajes del historial de Git ni documentación local. La
+versión del paquete puede diferir de las versiones internas del JAR y de npm.
 
 Usa [SemVer 2.0](https://semver.org/lang/es/): parche para correcciones, menor
 para ampliaciones compatibles y mayor para rupturas de contrato. Se admiten

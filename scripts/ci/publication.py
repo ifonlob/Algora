@@ -11,6 +11,12 @@ from urllib.parse import unquote, urlsplit
 
 PRIVATE_SUFFIXES = {".pem", ".key", ".p12", ".pfx", ".jks", ".dump", ".pgpass"}
 PRIVATE_NAMES = {".netrc", ".pgpass", ".npmrc", "id_rsa", "id_ed25519"}
+LOCAL_DIRS = {".agents", ".opencode", ".codex", ".claude", ".cursor", ".continue",
+              ".gemini", ".impeccable", ".local-models"}
+LOCAL_ROOT_FILES = {"AGENTS.md", "CLAUDE.md", "GEMINI.md", "opencode.json",
+                    "opencode.jsonc", "skills-lock.json"}
+LOCAL_DOCS = {"agentes.md", "skills.md", "auditoria-integral.md", "handoff-motor-adaptativo.md",
+              "internal", "superpowers"}
 SECRET = re.compile(
     rb"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----"
     rb"|\bgh[pousr]_[A-Za-z0-9]{36,}\b|\bgithub_pat_[A-Za-z0-9_]{80,}\b"
@@ -19,6 +25,15 @@ SECRET = re.compile(
 )
 # Destinos inline y definiciones de referencia empleadas por la documentación.
 LINK = re.compile(r"(?:\]\(\s*|^\s*\[[^\]]+\]:\s*)(?:<([^>]+)>|([^\s)]+))", re.M)
+
+
+def local_development_path(path: PurePosixPath) -> bool:
+    root, *rest = path.parts
+    return (root in LOCAL_DIRS or (not rest and root in LOCAL_ROOT_FILES)
+            or (root == "docs" and bool(rest) and rest[0] in LOCAL_DOCS)
+            or (root == ".github" and bool(rest) and rest[0] in {
+                "copilot-instructions.md", "instructions", "prompts", "agents",
+            }))
 
 
 def main(revision=None) -> int:
@@ -43,7 +58,7 @@ def main(revision=None) -> int:
 
     errors = 0
     for path, (mode, digest) in entries.items():
-        if (path.name in PRIVATE_NAMES or path.suffix.lower() in PRIVATE_SUFFIXES
+        if (local_development_path(path) or path.name in PRIVATE_NAMES or path.suffix.lower() in PRIVATE_SUFFIXES
                 or ((path.name == ".env" or path.name.startswith(".env.")) and path != PurePosixPath(".env.example"))
                 or any(part in {".retolab", ".retolab-setup-backups", ".ssh"} for part in path.parts)):
             print(f"Ruta privada en el índice: {str(path)!r}")

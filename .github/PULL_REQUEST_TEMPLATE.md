@@ -19,6 +19,6 @@ Indica comando, entorno, resultado y enlace; justifica los «no aplicable».
 | Revisión de seguridad y de secretos | |
 
 ## Revisión
-Skills, subagentes participantes o autorrevisión:
+Hallazgos de revisión y comprobaciones pendientes:
 
 Riesgos, limitaciones, recuperación y bloqueos:

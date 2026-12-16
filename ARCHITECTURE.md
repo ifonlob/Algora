@@ -6,14 +6,12 @@
 |---|---|
 | Documento | `ARCHITECTURE.md` |
 | Revisión documental | 1.0 |
-| Base | Descripción funcional/técnica facilitada el 5 de diciembre de 2026 |
 | Alcance | Local, privado, monousuario; Java, C y C++ |
-| Estado | Arquitectura de referencia propuesta a partir del estado descrito; contrastar con código y documentación existente |
 | Referencias internas | `SPEC.md`, `DESIGN.md`, `ROADMAP.md`, `README.md`, `PRODUCT.md`, `docs/arquitectura.md`, `docs/verificacion.md`, `docs/development-workflow.md` |
 
 ## 0. Interpretación y fuentes de verdad
 
-- **Base documentada:** tecnologías, comportamientos y garantías descritos por el proyecto. No se han inspeccionado en esta preparación los fuentes del backend, frontend ni runner.
+- **Base documentada:** tecnologías, comportamientos y garantías descritos por el proyecto. Los contratos específicos y sus límites se documentan en `docs/arquitectura.md`.
 - **Contrato de arquitectura:** invariantes y criterios que deberán preservarse o comprobarse. No acredita su implementación efectiva.
 - **Propuesta:** estructura, contrato o mecanismo recomendado cuando falte una definición en el código. No autoriza migraciones ni reescrituras por sí solo.
 - **Pendiente:** dato que debe extraerse del repositorio o verificarse con pruebas reales.
@@ -63,7 +61,7 @@ flowchart LR
     API --> BACKUP[Exportacion / restauracion JSON privada]
 ```
 
-Diagrama lógico basado en la descripción facilitada: no fija transporte, puertos, ubicación de procesos o topología de red del runner no inspeccionados. La conexión del navegador con el sitio oficial no representa una integración automática de envíos. El proveedor local o remoto se configura por el usuario; el backend conserva las restricciones de consentimiento.
+Diagrama lógico de componentes; los puertos y protocolos efectivos se detallan en la documentación de instalación y en los contratos técnicos. La conexión del navegador con el sitio oficial no representa una integración automática de envíos. El proveedor local o remoto se configura por el usuario; el backend conserva las restricciones de consentimiento.
 
 ## 3. Estructura del repositorio y responsabilidades
 
@@ -435,7 +433,7 @@ Distinguir copia de producto (JSON portable) de copia operacional de PostgreSQL 
 | Prompt injection y fuga a terceros | Contexto acotado, consentimiento, separación de instrucciones/datos, salida validada, sin permisos de ejecución para el LLM. |
 | Secretos en repositorio o logs | Configuración local segura, redacción, revisión de cambios y exportaciones sin credenciales. |
 | Datos personales en artefactos de pruebas | Fixtures sintéticas o autorizadas; no subir código/consultas personales a terceros sin permiso. |
-| Dependencias o skills de terceros | Revisar procedencia, revisiones fijadas cuando corresponda, cambios y scripts; no confundir integridad con auditoría de seguridad. |
+| Dependencias de terceros | Revisar procedencia, revisiones fijadas cuando corresponda, cambios y scripts; no confundir integridad con auditoría de seguridad. |
 
 El modelo actual es de uso local individual; ello no elimina ataques vía navegador, importación o programas no confiables. No dar por resuelto un control sin inspección. Para acceso remoto se necesita una revisión separada: autenticación, autorización, propiedad por recurso, sesiones, TLS, límites por usuario, aislamiento del runner en entorno adecuado, auditoría, copias, protección operativa y pruebas específicas. No basta cambiar la dirección a `0.0.0.0`.
 
@@ -503,11 +501,11 @@ Las siguientes son decisiones a preservar según la base, no ADR históricos ins
 
 Para cambios relevantes crear ADR en la ubicación acordada por el repo (propuesta `docs/adr/`): ID, fecha, estado, contexto, decisión, alternativas, consecuencias, migración/rollback, evidencias y enlaces a requisitos y tareas. No inventar fecha de decisiones antiguas. Mantener documentación raíz y `docs/arquitectura.md` alineadas.
 
-## 19. Protocolo para agentes y revisión
+## 19. Mantenimiento de contratos
 
-Aplicar el [flujo de trabajo documentado](docs/development-workflow.md) y la [guía de delegación](docs/agentes.md). Identificar invariantes y consumidores afectados, y usar [docs/skills.md](docs/skills.md) para seleccionar la especialidad sin acumular guías. El análisis diferencial de seguridad revisa qué control cambia, a quién afecta y cómo se acredita; trabajar con el diff, el historial y evidencia segura, sin modificar la base de revisión ni transferir datos fuera del alcance.
+El [flujo de contribución](docs/development-workflow.md) explica cómo verificar cambios. Identifica los invariantes y consumidores afectados; en cambios de seguridad, revisa qué control varía, a qué frontera afecta y cómo comprobarlo.
 
-Cada cambio debe incluir objetivo, dependencias, contrato, migración si procede, riesgos, pruebas realizadas y limitaciones. Priorizar estabilidad y compatibilidad; no «modernizar» un módulo operativo por estética de arquitectura. No inventar endpoints, clases, resultados ni estadísticas. El revisor comprueba diffs, invariantes y evidencia real; los agentes no declaran una tarea completada sin criterios satisfechos.
+Cada cambio debe incluir objetivo, dependencias, contrato, migración si procede, riesgos, pruebas realizadas y limitaciones. Priorizar estabilidad y compatibilidad; no «modernizar» un módulo operativo por estética de arquitectura. No inventar endpoints, clases, resultados ni estadísticas. El revisor comprueba diffs, invariantes y evidencia real.
 
 ## 20. Inventario pendiente de contrastar con el repositorio
 
@@ -519,7 +517,7 @@ Cada cambio debe incluir objetivo, dependencias, contrato, migración si procede
 - Estrategia de caché y respaldo frontend, conflictos y recuperación de sesiones.
 - Implementación exacta del consentimiento, cancelación, historial, validación de respuesta y contexto del tutor.
 - Reglas de ventanas de aprendizaje, relaciones y deduplicación; zona horaria y versiones de reglas.
-- Formato 1/2 de copias, atomicidad efectiva, invalidación de pestañas y borrado.
+- Formatos compatibles de copias, atomicidad efectiva, invalidación de pestañas y borrado.
 - Comandos, versiones y artefactos de pruebas de `docs/verificacion.md`; correspondencia entre CodeMirror, los tokens efectivos y `DESIGN.md`.
 
 **Regla de cierre:** ningún cambio arquitectónico debe comprometer la separación entre código, evidencias, servicios externos y seguridad del anfitrión. La arquitectura debe servir al flujo de aprendizaje, no convertirlo en una colección de tecnologías.

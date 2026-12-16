@@ -111,7 +111,7 @@ def start_backend():
     run_command(["./mvnw", "-q", "-DskipTests", "package"], cwd="backend", timeout=120, check=False)
     
     proc = subprocess.Popen(
-        ["java", "-jar", "target/retolab-0.1.0.jar"],
+        ["java", "-jar", "target/retolab-1.0.0.jar"],
         env=env,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,

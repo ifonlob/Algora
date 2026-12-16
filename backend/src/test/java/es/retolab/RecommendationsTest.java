@@ -367,6 +367,29 @@ class RecommendationsTest {
     }
 
     @Test
+    void fortyParkedDueProblemsDoNotHideThe41stActiveDueProblem() throws Exception {
+        // I1: la cola de vencidos no se trunca antes de filtrar elegibilidad:
+        // 40 aparcados vencidos (ids menores, misma fecha) no pueden expulsar
+        // al 41º activo vencido de la lista ni de la sugerencia REVIEW.
+        for (int i = 0; i < 40; i++) {
+            int id = 907300 + i;
+            classified(id, List.of("Bucles"), List.of(), 1);
+            jdbc.update("""
+                    INSERT INTO study(problem_id,version,work,favorite,notes,review_at,private_statement)
+                    VALUES (?,gen_random_uuid(),'PARKED',false,'',CURRENT_DATE-1,'')
+                    """, id);
+        }
+        classified(907340, List.of("Bucles"), List.of(), 1);
+        due(907340, 1);
+
+        var dashboard = learning.dashboard();
+
+        assertThat(dashboard.reviews()).extracting(Learning.Challenge::id).contains(907340);
+        assertThat(dashboard.suggestions()).filteredOn(s -> "REVIEW".equals(s.family())).singleElement()
+                .satisfies(s -> assertThat(s.problemId()).isEqualTo(907340));
+    }
+
+    @Test
     void suggestionJsonKeepsLegacyFieldsAndAddsAuditFields() throws Exception {
         classified(907181, List.of("Bucles"), List.of("Enteros"), 1);
         run(907181, "// práctica", "MATCH", 2);

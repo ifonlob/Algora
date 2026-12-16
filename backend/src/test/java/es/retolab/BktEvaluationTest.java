@@ -77,16 +77,24 @@ class BktEvaluationTest {
 
     private UUID observation(int problemId, String concept, String decision, String category,
                              OffsetDateTime finishedAt) {
+        return observation(problemId, concept, decision, category, finishedAt, null);
+    }
+
+    private UUID observation(int problemId, String concept, String decision, String category,
+                             OffsetDateTime finishedAt, String attemptId) {
         UUID sessionId = UUID.randomUUID();
         jdbc.update("""
                 INSERT INTO practice_session(id,problem_id,goal,minutes,review,reflection,autonomous,started_at,finished_at)
                 VALUES (?,?,'',25,false,'reflexión sintética',true,?,?)
                 """, sessionId, problemId, finishedAt.minusHours(1), finishedAt);
+        String evidence = attemptId == null ? "[]"
+                : "[{\"executionId\":\"" + UUID.randomUUID() + "\",\"attemptId\":\"" + attemptId
+                        + "\",\"testId\":\"" + UUID.randomUUID() + "\",\"outcome\":\"MATCH\"}]";
         jdbc.update("""
                 INSERT INTO learning_observation(session_id,problem_id,started_at,finished_at,is_review,
                     reflection_length,concept,classification_status,policy_version,decision,category,reasons,evidence)
-                VALUES (?,?,?, ?,false,10,?,'REVIEWED','oportunidades-v1',?,?,'["ok"]'::jsonb,'[]'::jsonb)
-                """, sessionId, problemId, finishedAt.minusHours(1), finishedAt, concept, decision, category);
+                VALUES (?,?,?, ?,false,10,?,'REVIEWED','oportunidades-v1',?,?,'["ok"]'::jsonb,CAST(? AS jsonb))
+                """, sessionId, problemId, finishedAt.minusHours(1), finishedAt, concept, decision, category, evidence);
         return sessionId;
     }
 
@@ -109,7 +117,9 @@ class BktEvaluationTest {
         var provisional = observation(603001, "Bucles", "INCLUDED", "AUTONOMOUS_SOLVED", BASE.plusDays(4));
         jdbc.update("UPDATE learning_observation SET classification_status='PROVISIONAL' WHERE session_id=?",
                 provisional);
-        observation(603001, "Arrays", "INCLUDED", "AUTONOMOUS_SOLVED", BASE);
+        // Día propio sin solape: la deduplicación por testigo/sesiones del mismo
+        // reto es la semántica vigente y dos sesiones idénticas contarían una vez.
+        observation(603001, "Arrays", "INCLUDED", "AUTONOMOUS_SOLVED", BASE.plusDays(5));
 
         var report = evaluation.evaluate("Bucles");
         assertThat(report.mode()).isEqualTo("shadow");
@@ -158,6 +168,54 @@ class BktEvaluationTest {
         assertThat(report.globalVerdict()).isEqualTo(BktEvaluator.Verdict.INSUFFICIENT_SUPPORT);
         // La evaluación es derivada y de solo lectura: no reproyecta el snapshot de sombra.
         assertThat(jdbc.queryForObject("SELECT count(*) FROM bkt_shadow_snapshot", Integer.class)).isZero();
+    }
+
+    @Test
+    void canonicalAliasesWithSharedWitnessCountOnceLikeShadow() {
+        // Contraejemplo Astra H: dos sesiones del mismo reto con «Bucles» y
+        // «bucles» y el mismo testigo en la segunda ⇒ 1 concepto y 1 observación.
+        problem(603010);
+        String attempt = UUID.randomUUID().toString();
+        observation(603010, "Bucles", "INCLUDED", "AUTONOMOUS_SOLVED", BASE, attempt);
+        observation(603010, "bucles", "INCLUDED", "AUTONOMOUS_SOLVED", BASE.plusDays(1), attempt);
+
+        var all = evaluation.evaluate(null);
+        assertThat(all.totalConcepts()).isEqualTo(1);
+        assertThat(all.totalObservations()).isEqualTo(1);
+        assertThat(all.concepts()).singleElement().satisfies(result -> {
+            assertThat(result.concept()).isEqualTo("Bucles");
+            assertThat(result.n()).isEqualTo(1);
+            assertThat(result.correct()).isEqualTo(1);
+        });
+
+        // La petición explícita se canonicaliza y el resultado usa el nombre canónico.
+        var explicit = evaluation.evaluate("bucles");
+        assertThat(explicit.concepts()).singleElement().satisfies(result -> {
+            assertThat(result.concept()).isEqualTo("Bucles");
+            assertThat(result.n()).isEqualTo(1);
+        });
+        assertThat(evaluation.evaluate("BUCLES").concepts().getFirst().concept()).isEqualTo("Bucles");
+    }
+
+    @Test
+    void sharedWitnessWithExcludedFirstRowCountsZeroInEvaluationAndShadow() {
+        // P2-2 (test cruzado): la deduplicación corre sobre TODAS las filas,
+        // como en BktShadow/TemporalTrials. La primera fila (EXCLUDED) consume
+        // el testigo compartido; la segunda (INCLUDED, mismo testigo) no cuenta
+        // ni en la evaluación ni en la sombra.
+        problem(603020);
+        String attempt = UUID.randomUUID().toString();
+        observation(603020, "Bucles", "EXCLUDED", "INSUFFICIENT_EVIDENCE", BASE, attempt);
+        observation(603020, "Bucles", "INCLUDED", "AUTONOMOUS_SOLVED", BASE.plusDays(1), attempt);
+
+        var all = evaluation.evaluate(null);
+        assertThat(all.totalConcepts()).isZero();
+        assertThat(all.totalObservations()).isZero();
+        assertThat(evaluation.evaluate("Bucles").concepts().getFirst().n()).isZero();
+
+        var shadowDb = new Db(jdbc, new ObjectMapper(),
+                new TransactionTemplate(new DataSourceTransactionManager(jdbc.getDataSource())));
+        assertThat(new BktShadow(shadowDb).readState("Bucles").observations()).isZero();
     }
 
     @Test

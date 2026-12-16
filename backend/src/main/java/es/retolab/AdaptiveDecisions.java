@@ -17,7 +17,13 @@ class AdaptiveDecisions {
     record Capture(UUID id, JsonNode report) {}
     record Selection(String family, Source source, int problemId) {}
     record FollowUp(UUID sessionId, UUID observationId, Outcome outcome, String witness) {}
-    private record Choice(UUID sessionId, Selection selection, boolean finished) {}
+    private record Choice(UUID sessionId, Selection selection) {}
+
+    // Origen de la captura en model_versions.capture. La evaluación separa la
+    // oferta mostrada del dashboard (:shown) de la comparativa explícita PUT
+    // (:explicit); filas legadas sin sufijo u otro valor cuentan como explícitas.
+    static final String CAPTURE_EXPLICIT = "decisiones-adaptativas-v1:explicit";
+    static final String CAPTURE_SHOWN = "decisiones-adaptativas-v1:shown";
 
     private final Db db;
     private final Learning learning;
@@ -48,7 +54,7 @@ class AdaptiveDecisions {
         var versions = Map.of("hybrid", report.policyVersion(), "baseline", Learning.SUGGESTION_POLICY,
                 "bkt", Bkt.VERSION, "elo", Elo.VERSION, "fsrs", FsrsShadow.VERSION,
                 "graph", Taxonomy.VERSION, "observations", Learning.OBSERVATION_POLICY,
-                "capture", "decisiones-adaptativas-v1");
+                "capture", CAPTURE_EXPLICIT);
         return db.write(generation, () -> {
             db.sql.update("""
                     INSERT INTO adaptive_decision(id,decided_at,model_versions,report)
@@ -77,7 +83,7 @@ class AdaptiveDecisions {
         var versions = Map.of("hybrid", report.policyVersion(), "baseline", Learning.SUGGESTION_POLICY,
                 "bkt", Bkt.VERSION, "elo", Elo.VERSION, "fsrs", FsrsShadow.VERSION,
                 "graph", Taxonomy.VERSION, "observations", Learning.OBSERVATION_POLICY,
-                "capture", "decisiones-adaptativas-v1");
+                "capture", CAPTURE_SHOWN);
         return db.write(generation, () -> {
             db.sql.update("""
                     INSERT INTO adaptive_decision(id,decided_at,model_versions,report)
@@ -95,19 +101,27 @@ class AdaptiveDecisions {
                 (rs, n) -> new Capture(id, db.node(rs, "report")), id);
     }
 
+    boolean linked(UUID decision, UUID session) {
+        return Boolean.TRUE.equals(db.sql.queryForObject(
+                "SELECT EXISTS(SELECT FROM adaptive_choice WHERE decision_id=? AND session_id=?)",
+                Boolean.class, decision, session));
+    }
+
     Learning.Session start(UUID generation, UUID id, Selection selection) {
         return db.write(generation, () -> {
             var capture = stored(id, true);
             if (capture == null) throw Api.missing("No existe esa comparativa guardada.");
             var existing = db.one("""
-                    SELECT c.session_id,c.family,c.source,s.problem_id,s.finished_at IS NOT NULL FROM adaptive_choice c
+                    SELECT c.session_id,c.family,c.source,s.problem_id FROM adaptive_choice c
                     JOIN practice_session s ON s.id=c.session_id WHERE c.decision_id=?
                     """, (rs, n) -> new Choice(rs.getObject(1, UUID.class),
-                    new Selection(rs.getString(2), Source.valueOf(rs.getString(3)), rs.getInt(4)), rs.getBoolean(5)), id);
+                    new Selection(rs.getString(2), Source.valueOf(rs.getString(3)), rs.getInt(4))), id);
             if (existing != null) {
-                if (!selection.equals(existing.selection())) throw Api.conflict("La comparativa ya tiene una elección distinta.");
-                if (existing.finished()) throw Api.conflict("Esa comparativa ya se practicó en una sesión cerrada.");
-                return learning.session(existing.sessionId());
+                if (!selection.equals(existing.selection())) throw Api.conflict("Ya elegiste otro reto de esta lista. Elige de nuevo en la lista actualizada.");
+                var session = learning.lockSession(existing.sessionId());
+                if (session.finishedAt() != null) throw Api.conflict("Esa comparativa ya se practicó en una sesión cerrada.");
+                if (session.pausedAt() != null) throw Api.conflict("Esta sesión está en pausa. Reanúdala para continuar.");
+                return session;
             }
             var family = capture.report().path("families").valueStream()
                     .filter(f -> f.path("family").asText().equals(selection.family())).findFirst();
@@ -153,20 +167,32 @@ class AdaptiveDecisions {
         var decisions = new ArrayList<RankingEvaluation.Decision>();
         var outcomes = new ArrayList<RankingEvaluation.FollowUp>();
         db.sql.query("""
-                SELECT d.id,d.decided_at,d.report,c.family,c.chosen_at,s.problem_id FROM adaptive_decision d
+                SELECT d.id,d.decided_at,d.report,d.model_versions,c.family,c.chosen_at,s.problem_id FROM adaptive_decision d
                 LEFT JOIN adaptive_choice c ON c.decision_id=d.id LEFT JOIN practice_session s ON s.id=c.session_id
                 WHERE d.decided_at>=? AND d.decided_at<? ORDER BY d.decided_at,d.id
                 """, rs -> {
             String id = rs.getString("id");
             var report = db.node(rs, "report");
+            var versions = db.node(rs, "model_versions");
+            var savedBaseline = versions.path("baseline").asText();
+            String baselinePolicy = savedBaseline.isBlank() ? Learning.SUGGESTION_POLICY : savedBaseline;
+            boolean shownCapture = CAPTURE_SHOWN.equals(versions.path("capture").asText());
+            // K3: la cohorte incluye la versión de observaciones guardada;
+            // sin valor persistido se declara «sin-registrar», nunca la vigente.
+            var savedObservations = versions.path("observations").asText();
+            String observationsPolicy = savedObservations.isBlank() ? "sin-registrar" : savedObservations;
             var at = rs.getObject("decided_at", OffsetDateTime.class).toInstant();
             for (var family : report.path("families")) {
                 String name = family.path("family").asText();
                 String key = id + ":" + name;
+                String policy = report.path("policyVersion").asText()
+                        + (family.path("coldStart").asBoolean(false) ? ":cold-start" : "")
+                        + (shownCapture ? ":shown" : "")
+                        + ":obs=" + observationsPolicy;
                 var candidates = family.path("hybrid").valueStream().map(c -> new RankingEvaluation.Candidate(
                         c.path("problemId").asInt(), c.path("primaryConcept").asText())).toList();
                 var baseline = family.path("v2Suggestion").path("problemId");
-                decisions.add(new RankingEvaluation.Decision(key, at, report.path("policyVersion").asText(), name,
+                decisions.add(new RankingEvaluation.Decision(key, at, policy, baselinePolicy, name,
                         baseline.isIntegralNumber() ? baseline.asInt() : null, candidates));
                 if (name.equals(rs.getString("family"))) {
                     outcomes.add(new RankingEvaluation.FollowUp(key,

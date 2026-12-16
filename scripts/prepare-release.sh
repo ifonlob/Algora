@@ -28,12 +28,12 @@ trap 'rm -rf -- "$tmp"' EXIT
 # archivos adicionales de public/ o resources/ deben entrar en los binarios.
 git archive "$commit" -- backend/{pom.xml,mvnw,.mvn/wrapper/maven-wrapper.properties} \
     'backend/src/main/java/es/retolab/*.java' \
-    backend/src/main/resources/{application.yml,catalogo-estimaciones-enunciado.json,catalogo-inicial.json} \
+    backend/src/main/resources/{application.yml,catalogo-estimaciones-enunciado.json,catalogo-inicial.json,taxonomia-v1.json} \
     'backend/src/main/resources/db/migration/V*__*.sql' \
     frontend/{package.json,package-lock.json,index.html,tsconfig.json,vite.config.ts,public/algora.svg} \
     'frontend/src/*.ts' 'frontend/src/*.tsx' 'frontend/src/*.css' \
-    runner/{server.py,sandbox.sh} scripts/start-release.sh docs/distribucion.md \
-    .env.example compose.yaml | tar -xf - -C "$tmp"
+    runner/{server.py,sandbox.sh} scripts/start-release.sh docs/distribucion.md docs/THIRD-PARTY-NOTICES.md \
+    .env.example compose.yaml LICENSE | tar -xf - -C "$tmp"
 [[ -z $(find "$tmp" -type l -print -quit) ]] || die "Entrada de compilación enlazada."
 (cd "$tmp/backend" && ./mvnw -B -Dmaven.test.skip=true -Dproject.build.outputTimestamp="$epoch" package)
 (cd "$tmp/frontend" && npm ci --no-fund --no-audit && npm run build)
@@ -42,7 +42,7 @@ name="algora-$version"
 pkg="$tmp/$name"
 mkdir -p "$pkg"/{backend,frontend,runner,scripts,docs}
 install -m 644 "$tmp/backend/target/"*.jar "$pkg/backend/algora.jar"
-install -m 644 "$tmp"/{.env.example,compose.yaml} "$pkg/"
+install -m 644 "$tmp"/{.env.example,compose.yaml,LICENSE} "$pkg/"
 install -m 644 "$tmp/runner/"{server.py,sandbox.sh} "$pkg/runner/"
 install -m 644 "$tmp/frontend/dist/"{index.html,algora.svg} "$pkg/frontend/"
 mkdir "$pkg/frontend/assets"
@@ -50,9 +50,20 @@ shopt -s nullglob
 assets=("$tmp/frontend/dist/assets/"*.{js,css,woff2,woff})
 [[ ${#assets[@]} -gt 0 ]] || die "El frontend no generó recursos."
 install -m 644 "${assets[@]}" "$pkg/frontend/assets/"
-for file in docs/distribucion.md scripts/start-release.sh; do
+for file in docs/distribucion.md docs/THIRD-PARTY-NOTICES.md scripts/start-release.sh; do
     install -m 644 "$tmp/$file" "$pkg/$file"
 done
+# Licencias de las fuentes OFL redistribuidas en assets (exigidas por la OFL 1.1).
+mkdir -p "$pkg/frontend/licenses"
+install -m 644 "$tmp/frontend/node_modules/@fontsource-variable/manrope/LICENSE" \
+    "$pkg/frontend/licenses/manrope-OFL.txt"
+install -m 644 "$tmp/frontend/node_modules/@fontsource-variable/jetbrains-mono/LICENSE" \
+    "$pkg/frontend/licenses/jetbrains-mono-OFL.txt"
+# El JAR empaquetado debe contener los recursos imprescindibles de arranque.
+jar tf "$pkg/backend/algora.jar" | grep -qx 'BOOT-INF/classes/taxonomia-v1.json' \
+    || die 'El JAR no contiene taxonomia-v1.json.'
+jar tf "$pkg/backend/algora.jar" | grep -qx 'BOOT-INF/classes/application.yml' \
+    || die 'El JAR no contiene application.yml.'
 chmod 755 "$pkg/scripts/start-release.sh"
 previous=$(git describe --tags --match 'v[0-9]*' --abbrev=0 "$commit^" 2>/dev/null || true)
 range=${previous:+$previous..}$commit

@@ -80,6 +80,30 @@ class TaxonomyTest {
     }
 
     @Test
+    void resolveReferenceAcceptsIdExactAndNormalizedNameButNotAnnexVariants() {
+        // Por id, por nombre exacto y por nombre normalizado (trim/minúsculas/sin diacríticos).
+        assertThat(Taxonomy.INSTANCE.resolveReference("bucles"))
+                .map(Taxonomy.Concept::name).contains("Bucles");
+        assertThat(Taxonomy.INSTANCE.resolveReference("Bucles"))
+                .map(Taxonomy.Concept::id).contains("bucles");
+        assertThat(Taxonomy.INSTANCE.resolveReference("  BUCLES "))
+                .map(Taxonomy.Concept::name).contains("Bucles");
+        assertThat(Taxonomy.INSTANCE.resolveReference("Ordenacion"))
+                .map(Taxonomy.Concept::name).contains("Ordenación");
+        assertThat(Taxonomy.INSTANCE.resolveReference("tipos-y-desbordamientos"))
+                .map(Taxonomy.Concept::name).contains("Tipos y desbordamientos");
+        // Una variante libre con sufijo NO es el concepto canónico.
+        assertThat(Taxonomy.INSTANCE.resolveReference("Bucles simples")).isEmpty();
+        assertThat(Taxonomy.INSTANCE.resolveReference("Intervalos")).isEmpty();
+        assertThat(Taxonomy.INSTANCE.resolveReference(null)).isEmpty();
+        assertThat(Taxonomy.INSTANCE.resolveReference("  ")).isEmpty();
+        // Canonico-or-original para proyecciones: lo no canónico conserva su texto.
+        assertThat(Taxonomy.INSTANCE.canonicalName("bucles")).isEqualTo("Bucles");
+        assertThat(Taxonomy.INSTANCE.canonicalName("Bucles simples")).isEqualTo("Bucles simples");
+        assertThat(Taxonomy.INSTANCE.canonicalName(null)).isNull();
+    }
+
+    @Test
     void prerequisiteGraphIsAcyclicAndKahnCoversEveryConcept() {
         var order = Taxonomy.INSTANCE.topologicalOrder();
         assertThat(order).containsExactlyInAnyOrderElementsOf(

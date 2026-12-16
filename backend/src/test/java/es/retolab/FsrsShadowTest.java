@@ -175,6 +175,13 @@ class FsrsShadowTest {
         assertThat(report.totalProblems()).isEqualTo(1);
         assertThat(report.truncated()).isFalse();
         assertThat(report.computedAt().toInstant()).isEqualTo(COMPUTED_AT.toInstant());
+
+        jdbc.update("DELETE FROM practice_session WHERE problem_id=605201");
+        assertThat(shadow.shadow(null, COMPUTED_AT).problems()).isEmpty();
+        assertThat(shadow.shadow(605201, COMPUTED_AT).problems()).singleElement()
+                .satisfies(unrated -> assertThat(unrated.ratingCount()).isZero());
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM fsrs_shadow_snapshot WHERE problem_id=605201",
+                Integer.class)).isOne();
     }
 
     @Test
@@ -311,11 +318,13 @@ class FsrsShadowTest {
 
     @Test
     void listingIsBoundedAt200WithTotalAndTruncated() {
+        // I2: el límite 200 y el total cuentan solo valoraciones antes del
+        // corte; el fixture siembra todas antes de COMPUTED_AT.
         int total = 201;
         for (int i = 0; i < total; i++) {
             int id = 605300 + i;
             problem(id);
-            rated(id, BASE.plusDays(i), "GOOD");
+            rated(id, BASE.plusMinutes(i), "GOOD");
         }
         var report = shadow.shadow(null, COMPUTED_AT);
         assertThat(report.totalProblems()).isEqualTo(total);
@@ -324,6 +333,32 @@ class FsrsShadowTest {
         assertThat(report.problems()).extracting(FsrsShadow.ProblemShadow::problemId)
                 .containsExactlyElementsOf(
                         java.util.stream.IntStream.range(605300, 605300 + 200).boxed().toList());
+    }
+
+    @Test
+    void listingUniverseIsFilteredByCutBeforeCounting() {
+        // I2: el universo sin problema se filtra por el corte estricto
+        // (finished_at < computedAt) antes de contar y limitar: un reto
+        // valorado solo tras el corte, o exactamente en el corte, no se lista
+        // ni cuenta, aunque su replay individual sea SIN_VALORACIONES.
+        problem(605501);
+        rated(605501, COMPUTED_AT.plusDays(1), "GOOD");
+        problem(605502);
+        rated(605502, COMPUTED_AT, "GOOD");
+        problem(605503);
+        rated(605503, BASE, "GOOD");
+
+        var report = shadow.shadow(null, COMPUTED_AT);
+
+        assertThat(report.totalProblems()).isEqualTo(1);
+        assertThat(report.truncated()).isFalse();
+        assertThat(report.problems()).extracting(FsrsShadow.ProblemShadow::problemId)
+                .containsExactly(605503);
+        // El estado individual sigue siendo honesto (sin propuesta inventada).
+        assertThat(shadow.shadow(605501, COMPUTED_AT).problems()).singleElement()
+                .satisfies(p -> assertThat(p.status()).isEqualTo(FsrsShadow.STATUS_SIN_VALORACIONES));
+        assertThat(shadow.shadow(605502, COMPUTED_AT).problems()).singleElement()
+                .satisfies(p -> assertThat(p.status()).isEqualTo(FsrsShadow.STATUS_SIN_VALORACIONES));
     }
 
     @Test

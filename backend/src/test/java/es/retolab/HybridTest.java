@@ -110,6 +110,23 @@ class HybridTest {
     }
 
     @Test
+    void diversityTreatsCanonicalAliasesAndNormalizedUnknownsAsSameConcept() {
+        // Astra H: «Bucles» y «bucles» ocupan una sola plaza de diversidad;
+        // un concepto desconocido conserva su texto normalizado como identidad.
+        var bucles = candidate(1, "NEXT", "Bucles", 0, 0.9, null, null, null, null);
+        var alias = candidate(2, "NEXT", "bucles", 1, 0.8, null, null, null, null);
+        var arrays = candidate(3, "NEXT", "Arrays", 2, 0.7, null, null, null, null);
+        assertThat(Hybrid.rankFamily(List.of(bucles, alias, arrays)))
+                .extracting(Hybrid.ScoredCandidate::problemId).containsExactly(1, 3, 2);
+
+        var unknown = candidate(11, "NEXT", "Grafos", 0, 0.9, null, null, null, null);
+        var unknownAlias = candidate(12, "NEXT", "gráfos", 1, 0.8, null, null, null, null);
+        var other = candidate(13, "NEXT", "Arrays", 2, 0.7, null, null, null, null);
+        assertThat(Hybrid.rankFamily(List.of(unknown, unknownAlias, other)))
+                .extracting(Hybrid.ScoredCandidate::problemId).containsExactly(11, 13, 12);
+    }
+
+    @Test
     void categoriesAreNeverMixedAndRankAllKeepsFamilyOrder() {
         var review = candidate(5, "REVIEW", "Bucles", 0, 0.2, null, null, null, null);
         var reinforce = candidate(6, "REINFORCE", "Bucles", 0, 1.0, null, null, null, null);

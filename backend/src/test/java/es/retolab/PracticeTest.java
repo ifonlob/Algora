@@ -358,4 +358,17 @@ class PracticeTest {
             assertThat(api.status).isEqualTo(409);
         });
     }
+
+    @Test
+    void studyRoundtripsSentinelMultiInputScheme() {
+        var saved = practice.updateStudy(problemId, workspaceGeneration, new Practice.Study(
+                null, Practice.Work.ACTIVE, false, "plantilla centinela doble", null, null,
+                Practice.Scheme.SENTINEL_MULTI, null, ""));
+
+        assertThat(saved.inputScheme()).isEqualTo(Practice.Scheme.SENTINEL_MULTI);
+        assertThat(practice.study(problemId).inputScheme()).isEqualTo(Practice.Scheme.SENTINEL_MULTI);
+        assertThat(jdbc.queryForObject(
+                "SELECT input_scheme FROM study WHERE problem_id = ?", String.class, problemId))
+                .isEqualTo("SENTINEL_MULTI");
+    }
 }

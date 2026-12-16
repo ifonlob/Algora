@@ -1,20 +1,34 @@
 import { useState } from 'react';
+import { useSessionSwitch } from './SessionSwitch';
 import type { FormEvent } from 'react';
 import { ArrowRight, CalendarDays, Download, LockKeyhole, Play, RotateCcw, Target, Upload } from 'lucide-react';
-import { api, ApiError, message, useRemote } from './api';
+import { api, ApiError, download, message, useRemote } from './api';
 import { ImportCenter } from './CatalogScreen';
+import { archiveLocalBackups, archivedLocalBackups, clearStoredBackups, collectLocalBackups } from './draft';
+import type { LocalBackupItem } from './draft';
 import { languageIds, languages } from './languages';
 import type { Display } from './App';
 import { profileCompatibility } from './types';
-import type { Coverage, Dashboard, HybridComparison, Language, Preferences, ReviewRating, Services, Session, Workspace } from './types';
+import type { Challenge, Coverage, Dashboard, HybridComparison, Language, Preferences, ReviewRating, Services, Session, Workspace } from './types';
 import { Chip, Empty, LoadState, Notice, ProblemLink, Title, timestamp } from './ui';
 
 type SettingsProps = { workspace: Workspace; onWorkspace: (workspace: Workspace) => void };
+
+/** Resumen sin pistas derivado del dato real: no afirma evidencia si las habilidades no la muestran. */
+function BlindSkillsSummary({ dashboard }: { dashboard: Dashboard }) {
+  const hasEvidence = dashboard.skills.some(skill =>
+    skill.practiced.length > 0 || skill.autonomous.length > 0 || skill.reviewed.length > 0);
+  return <p>{hasEvidence
+    ? 'Hay evidencia de práctica registrada en los últimos 60 días.'
+    : 'Aún no hay evidencia de práctica registrada en los últimos 60 días.'}{' '}
+    En el modo sin pistas no se identifican los conceptos ni sus niveles; desactívalo en Ajustes para ver este detalle.</p>;
+}
 
 export function Progress({ workspace, onWorkspace, blind }: SettingsProps & { blind: boolean }) {
   const data = useRemote<Dashboard>('/learning/experiment/dashboard/main');
   const [error, setError] = useState('');
   const dashboard = data.value;
+  const switching = useSessionSwitch(workspace, dashboard?.active, data.reload);
   async function dismiss(category: string) {
     try {
       const updated = await api<Workspace>('/workspace/preferences', { method: 'PUT', generation: workspace.generation,
@@ -26,6 +40,8 @@ export function Progress({ workspace, onWorkspace, blind }: SettingsProps & { bl
   }
   return <>
     <Title title="Progreso">Qué has practicado, qué puedes explicar y qué conviene comprobar en un repaso.</Title>
+    {switching.controls}
+    {dashboard && switching.suspendedList}
     {!dashboard ? <LoadState error={data.error} retry={data.reload}/> : <>
       <section className="panel settings-panel">
         <h2>Resumen semanal</h2>
@@ -37,6 +53,7 @@ export function Progress({ workspace, onWorkspace, blind }: SettingsProps & { bl
       </section>
       <section className="panel settings-panel">
         <h2>Habilidades</h2>
+        {blind ? <BlindSkillsSummary dashboard={dashboard}/> : <>
         <p>Se consideran los últimos 60 días. Los niveles más altos requieren varias prácticas, reflexiones y un repaso posterior.</p>
         <div className="table-scroll"><table><thead><tr><th scope="col">Habilidad</th><th scope="col">Evidencia observada</th><th scope="col">Retos practicados</th></tr></thead>
           <tbody>{dashboard.skills.map(skill => <tr key={skill.name}><th scope="row">{skill.name}</th><td>{skill.level}</td>
@@ -45,6 +62,7 @@ export function Progress({ workspace, onWorkspace, blind }: SettingsProps & { bl
         <details><summary>Cómo se construyen los niveles</summary>
           <p>Una ejecución con resultado del estudiante permite observar práctica. La aplicación autónoma requiere dos retos distintos con una muestra pública o prueba adicional validada superada durante la sesión, junto con reflexión y autonomía declarada. La consolidación exige además evidencia en un repaso de uno de esos retos. El uso de pistas no resta progreso.</p>
         </details>
+        </>}
       </section>
       <section className="panel settings-panel">
         <h2>Observaciones recientes</h2>
@@ -57,7 +75,7 @@ export function Progress({ workspace, onWorkspace, blind }: SettingsProps & { bl
             </div><button className="button" onClick={() => void dismiss(item.category)}>Descartar</button>
           </li>)}</ul>}
       </section>
-      {!blind && <AdaptiveComparison key={workspace.generation} generation={workspace.generation}/>}
+      {!blind && <AdaptiveComparison key={workspace.generation} workspace={workspace} switching={switching}/>}
     </>}
   </>;
 }
@@ -69,7 +87,9 @@ const factorLabels: Record<string, string> = {
   grafo_prerrequisitos: 'Evidencia en prerrequisitos directos',
 };
 
-function AdaptiveComparison({ generation }: { generation: string }) {
+function AdaptiveComparison({ workspace, switching }: { workspace: Workspace;
+  switching: ReturnType<typeof useSessionSwitch> }) {
+  const { generation } = workspace;
   const [open, setOpen] = useState(false);
   const remote = useRemote<HybridComparison>(open ? '/learning/hybrid/shadow' : null);
   const [capture, setCapture] = useState<{ id: string; report: HybridComparison }>();
@@ -77,7 +97,9 @@ function AdaptiveComparison({ generation }: { generation: string }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const report = capture?.report ?? remote.value;
+  const reloading = remote.loading;
   async function saveComparison() {
+    if (reloading) return;
     const id = captureId ?? crypto.randomUUID();
     setCaptureId(id);
     setBusy(true); setError('');
@@ -87,18 +109,20 @@ function AdaptiveComparison({ generation }: { generation: string }) {
     finally { setBusy(false); }
   }
   async function choose(family: string, source: 'BASELINE' | 'HYBRID', problemId: number) {
-    if (!capture) return;
+    if (!capture || reloading) return;
     setBusy(true); setError('');
     try {
-      const session = await api<Session>(`/learning/experiment/decisions/${capture.id}/choice`, {
-        method: 'PUT', generation, data: { family, source, problemId },
+      await switching.change({ problemId, review: family === 'REVIEW',
+        create: query => api<Session>(`/learning/experiment/decisions/${capture.id}/choice${query}`, {
+          method: 'PUT', generation, data: { family, source, problemId },
+        }),
       });
-      window.location.hash = `/reto/${session.problemId}${session.review ? '?repaso=1' : ''}`;
     } catch (issue) { setError(message(issue)); }
     finally { setBusy(false); }
   }
   return <section className="panel settings-panel">
     <h2>Comparación experimental</h2>
+    {switching.controls}
     <p>Consulta aquí el motor configurado en tu plan y su referencia convencional. Comparar no cambia el progreso ni las fechas de repaso.</p>
     <button className="button" type="button" aria-expanded={open} onClick={() => setOpen(value => !value)}>
       {open ? 'Ocultar comparación' : 'Consultar comparación'}
@@ -107,14 +131,15 @@ function AdaptiveComparison({ generation }: { generation: string }) {
       ? <LoadState error={remote.loading ? undefined : remote.error} retry={remote.reload}/>
       : <>
         <p>Política {report.policyVersion} · estimaciones sin calibrar · {timestamp(report.computedAt)}</p>
-        {!capture ? <button className="button" type="button" disabled={busy} onClick={() => void saveComparison()}>
+        {reloading && <p role="status">Actualizando la comparativa; las acciones dependientes del informe anterior quedan deshabilitadas hasta recibir el informe nuevo.</p>}
+        {!capture ? <button className="button" type="button" disabled={busy || reloading} onClick={() => void saveComparison()}>
           Guardar comparativa para evaluación
         </button> : <p>Comparativa guardada. Si eliges practicar desde aquí, la sesión quedará vinculada a la evaluación local.</p>}
         {error && <Notice error>{error}</Notice>}
         {report.families.map(family => <section key={family.family}>
           <h3>{familyLabels[family.family]}</h3>
           <p>Vigente: {family.v2Suggestion?.title ?? 'Sin sugerencia'}</p>
-          {capture && family.v2Suggestion?.problemId != null && <button className="button" type="button" disabled={busy}
+          {capture && family.v2Suggestion?.problemId != null && <button className="button" type="button" disabled={busy || reloading}
             onClick={() => void choose(family.family, 'BASELINE', family.v2Suggestion!.problemId!)}>Practicar sugerencia vigente</button>}
           {!family.hybrid.length ? <p>Sin candidatos experimentales.</p> : <ol>
             {family.hybrid.map(candidate => <li key={candidate.problemId}>
@@ -126,9 +151,9 @@ function AdaptiveComparison({ generation }: { generation: string }) {
                   <li key={factor.name}>{factorLabels[factor.name] ?? factor.name}: {factor.value?.toLocaleString('es', {
                     maximumFractionDigits: 2,
                   })} de 1</li>)}</ul>
-                {capture ? <button className="button" type="button" disabled={busy}
+                {capture ? <button className="button" type="button" disabled={busy || reloading}
                   onClick={() => void choose(family.family, 'HYBRID', candidate.problemId)}>Practicar reto #{candidate.problemId}</button>
-                  : <ProblemLink id={candidate.problemId}>Abrir reto #{candidate.problemId}</ProblemLink>}
+                  : <ProblemLink id={candidate.problemId} review={family.family === 'REVIEW'}>Abrir reto #{candidate.problemId}</ProblemLink>}
               </details>
             </li>)}
           </ol>}
@@ -138,7 +163,7 @@ function AdaptiveComparison({ generation }: { generation: string }) {
   </section>;
 }
 
-export function Plan({ workspace, onWorkspace }: SettingsProps) {
+export function Plan({ workspace, onWorkspace, blind }: SettingsProps & { blind: boolean }) {
   const dashboard = useRemote<Dashboard>('/learning/experiment/dashboard/main');
   const sessions = useRemote<Session[]>('/sessions');
   const coverage = useRemote<Coverage>('/catalog/coverage');
@@ -146,29 +171,58 @@ export function Plan({ workspace, onWorkspace }: SettingsProps) {
   const [review, setReview] = useState(false);
   const [error, setError] = useState('');
   const [working, setWorking] = useState(false);
+  const [reviewError, setReviewError] = useState('');
+  const [startingReviewId, setStartingReviewId] = useState<number | null>(null);
   const active = dashboard.value?.active;
+  const switching = useSessionSwitch(workspace, active, dashboard.reload);
+  const closedSessions = sessions.value?.filter(s => s.finishedAt) ?? [];
+
+  async function startReview(item: Challenge) {
+    const current = dashboard.value;
+    if (!current || startingReviewId !== null) return;
+    const suggestion = current.suggestions.find(candidate =>
+      candidate.family === 'REVIEW' && candidate.problemId === item.id);
+    setStartingReviewId(item.id);
+    setReviewError('');
+    try {
+      if (current.decisionId && suggestion) {
+        await switching.change({ problemId: item.id, review: true,
+          create: query => api<Session>(`/learning/experiment/decisions/${current.decisionId}/choice${query}`, {
+            method: 'PUT', generation: workspace.generation,
+            data: { family: 'REVIEW', source: suggestion.policyVersion === 'hibrido-v2' ? 'HYBRID' : 'BASELINE',
+              problemId: item.id },
+          }),
+        });
+        return;
+      }
+      await switching.change({ problemId: item.id, review: true });
+    } catch (issue) {
+      setReviewError(`No se pudo iniciar el repaso de #${item.id} y sigues en el Plan. ${message(issue)}`);
+    } finally {
+      setStartingReviewId(null);
+    }
+  }
 
   async function start() {
     setWorking(true); setError('');
     try {
-      const session = await api<Session>('/sessions', { method: 'POST', generation: workspace.generation, data: {
-        problemId: Number(problemId), goal: workspace.preferences.goal, minutes: workspace.preferences.minutes, review,
-      } });
-      window.location.hash = `/reto/${session.problemId}${session.review ? '?repaso=1' : ''}`;
+      await switching.change({ problemId: Number(problemId), review });
     } catch (issue) { setError(message(issue)); }
     finally { setWorking(false); }
   }
 
   return <>
     <Title title="Plan de práctica">Define un objetivo alcanzable y vuelve a comprobar lo que recuerdas.</Title>
+    {switching.controls}
+    {switching.suspendedList}
     <div className="two-col">
       <section className="panel settings-panel">
         <div className="section-heading"><span className="section-icon"><Target size={19}/></span><h2>Objetivo y tiempo</h2></div>
-        <PreferenceForm key={workspace.generation} workspace={workspace} onWorkspace={onWorkspace}/>
+        <PreferenceForm key={workspace.generation} workspace={workspace} onWorkspace={onWorkspace} blind={blind}/>
       </section>
       <section className="panel settings-panel">
         <div className="section-heading"><span className="section-icon"><CalendarDays size={19}/></span><h2>Sesión de práctica</h2></div>
-        {active ? <>
+        {active && <>
           <p><strong>Sesión abierta: #{active.problemId}</strong> · {active.minutes} min{active.review ? ' · Repaso' : ''}</p>
           {active.goal && <p>{active.goal}</p>}
           <a className="button primary" href={`#/reto/${active.problemId}${active.review ? '?repaso=1' : ''}`}>
@@ -176,36 +230,47 @@ export function Plan({ workspace, onWorkspace }: SettingsProps) {
           </a>
           {active.review ? <p className="muted">Cierra el repaso desde su editor para registrar el código que practicaste.</p> :
             <SessionFinish key={active.id} session={active} workspace={workspace} onFinish={() => { dashboard.reload(); sessions.reload(); }}/>}
-        </> : <form className="stack" onSubmit={event => { event.preventDefault(); void start(); }}>
+        </>}
+        <form className="stack" onSubmit={event => { event.preventDefault(); void start(); }}>
           <p>Reserva {workspace.preferences.minutes} minutos. Puedes elegir cualquier reto de tu catálogo.</p>
           <label>ID del reto<input type="number" min={100} max={999999} required value={problemId} placeholder="595" onChange={e => setProblemId(e.target.value)}/></label>
           <label className="check"><input type="checkbox" checked={review} onChange={e => setReview(e.target.checked)}/> Empezar como repaso, con el código anterior oculto</label>
-          <button className="button primary" disabled={working}><Play size={16}/> Iniciar sesión</button>
+          <button className="button primary" disabled={working || switching.busy || !dashboard.value}><Play size={16}/> Iniciar sesión</button>
           {error && <Notice error>{error}</Notice>}
-        </form>}
+        </form>
       </section>
     </div>
     <section className="panel settings-panel">
       <h2>Rutas por tema</h2>
+      {blind ? <p>En el modo sin pistas no se muestran las rutas por tema. Puedes explorar cualquier reto desde el
+        catálogo; desactiva el modo sin pistas en Ajustes para ver las rutas por tema.</p> : <>
       <p>El tema aporta orientación conceptual. Las rutas usan las categorías oficiales y las etiquetas revisadas.</p>
       {!coverage.value ? <LoadState error={coverage.error} retry={coverage.reload}/> : (coverage.value.concepts ?? []).length ? (
         <div className="topic-links">{coverage.value.concepts.map(concept => <a className="button" key={concept}
           href={`#/catalogo?tema=${encodeURIComponent(concept)}`}>{concept} <ArrowRight size={14}/></a>)}</div>
       ) : <p>Aún no hay retos con conceptos revisados.</p>}
+      </>}
     </section>
     <section className="panel settings-panel">
       <h2>Repasos pendientes</h2>
+      {reviewError && <Notice error>{reviewError}</Notice>}
       {!dashboard.value ? <LoadState error={dashboard.error} retry={dashboard.reload}/> :
-        dashboard.value.reviews.length ? <ul className="simple-list">{dashboard.value.reviews.map(item =>
-          <li key={item.id}><a href={`#/reto/${item.id}?repaso=1`}><span>#{item.id} · {item.title}</span><RotateCcw size={16}/></a></li>)}</ul> :
+        dashboard.value.reviews.length ? <><ul className="simple-list">{dashboard.value.reviews.slice(0, 12).map(item =>
+          <li key={item.id}><button type="button" className="text-button review-start"
+            disabled={startingReviewId !== null} aria-label={`Iniciar repaso del reto ${item.id}: ${item.title}`}
+            onClick={() => void startReview(item)}>
+            <span>#{item.id} · {item.title}{startingReviewId === item.id ? ' · Iniciando…' : ''}</span><RotateCcw size={16}/>
+          </button></li>)}</ul>
+          {dashboard.value.reviews.length > 12 && <p className="muted">Y {dashboard.value.reviews.length - 12} más vencidos: encuéntralos en el catálogo.</p>}</> :
           <Empty title="No hay repasos vencidos">Marca un reto para repasar o programa la fecha al terminar una sesión.</Empty>}
     </section>
     <section className="panel settings-panel">
       <h2>Sesiones recientes</h2>
-      {sessions.value?.length ? <ul className="records">{sessions.value.filter(s => s.finishedAt).map(s =>
-        <li key={s.id}><div><ProblemLink id={s.problemId}>#{s.problemId} · {s.review ? 'Repaso' : 'Práctica'}</ProblemLink>
-          <p>{timestamp(s.finishedAt!)} · {s.minutes} minutos previstos</p>{s.reflection && <p className="preserve">{s.reflection}</p>}</div></li>)}</ul>
-        : <p>Aún no hay sesiones cerradas.</p>}
+      {!sessions.value ? <LoadState error={sessions.error} retry={sessions.reload}/> :
+        closedSessions.length ? <ul className="records">{closedSessions.map(s =>
+          <li key={s.id}><div><ProblemLink id={s.problemId} review={s.review}>#{s.problemId} · {s.review ? 'Repaso' : 'Práctica'}</ProblemLink>
+            <p>{timestamp(s.finishedAt!)} · {s.minutes} minutos previstos</p>{s.reflection && <p className="preserve">{s.reflection}</p>}</div></li>)}</ul>
+          : <p>Aún no hay sesiones cerradas.</p>}
     </section>
   </>;
 }
@@ -242,7 +307,7 @@ export function SessionFinish({ session, workspace, solution, onFinish }: {
         placeholder="¿Qué aprendí, qué error corregí y qué quiero practicar?"/></label>
       <label className="check"><input type="checkbox" checked={autonomous} onChange={e => setAutonomous(e.target.checked)}/> Puedo volver a explicar y aplicar el enfoque por mi cuenta</label>
       <label className="check"><input type="checkbox" checked={schedule} onChange={e => setSchedule(e.target.checked)}/> Programar el próximo repaso</label>
-      {session.review && <label>¿Cómo recordaste el enfoque? (opcional)
+      {session.review && <label>Antes de ver el código anterior o recibir una pista que revelara la idea, ¿qué lograste recordar por tu cuenta del planteamiento? (opcional)
         <select value={rating} onChange={e => setRating(reviewRatings.find(option => option.value === e.target.value)?.value ?? '')}>
           <option value="">Sin valorar</option>
           {reviewRatings.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
@@ -255,7 +320,7 @@ export function SessionFinish({ session, workspace, solution, onFinish }: {
   </details>;
 }
 
-function PreferenceForm({ workspace, onWorkspace }: SettingsProps) {
+function PreferenceForm({ workspace, onWorkspace, blind }: SettingsProps & { blind?: boolean }) {
   const prefs = workspace.preferences;
   const [version, setVersion] = useState(workspace.preferencesVersion);
   const [values, setValues] = useState<Preferences>(prefs);
@@ -282,12 +347,13 @@ function PreferenceForm({ workspace, onWorkspace }: SettingsProps) {
       <label>Minutos por sesión<input type="number" required min={5} max={180} value={values.minutes || ''} onChange={e => setValues({ ...values, minutes: Number(e.target.value) })}/></label>
       <label>Intervalos de repaso (días)<input required pattern="[0-9, ]+" value={intervals} onChange={e => setIntervals(e.target.value)}/></label>
     </div>
+    {blind ? <p className="muted">Tus conceptos guardados no se muestran mientras dure el modo sin pistas.</p> :
     <fieldset><legend>Conceptos que quiero practicar</legend><div className="checks">
       {workspace.skills.map(skill => <label className="check" key={skill}><input type="checkbox" checked={values.concepts.includes(skill)}
         disabled={values.concepts.length >= 10 && !values.concepts.includes(skill)} onChange={e => setValues({
           ...values, concepts: e.target.checked ? [...values.concepts, skill] : values.concepts.filter(item => item !== skill),
         })}/>{skill}</label>)}
-    </div></fieldset>
+    </div></fieldset>}
     <label>Recomendador principal
       <select value={values.recommender ?? 'hibrido-v2'} onChange={e => setValues({ ...values, recommender: e.target.value })}>
         <option value="hibrido-v2">Motor adaptativo (híbrido experimental)</option>
@@ -386,6 +452,14 @@ export function Settings({ workspace, services, display, onDisplay, onWorkspace,
   const [pending, setPending] = useState(false);
   const [file, setFile] = useState<File>();
   const [confirmation, setConfirmation] = useState('');
+  const [archived, setArchived] = useState<LocalBackupItem[]>(() => archivedLocalBackups());
+  const [restoreArchive, setRestoreArchive] = useState<LocalBackupItem[]>([]);
+
+  function downloadArchive(items: LocalBackupItem[]) {
+    download('algora-respaldos-locales.json', JSON.stringify({
+      formato: 'algora-respaldos-locales-v1', exportadoEn: new Date().toISOString(), respaldos: items,
+    }, null, 2), 'application/json;charset=utf-8');
+  }
 
   async function transfer(operation: 'restore' | 'delete') {
     setPending(true); setStatus(undefined);
@@ -395,16 +469,31 @@ export function Settings({ workspace, services, display, onDisplay, onWorkspace,
         return;
       }
       const data: unknown = operation === 'restore' ? JSON.parse(await file!.text()) : { confirmation };
+      // Fase D (AUDITORIA-ASTRA): los respaldos locales se recogen antes, pero
+      // solo se archivan (nunca se borran) si la restauración tiene éxito.
+      // Si falla, no se archiva ni se borra nada.
+      const snapshot = operation === 'restore' ? collectLocalBackups() : [];
       const updated = await api<Workspace>(operation === 'restore' ? '/backup' : '/personal-data/deletion',
         { method: 'POST', generation: workspace.generation, data });
-      try {
-        for (const key of Object.keys(localStorage)) {
-          if (key.startsWith('retolab:draft:') || key.startsWith('retolab:language:')) localStorage.removeItem(key);
+      let restoredText = 'Copia restaurada.';
+      if (operation === 'restore') {
+        const moved = archiveLocalBackups(snapshot);
+        setRestoreArchive(moved);
+        setArchived(archivedLocalBackups());
+        if (moved.length) {
+          restoredText = `Copia restaurada. ${moved.length} respaldo(s) local(es) anterior(es) se archivaron sin borrarse; `
+            + 'puedes descargarlos desde el aviso de esta pantalla o desde Ajustes.';
         }
-      } catch { /* El navegador puede impedir el acceso al almacenamiento. */ }
+        if (moved.length < snapshot.length) {
+          restoredText += ' Algunos respaldos no pudieron archivarse y se conservan en este navegador.';
+        }
+      } else {
+        clearStoredBackups();
+        setRestoreArchive([]); setArchived([]);
+      }
       onWorkspace(updated);
       setConfirmation(''); setFile(undefined);
-      setStatus({ text: operation === 'restore' ? 'Copia restaurada.' : 'Datos personales borrados.', error: false });
+      setStatus({ text: operation === 'restore' ? restoredText : 'Datos personales borrados.', error: false });
     } catch (issue) {
       setStatus({ text: issue instanceof SyntaxError ? 'El archivo no contiene un JSON válido.' : message(issue), error: true });
     } finally { setPending(false); }
@@ -456,6 +545,15 @@ export function Settings({ workspace, services, display, onDisplay, onWorkspace,
           <button className="button danger" disabled={pending || confirmation !== 'BORRAR'}>Borrar datos personales</button>
         </form>
       </details>
+      {restoreArchive.length > 0 && <Notice>
+        Tus respaldos locales anteriores a la restauración se conservaron archivados ({restoreArchive.length}).
+        {' '}<button className="button compact" type="button" onClick={() => downloadArchive(restoreArchive)}>
+          <Download size={16}/> Descargar respaldos locales archivados</button>
+      </Notice>}
+      {restoreArchive.length === 0 && archived.length > 0 && <p>
+        <button className="button compact" type="button" onClick={() => downloadArchive(archived)}>
+          <Download size={16}/> Descargar respaldos locales archivados ({archived.length})</button>
+      </p>}
       {status && <Notice error={status.error}>{status.text}</Notice>}
     </section>
   </>;

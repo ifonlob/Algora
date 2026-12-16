@@ -9,7 +9,7 @@
 | Base | Descripción funcional/técnica facilitada el 5 de diciembre de 2026 |
 | Alcance | Local, privado, monousuario; Java, C y C++ |
 | Estado | Arquitectura de referencia propuesta a partir del estado descrito; contrastar con código y documentación existente |
-| Referencias internas | `SPEC.md`, `DESIGN.md`, `AGENTS.md`, `ROADMAP.md`, `README.md`, `PRODUCT.md`, `docs/arquitectura.md`, `docs/verificacion.md` |
+| Referencias internas | `SPEC.md`, `DESIGN.md`, `ROADMAP.md`, `README.md`, `PRODUCT.md`, `docs/arquitectura.md`, `docs/verificacion.md`, `docs/development-workflow.md` |
 
 ## 0. Interpretación y fuentes de verdad
 
@@ -77,7 +77,7 @@ Diagrama lógico basado en la descripción facilitada: no fija transporte, puert
 | `docs/arquitectura.md` | Contratos detallados y decisiones técnicas existentes. |
 | `docs/verificacion.md` | Evidencias y comandos de pruebas ejecutadas. |
 | `PRODUCT.md` | Descripción de producto existente. |
-| `SPEC.md`, `DESIGN.md`, `ROADMAP.md`, `AGENTS.md` | Requisitos, diseño, prioridades y protocolo de trabajo de agentes. |
+| `SPEC.md`, `DESIGN.md`, `ROADMAP.md`, `docs/development-workflow.md` | Requisitos, diseño, prioridades y flujo de trabajo. |
 
 ### 3.1 Módulos lógicos sugeridos
 
@@ -505,7 +505,7 @@ Para cambios relevantes crear ADR en la ubicación acordada por el repo (propues
 
 ## 19. Protocolo para agentes y revisión
 
-Aplicar el protocolo de contexto, selección de skills y delegación de [AGENTS.md](AGENTS.md). Identificar invariantes y consumidores afectados, y usar [docs/skills.md](docs/skills.md) para seleccionar la especialidad sin acumular guías. El análisis diferencial de seguridad revisa qué control cambia, a quién afecta y cómo se acredita; trabajar con el diff, el historial y evidencia segura, sin modificar la base de revisión ni transferir datos fuera del alcance.
+Aplicar el [flujo de trabajo documentado](docs/development-workflow.md) y la [guía de delegación](docs/agentes.md). Identificar invariantes y consumidores afectados, y usar [docs/skills.md](docs/skills.md) para seleccionar la especialidad sin acumular guías. El análisis diferencial de seguridad revisa qué control cambia, a quién afecta y cómo se acredita; trabajar con el diff, el historial y evidencia segura, sin modificar la base de revisión ni transferir datos fuera del alcance.
 
 Cada cambio debe incluir objetivo, dependencias, contrato, migración si procede, riesgos, pruebas realizadas y limitaciones. Priorizar estabilidad y compatibilidad; no «modernizar» un módulo operativo por estética de arquitectura. No inventar endpoints, clases, resultados ni estadísticas. El revisor comprueba diffs, invariantes y evidencia real; los agentes no declaran una tarea completada sin criterios satisfechos.
 

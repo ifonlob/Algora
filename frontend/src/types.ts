@@ -1,4 +1,4 @@
-export type Scheme = 'GENERIC' | 'COUNT' | 'SENTINEL' | 'EOF' | 'SINGLE';
+export type Scheme = 'GENERIC' | 'COUNT' | 'SENTINEL' | 'SENTINEL_MULTI' | 'EOF' | 'SINGLE';
 export type Language = 'JAVA' | 'C' | 'CPP';
 export type Work = 'NEW' | 'ACTIVE' | 'PARKED' | 'REVIEW';
 export type Origin = 'PUBLIC' | 'PERSONAL' | 'VALIDATED' | 'PROPOSED';
@@ -107,6 +107,10 @@ export interface Official {
   date: string;
   reference: string;
   provenance: 'DECLARADO';
+  declaredAt?: string | null;
+  clientOperationId?: string | null;
+  sessionId?: string | null;
+  correctsId?: string | null;
 }
 /** Texto de compatibilidad con el juez derivado del perfil realmente usado en esa ejecución. */
 export function profileCompatibility(compiler: string): string {
@@ -179,6 +183,7 @@ export interface Workspace { generation: string; preferencesVersion: string; pre
 export type ReviewRating = 'AGAIN' | 'HARD' | 'GOOD' | 'EASY';
 export interface Session {
   id: string;
+  pausedAt?: string | null;
   problemId: number;
   goal: string;
   minutes: number;
@@ -228,7 +233,6 @@ export interface Dashboard {
   week: { executions: number; hints: number; reflections: number; reviews: number; corrections: number };
   recommenderPolicy?: string;
   fallbackFamilies?: string[];
-  fallbackReason?: string;
   coldStart?: boolean;
   decisionId?: string | null;
 }

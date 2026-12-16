@@ -1,0 +1,28 @@
+name: Preparar Java y Maven
+description: >-
+  JDK 21 (Temurin) con caché de dependencias Maven y de la distribución del
+  wrapper (~/.m2/wrapper), cuya clave deriva del manifiesto fijado.
+
+inputs:
+  cache-read-only:
+    description: Solo leer la caché de dependencias (no publicarla)
+    required: false
+    default: 'false'
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
+      with:
+        distribution: temurin
+        java-version: '21'
+        cache: maven
+        cache-read-only: ${{ inputs.cache-read-only == 'true' }}
+        cache-dependency-path: |
+          backend/pom.xml
+          backend/.mvn/wrapper/maven-wrapper.properties
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+      with:
+        path: ~/.m2/wrapper
+        key: maven-dist-${{ hashFiles('backend/.mvn/wrapper/maven-wrapper.properties') }}
+        restore-keys: maven-dist-

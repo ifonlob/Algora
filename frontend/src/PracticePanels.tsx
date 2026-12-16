@@ -49,6 +49,7 @@ export function Notebook({ study, onSave, detail, blind, savingStudy }: {
       inputScheme: (e.target.value || null) as Scheme | null,
     })}><option value="">Usar sugerencia del catálogo</option>
       {Object.entries(schemeName).map(([v, name]) => <option value={v} key={v}>{name}</option>)}</select></label>
+    <p className="muted">Guardar esta preferencia no sustituye tu código. Para cambiar el editor, elige el esquema en Plantillas.</p>
     <details><summary>Importar enunciado personal</summary>
       <p className="muted">Pega texto que puedas conservar para tu práctica. Puedes incluir entrada, salida y restricciones. Se guarda como texto.</p>
       <label>Enunciado privado<textarea rows={5} maxLength={24000} value={values.privateStatement}
@@ -82,17 +83,19 @@ export function Notebook({ study, onSave, detail, blind, savingStudy }: {
 
 function tags(input: string) { return [...new Set(input.split(',').map(value => value.trim()).filter(Boolean))].slice(0, 12); }
 
-export function History({ id, workspace, language, draftCode, canRestore, onRestore, onRun, reviewMode, onOfficial }: {
+export function History({ id, workspace, language, draftCode, canRestore, onRestore, onRun, reviewMode, official,
+  sessionId }: {
   id: number; workspace: Workspace; language: Language; draftCode: (language: Language) => string;
   canRestore: (language: Language) => boolean;
-  onRestore: (revision: Revision) => Promise<void>; onRun: (id: string) => void; reviewMode: boolean; onOfficial: () => void;
+  onRestore: (revision: Revision) => Promise<void>; onRun: (id: string) => void; reviewMode: boolean;
+  official: ReturnType<typeof useRemote<Official[]>>;
+  sessionId?: string | null;
 }) {
   const base = `/problems/${id}`;
   const [page, setPage] = useState(0);
   const [show, setShow] = useState(!reviewMode);
   const revisions = useRemote<Revision[]>(show ? `${base}/revisions?page=${page}` : null);
   const runs = useRemote<Run[]>(show ? `${base}/runs?page=${page}` : null);
-  const official = useRemote<Official[]>(`${base}/official`);
   const [selection, select] = useState('');
   const revision = useRemote<Revision>(selection ? `${base}/revisions/${selection}` : null);
   const selected = revision.value;
@@ -102,6 +105,40 @@ export function History({ id, workspace, language, draftCode, canRestore, onRest
   const [reference, setReference] = useState('');
   const [status, setStatus] = useState<{ error: boolean; text: string }>();
   const [working, setWorking] = useState(false);
+  const [confirmQuickAc, setConfirmQuickAc] = useState(false);
+  const write = { method: 'POST', generation: workspace.generation };
+  // Fase A (AUDITORIA-ASTRA): cada declaración lógica tiene su clientOperationId.
+  // Si la respuesta se pierde se conserva para el reintento de la MISMA
+  // declaración; una revisión distinta o una nueva declaración genera otro.
+  const [quickOperation, setQuickOperation] = useState<{ key: string; clientOperationId: string } | null>(null);
+  const [declareOperation, setDeclareOperation] = useState<{ key: string; clientOperationId: string } | null>(null);
+
+  function operationFor(current: { key: string; clientOperationId: string } | null, key: string,
+    store: (operation: { key: string; clientOperationId: string }) => void) {
+    if (current?.key === key) return current.clientOperationId;
+    const clientOperationId = crypto.randomUUID();
+    store({ key, clientOperationId });
+    return clientOperationId;
+  }
+
+  async function confirmQuickAcceptance() {
+    if (!selection || working) return;
+    const clientOperationId = operationFor(quickOperation, `${selection}:AC:${dateInput()}:Confirmación rápida desde el editor:${sessionId ?? ''}`,
+      setQuickOperation);
+    setWorking(true); setStatus(undefined);
+    try {
+      await api(`${base}/official`, { ...write, data: {
+        revisionId: selection, verdict: 'AC', date: dateInput(),
+        reference: 'Confirmación rápida desde el editor', clientOperationId,
+        ...(sessionId ? { sessionId } : {}),
+      } });
+      official.reload(); setConfirmQuickAc(false); setQuickOperation(null);
+      setStatus({ error: false, text: `Aceptación del juez (AC) registrada para la revisión ${selection.slice(0, 8)}, con fecha de hoy. `
+        + `Si hay una sesión abierta, su vinculación con esta revisión depende de cerrar esa sesión con ese mismo código; `
+        + 'el registro por sí solo no garantiza aprendizaje automático. Ya aparece en la lista oficial.' });
+    } catch (issue) { setStatus({ error: true, text: message(issue) }); }
+    finally { setWorking(false); }
+  }
 
   async function perform(action: () => Promise<unknown>, text: string) {
     setWorking(true); setStatus(undefined);
@@ -109,7 +146,6 @@ export function History({ id, workspace, language, draftCode, canRestore, onRest
     catch (issue) { setStatus({ error: true, text: message(issue) }); }
     finally { setWorking(false); }
   }
-  const write = { method: 'POST', generation: workspace.generation };
   return <div className="stack history">
     <h2>Historial de trabajo</h2>
     {!show ? <Notice>Las revisiones previas están ocultas durante el repaso. <button className="button" onClick={() => setShow(true)}>Mostrar historial</button></Notice> : <>
@@ -122,7 +158,9 @@ export function History({ id, workspace, language, draftCode, canRestore, onRest
       </form>
       {!revisions.value ? <LoadState error={revisions.error} retry={revisions.reload}/> : <>
         {revisions.value.length === 0 ? <p className="muted">Se crea una revisión al ejecutar o guardar un hito.</p> :
-          <label>Revisión para comparar<select value={selection} onChange={e => select(e.target.value)}>
+          <label>Revisión para comparar<select value={selection} onChange={e => {
+            select(e.target.value); setConfirmQuickAc(false); setQuickOperation(null); setDeclareOperation(null);
+          }}>
             <option value="">Selecciona una revisión</option>{selection && !revisions.value.some(r => r.id === selection) && <option value={selection}>Revisión seleccionada</option>}
             {revisions.value.map(item => <option value={item.id} key={item.id}>{item.name} · {languages[item.language].label} · {timestamp(item.createdAt)}</option>)}
           </select></label>}
@@ -145,16 +183,32 @@ export function History({ id, workspace, language, draftCode, canRestore, onRest
         <button className="button" onClick={() => onRun(run.id)}>Ver resultado</button></li>)}</ul>
     </>}
     <h3>Resultado oficial</h3>
-    {!official.value?.length ? <p className="muted">No hay un resultado oficial registrado.</p> :
+    {official.error ? <LoadState error={official.error} retry={official.reload}/> :
+      !official.value ? <p className="muted" role="status">Consultando resultados oficiales…</p> :
+      !official.value.length ? <p className="muted">No hay un resultado oficial registrado.</p> :
       <ul className="records">{official.value.map(item => <li key={item.id}>
         <div><strong>{item.verdict} · Declarado por mí</strong><p>{item.date} · {item.reference}</p>
           <small className="mono">Revisión {item.revisionId.slice(0, 8)}</small></div>
       </li>)}</ul>}
-    {official.error && <Notice error>{official.error}</Notice>}
+    <div className="stack">
+      <button className="button primary" type="button" disabled={!selection || working}
+        onClick={() => setConfirmQuickAc(true)}>Confirmar aceptación del juez</button>
+      {!selection && <p className="muted">Acción rápida: selecciona arriba la revisión exacta aceptada por el juez para registrar su AC con fecha de hoy.</p>}
+      {confirmQuickAc && selection && <Notice>
+        Vas a registrar el AC de la revisión seleccionada con fecha de hoy ({dateInput()}). Solo regístralo si el juez lo aceptó.
+        {' '}<button className="button compact" type="button" disabled={working} onClick={() => void confirmQuickAcceptance()}>
+          {working ? 'Registrando…' : 'Sí, registrar AC de hoy'}</button>{' '}
+        <button className="button compact" type="button" disabled={working} onClick={() => setConfirmQuickAc(false)}>Cancelar</button>
+      </Notice>}
+    </div>
     {show && <details><summary>Registrar envío manualmente</summary>
       <form className="stack" onSubmit={e => { e.preventDefault(); void perform(async () => {
-        await api(`${base}/official`, { ...write, data: { revisionId: selection, verdict, date, reference } });
-        official.reload(); onOfficial(); setReference('');
+        const clientOperationId = operationFor(declareOperation, `${selection}:${verdict}:${date}:${reference}:${sessionId ?? ''}`,
+          setDeclareOperation);
+        await api(`${base}/official`, { ...write, data: { revisionId: selection, verdict, date, reference,
+          clientOperationId, ...(sessionId ? { sessionId } : {}) } });
+        setDeclareOperation(null);
+        official.reload(); setReference('');
       }, 'Resultado oficial declarado.'); }}>
         <p className="muted">Selecciona arriba la revisión exacta que enviaste al juez.</p>
         <div className="form-grid">

@@ -32,7 +32,9 @@ import java.util.List;
  * aritméticos de lo ya emitido (media y dispersión de predicciones previas,
  * mastery actual) sí se publican siempre junto a su n, porque no afirman
  * calibración ni superioridad. Las bandas publican siempre su n y suprimen
- * media/tasa cuando {@code n < MIN_SUPPORT}. {@link #metrics} es la
+ * media/tasa cuando {@code n < MIN_SUPPORT} o cuando la cohorte completa
+ * puntuada es monocalse (sin ambas clases no hay calibración afirmable en
+ * ninguna banda, aunque una sola tenga n sobrado). {@link #metrics} es la
  * aritmética puntual reutilizable (útil en pruebas con valores a mano);
  * el ensamblado de informes ({@link #evaluateConcept}, {@link #evaluate})
  * aplica la puerta de soporte y deja las métricas en {@code null} sin él.
@@ -84,8 +86,8 @@ final class BktEvaluator {
 
     /**
      * Banda de calibración por deciles de la predicción del modelo.
-     * Media y tasa son {@code null} sin soporte (n&lt;30): no se afirma nada
-     * de la banda aunque se publique su recuento.
+     * Media y tasa son {@code null} sin soporte (n&lt;30 o cohorte completa
+     * monocalse): no se afirma nada de la banda aunque se publique su recuento.
      */
     record Band(int index, double lower, double upper, int n, int correct,
                 Double meanModelPrediction, Double observedRate, boolean supported) {
@@ -170,22 +172,31 @@ final class BktEvaluator {
                 brierBaseline / n, logLossBaseline / n);
     }
 
-    /** Diez bandas por deciles de la predicción del modelo, con su n siempre visible. */
+    /**
+     * Diez bandas por deciles de la predicción del modelo, con su n siempre visible.
+     * El soporte exige además que la cohorte completa tenga ambas clases: con
+     * una sola clase en toda la lista ninguna banda publica media ni tasa. Si
+     * la cohorte es mixta, una banda monocalse con n&gt;={@link #MIN_SUPPORT} sí
+     * puede estar supported (su tasa 0 o 1 es afirmable en ese contexto).
+     */
     static List<Band> bands(List<Scored> scored) {
         var counts = new int[10];
         var corrects = new int[10];
         var sums = new double[10];
+        int totalCorrect = 0;
         for (Scored row : scored) {
             int band = Math.min(9, (int) (row.modelPrediction() * 10.0));
             counts[band]++;
             sums[band] += row.modelPrediction();
             if (row.correct()) {
                 corrects[band]++;
+                totalCorrect++;
             }
         }
+        boolean cohortHasBothClasses = totalCorrect > 0 && totalCorrect < scored.size();
         var result = new ArrayList<Band>(10);
         for (int i = 0; i < 10; i++) {
-            boolean supported = counts[i] >= MIN_SUPPORT;
+            boolean supported = cohortHasBothClasses && counts[i] >= MIN_SUPPORT;
             result.add(new Band(i, i / 10.0, (i + 1) / 10.0, counts[i], corrects[i],
                     supported ? sums[i] / counts[i] : null,
                     supported ? corrects[i] / (double) counts[i] : null,

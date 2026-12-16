@@ -9,7 +9,7 @@
 | Base | Estado funcional facilitado el 5 de diciembre de 2026 |
 | Enfoque | Incrementos pequeños, verificables y compatibles con datos existentes |
 | Alcance actual | Local, privado, monousuario; Java, C y C++ |
-| Referencias | `SPEC.md`, `ARCHITECTURE.md`, `DESIGN.md`, `AGENTS.md`, `PRODUCT.md`, `README.md`, `docs/arquitectura.md`, `docs/verificacion.md` |
+| Referencias | `SPEC.md`, `ARCHITECTURE.md`, `DESIGN.md`, `PRODUCT.md`, `README.md`, `docs/arquitectura.md`, `docs/verificacion.md`, `docs/development-workflow.md` |
 
 ## 0. Cómo leer y mantener el roadmap
 
@@ -158,7 +158,7 @@ dependencia de M2–M4; se mantienen las demás dependencias del roadmap.
 - [x] Mantener funciones esenciales sin IA, y guardar con runner indisponible si API funciona.
 - [x] Ningún P0 conocido sin mitigación. La verificación con proveedor externo (R-405, P1) queda en M4 y no bloquea la base local.
 
-**Requisitos:** F-005–013, F-016–017; NF-001–004, NF-007, NF-009, NF-012. **Invariantes:** INV-01–05, INV-08–15. Roles: runner, security, backend, database, frontend y QA. Seleccionar especialistas según [AGENTS.md §6.1](AGENTS.md#61-selección-de-skills-y-auditorías-integrales).
+**Requisitos:** F-005–013, F-016–017; NF-001–004, NF-007, NF-009, NF-012. **Invariantes:** INV-01–05, INV-08–15. Roles: runner, security, backend, database, frontend y QA. Seleccionar especialistas según el [protocolo de selección de skills y auditorías, §6.1](https://github.com/ifonlob/Algora/blob/5e191aa827f1fd0cbde3e4626f7e516d3d110158/AGENTS.md#61-selección-de-skills-y-auditorías-integrales).
 
 ## 5. M2 — Catálogo completo en cobertura progresiva
 
@@ -346,6 +346,9 @@ Roles: ai-engineer, research, backend, database, frontend, QA. Requisitos F-002,
 | R-610 | EN CURSO — infraestructura en `feature/r-609-senales`: cortes estrictos `availableAt < predictAt` para BKT/Elo/FSRS con Brier/log loss frente a referencia determinista, comparación de rankings congelados por pares informativos y captura inmutable de decisiones/elecciones (V14) con copia v4; escenarios sintéticos identificados y abstención sin soporte. No HECHA: sin datos reales suficientes no hay conclusión de eficacia (deciden R-607/R-611). | P2 / L | R-602, R-608, R-605, R-609 |
 | R-611 | EN CURSO — activación experimental en `feature/activacion-motor-adaptativo`: `hibrido-v2` como recomendador principal predeterminado (`GET /learning/experiment/dashboard/main` compone Inicio/Plan/Progreso desde el ranking híbrido, con `recomendaciones-v2` de referencia y fallback visible por familia, captura idempotente de la decisión mostrada y sugerencia extra de repaso FSRS sin tocar `study.review_at`); selector reversible en el plan (`Preferences.recommender`, defecto híbrido). No HECHA: activación experimental autorizada por el propietario sin eficacia demostrada; R-607 sigue decidiendo la continuidad con datos. | P2 / L | R-509, R-603, R-609, R-610, R-607 |
 
+Seguimiento de R-105 y R-611: [regresión del flujo de práctica](docs/verificacion.md#flujo-de-práctica-tras-astra). R-607 permanece pendiente de validación empírica.
+R-609/R-611: [cambio entre recomendaciones y evidencias durante pausas](docs/verificacion.md#cambio-entre-recomendaciones-2026-12-16).
+
 ### Secuencia de PR del motor adaptativo
 
 Cada fila tiene una rama desde `develop` y un PR revisable. La rama se abre
@@ -364,6 +367,26 @@ en el plan o el progreso. Véase [política y referencias](docs/learning-engine.
 | 6 | `feature/r-609-recomendador-hibrido` | Candidatos y categorías auditables, ranking determinista, razones derivadas de datos, respaldo del recomendador vigente. |
 | 7 | `feature/r-610-evaluacion-modelos` | Reproducción sintética aislada; evaluación temporal con recuentos, línea base y resultados «no concluyente» cuando falten datos. |
 | 8 | `feature/r-611-experiencia-adaptativa` | Inicio, Progreso, Plan, Cuaderno y Ajustes consumen datos reales; sin pistas involuntarias; Playwright, accesibilidad y vuelta al plan base. |
+
+### Estabilización del motor adaptativo activo
+
+`hibrido-v2` permanece como motor predeterminado; `recomendaciones-v2` sigue
+como referencia y respaldo operativo. La estabilización corrige defectos de
+R-501/R-506/R-507/R-509/R-511 y R-601–R-611; no valida eficacia ni recalibra los modelos.
+
+| Fase | Rama e incidencia | Base y puerta de aceptación |
+|---|---|---|
+| 1 · Elo y concurrencia | [`fix/adaptive-elo-concurrency` · #55](https://github.com/ifonlob/Algora/issues/55) · INTEGRADA (PR #61, merge `726195d`) | `origin/develop` con #54. PostgreSQL 17: regresión roja/verde, ráfagas con y sin nueva evidencia, huellas personales, restauración y primera sesión. |
+| 2 · Decisiones y sesiones | [`fix/adaptive-decision-integrity` · #56](https://github.com/ifonlob/Algora/issues/56) · INTEGRADA (PR #62, merge `de129a7`) | Fase 1 integrada. Oferta visible congelada, trazabilidad hasta evaluación y sesiones/repasos verificados en Playwright. |
+| 3 · FSRS-7 temporal | [`fix/fsrs-review-consistency` · #57](https://github.com/ifonlob/Algora/issues/57) · INTEGRADA (PR #63, merge `d1142c9`) | Fases 1–2 integradas. Propuesta vencida elegible, corte y orden reproducibles, calendario convencional intacto. |
+| 4 · Evidencia y evaluación | [`fix/adaptive-evidence-evaluation` · #58](https://github.com/ifonlob/Algora/issues/58) · INTEGRADA (PR #64, merge `a87b522`) | Fases 1–3 integradas. Propiedades, oráculos y evaluación sin fuga ni afirmaciones de eficacia sin soporte. |
+| 5 · Copia y reconstrucción | [`fix/adaptive-backup-integrity` · #59](https://github.com/ifonlob/Algora/issues/59) · INTEGRADA (PR #65, merge `8e345ec`) | Fases 1–4 integradas. Exportación, rechazo sin efectos, compatibilidad y equivalencia tras restaurar en PostgreSQL 17. |
+| 6 · Selección e interfaz | [`fix/adaptive-selection-ux` · #60](https://github.com/ifonlob/Algora/issues/60) · EN CURSO | Fases 1–5 integradas. Elegibilidad y orden reproducibles, errores y estados vacíos diferenciados, accesibilidad, flujo completo de práctica con AC oficial versionado y recorridos de navegador. |
+
+Cada fase abre una PR hacia `develop` desde la base comprobada, con
+`scripts/task check`, revisión independiente y CI Gate del HEAD publicado.
+La integración es manual. Las pruebas que escriben, restauran o eliminan
+datos se ejecutan solamente en instancias desechables.
 
 ### Condiciones de investigación
 
@@ -491,7 +514,7 @@ Registrar valores reales; no fijar resultados objetivo hasta M0, salvo garantía
 | QA | Regresión, navegador, contratos y dependencias reales. | `test-driven-development`, `playwright-expert` o propiedades según el caso |
 | Seguridad / revisión | Auditoría independiente y revisión de invariantes. | `requesting-code-review`, `receiving-code-review`; `differential-review` para cambios sensibles |
 
-Estos roles son funciones, no agentes configurados. Para selección, permisos, concurrencia, contexto y revisión, aplicar [AGENTS.md §6.2](AGENTS.md#62-orquestador-y-subagentes) y consultar el [inventario operativo](docs/skills.md).
+Estos roles son funciones, no agentes configurados. Para selección, permisos, concurrencia, contexto y revisión, aplicar el [protocolo de orquestación y subagentes, §6.2](https://github.com/ifonlob/Algora/blob/5e191aa827f1fd0cbde3e4626f7e516d3d110158/AGENTS.md#62-orquestador-y-subagentes) y consultar el [inventario operativo](docs/skills.md).
 
 ## 16. Plantilla de tarea para el backlog
 
@@ -528,7 +551,7 @@ R-107 y M1 se cerraron con las evidencias del [apartado 4](#4-m1--estabilidad-se
 
 Una tarea pasa a HECHA cuando se ha confirmado alcance, criterios, implementación (o existencia previa), tests pertinentes, verificación real cuando procede, revisión de seguridad/integridad, ausencia de regresiones conocidas y actualización documental. Un resultado bloqueado por credenciales, servicios o entorno queda POR VERIFICAR/BLOQUEADA con explicación, nunca HECHA por un mock.
 
-Aplicar la [puerta de cierre de AGENTS.md](AGENTS.md#172-definition-of-done-del-incremento) y enlazar la evidencia actual en [docs/verificacion.md](docs/verificacion.md). Instalar o documentar una skill no cambia estados funcionales ni abre tareas nuevas por sí solo.
+Aplicar los [criterios de cierre del incremento, §17.2](https://github.com/ifonlob/Algora/blob/5e191aa827f1fd0cbde3e4626f7e516d3d110158/AGENTS.md#172-definition-of-done-del-incremento) y enlazar la evidencia actual en [docs/verificacion.md](docs/verificacion.md). Instalar o documentar una skill no cambia estados funcionales ni abre tareas nuevas por sí solo.
 
 Al cerrar un incremento: revisar hallazgos, actualizar estado y evidencia, registrar riesgos, medir impacto con método explícito y decidir próximo trabajo. Mantener el roadmap vivo; no inventar fechas de lanzamiento o prometer cobertura total. Si cambia un requisito, actualizar `SPEC.md`; si cambia un contrato, `ARCHITECTURE.md` y documentación detallada; si cambia diseño, `DESIGN.md` y CSS de forma coordinada.
 

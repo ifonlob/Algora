@@ -16,7 +16,7 @@ El estado remoto se consulta para el HEAD concreto del PR (`scripts/task ci`): l
 
 ## 1. Propósito y relación documental
 
-Este registro conserva procedimientos reproducibles, resultados y límites de la evidencia. [SPEC.md](../SPEC.md) define requisitos; [ARCHITECTURE.md](../ARCHITECTURE.md) e [arquitectura.md](arquitectura.md) definen invariantes y contratos; [DESIGN.md](../DESIGN.md) define el comportamiento visual; [ROADMAP.md](../ROADMAP.md) organiza las tareas; [AGENTS.md](../AGENTS.md) gobierna el proceso. Los resultados históricos ayudan a priorizar M0 y M1, pero no cierran automáticamente sus tareas.
+Este registro conserva procedimientos reproducibles, resultados y límites de la evidencia. [SPEC.md](../SPEC.md) define requisitos; [ARCHITECTURE.md](../ARCHITECTURE.md) e [arquitectura.md](arquitectura.md) definen invariantes y contratos; [DESIGN.md](../DESIGN.md) define el comportamiento visual; [ROADMAP.md](../ROADMAP.md) organiza las tareas; la [guía de desarrollo](development-workflow.md) documenta el proceso. Los resultados históricos ayudan a priorizar M0 y M1, pero no cierran automáticamente sus tareas.
 
 Distinguir tres ejes al registrar una evidencia:
 
@@ -58,7 +58,7 @@ cd frontend
 RETOLAB_E2E_URL=http://127.0.0.1:5174 npm run test:e2e
 ```
 
-Para verificar la caída del ejecutor, arranca el JAR `backend/target/retolab-0.1.0.jar` con la base desechable y el puerto de API configurados, sin proceso de ejecución ni `RETOLAB_RUNNER_TOKEN`. Usa `scripts/verificar.py` con `--solo-fallo-ejecutor`. Confirma la existencia y versión del JAR antes de usarlo; los comandos y nombres proceden del registro original.
+Para verificar la caída del ejecutor, arranca el JAR `backend/target/retolab-1.0.0.jar` con la base desechable y el puerto de API configurados, sin proceso de ejecución ni `RETOLAB_RUNNER_TOKEN`. Usa `scripts/verificar.py` con `--solo-fallo-ejecutor`. Confirma la existencia y versión del JAR antes de usarlo; los comandos y nombres proceden del registro original.
 
 ### Proveedor IA usado en la prueba
 
@@ -171,7 +171,7 @@ Selecciona el nivel más pequeño que observe el requisito y añade integración
 
 Si el árbol incluye un workflow de CI, comprobar sus trabajos y comandos antes de decidir qué evidencia aporta. Maven `verify`, compilación del frontend y sintaxis Python en CI no sustituyen PostgreSQL, Chromium ni sandbox reales; tampoco se da por ejecutado un workflow por el hecho de encontrar su YAML.
 
-Para TDD usa la secuencia de [AGENTS.md §7.4](../AGENTS.md#74-depuración-sistemática-y-tdd). Registra el fallo esperado y observado antes de editar, el mismo caso después y las regresiones pertinentes. Para R-107 la unidad de confianza es la transacción con PostgreSQL real; para R-105/R-106, la coordinación de cliente y servidor; para R-503, fechas y filas de evidencia controladas. Da preferencia a fixtures explícitas o un reloj controlado en reglas temporales. Si un RED previo no es viable, registra el motivo y el escenario que queda por demostrar.
+Para TDD usa la [secuencia de depuración sistemática y TDD, §7.4](https://github.com/ifonlob/Algora/blob/5e191aa827f1fd0cbde3e4626f7e516d3d110158/AGENTS.md#74-depuración-sistemática-y-tdd). Registra el fallo esperado y observado antes de editar, el mismo caso después y las regresiones pertinentes. Para R-107 la unidad de confianza es la transacción con PostgreSQL real; para R-105/R-106, la coordinación de cliente y servidor; para R-503, fechas y filas de evidencia controladas. Da preferencia a fixtures explícitas o un reloj controlado en reglas temporales. Si un RED previo no es viable, registra el motivo y el escenario que queda por demostrar.
 
 ### Pruebas basadas en propiedades
 
@@ -1623,3 +1623,600 @@ Secuencia reproducida en PostgreSQL desechable, con las cabeceras de escritura d
 - Revisión independiente (matemática y pedagógica) antes de publicar: corregidas las frases de motivo para condicionarlas al valor del factor (nunca afirmar necesidad/encaje/recuerdo desde un valor bajo), retirada una sugerencia FSRS extra que quedaba fuera del informe capturado, deduplicación por reto entre familias, hash de captura con fecha y preferencias, reintento ante concurrencia, aviso visible de fallback en Inicio, modo sin pistas también en Inicio y advertencia de estimaciones sin calibrar en el selector.
 - Captura/comparación R-610 sin cambios: la decisión principal reutiliza `adaptive_decision/adaptive_choice` (V14) y su seguimiento; el endpoint experimental de comparación sigue sin registrar impresiones por GET.
 - Sin eficacia demostrada: parámetros sin calibrar; R-607 decide la continuidad con datos reales. `study.review_at` no se modifica desde FSRS.
+
+### Regresión al cerrar la primera sesión (R-611)
+
+- `HybridShadowTest` reproduce en PostgreSQL 17 el conflicto de serialización entre una proyección Elo concurrente y la foto híbrida: antes del arreglo, `dashboard/main` devolvía `ALL` con `CannotAcquireLockException` y `hybrid/shadow` respondía 500. Los casos cubren tanto el alta del ancla como la actualización de la proyección.
+- Un fallo persistente `40001` agota los tres intentos; otro SQLSTATE no se reintenta. En ambos casos se conserva la recomendación convencional sin capturar una decisión ni dejar un ancla parcial.
+- El cierre real del servicio se prueba desde cero sesiones con una resolución autónoma, una asistida y una ejecución sin testigo elegible. Sin objetivos ni repasos vencidos, NEXT sustituye el reto practicado por otro de nivel 1. Los factores ausentes no pesan, un cierre repetido conserva una sola observación y recargar reutiliza la decisión nueva.
+- En Playwright, sobre una base desechable y con un ejecutor controlado, se comprobó el recorrido de Inicio a la primera práctica, el cierre, la recomendación actualizada en Inicio, la sesión en Plan y la comparativa híbrida en Progreso. Este ensayo comprueba la integración de las pantallas, no el aislamiento del ejecutor ni la eficacia del motor.
+
+### Contención de proyecciones adaptativas ([#55](https://github.com/ifonlob/Algora/issues/55))
+
+- **Reproducción HTTP, 2026-12-14:** JAR con los mismos fuentes que `origin/develop@d074edf`, PostgreSQL 17 nuevo en Docker y cinco retos sintéticos. Se solicitó `GET /api/v1/learning/experiment/dashboard/main` en ráfagas de 1, 8, 16 y 32 solicitudes. Con una barrera de arranque común para las peticiones y la escritura de una nueva observación, hubo 68 respuestas `ALL` de 114: 0/0, 5/5, 9/9 y 20/20, respectivamente (sin cambios/con escritor concurrente). En un ensayo aparte, confirmando la observación antes de cada ráfaga correspondiente, hubo 66 de 114. En todos estos fallbacks el motivo fue `CannotAcquireLockException`. La lectura final de Elo contó todas las oportunidades sintéticas. La base personal no se usó.
+- **Segundo control de la base:** la versión de fila (`xmin`) de `elo_shadow_snapshot` cambió en las cuatro ráfagas sin nueva evidencia. Un sexto reto con clasificación personal vigente y `reviewed_source` nulo produjo HTTP 500 al consultar Elo. Para los retos anclados se contrastó también el rating con un cálculo logístico independiente.
+- **Después, misma matriz HTTP:** tres ejecuciones completas de 114 peticiones cada una (342 en total) devolvieron 0 respuestas `ALL`, 0 conflictos `could not serialize access` en los logs de PostgreSQL y 0/12 ráfagas estables con reescritura de la fila de Elo. En las ráfagas con nueva evidencia, la lectura final contó todas las oportunidades aplicadas (1→2→3→4→5) y coincidió con el rating calculado independientemente; el reto con clasificación personal validó Elo con D=800. Una ejecución de control con el JAR anterior en la misma matriz registró 68/114 `ALL`, 4/4 reescrituras y 250 conflictos.
+- **Pruebas dirigidas (PostgreSQL 17 real vía Testcontainers):** `EloShadowTest,HybridShadowTest,BktShadowTest,FsrsShadowTest,FsrsShadowReplayTest,RestorationTest` — 83 pruebas superadas, 0 fallos. Cubren clasificación personal sin `reviewed_source`, persistencia solo al cerrar/restaurar, anclas fijadas, concurrencia 1/8/16/32, restauración concurrente y arranque en frío→primera sesión.
+- **Regresiones P1 de la revisión independiente:** dos cierres reales solapados con barreras conservan ambas evidencias y ambas anclas (identidad y procedencia) sin publicar un snapshot Elo obsoleto; las lecturas propias de BKT/FSRS ya no consultan ni modifican sus cachés y, pausadas durante una restauración G1→G2 con el mismo `problemId`, devuelven la foto antigua completa y no resucitan ni borran filas de G2. Dirigidas conjuntas: 135/135. La batería `verify` de backend: 375 registradas, 0 fallos, 0 errores, 1 omitida (benchmark optativo).
+- **Benchmark sin snapshots (datos sintéticos, catálogo fijo de 40 retos):** en MockMvc/Testcontainers con 2000 observaciones y 500 repasos, las medianas fueron Elo 20,32 ms, BKT 9,20 ms, FSRS 21,95 ms y dashboard 62,85 ms. Por HTTP real sobre el JAR definitivo con 3005 observaciones y 500 repasos valorados: Elo 21,02 ms, BKT 3,28 ms, FSRS 8,38 ms y dashboard 55,31 ms (medianas, 25 muestras), sin escrituras en anclas ni snapshots. Al multiplicar el historial por ~600 frente al caso pequeño, el tiempo creció de forma aproximadamente lineal, sin crecimiento cuadrático evidente; no mide catálogos de miles de retos distintos.
+
+## Fase 2 (frontend) — vinculación decisión→sesión y modo repaso (#56)
+
+- **Alcance (2026-12-14):** solo `frontend/src` y `frontend/tests/adaptive-decision.spec.ts` (nuevo, 6 pruebas). Sin cambios de backend ni de contratos: se usan `GET /learning/experiment/dashboard/main`, `PUT /learning/experiment/decisions/{id}/choice` y `POST /sessions` vigentes en la base `726195d`. El backend paralelo captura la oferta mostrada deduplicada; el frontend no depende de esa deduplicación porque solo vincula la familia mostrada (`REVIEW` con `source` según `policyVersion`: `hibrido-v2` → `HYBRID`, resto → `BASELINE`).
+- **Comportamiento fijado:** en Inicio, si hay `decisionId` y el `choice` falla, no se navega: `Notice` de error (`role="alert"`) con «Reintentar vinculación» y «Recargar inicio», y el usuario permanece en Inicio. Sin `decisionId`, una sugerencia `REVIEW` navega con `?repaso=1`. En el Plan, un repaso pendiente coincidente con la sugerencia `REVIEW` mostrada se inicia por `choice`; si no hay coincidencia ni decisión, se crea sesión genérica `review=true`; en ambos casos navega con `?repaso=1` y el fallo de vinculación se muestra en la sección de repasos sin navegar ni recurrir a la sesión genérica. En la comparativa sin capturar, el candidato `REVIEW` enlaza con `?repaso=1` (propiedad `review` de `ProblemLink`); con captura, el botón `choice` ya mostraba errores y conserva ese comportamiento, forzando además el modo repaso en familias `REVIEW`.
+- **Pruebas permanentes:** `frontend/tests/adaptive-decision.spec.ts` intercepta solo `dashboard/main`, `choice` (y `POST /sessions` en el caso genérico) para provocar éxito/fallo de forma determinista, sobre la instancia desechable del harness (`RETOLAB_E2E_URL`); el borrador previo, el problema y la práctica son reales. Casos: Inicio vinculado entra en repaso sin mostrar el borrador anterior; fallo en Inicio no navega y el reintento completa la vinculación; Plan vinculado; Plan genérico sin llamar a `choice`; candidato REVIEW sin capturar con `?repaso=1`; fallo en Plan sin fallback genérico.
+- **Ejecución real en navegador — pendiente de instancia desechable:** no se ejecutaron contra `RETOLAB_E2E_URL` en esta sesión (no hay instancia desechable levantada y la habitual en `127.0.0.1:5173` no debe usarse para pruebas que escriben; el backend se está editando en paralelo en este worktree). Sí se comprobó el código construido (`npm run build` y recolección Playwright con `--list`: 6 pruebas) con una pasada desechable solo-frontend fuera del repo (build servido en local con **todos** los `/api/v1` interceptados por dobles): 16/16 comprobaciones superadas (payloads `choice`/`sessions`, URL con `?repaso=1`, aviso de borrador oculto, editor sin el marcador del borrador anterior, alerta sin navegación en Inicio y Plan, reintento, y enlace de la comparativa). Esa pasada acredita el comportamiento de pantalla bajo dobles, **no** la persistencia real de la vinculación ni el recorrido sobre PostgreSQL; debe repetirse la suite permanente sobre la instancia desechable cuando el orquestador la levante.
+- **Accesibilidad de lo tocado:** errores siempre como `Notice` con texto (nunca solo color), botones reales con nombre accesible y estado `disabled` durante la vinculación para evitar dobles envíos; navegación por teclado sin cambios (botones nativos). No se hizo revisión visual por tamaños ni captura: los cambios reutilizan estados y clases existentes (solo se añade la fila `.review-start` en `styles.css`); queda pendiente esa comprobación visual en la instancia desechable.
+- **Navegación declarada sin vinculación (P3-3):** la tarjeta de repasos de Inicio abre el editor en modo repaso (`?repaso=1`, borrador anterior oculto) sin crear sesión: es una navegación declarada, no un inicio de práctica vinculado a decisión alguna. Igual que el inicio genérico del Plan cuando no hay sugerencia mostrada coincidente: crea una sesión de repaso genérica (`review=true`), pero sin vínculo con la comparativa, y así debe entenderse; solo el `choice` cuando el reto coincide con la sugerencia mostrada constituye inicio vinculado. En «Sesiones recientes» del Plan, el enlace de una sesión de repaso pasa `review={s.review}` a `ProblemLink` para abrir también en modo repaso.
+
+### Fase 2 #56 — integridad de la decisión adaptativa mostrada (2026-12-14)
+
+- Alcance: solo backend Java/PostgreSQL en el worktree
+  `fix-adaptive-decision-integrity` (base `726195d`, incluye fase 1), sin
+  frontend, sin base real y sin commits. Cambios: `AdaptiveDecisionApi.compose`
+  persiste la oferta mostrada deduplicada entre familias vía `captureReport`
+  (ranking híbrido filtrado que empieza en el mostrado; `v2Suggestion`,
+  `coldStart`, `totalCandidates` y `truncated` intactos) y deriva `decisionId`
+  de ese informe, incluyendo el concepto primario de cada candidato y el conteo
+  de sesiones cerradas leído en la misma foto
+  (`HybridShadow.DashboardSnapshot.closedSessions`); la captura explícita
+  `PUT /decisions/{id}` sigue guardando el ranking bruto. `AdaptiveDecisions.evaluate`
+  separa cold-start por el `coldStart` guardado, usa la baseline real de
+  `model_versions.baseline` y agrupa por (política, baseline, familia);
+  `RankingEvaluation.Decision` gana `baselinePolicy` con constructor secundario
+  compatible (defecto `recomendaciones-v2`) y `capture()` sintético conserva su
+  separación cold-start.
+- RED (TDD, PostgreSQL 17/Testcontainers): las 4 regresiones nuevas de fase 2
+  fallaron por la causa esperada —persistido `[A,C,B]` en vez de `[C,B]` en
+  REINFORCE; un único grupo `hibrido-v2|recomendaciones-v2|3` en vez de tres
+  grupos (cold-start/baseline separadas); mismo `decisionId` tras cerrar una
+  sesión sin evidencia nueva y tras reclasificar el concepto primario el mismo
+  día—: `Tests run: 4, Failures: 4`.
+- GREEN dirigido:
+  `./mvnw test -Dtest='HybridShadowTest#shownOfferDeduplicatesHybridAcrossFamiliesAndEvaluatesShownTop+evaluateSeparatesColdStartAndUsesSavedBaselinePolicy+closingSessionWithoutEvidenceChangeProducesNewDecisionIdAndAcceptsNewChoice+reclassifyingPrimaryConceptSameDayChangesDecisionId,TemporalEvaluationTest'`
+  → **12/12** (4 de integración + 8 de `TemporalEvaluationTest`, incluida la
+  agrupación sintética por baseline guardada). Escenario (a) real en BD: REVIEW
+  híbrido `[A,D]` y REINFORCE híbrido `[A,C,B]` con v2=`B` (A no es el top v2 de
+  REVIEW, por eso permanece en REINFORCE): el dashboard muestra `C` en
+  REINFORCE, la decisión persistida empieza en `C`, y elegir `C` vía choice da
+  `hybridMatches=1, baselineMatches=0` (antes 0/0 por el top bruto `A`).
+- Regresión dirigida ampliada:
+  `./mvnw test -Dtest='HybridShadowTest,ObservationsTest,TemporalEvaluationTest'`
+  → **85 pruebas, 0 fallos, 0 errores, 1 omitida** (benchmark optativo por
+  `-Dalgora.benchmark`). Ninguna expectativa previa cambió por el nuevo
+  contrato: la captura explícita conserva el ranking bruto y el conteo de
+  decisiones del dashboard se mantiene; no se debilitó ningún oráculo.
+  Batería completa del backend (`./mvnw test`) tras el cambio: **380 pruebas,
+  0 fallos, 0 errores, 1 omitida** (benchmark optativo), BUILD SUCCESS.
+- Corrección de revisión independiente (P1, separación de rutas): el origen de
+  captura se persiste en `model_versions.capture` (`:shown` vía
+  `captureReport`, `:explicit` vía `capture()` PUT; lo legado sin sufijo cuenta
+  como explícito) y `evaluate` deriva la cohorte
+  `policy + (":cold-start" si coldStart) + (":shown" si mostrada)`, de modo que
+  dashboard y comparativa explícita nunca se agrupan. RED: sin sufijo ambas
+  decisiones REINFORCE de la regresión mixta colapsaban en un solo grupo
+  `hibrido-v2|2|2|2|0`, y el marcador persistido era el v1 sin origen.
+  GREEN: `hibrido-v2:shown|1|1|1|0` y `hibrido-v2|1|1|1|0` separados, con
+  `hybridMatches` independientes (mostrado `C`, bruto `A`). Añadida además
+  concurrencia de `choice` con barreras `CountDownLatch` (sin sleeps):
+  elecciones idénticas en paralelo comparten una sesión y una fila
+  `adaptive_choice`; elecciones distintas producen exactamente un éxito y un
+  conflicto `Api`, sin duplicados. Dirigidas conjuntas
+  (`HybridShadowTest,TemporalEvaluationTest`): **52 pruebas, 0 fallos, 1
+  omitida**; batería completa `./mvnw test`: **382 pruebas, 0 fallos,
+  0 errores, 1 omitida**, BUILD SUCCESS.
+
+## Fase 3 #57 — Consistencia de revisión FSRS (corte, desempate y pool REVIEW)
+
+- Alcance: `FsrsShadow.replay` (corte temporal estricto y desempate por UUID
+  sin signo como PostgreSQL), `Learning.hybridSnapshot` (pool REVIEW híbrido
+  extendido con propuestas FSRS vencidas/de hoy sin fecha vigente) y la
+  documentación de `learning-engine.md`/`arquitectura.md`. Sin tocar
+  fórmulas ni parámetros FSRS-7, sin escribir `study.review_at`, sin commits.
+- RED (TDD, antes del cambio): `FsrsShadowReplayTest` → 13 pruebas, 3 fallos
+  por las causas esperadas (valoración exactamente en `computedAt` incluida;
+  valoraciones tras el corte alteraban propuesta y conteos; a igual instante,
+  `80000000-…0001` ordenaba antes que `00000000-…0001` por el signo de
+  `UUID.compareTo`). `HybridShadowTest#fsrsDueWithoutVigenteDateEntersHybridReviewShownButFutureVigenteAndUnratedDoNot`
+  → 1 fallo: el pool REVIEW híbrido devolvía `[]` ante un `GOOD` valorado hace
+  30 días con propuesta vencida y `review_at` nulo.
+- GREEN dirigido (PostgreSQL 17 real vía Testcontainers, Flyway V1–V14):
+  `./mvnw -B -Dtest=FsrsShadowReplayTest,FsrsShadowTest,HybridShadowTest,ReviewRatingTest,HybridTest,Fsrs7Test test`
+  → **96 pruebas, 0 fallos, 0 errores, 1 omitida** (benchmark optativo
+  `-Dalgora.benchmark`). Cubren: igualdad en el corte excluida, 1 ns antes
+  incluida, posteriores al corte sin efecto en estado/propuesta/conteos,
+  desempate PG en ambos sentidos de grado con `0000…0001`/`8000…0001`, y el
+  reto FSRS-vencido sin fecha vigente como sugerencia REVIEW mostrada
+  (`hibrido-v2`) con la v2 REVIEW nula intacta (sin vencidas vigentes), el de
+  fecha vigente futura fuera del pool por FSRS y el sin valoración fuera.
+- Batería completa del backend (`./mvnw test`, desde `backend/`):
+  **387 pruebas, 0 fallos, 0 errores, 1 omitida**, BUILD SUCCESS (+5 pruebas
+  nuevas sobre las 382 previas). Reloj: inspección de `FsrsShadow` sin ningún
+  `now()` de pared (solo menciones en Javadoc); todo `computedAt` entra por
+  parámetro, con `WorkspaceApi`/`HybridShadow` inyectándolo como antes.
+
+## Fase 4 #58 — Proyecciones canónicas, deduplicación y evaluación temporal (2026-12-14)
+
+- Alcance: solo proyecciones (`Taxonomy`, `BktShadow`, `EloShadow`,
+  `PrerequisiteGraph`, `HybridShadow`), foto única de captura en
+  `Learning.captureObservation`, servicio nuevo `TemporalTrials` con endpoint
+  `GET /api/v1/learning/temporal/{bkt|elo|fsrs}`, tests y esta documentación.
+  Sin migración, sin recalibrar, sin reescribir hechos ni `TemporalEvaluation`.
+- RED (TDD): tests nuevos en `TaxonomyTest` (resolución canónica),
+  `BktShadowTest` (variante «bucles» + testigo/solape compartidos; grupo con
+  representante EXCLUDED sin aporte), `EloShadowTest` (solape + mismo
+  `attemptId`: aplicadas=1, `posteriorIgnored`=2), `PrerequisiteGraphDbTest`
+  («bucles» cuenta para Bucles en readiness; «Bucles simples» no) y
+  `TemporalTrialsTest` (extracción sin fuga, abstención Elo sin ancla
+  congelada, FSRS solo valorados, ventana y endpoint). La primera ejecución
+  falló en compilación por los símbolos nuevos ausentes (RED esperado).
+- GREEN dirigido (PostgreSQL 17 vía Testcontainers, Flyway V1–V14; sin base
+  personal): `./mvnw test -Dtest=TaxonomyTest,BktShadowTest,EloShadowTest,PrerequisiteGraphDbTest,TemporalTrialsTest,LearningObservationCaptureTest,HybridShadowTest,ObservationsTest`
+  → ver conteos en el informe de la fase. `HybridShadowTest` adaptó su seam de
+  pausa (antes `Catalog.evidenceClassification`, ya no llamado en captura) a
+  `EloShadow.afterObservation`, conservando la intención de concurrencia.
+  El empate cronológico de `BktShadowTest` se sembró en dos retos porque dos
+  sesiones del mismo reto a/igual ventana ahora se deduplican por diseño.
+- UNKNOWN nunca cuenta como fallo: la elegibilidad v1 sigue siendo solo
+  positivos revisados; lo no elegible o deduplicado no genera negativos.
+
+## Copias restaurables y reconstrucción exacta (R-608/R-610/R-611, fase 5, 2026-12-15)
+
+- Copia **v5** cuando existen anclas Elo: incluye la tabla `elo_anchor` portable (tupla completa); restore v5 la conserva y el rebuild respeta la fila fijada frente a reclasificaciones. v1–v4 siguen aceptándose (en v<5 las anclas se reconstruyen desde las observaciones, como antes).
+- Exportación ⊆ restauración: se mide tras cerrar trabajos interrumpidos, se rechazan tablas >20000 filas o copias >32 MiB UTF-8 (sin entregar nada), y se ejecuta la misma validación profunda sobre lo exportado antes de devolverlo.
+- Validación previa a cualquier escritura: conjunto exacto de tablas por versión (versión integral), PK/UNIQUE reales (incl. `learning_observation.id`/`session_id` por separado y `draft (problem_id,language)`), FK principales a problemas/sesiones, informe `adaptive_decision` completo (mode/calibrated, familias exactas, candidatos únicos con problema y concepto, `v2Suggestion` objeto o nula, `decided_at` = `computedAt`, `model_versions` coherente), elección (`chosen_at` dentro de la sesión, familia/repaso y opción ofrecida) y anclas (nivel 1–5, dificultad finita, longitudes). Todo rechazo es `Api.invalid` antes de abrir la transacción de restauración; el rollback transaccional queda como red.
+- `elo_anchor` entra en el conjunto personal: un destino solo con anclas ya no supera el chequeo de espacio vacío.
+- Pruebas: `RestorationTest` 19 (ancla portable v5 tras borrar/restaurar, informe manipulado rechazado sin tocar generación ni conteos, export rechazado con 20001 filas y con >32 MiB reales en UTF-8), más regresiones actualizadas en `EloShadowTest`, `LearningObservationCaptureTest` (reconstrucción desde v3/v2 sin anclas en la copia) e `HybridShadowTest` (91 dirigidas en verde).
+
+## Fase 6 #60 — Actividad por reto, familias no vacías y AC en captura (2026-12-15)
+
+- Alcance: solo backend (`Learning`, `BktShadow.attemptIdOf`), sus tests y
+  esta documentación junto a `docs/learning-engine.md`. Sin migración, sin
+  recalibración, sin tocar `evidenceSessions`/`SESSION_W` de `pedagogia-v1`
+  ni el frontend. PostgreSQL 17 vía Testcontainers; sin base real/personal.
+- Cambios: (1) `activityEvidence` pasa del `LIMIT 300` global a las 3 últimas
+  ejecuciones por problema en 60 días (`ROW_NUMBER() PARTITION BY problem_id`);
+  (2) `hybridSnapshot` rellena `NEXT` (sin actividad reciente, nivel/id) y
+  `REINFORCE` (sin aplicación autónoma vigente y con actividad reciente,
+  actividad/nivel/id) solo cuando el pool v2 está vacío y no hay arranque en
+  frío, sin duplicar retos entre familias y sin tocar la referencia v2
+  (`REVIEW` vacío se respeta); (3) capturas nuevas con política
+  `oportunidades-v2`: testigo local `MATCH` o AC oficial sobre la revisión
+  exacta de la sesión registrada antes del cierre (una sola oportunidad si
+  hay ambos, con `officialId` en la evidencia; solo AC ⇒ `outcome='AC'` sin
+  `attemptId`, deduplicado como `official:{id}`); WA/otros veredictos no
+  crean testigo; la autonomía sigue siendo la declarada. Las filas viejas
+  conservan `oportunidades-v1` y la evidencia oficial viaja en el JSON ya
+  existente de la copia v5.
+- RED (TDD): 7 fallos por la causa esperada — actividad del reto expulsada
+  del top-300 (tamaño 0), `NEXT`/`REINFORCE` híbridos vacíos sin relleno,
+  AC sin MATCH ⇒ `EXCLUDED`, MATCH+AC sin `officialId` y política aún
+  `oportunidades-v1` —; WA y AC en otra revisión ya eran guardas verdes.
+- GREEN dirigido: `./mvnw test -Dtest=HybridShadowTest,ObservationsTest,LearningObservationCaptureTest,RecommendationsTest,RestorationTest` →
+  **134 pruebas, 0 fallos, 0 errores, 1 omitida** (benchmark gated).
+  Incluye los casos de AC (sin MATCH ⇒ INCLUDED y BKT=1; MATCH+AC ⇒ una
+  oportunidad; otra revisión no cuenta; WA sin testigo; asistida con AC
+  sigue `ASSISTED`; recierre idempotente) y el roundtrip de copia con
+  `officialId`. La expectativa heredada de
+  `firstCompletedSessionKeepsExplorationWithoutGoalsOrDueReviews` se
+  actualizó: sin aplicación autónoma vigente, el relleno REINFORCE muestra
+  primero el reto practicado y NEXT conserva la exploración en segundo lugar.
+- Batería completa del backend (`./mvnw test`): **418 pruebas, 0 fallos,
+  0 errores, 1 omitida**, BUILD SUCCESS.
+
+## Corrección A/B de la auditoría Astra — captura en el cierre normal (fase 1 backend, 2026-12-15)
+
+- Alcance: solo backend (`Practice`, `Learning`, `Backup`), migración aditiva
+  V15 sobre `official_result`, tests PG17 reales y `docs/learning-engine.md`.
+  Sin frontend, sin cambios en `pedagogia-v1`, sin formato de copia nuevo
+  (sigue v5). Base `e3a9a53`; sin commits en esta entrega.
+- Cambios: (1) V15 añade `declared_at` (servidor al declarar; legado `NULL`),
+  `client_operation_id`, `session_id` y `corrects_id` (FK diferidas), único
+  parcial `(problem_id, client_operation_id)` e índices parciales de captura
+  por revisión/sesión para `AC`; (2) `Practice.Declare` admite los tres
+  campos opcionales (constructor y JSON antiguos compatibles) con
+  idempotencia real por operación (secuencial y concurrente; mismo id con
+  payload distinto, 409) y validación de pertenencia de sesión/corrección;
+  (3) la captura `oportunidades-v2` acepta como testigo el AC anterior al
+  cierre sobre la revisión exacta o vinculado por `session_id` a igual
+  código/lenguaje que la revisión de cierre (`declared_at <= finishedAt`;
+  legado `NULL` por `submitted_on` UTC), sin deducir por texto y sin
+  reescribir observaciones con AC tardíos; (4) en el cierre, código omitido
+  (`null`) recupera el borrador y código explícitamente vacío/solo espacios
+  cierra sin revisión (`EXCLUDED sin_revision`); los repasos siguen
+  exigiendo código no blanco. `Backup` solo valida lo presente en copias
+  v1–v5 (unicidad sin nulos y enlaces del mismo reto).
+- RED (TDD): `explicitBlankCodeAtCloseDoesNotRecoverSavedDraft` fallaba por
+  la causa esperada (recuperaba el borrador; 2 pruebas, 1 fallo) y la nueva
+  API `Declare` no compilaba (4 sitios) antes de implementar.
+- GREEN: `./mvnw test -Dtest=LearningObservationCaptureTest,RestorationTest`
+  → **50 pruebas, 0 fallos**; con `SessionsReviewTest` adaptado al nuevo
+  contrato dirigido → **57 pruebas, 0 fallos**. Se elimina el doble
+  `PredeterminedPractice` del flujo AC feliz (hito A → AC con sesión →
+  cierre que crea revisión nueva con el código de A ⇒ `INCLUDED` con
+  `officialId`, autónoma y asistida) y se cubren: AC sin vínculo con igual
+  texto ⇒ `EXCLUDED`, legado `declared_at` nulo (cuenta/contraejemplo por
+  fecha), reintento secuencial y concurrente = 1 fila, mismo id distinto
+  payload = 409, AC tardío sin reescritura, `""` explícito tras `MATCH` con
+  borrador ⇒ sin revisión recuperada, `null` omitido ⇒ recupera, cierre sin
+  código ni borrador ⇒ `sin_revision`, WA/CE sin testigo ni negativo y
+  roundtrip de copia v5 con las columnas V15. La expectativa heredada
+  `nonReviewCloseWithBlankCodeFallsBackToDraftInsteadOfEmptyRevision` se
+  adaptó a código omitido (`null`).
+- Batería completa del backend (`./mvnw test`, JDK 21, PostgreSQL 17 vía
+  Testcontainers, Maven offline): **430 pruebas, 0 fallos, 0 errores,
+  1 omitida** (`HybridShadowTest.readOnlyModelBenchmark`, gated
+  preexistente), BUILD SUCCESS.
+
+## Cierre técnico Astra y plantillas — 2026-12-15
+
+Base `develop` `0a0d0c3` (V17). Comprobación local de R-105, R-112 y
+R-611; F-004–007, F-014/015, INV-01 y alcance parcial de E2E-02.
+
+- **Instancia:** HTTP 200 tras reiniciar. Preferencia y política efectiva
+  `hibrido-v2`, `fallbackFamilies` vacío. Consultar el panel registra una
+  impresión. R-607 sigue pendiente de validación empírica.
+- **Java:** no estaba Zulu 7u352 en la ruta prevista. Se comprobó el JDK
+  local Zulu 7u285 con `java -version`, `javac -version` y la sonda aislada
+  antes de configurar `RETOLAB_SANDBOX_JDK7` en el entorno privado.
+  `/api/v1/services` confirma compilador y JVM 7 reales; no acredita
+  equivalencia de hardware o límites con el juez. Corrección del recuento
+  histórico: seis esquemas por cuatro variantes son **24**, no 36.
+- **Astra en la base:** Chromium, API real, PostgreSQL 17 desechable y
+  runner aislado. Reto 116, `public class solution`, muestra pública
+  `MATCH`. Tras editar el borrador, AC declarado en Historial sobre la
+  revisión anterior, con sesión y operación; reintento secuencial, una
+  fila oficial. Restituido el borrador inicial, cierre desde la interfaz,
+  una observación `INCLUDED` con ambos testigos y autonomía declarada.
+  Dos repasos sucesivos sin revelar el código anterior. Apertura por URL,
+  sesiones y ejecución vía API; no se consultó al juez.
+- **Catálogo real en Chromium, base y rama correctiva:** 595 contador,
+  149 EOF, 217 cero, 295 neutra. Tras recargar, 621 mantuvo texto y 635
+  vacío intencional, ambos con su misma versión de servidor. En 155 la
+  base proponía `valor == 0` solo por la etiqueta `SENTINEL`, aunque
+  la entrada describe dos enteros y no especifica la parada. Regresión
+  roja y verde en `templates-schemes.spec.ts`: la rama usa plantilla
+  neutra cuando la entrada no confirma la condición del catálogo.
+  La detección sigue siendo heurística; la elección manual prevalece.
+- **Recuperación:** restauración transaccional del volcado preventivo
+  permanente en PostgreSQL 17 sin red. Comparación local de multiconjuntos
+  por tabla proyectando V17 a las columnas de la copia V14: todas las
+  filas originales presentes, misma generación. No se restauró sobre
+  la instancia personal. No cubre almacenamiento local del navegador.
+- **Rama correctiva:** `scripts/task check` correcto (491 pruebas,
+  una omitida, cero fallos o errores, build correcto). Playwright
+  `templates-schemes.spec.ts` y `astra-j-frontend.spec.ts`: 26/26
+  entre pruebas directas y dobles HTTP, aparte del recorrido real anterior.
+
+## Corrección E/F de la auditoría Astra — restauración profunda y destino limpio (fase 3 backend, 2026-12-15)
+
+- Alcance: solo backend (`Backup`, tests PG17 reales y esta nota). Sin
+  frontend, sin migración nueva y sin cambio de formato (siguen v1–v5).
+  Base `4143e30`; sin commits en esta entrega.
+- E (validación profunda antes de escribir, rechazo `entrada_invalida` sin
+  tocar el destino): `learning_observation` exige sesión del mismo problema,
+  revisión del mismo problema e igual lenguaje si ambos están presentes,
+  `started_at <= finished_at`, coherencia V8/captura (`INCLUDED` ⇒ categoría
+  resuelta/repaso, concepto no nulo y `REVIEWED` en las resueltas; `EXCLUDED`
+  ⇒ `INSUFFICIENT_EVIDENCE`) y al menos un testigo válido ligado a la
+  observación (`attemptId` en `execution_case` de la copia del mismo
+  problema con `result->>'outcome'='MATCH'` y, si el ítem los trae,
+  `executionId`/`testId` coincidentes; u `officialId` AC del mismo problema
+  ligado por `revision_id` de la observación o por `session_id` cuando la
+  copia trae los campos V15; coherencia de `outcome`: con intento ⇒ `MATCH`,
+  solo oficial ⇒ `AC`, ambos ⇒ `MATCH`; toda referencia afirmada inválida
+  rechaza).
+  `elo_anchor` con `elo-v1` exige la `D` exacta del mapeo por nivel y una
+  `anchor_key` coherente con la preferencia de `EloShadow.anchorKey` sobre
+  los campos presentes. `practice_session` valida revisión del mismo
+  problema y orden temporal; `execution_case` exige su ejecución;
+  `official_result` exige revisión del mismo problema. Los campos/tablas
+  ausentes en copias viejas (v1–v4 sin observaciones, v5 pre-V15 sin columnas
+  nuevas) se omiten sin rechazar por ausencia. `export()` aplica la misma
+  validación: una copia que la restauración rechazaría no se entrega.
+- F (destino limpio): un espacio cuya única personalidad sean filas
+  `adaptive_decision` con captura mostrada (`decisiones-adaptativas-v1:shown`,
+  la que crea `GET /learning/experiment/dashboard/main`) y sin ninguna
+  `adaptive_choice` ya no se rechaza; esas impresiones se sustituyen dentro
+  de la misma transacción de restauración por las de la copia. Decisión
+  documentada en `Backup.restore`: cualquier elección, una captura explícita
+  (`PUT /decisions`, también las legadas sin sufijo) o el resto de tablas
+  `PERSONAL` mantienen el rechazo «espacio sin datos personales».
+- RED (TDD): conjunto dirigido de 12 pruebas en `RestorationTest` con
+  **6 fallos + 1 error** por la causa esperada (mutaciones aceptadas y
+  restauración bloqueada tras `dashboardMain()`); 5 guardas verdes ya correctas
+  (explícita, elección, roundtrip derivado, rollback por trigger y v1 genuino).
+- GREEN: `RestorationTest` **36/36** (12 mutaciones de un campo con destino y
+  generación intactos, roundtrip derivado v1–v5 desde una exportación real —
+  tablas según `includes()`, `language` retirado en v1, `recommender` retirado
+  en v1/v2 —, rollback con trigger que falla al insertar en aprendizaje y los
+  tres escenarios F). `backupFormatV1Compatibility` restaura ahora un v1
+  genuino derivado, no la exportación corriente.
+- Batería completa del backend (`./mvnw test`, JDK 21, PostgreSQL 17.12 vía
+  Testcontainers, Maven offline): **448 pruebas, 0 fallos, 0 errores,
+  1 omitida** (`HybridShadowTest.readOnlyModelBenchmark`, gated preexistente),
+  BUILD SUCCESS. Los helpers de `BktShadowTest`, `EloShadowTest` e
+  `HybridShadowTest` recibieron un testigo oficial AC genuino en sus
+  observaciones sintéticas para que las exportaciones de reconstrucción sean
+  copias coherentes (antes insertaban INCLUDED con evidencia vacía).
+- Revisión independiente (P1 ligadura del testigo + P2 cobertura): RED de
+  15 pruebas nuevas con **6 fallos** exactos en las mutaciones P1
+  (`result=DIFFERENT`, `attemptId` de otro reto, `executionId` inventado y
+  distinto, `testId` distinto, testigo solo-oficial con `outcome=MATCH`);
+  las 9 de cobertura P2 ya pasaban. GREEN: `RestorationTest` **51/51**
+  (incluye `started>finished` en observación y sesión, `EXCLUDED` con
+  categoría resuelta, INCLUDED sin concepto o sin `REVIEWED`, `officialId`
+  inexistente, revisión oficial inexistente, `export()` rechazando una BD
+  sembrada incoherente por SQL y captura legada sin sufijo `:shown`
+  bloqueando la restauración) y dirigida de aprendizaje
+  (`LearningObservationCaptureTest,EloShadowTest,BktShadowTest,HybridShadowTest,ObservationsTest,FsrsShadowTest`)
+  **148 pruebas, 0 fallos, 0 errores, 1 omitida**. Los helpers de
+  Bkt/Elo/Hybrid siembran ahora sesión y observación con la revisión testigo
+  de su AC, como exige la ligadura.
+
+## Corrección G/H de la auditoría Astra — foto inicial y canonicalización (fase 4, 2026-12-15)
+
+- Alcance: solo backend (`Learning`, `TemporalTrials`/`TemporalEvaluation`,
+  `BktEvaluation`, `PrerequisiteGraph`, `Hybrid`/`HybridShadow`/
+  `RankingEvaluation`, `Taxonomy`, `Backup`), migración aditiva V16, tests
+  PG17 reales y documentación del contrato. Sin frontend. Base `85b9b06`
+  (A–F integradas; V15 incluida); sin commits en esta entrega.
+- G: V16 añade `start_level` (1–5), `start_concept` (1–150) y
+  `start_classification_version` (1–255) a `practice_session` y
+  `learning_observation`. `startSession` congela en su transacción de
+  escritura la clasificación revisada vigente (nivel, huella de
+  `Catalog.reviewedLevel` y concepto primario; sin revisión utilizable,
+  todo NULL, nunca provisional) y `captureObservation` copia la foto a la
+  observación sin tocar `pedagogia-v1`/`oportunidades-v2`.
+  `TemporalTrials` extrae BKT/Elo en una única foto repetible de solo
+  lectura por ensayo y usa la foto inicial (concepto y versión de ancla);
+  la fila legada con `start_*` NULL se abstiene. La copia v5 viaja completa;
+  la validación de restauración solo exige rango/longitud si el campo viene
+  presente (copias pre-V16 restauran a NULL).
+- H: `BktEvaluation` agrupa por nombre canónico y deduplica las filas
+  elegibles con la misma proyección que la sombra; `PrerequisiteGraph`
+  deduplica el conteo elegible sobre el universo elegible y el atribuible
+  sobre todas las filas con concepto (estado CON/SIN evidencia intacto);
+  objetivo y diversidad del híbrido comparan por `Taxonomy.conceptIdentity`
+  en ambos lados (desconocido = texto normalizado como identidad propia).
+- RED (contraejemplos Astra): diversidad híbrida `[1,2,3]` frente a
+  `[1,3,2]` y diversidad de ranking `3.0` frente a `2.0`; evaluación BKT
+  `totalConcepts=2`/`n=2` y grafo `eligible=2` frente a `1` con alias y
+  mismo testigo; extracción temporal imposible sin columnas V16. GREEN
+  dirigidas (`TemporalTrialsTest,TemporalEvaluationTest,BktEvaluationTest,
+  PrerequisiteGraphDbTest,HybridTest,HybridShadowTest,
+  LearningObservationCaptureTest,RestorationTest`): **475** en la batería
+  completa del backend (`./mvnw -o test`, JDK 21, PostgreSQL 17 vía
+  Testcontainers, Maven offline): **0 fallos, 0 errores, 1 omitida**
+  (`HybridShadowTest.readOnlyModelBenchmark`, gated preexistente), BUILD
+  SUCCESS. Incluye la sonda G (inicio nivel 1 → MATCH → reclasificar a
+  nivel 5 → cierre: predicción temporal con ancla de inicio `0,909` con
+  R=1200/D800, prefijo estable al añadir ensayos posteriores y abstención
+  legada), la copia v5 con `start_*` (roundtrip completo, copia sin campos
+  restaurando a NULL y `start_level=9` rechazado) y los alias
+  `Bucles`/`bucles` en evaluación, grafo, objetivo y diversidad.
+
+## Revisión matemática G/H — cierres P2/P3 previos a integración (2026-12-15)
+
+- P2-1 (copia): `Backup.validateCopiedTables` exige ahora que los tres
+  `start_*` de cada `learning_observation` coincidan con los de su
+  `practice_session` en la copia (ausente = NULL; pre-V16 NULL=NULL no
+  rechaza). RED: 3 mutaciones por campo solo en la observación restauraban
+  sin error; GREEN: rechazo `entrada_invalida` con destino y generación
+  intactos (`mutatedObservationStart{Level,Concept,Version}Mismatch…`).
+- P2-2 (universo de deduplicación): `BktEvaluation` deduplica sobre TODAS
+  las filas y filtra elegibles después, como `BktShadow`/`TemporalTrials`.
+  RED: primera fila EXCLUDED y segunda INCLUDED con el mismo testigo
+  contaba `n=1`; GREEN: test cruzado evaluación/sombra = **0** en ambas.
+  Comentarios de `BktEvaluation` y de esta sección de contrato
+  (`docs/learning-engine.md`) corregidos sin la afinidad sin matizar previa.
+- P3(a): primario revisado degenerado (vacío/>150/ausente) anula la tripleta
+  `start_*` completa en `Learning.startSession` (RED: foto parcial nivel=1;
+  GREEN: todo NULL, test dedicado). P3(c): ventana READ COMMITTED de la
+  foto inicial documentada en el código y en `learning-engine.md` (SELECT
+  único coherente en su instante, sin bloquear la clasificación; lo
+  concurrente posterior lo ve la sesión siguiente).
+- P3(b): el grafo conserva la deduplicación ciega al concepto de la sombra
+  (opción mínima coherente; no se introduce dedup por (reto,testigo,
+  concepto) solo en el grafo) con coma explícita en código y docs: un
+  testigo/solape compartido entre dos conceptos del mismo reto lo consume
+  la primera fila y el segundo puede perder su único elegible/atribuible y
+  bajar de estado (caso límite; fuera de él, el estado no cambia). Fijado
+  por test cruzado (`sharedWitnessAcrossConceptsIsConsumedByFirstRowLikeInShadow`:
+  Bucles CON_EVIDENCIA/1, Enteros SIN_DATOS/0 y sombra Enteros=0/Bucles=1).
+- GREEN: dirigidas afectadas (`RestorationTest,BktEvaluationTest,
+  LearningObservationCaptureTest,PrerequisiteGraphDbTest,
+  PrerequisiteGraphTest,BktShadowTest,TemporalTrialsTest`) **132/132**;
+  batería completa del backend (`./mvnw -o test`, JDK 21, PostgreSQL 17 vía
+  Testcontainers, Maven offline): **481 pruebas, 0 fallos, 0 errores,
+  1 omitida** (`HybridShadowTest.readOnlyModelBenchmark`, gated
+  preexistente), BUILD SUCCESS. Sin commits.
+
+## Bloque final I + J-backend + K (auditoría Astra, 2026-12-15)
+
+- Alcance: solo backend Java/PostgreSQL (`Learning`, `FsrsShadow`,
+  `HybridShadow`, `AdaptiveDecisionApi`, `AdaptiveDecisions`,
+  `RankingEvaluation`) y sus tests; sin frontend, sin migraciones y sin
+  commits. Base `992fb84`.
+- I1 (cola sin truncar): `Learning.activityData` ya no lleva `LIMIT 40` en
+  la consulta de vencidos previa al filtro de elegibilidad de
+  `computeSuggestions`. RED: 40 aparcados vencidos + 1 activo vencido ⇒ el
+  activo no aparecía en `reviews` ni en la sugerencia `REVIEW`. GREEN:
+  `RecommendationsTest#fortyParkedDueProblemsDoNotHideThe41stActiveDueProblem`.
+- I2+K2 (listado FSRS por el corte y por lotes): `FsrsShadow.report` sin
+  problema filtra por `finished_at < computedAt` (estricto) antes de contar
+  y limitar a 200, lee todas las valoraciones disponibles en una sola
+  consulta agrupada en memoria (replay con el orden `finished_at`/UUID sin
+  signo de PostgreSQL) y los `review_at` en una sola consulta. RED: corte
+  con valoraciones solo posterior y exactamente en el corte ⇒ total 3 en vez
+  de 1. GREEN:
+  `FsrsShadowTest#listingUniverseIsFilteredByCutBeforeCounting` (la igualdad
+  exacta sigue fuera) y `listingIsBoundedAt200WithTotalAndTruncated` con el
+  fixture sembrado antes del corte (201/200 tras el corte).
+- J-backend (explicaciones honestas): «toca repasar este ejercicio» solo
+  con factor `repaso == 1.0`; «Exploración inicial…» solo con `coldStart`
+  real de la familia; fuera de frío y sin frase sobre umbral, texto neutro
+  sobre clasificación del catálogo y señales disponibles, sin afirmar
+  ausencia de evidencia. `fallbackReason` (nombre de la excepción) sale del
+  JSON público de `dashboardMain`; el motivo sigue en el log. RED: fecha a
+  30 días (urgencia ≈0,667) producía «toca repasar…» y el fallback exponía
+  `fallbackReason`. GREEN: tres regresiones nuevas en `HybridShadowTest`
+  (futura neutra, vencida a 1.0, frío) y `$.fallbackReason` ausente en
+  `persistentReadFailureKeepsFallbackAndBoundsRetries`.
+- K1 (lectura FSRS única por foto): `Learning.hybridSnapshot` calcula una
+  vez el mapa problema→`ProblemShadow` de los elegibles sin fecha vigente,
+  lo pasa a `addReviewPool` y lo expone en `HybridSnapshot`;
+  `HybridShadow` lo consume sin releer. Mismo ranking: la batería de
+  `HybridShadowTest` pasa sin cambiar expectativas, salvo el fixture de
+  pausa de `restoreBetweenModelReadsKeepsOneCompleteGeneration`, que ahora
+  inyecta el `FsrsShadow` pausado en `Learning` (donde ocurre la única
+  lectura) conservando la aserción de generación completa.
+- K3 (cohortes): `AdaptiveDecisions.evaluate` incluye
+  `model_versions.observations` en la clave de cohorte
+  (`…:obs=<valor|sin-registrar>`) y `RankingEvaluation.Result` lleva el
+  campo constante `measure` = «coincidencia con la elección registrada».
+  RED: `measure()` inexistente (error de compilación del test nuevo).
+  GREEN: `evaluateSeparatesObservationsVersionAndDeclaresChoiceMatchMeasure`
+  (dos decisiones idénticas salvo versión de observaciones en cohortes
+  separadas) y expectativas de cohorte actualizadas en los tests de
+  frío/origen mostrado.
+- Ejecución (JDK 21, PostgreSQL 17 vía Testcontainers, Maven offline):
+  dirigidas `RecommendationsTest,FsrsShadowTest,FsrsShadowReplayTest,
+  HybridShadowTest,TemporalEvaluationTest,HybridTest` verdes tras el ajuste
+  del fixture K1; batería completa `./mvnw -o test`: **487 pruebas
+  (+6 sobre las 481 de la base), 0 fallos, 0 errores, 1 omitida**
+  (`readOnlyModelBenchmark`, gated preexistente), BUILD SUCCESS.
+
+## Plantillas por esquema de entrada (frontend, 2026-12-15)
+
+- Causa raíz: el esquema salía solo de `pedigogy.scheme` (casi siempre
+  `GENERIC`); la plantilla Java usaba `resolverCaso(in)` con un centinela
+  que siempre devolvía `false` y un EOF sin aviso de consumo; y la
+  plantilla inicial se decidía por `initial.code == null`, no por la
+  existencia del borrador.
+- Corrección: detección conservadora desde el enunciado (nunca desde las
+  muestras; condición cero explícita para centinelas; guarda de negación;
+  `GENERIC` ante la duda), plantillas Java con `static Scanner in` y
+  `casoDePrueba()` para los seis esquemas (C/C++ con `SENTINEL_MULTI`),
+  aplicación inicial solo sin borrador del servidor (`version == null`;
+  un `""` guardado se respeta), selector con Automática/manual y
+  restablecer con confirmación y revisión previa, persistencia de la
+  elección manual en la ficha, y en repaso solo respaldo local por sesión.
+- Evidencia: compilación de las 36 variantes generadas con
+  `javac --release 7`, `gcc -std=c17` y `g++ -std=c++11` (sin JDK 7 real
+  en este entorno: nivel de bytecode/API 7 sobre JDK moderno);
+  `templates-schemes.spec.ts` **14/14** contra preview con dobles solo
+  HTTP (detección, aplicación inicial, `""` respetado, confirmación,
+  repaso sin historial ni ficha, cambio de lenguaje). Revisión
+  independiente: APTO tras cerrar los falsos positivos del detector.
+
+## Esquema SENTINEL_MULTI (plantillas por esquema, 2026-12-15)
+
+- Alcance: solo backend. Base `6913fda`, rama
+  `fix/templates-input-schemes`, sin commits en esta entrega. Migración
+  aditiva V17: sustituye el CHECK de `study.input_scheme` (patrón DO-block
+  de V9) para admitir `SENTINEL_MULTI` junto a los cinco valores de V1;
+  `Practice.Scheme` gana el mismo valor exacto. Las copias v1–v5 anteriores
+  restauran igual; una copia con `SENTINEL_MULTI` exige BD ≥ V17.
+- Catálogo tolerante: `Catalog.resolveScheme` degrada a `GENERIC` cualquier
+  `pedagogy.scheme` ausente o desconocido (RED previo:
+  `IllegalArgumentException: No enum constant …ESQUEMA_FUTURO_DESCONOCIDO`
+  al leer el catálogo) en vez de romper la lectura con un 500.
+- Copia de seguridad: `Backup.validateCopiedTables` no valida
+  `input_scheme` por lista blanca (sin cambios); la restauración lo admite
+  por el CHECK V17 al poblar `study` vía `jsonb_populate_recordset`.
+  Verificado por roundtrip completo exportar → borrar → restaurar.
+- Ejecución (PostgreSQL 17 vía Testcontainers, `./mvnw test`): dirigidas
+  nuevas (roundtrip en `Practice`, esquema desconocido y `SENTINEL_MULTI`
+  en catálogo, restauración de copia) **4/4**; clases
+  `PracticeTest,CatalogCoverageInventoryTest,RestorationTest` **80/80**;
+  batería completa del backend: **491 pruebas, 0 fallos, 0 errores,
+  1 omitida** (`HybridShadowTest.readOnlyModelBenchmark`, gated
+  preexistente), BUILD SUCCESS.
+
+## Flujo de práctica tras Astra
+
+2026-12-15 · base `c951db5` → `fix/flujo-practica-astra`. R-105/R-611,
+F-004–007 y F-010–014, F-017, NF-011, INV-01/04–06/14. En Chromium
+contra la instalación local, la elección de otro reto devolvía 409 por
+sesión activa, seleccionar EOF solo alteraba la previsualización y el AC
+solo aparecía en Historial. Las pruebas previas abrían el editor por URL,
+partían sin sesión conflictiva, pulsaban Aplicar y buscaban AC en Historial.
+
+**Reproducción de la regresión integrada.** Usar exclusivamente PostgreSQL
+17 desechable recién sembrado, con muestras de la selección inicial, API,
+runner aislado y web de la misma revisión. Esperar a que termine la importación.
+Desde `frontend`, indicar la URL y la generación comprobada de esa base:
+
+```bash
+RETOLAB_E2E_URL="$URL_DE_PRUEBA" ALGORA_E2E_GENERATION="$GENERACION_DE_PRUEBA" \
+  ./node_modules/.bin/playwright test tests/flujo-real.spec.ts --workers=1
+```
+
+Chromium, Java 21 para el servidor, Zulu 7u285 para las soluciones,
+Flyway V18, Bubblewrap y cgroups: **5/5**. Solo se sustituye el formulario
+del juez externo; el AC es una declaración de prueba. Resultados:
+
+- Inicio → recomendado 116 → escritura → Plan 217 → suspensión → retomar
+  116 → plantilla con revisión recuperable → MATCH → preparar envío →
+  editar y recargar → declarar AC anterior → reintentar → volver al
+  código aceptado → cierre sin repaso. En PostgreSQL, sesión `101a2621`,
+  revisión enviada `f467f8b8`, operación `eea61a1d`, una observación
+  `71a897ba` con ambos testigos. BKT contó una observación correcta,
+  Elo una aplicación y el híbrido reflejó la necesidad del concepto.
+  No se exige que cambie el primer recomendado.
+- AC sin ejecución en 635: un testigo oficial, `ASSISTED_SOLVED` sin
+  autonomía declarada, actualización de BKT y Elo, sin valoración FSRS.
+- Seis esquemas en Java, C y C++, lector rápido, recargas y revisión del
+  borrador vacío. El cambio de plantilla no acredita por sí solo que un
+  esqueleto sin completar resuelva el reto.
+- Repaso directo protegido hasta conocer la sesión, recuperación de código
+  local, otro repaso aislado, cancelación, cambio desde Inicio y Catálogo,
+  reintento de la misma decisión, pestaña obsoleta y dos reanudaciones
+  concurrentes (200/409). Una traza reveló que la lista de suspendidas
+  podía llegar antes que la activa: se espera a conocer ambas para retomar.
+
+Revisiones independientes de arquitectura y seguridad. Pruebas sobre
+pausas, testigos incompatibles y rollback de copias; limpieza de metadatos
+de envío verificada con borrado explícito en una base desechable aparte.
+La suite anterior de 45 casos de frontend incluye dobles HTTP y se
+contabiliza aparte. R-607 sigue pendiente: no se evaluó eficacia pedagógica.
+
+### Cambio entre recomendaciones (2026-12-16)
+
+Base `8882ccc`, R-105/R-609/R-611, F-014/015, INV-09. P1: Inicio 116 → Inicio
+217 → Suspender y cambiar: elección 200, pausa 200, misma decisión 409;
+repetir, reintentar y recargar reproducían el conflicto sin activa. El caso
+anterior pasaba por Plan y no consumía dos recomendaciones. `fetch` ya usaba
+no-store. Corrección: nueva oferta al elegir, cambio transaccional y validación
+del destino del reintento. P1 adicional: práctica y repaso en una pausa se
+deduplicaban indebidamente; la revisión independiente detectó además que
+`now()` anticipaba el inicio unos 9 ms frente a la pausa. P2: 400 fallos
+idénticos ocultaban otra revisión de los últimos 30 días. RED/GREEN en
+HybridShadowTest, TemporalTrialsTest y ObservationsTest.
+
+En PostgreSQL 17 desechable tras completar la importación de muestras, sin
+sesiones, preparar únicamente el repaso de hoy:
+
+```sql
+INSERT INTO study(problem_id,version,work,favorite,notes,private_statement,review_at)
+VALUES (217,gen_random_uuid(),'REVIEW',false,'','',current_date);
+```
+
+Desde frontend, con `RETOLAB_E2E_URL` y `ALGORA_SWITCH_GENERATION` de esa
+instancia, ejecutar `node_modules/.bin/playwright test cambio-real`. Comprobar
+ambos títulos antes de empezar: durante la importación puede faltar el segundo.
+Chromium, Spring Java 21 y runner Zulu 7: 1/1 (doble clic, atrás, 116 → 217 →
+621, recarga, alternancia, rollback de 409, desconexión y recuperación), más
+5/5 de `flujo-real` con estado inicial independiente. Solo se simuló el juez
+externo. Por separado 27 pruebas de interfaz con dobles. `scripts/task check`:
+504 aprobadas, un benchmark optativo omitido y build web correcto.
+
+El mismo caso continúa sin truncados externos: borrador de #116 conservado
+al suspender y reanudar desde Plan, Catálogo y Progreso —estas dos últimas
+no exponían las sesiones suspendidas (P2 corregido añadiendo el conmutador
+de sesión a ambas, con una única instancia en Progreso)—; dos pestañas
+confirman a la vez la reanudación del mismo repaso dejando una única sesión
+activa, sin nuevas elecciones (`/choice` sigue en 2) y sin observaciones.
+Los dos casos de `catalogo.spec.ts` sobre el reto 212 requieren la siembra
+de CI y no corren contra esta base de muestras.

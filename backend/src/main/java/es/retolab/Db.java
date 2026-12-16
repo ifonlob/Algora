@@ -8,6 +8,8 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.UUID;
@@ -36,6 +38,18 @@ class Db {
 
     <T> T transaction(Supplier<T> operation) {
         return transactions.execute(status -> operation.get());
+    }
+
+    <T> T readSnapshot(Supplier<T> operation) {
+        return transaction(() -> {
+            sql.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
+            return operation.get();
+        });
+    }
+
+    OffsetDateTime snapshotTime() {
+        return sql.queryForObject("SELECT transaction_timestamp()", OffsetDateTime.class)
+                .withOffsetSameInstant(ZoneOffset.UTC);
     }
 
     <T> T write(UUID generation, Supplier<T> operation) {

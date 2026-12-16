@@ -30,7 +30,8 @@ import org.springframework.stereotype.Service;
  * <p><b>Anclas congeladas.</b> La dificultad D de un problema aplicado
  * sale del nivel de su clasificación <b>revisada</b> (nunca provisional,
  * nunca del volumen), fijada en la tabla {@code elo_anchor} por
- * (problema, clave de huella congelada, política) en el primer uso. La
+ * (problema, clave de huella congelada, política) al cerrar la evidencia
+ * elegible o al restaurar. La
  * clave sale de la observación que se ancla prefiriendo su
  * {@code classification_version} congelada (hash del JSON completo,
  * nivel incluido: liga el nivel y no mezcla clasificaciones distintas
@@ -46,22 +47,17 @@ import org.springframework.stereotype.Service;
  * inventa dificultad y la oportunidad cuenta como «sin ancla». Si el
  * nivel revisado cambia <b>después</b> de fijar el ancla, el replay
  * histórico sigue usando el ancla ya fijada para la huella congelada de
- * cada observación; si cambia <b>antes</b> del primer uso (o entre la
+ * cada observación; si cambia <b>antes</b> de fijarla (o entre la
  * copia y la restauración) y el ancla aún no existe, la oportunidad
  * pasa a «sin ancla» en vez de aplicar el nivel nuevo equivocado.
  *
- * <p><b>Persistencia y sombra.</b> {@code elo_anchor} y
- * {@code elo_shadow_snapshot} (rating, aplicadas, última aplicada,
- * params, {@code computed_at}) son proyecciones reconstruibles: quedan
- * fuera de la copia v3 y {@code Backup} las descarta al borrar/restaurar;
- * tras restaurar se derivan de nuevo desde la pedagogía restaurada y las
- * huellas congeladas en las observaciones restauradas si la
- * clasificación revisada no cambió desde la captura (si cambió solo el
- * nivel bajo la misma huella de fuente, la oportunidad queda «sin
- * ancla»: nunca una D equivocada). {@link #shadow}
- * recalcula (replaya + reproyecta) antes de responder, nunca lee el
- * snapshot como verdad; con 0 aplicadas no persiste snapshot ni anclas
- * (sin filas fantasma) y borra un snapshot previo. El listado por
+ * <p><b>Persistencia y sombra.</b> El cierre elegible y la restauración
+ * fijan anclas dentro de su transacción, bajo el bloqueo de generación.
+ * Las copias no llevan anclas; restaurar solo recupera las verificables
+ * con la clasificación y huellas restauradas. {@link #shadow} solo lee
+ * una foto y recalcula; {@code elo_shadow_snapshot} es una caché anterior
+ * que ya no se usa ni se materializa. Con 0 aplicadas el informe no
+ * tiene {@code computedAt}. El listado por
  * problema se acota a {@link #MAX_PROBLEMS} con {@code totalProblems}/
  * {@code truncated} (el rating y los conteos siempre cubren todo el
  * historial). Este servicio no modifica dashboard, {@code pedagogia-v1},
@@ -87,12 +83,13 @@ class EloShadow {
         }
     }
 
-    private record Observation(int problemId, UUID sessionId, OffsetDateTime finishedAt, String decision,
-                               String category, String classificationStatus,
+    private record Observation(int problemId, UUID sessionId, OffsetDateTime finishedAt,
+                               String decision, String category, String classificationStatus,
                                String classificationSourceVersion, String classificationVersion,
-                               String reviewedSource) {}
+                               String reviewedSource, BktShadow.ProjectionRow projection) {}
 
     private record Anchor(int level, double difficulty) {}
+    private record Capture(UUID sessionId, Catalog.ClassificationEvidence classification) {}
 
     private final Db db;
     private final Catalog catalog;
@@ -102,103 +99,115 @@ class EloShadow {
         this.catalog = catalog;
     }
 
-    /**
-     * Replaya todas las observaciones en orden fijo y devuelve el informe
-     * en sombra. La lectura puede reproyectar anclas/snapshot (escritura
-     * derivada) en una sola transacción; como siempre se recalcula antes
-     * de responder, una proyección rancia por una carrera con
-     * restore/delete se autocorrige en la siguiente lectura.
-     */
     ShadowReport shadow() {
-        return db.transaction(() -> {
-            var observations = db.sql.query("""
-                    SELECT problem_id,session_id,finished_at,decision,category,classification_status,
-                        classification_source_version,classification_version,reviewed_source
-                    FROM learning_observation
-                    ORDER BY finished_at ASC, session_id ASC
-                    """, (row, n) -> new Observation(row.getInt("problem_id"),
-                    row.getObject("session_id", UUID.class),
-                    row.getObject("finished_at", OffsetDateTime.class),
-                    row.getString("decision"), row.getString("category"),
-                    row.getString("classification_status"),
-                    row.getString("classification_source_version"),
-                    row.getString("classification_version"),
-                    row.getString("reviewed_source")));
+        return db.readSnapshot(() -> readSnapshot(db.snapshotTime()));
+    }
 
-            Set<Integer> seenProblems = new HashSet<>();
-            var appliedProblems = new ArrayList<AppliedProblem>();
-            int posteriorIgnored = 0;
-            int reviewIgnored = 0;
-            int withoutAnchor = 0;
-            int excluded = 0;
-            int bandSupport = 0;
-            double rating = Elo.INITIAL_V1.initialRating();
-            AppliedProblem lastApplied = null;
+    /** Comparativa híbrida: usa la foto de solo lectura ya abierta por el llamante. */
+    ShadowReport readSnapshot(OffsetDateTime computedAt) {
+        return replay(computedAt, false, null);
+    }
 
-            for (Observation observation : observations) {
+    /** Solo dentro del cierre que acaba de capturar la observación, con el bloqueo de generación. */
+    void afterObservation(UUID sessionId, Catalog.ClassificationEvidence classification) {
+        replay(null, true, new Capture(sessionId, classification));
+    }
+
+    /** Dentro del restore, que conserva el bloqueo exclusivo hasta el commit. */
+    void rebuildAfterRestore() {
+        replay(null, true, null);
+    }
+
+    private ShadowReport replay(OffsetDateTime computedAt, boolean materialize, Capture capture) {
+        var observations = db.sql.query("""
+                SELECT problem_id,session_id,started_at,finished_at,decision,category,classification_status,
+                    classification_source_version,classification_version,reviewed_source,evidence
+                """ + BktShadow.ACTIVE_WINDOWS + """
+                ORDER BY finished_at ASC, session_id ASC
+                """, (row, n) -> new Observation(row.getInt("problem_id"),
+                row.getObject("session_id", UUID.class),
+                row.getObject("finished_at", OffsetDateTime.class),
+                row.getString("decision"), row.getString("category"),
+                row.getString("classification_status"),
+                row.getString("classification_source_version"),
+                row.getString("classification_version"),
+                row.getString("reviewed_source"),
+                BktShadow.projection(db, row)));
+
+        // Deduplicación en proyección (fase 4, #58): mismo testigo o sesiones
+        // solapadas/tocándose del mismo reto cuentan una sola vez. La primera
+        // candidata se decide TRAS deduplicar; las eliminadas solo por dedup
+        // conservan su cubeta en counts (candidatas -> posteriorIgnored).
+        boolean[] keep = BktShadow.deduplicatedKeep(observations.stream()
+                .map(Observation::projection)
+                .toList());
+
+        Set<Integer> seenProblems = new HashSet<>();
+        var appliedProblems = new ArrayList<AppliedProblem>();
+        int posteriorIgnored = 0;
+        int reviewIgnored = 0;
+        int withoutAnchor = 0;
+        int excluded = 0;
+        int bandSupport = 0;
+        double rating = Elo.INITIAL_V1.initialRating();
+
+        for (int index = 0; index < observations.size(); index++) {
+            Observation observation = observations.get(index);
+            if (!keep[index]) {
                 if (!"INCLUDED".equals(observation.decision())) {
                     excluded++;
-                    continue;
-                }
-                if ("REVIEW".equals(observation.category())) {
+                } else if ("REVIEW".equals(observation.category())) {
                     reviewIgnored++;
-                    continue;
-                }
-                if (!"AUTONOMOUS_SOLVED".equals(observation.category())
-                        && !"ASSISTED_SOLVED".equals(observation.category())) {
-                    // Defensa ante una copia artesanal: INCLUDED solo admite
-                    // las tres categorías del CHECK de V8; otra cosa no ancla.
-                    excluded++;
-                    continue;
-                }
-                // Primera candidata del problema: consume su única oportunidad.
-                if (!seenProblems.add(observation.problemId())) {
+                } else if ("AUTONOMOUS_SOLVED".equals(observation.category())
+                        || "ASSISTED_SOLVED".equals(observation.category())) {
                     posteriorIgnored++;
-                    continue;
+                } else {
+                    excluded++;
                 }
-                Anchor anchor = anchorFor(observation);
-                if (anchor == null) {
-                    withoutAnchor++;
-                    continue;
-                }
-                double expected = Elo.expected(rating, anchor.difficulty());
-                rating = Elo.update(Elo.INITIAL_V1, rating, anchor.difficulty(), 1);
-                boolean inBand = Elo.inHypothesisBand(expected);
-                if (inBand) {
-                    bandSupport++;
-                }
-                lastApplied = new AppliedProblem(observation.problemId(), anchor.level(), anchor.difficulty(),
-                        expected, 1, inBand, observation.finishedAt(), observation.sessionId(),
-                        observation.reviewedSource());
-                appliedProblems.add(lastApplied);
+                continue;
             }
-
-            int applied = appliedProblems.size();
-            OffsetDateTime computedAt = null;
-            if (applied > 0) {
-                computedAt = db.one("""
-                        INSERT INTO elo_shadow_snapshot(policy_version,rating,applied,
-                            last_finished_at,last_session_id,params)
-                        VALUES (?,?,?,?,?,?::jsonb)
-                        ON CONFLICT(policy_version) DO UPDATE SET
-                            rating=excluded.rating,applied=excluded.applied,
-                            last_finished_at=excluded.last_finished_at,
-                            last_session_id=excluded.last_session_id,
-                            params=excluded.params,computed_at=now()
-                        RETURNING computed_at
-                        """, (row, n) -> row.getObject("computed_at", OffsetDateTime.class),
-                        Elo.VERSION, rating, applied, lastApplied.finishedAt(), lastApplied.sessionId(),
-                        db.encode(Elo.INITIAL_V1));
-            } else {
-                db.sql.update("DELETE FROM elo_shadow_snapshot WHERE policy_version=?", Elo.VERSION);
+            if (!"INCLUDED".equals(observation.decision())) {
+                excluded++;
+                continue;
             }
+            if ("REVIEW".equals(observation.category())) {
+                reviewIgnored++;
+                continue;
+            }
+            if (!"AUTONOMOUS_SOLVED".equals(observation.category())
+                    && !"ASSISTED_SOLVED".equals(observation.category())) {
+                // Defensa ante una copia artesanal: INCLUDED solo admite
+                // las tres categorías del CHECK de V8; otra cosa no ancla.
+                excluded++;
+                continue;
+            }
+            // Primera candidata del problema: consume su única oportunidad.
+            if (!seenProblems.add(observation.problemId())) {
+                posteriorIgnored++;
+                continue;
+            }
+            Anchor anchor = anchorFor(observation, materialize, capture);
+            if (anchor == null) {
+                withoutAnchor++;
+                continue;
+            }
+            if (materialize) continue; // El cierre y el restore solo fijan anclas, no calculan un rating global.
+            double expected = Elo.expected(rating, anchor.difficulty());
+            rating = Elo.update(Elo.INITIAL_V1, rating, anchor.difficulty(), 1);
+            boolean inBand = Elo.inHypothesisBand(expected);
+            if (inBand) {
+                bandSupport++;
+            }
+            appliedProblems.add(new AppliedProblem(observation.problemId(), anchor.level(), anchor.difficulty(),
+                    expected, 1, inBand, observation.finishedAt(), observation.sessionId(),
+                    observation.reviewedSource()));
+        }
 
-            var listed = appliedProblems.size() > MAX_PROBLEMS
-                    ? appliedProblems.subList(0, MAX_PROBLEMS) : appliedProblems;
-            return new ShadowReport(MODE, false, Elo.VERSION, Elo.INITIAL_V1, rating,
-                    new Counts(applied, posteriorIgnored, reviewIgnored, withoutAnchor, excluded),
-                    bandSupport, listed, applied, applied > listed.size(), computedAt);
-        });
+        int applied = appliedProblems.size();
+        var listed = applied > MAX_PROBLEMS ? appliedProblems.subList(0, MAX_PROBLEMS) : appliedProblems;
+        return new ShadowReport(MODE, false, Elo.VERSION, Elo.INITIAL_V1, rating,
+                new Counts(applied, posteriorIgnored, reviewIgnored, withoutAnchor, excluded),
+                bandSupport, listed, applied, applied > listed.size(), applied == 0 ? null : computedAt);
     }
 
     /**
@@ -206,10 +215,10 @@ class EloShadow {
      * {@code null} si no es anclable («sin ancla», nunca se inventa D).
      * Primero manda la fila ya fijada para la huella congelada; solo si
      * no existe se deriva de la clasificación revisada vigente cuando
-     * alguna huella congelada coincide con la vigente, y se fija en ese
-     * momento.
+     * la huella coincide (o de la clasificación exacta capturada al
+     * cerrar). Una consulta nunca materializa el resultado calculado.
      */
-    private Anchor anchorFor(Observation observation) {
+    private Anchor anchorFor(Observation observation, boolean persist, Capture capture) {
         if (!"REVIEWED".equals(observation.classificationStatus())) {
             return null;
         }
@@ -224,19 +233,28 @@ class EloShadow {
         if (existing != null) {
             return existing;
         }
-        Catalog.ReviewedLevel current = catalog.reviewedLevel(observation.problemId());
-        if (current == null || !matchesFrozen(observation, current)) {
-            return null;
+        int level;
+        if (capture != null && capture.sessionId().equals(observation.sessionId())
+                && equalsIfPresent(observation.classificationVersion(), capture.classification().version())
+                && capture.classification().level() != null) {
+            level = capture.classification().level();
+            if (level < 1 || level > 5) return null;
+        } else {
+            Catalog.ReviewedLevel current = catalog.reviewedLevel(observation.problemId());
+            if (current == null || !matchesFrozen(observation, current)) return null;
+            level = current.level();
         }
-        double difficulty = Elo.INITIAL_V1.difficultyForLevel(current.level());
-        db.sql.update("""
+        double difficulty = Elo.INITIAL_V1.difficultyForLevel(level);
+        if (!persist) return new Anchor(level, difficulty);
+        int inserted = db.sql.update("""
                 INSERT INTO elo_anchor(problem_id,anchor_key,policy_version,reviewed_source,
                     classification_source_version,classification_version,level,difficulty)
                 VALUES (?,?,?,?,?,?,?,?)
                 ON CONFLICT(problem_id,anchor_key,policy_version) DO NOTHING
                 """, observation.problemId(), anchorKey, Elo.VERSION, observation.reviewedSource(),
                 observation.classificationSourceVersion(), observation.classificationVersion(),
-                current.level(), difficulty);
+                level, difficulty);
+        if (inserted > 0) return new Anchor(level, difficulty);
         return db.one("""
                 SELECT level,difficulty FROM elo_anchor
                 WHERE problem_id=? AND anchor_key=? AND policy_version=?
@@ -253,8 +271,8 @@ class EloShadow {
      * sin ella, {@code reviewed_source} y por último la versión de fuente.
      */
     private static String anchorKey(Observation observation) {
-        for (String candidate : List.of(observation.classificationVersion(),
-                observation.reviewedSource(), observation.classificationSourceVersion())) {
+        for (String candidate : new String[]{observation.classificationVersion(),
+                observation.reviewedSource(), observation.classificationSourceVersion()}) {
             if (candidate != null && !candidate.isBlank() && candidate.length() <= MAX_ANCHOR_KEY_LENGTH) {
                 return candidate;
             }

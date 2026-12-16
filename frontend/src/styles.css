@@ -6,6 +6,7 @@
   --tint: #eaf0ff;
   --line: #dce3ef;
   --line-strong: #b7c6de;
+  --control-line: #6b84ad;
   --ink: #172343;
   --muted: #52617b;
   --link: #244ba9;
@@ -41,6 +42,7 @@
   --tint: #24395c;
   --line: #354561;
   --line-strong: #637594;
+  --control-line: #6d84a8;
   --ink: #eff3ff;
   --muted: #b0bfdb;
   --link: #a4baff;
@@ -85,6 +87,8 @@ input:not([type='checkbox']), textarea, select {
   width: 100%; min-width: 0; border: 1px solid var(--line-strong); border-radius: 7px;
   padding: .55rem .65rem; background: var(--surface); color: var(--ink);
 }
+/* Borde de select con contraste >=3:1 sobre --surface en ambos temas (p. ej. la valoración FSRS). */
+select { border-color: var(--control-line); }
 textarea { resize: vertical; }
 input::placeholder, textarea::placeholder { color: var(--muted); opacity: 1; }
 input[type='checkbox'] { accent-color: var(--primary); width: 1rem; height: 1rem; flex-shrink: 0; margin: 0; }
@@ -265,6 +269,9 @@ tbody td { color: var(--muted); }
 .simple-list a, .records li { display: flex; justify-content: space-between; align-items: center; gap: .6rem; padding: .58rem .1rem; }
 .simple-list a { text-decoration: none; font-weight: 750; }
 .simple-list a:hover { text-decoration: underline; }
+.simple-list .review-start { display: flex; width: 100%; justify-content: space-between; align-items: center; gap: .6rem;
+  padding: .58rem .1rem; font-weight: 750; text-align: left; }
+.simple-list .review-start:not(:disabled):hover { text-decoration: underline; }
 .records li > div { min-width: 0; overflow-wrap: anywhere; }
 .records p { font-size: .84rem; color: var(--muted); }
 .settings-panel { display: grid; align-content: start; align-items: start; gap: .85rem; padding: 1.22rem; min-width: 0; }
@@ -353,6 +360,8 @@ tbody td { color: var(--muted); }
 .tutor-body { display: grid; gap: .75rem; padding-top: .27rem; }
 .tutor-answer { border: 1px solid var(--line); border-radius: 8px; background: var(--inset); padding: .72rem; display: grid; gap: .47rem; }
 .session-bar { border: 1px solid var(--line); background: var(--surface); border-radius: 8px; padding: .5rem .7rem; font-size: .86rem; }
+.practice-dialog { width: min(34rem, 94vw); border: 1px solid var(--line); border-radius: var(--radius); padding: 1.25rem; background: var(--surface); color: var(--ink); }
+.practice-dialog::backdrop { background: rgb(12 22 48 / 55%); }
 .session-finish .stack { padding-top: .45rem; }
 .mobile-tabs { display: none; }
 

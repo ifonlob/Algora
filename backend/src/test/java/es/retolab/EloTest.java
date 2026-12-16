@@ -132,6 +132,56 @@ class EloTest {
     }
 
     @Test
+    void updateRejectsNonFiniteResultAtOverflowBoundary() {
+        double max = Double.MAX_VALUE;
+        double pow971 = Math.scalb(1.0, 971); // 2^971 exacto; ulp(MAX)=2^971
+        // Oráculo: con R=D, E=1/2. S=1 suma K/2; S=0 resta K/2.
+        assertThat(Elo.expected(max, max)).isEqualTo(0.5);
+        assertThat(Elo.expected(-max, -max)).isEqualTo(0.5);
+        // K=2^971 ⇒ MAX + 2^970 es el punto medio exacto y desborda a Infinity: rechaza.
+        var kMax = new Elo.Params(max, pow971, ANCHORS);
+        assertThatIllegalArgumentException().isThrownBy(() -> Elo.update(kMax, max, max, 1));
+        assertThatIllegalArgumentException().isThrownBy(() -> Elo.replay(kMax, List.of(new Elo.Event(max, 1))));
+        // K=nextDown(2^971) ⇒ la suma queda por debajo del punto medio: exactamente MAX.
+        var kJustBelow = new Elo.Params(max, Math.nextDown(pow971), ANCHORS);
+        assertThat(Elo.update(kJustBelow, max, max, 1)).isEqualTo(max);
+        assertThat(Elo.replay(kJustBelow, List.of(new Elo.Event(max, 1)))).containsExactly(max);
+        // Espejos negativos.
+        var kMaxNeg = new Elo.Params(-max, pow971, ANCHORS);
+        assertThatIllegalArgumentException().isThrownBy(() -> Elo.update(kMaxNeg, -max, -max, 0));
+        assertThatIllegalArgumentException().isThrownBy(() -> Elo.replay(kMaxNeg, List.of(new Elo.Event(-max, 0))));
+        var kJustBelowNeg = new Elo.Params(-max, Math.nextDown(pow971), ANCHORS);
+        assertThat(Elo.update(kJustBelowNeg, -max, -max, 0)).isEqualTo(-max);
+        assertThat(Elo.replay(kJustBelowNeg, List.of(new Elo.Event(-max, 0)))).containsExactly(-max);
+    }
+
+    @Test
+    void updateOverflowBoundaryNeighboursOfPow971() {
+        double max = Double.MAX_VALUE;
+        double pow971 = Math.scalb(1.0, 971);
+        // Vecinos de 2^971: rechaza si y solo si K>=2^971 (el delta llega al punto medio o lo supera).
+        double[] candidates = {
+                Math.nextDown(Math.nextDown(pow971)),
+                Math.nextDown(pow971),
+                pow971,
+                Math.nextUp(pow971),
+                Math.nextUp(Math.nextUp(pow971)),
+        };
+        boolean[] rejects = {false, false, true, true, true};
+        for (int i = 0; i < candidates.length; i++) {
+            var pos = new Elo.Params(max, candidates[i], ANCHORS);
+            var neg = new Elo.Params(-max, candidates[i], ANCHORS);
+            if (rejects[i]) {
+                assertThatIllegalArgumentException().isThrownBy(() -> Elo.update(pos, max, max, 1));
+                assertThatIllegalArgumentException().isThrownBy(() -> Elo.update(neg, -max, -max, 0));
+            } else {
+                assertThat(Elo.update(pos, max, max, 1)).isEqualTo(max);
+                assertThat(Elo.update(neg, -max, -max, 0)).isEqualTo(-max);
+            }
+        }
+    }
+
+    @Test
     void updateStepsAreStrictlyBoundedByKForNonSaturatedInputs() {
         var random = new Random(60822L);
         for (int trial = 0; trial < 3000; trial++) {

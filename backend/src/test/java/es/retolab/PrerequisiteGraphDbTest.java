@@ -78,20 +78,33 @@ class PrerequisiteGraphDbTest {
         jdbc.update("INSERT INTO problem(id,title,personal_only) VALUES (?, 'Reto sintético R-506', false)", id);
     }
 
+    private int observationSequence;
+
     private void observation(int problemId, String concept, String decision, String category,
                              String classificationStatus) {
+        observation(problemId, concept, decision, category, classificationStatus, null);
+    }
+
+    private void observation(int problemId, String concept, String decision, String category,
+                             String classificationStatus, String attemptId) {
         var sessionId = UUID.randomUUID();
         boolean review = "REVIEW".equals(category);
+        // Cada siembra en su propio día: sin solapes accidentales entre sesiones
+        // del mismo reto (la deduplicación por solape/testigo es la semántica vigente).
+        var finishedAt = BASE.plusDays(observationSequence++);
         jdbc.update("""
                 INSERT INTO practice_session(id,problem_id,goal,minutes,review,reflection,autonomous,started_at,finished_at)
                 VALUES (?,?,'',25,?,'reflexión sintética',true,?,?)
-                """, sessionId, problemId, review, BASE.minusHours(1), BASE);
+                """, sessionId, problemId, review, finishedAt.minusHours(1), finishedAt);
+        String evidence = attemptId == null ? "[]"
+                : "[{\"executionId\":\"" + UUID.randomUUID() + "\",\"attemptId\":\"" + attemptId
+                        + "\",\"testId\":\"" + UUID.randomUUID() + "\",\"outcome\":\"MATCH\"}]";
         jdbc.update("""
                 INSERT INTO learning_observation(session_id,problem_id,started_at,finished_at,is_review,
                     reflection_length,concept,classification_status,policy_version,decision,category,reasons,evidence)
-                VALUES (?,?,?, ?,?,10,?,?,'oportunidades-v1',?,?,'["ok"]'::jsonb,'[]'::jsonb)
-                """, sessionId, problemId, BASE.minusHours(1), BASE, review, concept,
-                classificationStatus, decision, category);
+                VALUES (?,?,?, ?,?,10,?,?,'oportunidades-v1',?,?,'["ok"]'::jsonb,CAST(? AS jsonb))
+                """, sessionId, problemId, finishedAt.minusHours(1), finishedAt, review, concept,
+                classificationStatus, decision, category, evidence);
     }
 
     /** Oráculo independiente: aristas leídas directamente de la taxonomía. */
@@ -181,6 +194,73 @@ class PrerequisiteGraphDbTest {
 
         // Resolver por id y por nombre da el mismo concepto.
         assertThat(graph.readiness("arrays").conceptName()).isEqualTo("Arrays");
+    }
+
+    @Test
+    void variantObservationCountsForCanonicalPrerequisiteButFreeVariantDoesNot() {
+        problem(506004);
+        // La observación congelada dice «bucles»; la proyección la cuenta para «Bucles».
+        observation(506004, "bucles", "INCLUDED", "AUTONOMOUS_SOLVED", "REVIEWED");
+        // «Bucles simples» no mapea: suma atribuible a su propio texto, no a Bucles.
+        observation(506004, "Bucles simples", "INCLUDED", "AUTONOMOUS_SOLVED", "REVIEWED");
+
+        var report = graph.readiness("Arrays");
+        Map<String, PrerequisiteGraph.PrerequisiteReadiness> byId = report.prerequisites().stream()
+                .collect(Collectors.toMap(PrerequisiteGraph.PrerequisiteReadiness::conceptId, p -> p));
+        assertThat(byId.get("bucles").evidenceState())
+                .isEqualTo(PrerequisiteGraph.EvidenceState.CON_EVIDENCIA);
+        assertThat(byId.get("bucles").eligibleObservations()).isEqualTo(1);
+        assertThat(byId.get("bucles").attributableObservations()).isEqualTo(1);
+
+        // La petición también se resuelve normalizada (por id, exacto o normalizado).
+        assertThat(graph.readiness("  BUCLES ").conceptId()).isEqualTo("bucles");
+        assertThat(graph.readiness("bucles").conceptName()).isEqualTo("Bucles");
+    }
+
+    @Test
+    void duplicatedWitnessDoesNotInflateEligibleOrAttributableCounts() {
+        // Astra H: mismo reto, alias canónicos y mismo testigo ⇒ conteos únicos.
+        problem(506010);
+        String attempt = UUID.randomUUID().toString();
+        observation(506010, "Bucles", "INCLUDED", "AUTONOMOUS_SOLVED", "REVIEWED", attempt);
+        observation(506010, "bucles", "INCLUDED", "AUTONOMOUS_SOLVED", "REVIEWED", attempt);
+
+        var report = graph.readiness("Arrays");
+        Map<String, PrerequisiteGraph.PrerequisiteReadiness> byId = report.prerequisites().stream()
+                .collect(Collectors.toMap(PrerequisiteGraph.PrerequisiteReadiness::conceptId, p -> p));
+        assertThat(byId.get("bucles").evidenceState())
+                .isEqualTo(PrerequisiteGraph.EvidenceState.CON_EVIDENCIA);
+        assertThat(byId.get("bucles").eligibleObservations()).isEqualTo(1);
+        assertThat(byId.get("bucles").attributableObservations()).isEqualTo(1);
+    }
+
+    @Test
+    void sharedWitnessAcrossConceptsIsConsumedByFirstRowLikeInShadow() {
+        // P3(b): semántica fijada — la deduplicación del grafo es la misma
+        // proyección ciega al concepto que BktShadow (por reto y testigo): un
+        // testigo compartido entre dos conceptos del mismo reto lo consume la
+        // primera fila y el segundo concepto puede quedarse sin su único
+        // elegible/atribuible (su estado SÍ puede cambiar en este caso límite;
+        // en el resto, la deduplicación solo corrige duplicados del mismo
+        // concepto). La sombra acuerda: Enteros tiene 0 observaciones BKT.
+        problem(506020);
+        String attempt = UUID.randomUUID().toString();
+        observation(506020, "Bucles", "INCLUDED", "AUTONOMOUS_SOLVED", "REVIEWED", attempt);
+        observation(506020, "Enteros", "INCLUDED", "AUTONOMOUS_SOLVED", "REVIEWED", attempt);
+
+        var report = graph.readiness("Arrays");
+        Map<String, PrerequisiteGraph.PrerequisiteReadiness> byId = report.prerequisites().stream()
+                .collect(Collectors.toMap(PrerequisiteGraph.PrerequisiteReadiness::conceptId, p -> p));
+        assertThat(byId.get("bucles").evidenceState())
+                .isEqualTo(PrerequisiteGraph.EvidenceState.CON_EVIDENCIA);
+        assertThat(byId.get("bucles").eligibleObservations()).isEqualTo(1);
+        assertThat(byId.get("bucles").attributableObservations()).isEqualTo(1);
+        assertThat(byId.get("enteros").evidenceState())
+                .isEqualTo(PrerequisiteGraph.EvidenceState.SIN_DATOS);
+        assertThat(byId.get("enteros").eligibleObservations()).isZero();
+        assertThat(byId.get("enteros").attributableObservations()).isZero();
+        assertThat(new BktShadow(db).readState("Enteros").observations()).isZero();
+        assertThat(new BktShadow(db).readState("Bucles").observations()).isEqualTo(1);
     }
 
     @Test

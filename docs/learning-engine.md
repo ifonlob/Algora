@@ -42,7 +42,7 @@ reproducida en lectura no es una captura histórica y no alimenta los
 experimentos. La futura captura de R-601 guardará lo que se conocía al
 cerrar una sesión, sin rellenar a posteriori esa información.
 
-### Captura R-601 (`oportunidades-v1`, implementada en esta rama)
+### Captura R-601 (`oportunidades-v1`, implementada en esta rama; `oportunidades-v2` desde la fase 6, véase el apartado final)
 
 Al cerrar una sesión, en la misma transacción que el cierre, `Learning`
 inserta un hecho en `learning_observation` (migración aditiva `V8`; V7 está
@@ -282,18 +282,18 @@ explícitos para futuros negativos evaluables.
 —mastery, nº de observaciones aplicadas y de aciertos, última
 observación (`finished_at`/`session_id` del último aplicado), `params`
 jsonb y `computed_at`, por (concepto, `policy_version`)—. Es una
-proyección reconstruible —mera caché—: `recompute(concept)` replaya
+proyección reconstruible —mera caché—: la materialización interna
+explícita `recompute(concept)` replaya
 desde las observaciones y hace upsert solo si hay observaciones
 elegibles; con n=0 no persiste nada (devuelve el estado inicial en
-memoria) y borra un snapshot previo. Si no hay snapshot se recalcula,
-nunca se lee como verdad: como siempre se recalcula antes de responder,
-un snapshot rancio por una carrera con restore/delete se autocorrige en
-la siguiente lectura. No entra en la copia v3 (igual que un índice) y se
+memoria) y borra un snapshot previo, bajo el bloqueo de generación.
+La caché no entra en la copia v3 y se
 descarta al borrar/restaurar: restaurando una copia v3, el estado se
 reconstruye idéntico replayando las observaciones restauradas (probado
-en PostgreSQL 17). `GET /api/v1/learning/bkt/shadow?concept=…` (sin
-concepto, todos los calculables con snapshot o elegibles, acotado a
-200) devuelve mastery, predicción del siguiente intento, conteos,
+en PostgreSQL 17). `GET /api/v1/learning/bkt/shadow?concept=…` usa
+una foto de solo lectura y no consulta ni modifica la caché. Sin
+concepto enumera solo los que tienen observaciones elegibles, hasta
+200. Devuelve mastery, predicción del siguiente intento, conteos,
 política y parámetros, con marca explícita `mode: shadow` y
 `calibrated: false`. No modifica dashboard, `pedagogia-v1`, progreso
 ni fechas de repaso, y no hay frontend en este incremento. Un conteo
@@ -511,17 +511,22 @@ mide retención (R-604/FSRS)— y todo `EXCLUDED` nunca actualiza (sin
 negativos fiables en v1). Con los datos actuales solo habrá
 actualizaciones con S=1; el núcleo sí acepta S=0 explícito.
 
-**Anclas congeladas y snapshot.** La migración aditiva V11 crea
-`elo_anchor` —(problema, clave de huella, política)→ nivel y D fijados
-en el primer uso— y `elo_shadow_snapshot` —rating actual, nº de
-aplicadas, última aplicada, `params` jsonb y `computed_at`, por
-política—. La clave de huella se toma de la observación anclada
+**Anclas congeladas y caché retirada.** `elo_anchor` (V11) conserva una
+asignación histórica de nivel y D por (problema, clave de huella,
+política). Se fija mediante inserción inmutable en la transacción del
+cierre elegible de práctica o al restaurar, bajo el bloqueo de
+generación; nunca durante un GET. La tabla `elo_shadow_snapshot` de V11
+queda por compatibilidad de esquema: era una caché derivada y ya no se
+lee ni se publica; el borrado y la restauración la descartan. La clave
+de huella se toma de la observación anclada
 prefiriendo su `classification_version` congelada (hash del JSON
 completo, nivel incluido: liga el nivel y no mezcla clasificaciones
 personales distintas bajo una misma fuente); solo sin ella se usa su
 `reviewed_source` y, en última instancia, su
 `classification_source_version`. Sin fila
-de ancla, el nivel se deriva de la clasificación revisada vigente
+de ancla, el cierre usa la clasificación exacta que acaba de capturar,
+si corresponde a la primera candidata. Para evidencias anteriores o
+restauradas, el nivel se deriva de la clasificación revisada vigente
 (`Catalog.reviewedLevel`, la semántica exacta de `Catalog`: personal
 ligada a la huella actual o pedagogía semilla con `reviewed_source`
 igual a la huella actual) solo si lo congelado liga ese nivel: si la
@@ -537,28 +542,23 @@ La distinción temporal es la que manda. Si el nivel revisado cambia
 **después** de fijar el ancla —nueva revisión con otra huella, u otro
 nivel bajo la misma fuente—, el replay histórico sigue usando el ancla
 fijada para la huella congelada de cada observación: el historial no
-se reescribe. Si cambia **antes** del primer uso —incluido cambiar solo
-el nivel bajo la misma huella de enunciado entre la captura y la
-primera lectura sombra—, el ancla aún no existe y la versión congelada
+se reescribe. Si cambia **antes** de materializar un ancla aún ausente
+—por ejemplo, en una observación antigua—, la versión congelada
 ya no coincide con la vigente: la oportunidad pasa a «sin ancla» en vez
 de derivar el nivel nuevo equivocado (fallo cerrado, probado).
 
-Ambas tablas son proyecciones reconstruibles fuera de la copia v3:
-`Backup` las descarta al borrar/restaurar (como el snapshot BKT) y tras
-restaurar se reconstruyen desde la pedagogía restaurada más las huellas
-congeladas en las observaciones restauradas **si la clasificación
-revisada no cambió desde la captura** (probado en PostgreSQL 17:
-rating, conteos, anclas y entradas aplicadas idénticos). Si entre la
-captura y la restauración cambió solo el nivel bajo la misma huella de
-fuente, la copia restaurada contiene la clasificación nueva mientras
-la observación congela la antigua: como el ancla no entra en la copia
-y aún no existía, no es re-derivable y la oportunidad histórica pasa a
-contar como «sin ancla» —nunca reaplica con la D nueva—. Nunca
-se lee el snapshot como verdad: cada lectura sombra replaya antes de
-responder, y con 0 aplicadas no persiste snapshot ni anclas (sin filas
-fantasma).
+Los formatos de copia hasta v4 no incluyen esas tablas. Tras restaurar,
+si la clasificación revisada no cambió desde que
+se capturó la observación, las huellas permiten recuperar sus anclas
+(comprobado en PostgreSQL 17: rating, conteos, anclas y entradas aplicadas
+idénticos). Si cambió el nivel y la copia no conserva el ancla histórica,
+la oportunidad queda «sin ancla»; la huella no permite deducir el nivel
+anterior y se prescinde de esa aplicación. La portabilidad del ancla
+histórica se sigue en [#59](https://github.com/ifonlob/Algora/issues/59).
 
-**Lectura sombra.** `GET /api/v1/learning/elo/shadow` devuelve
+**Lectura sombra.** `GET /api/v1/learning/elo/shadow` recalcula sobre una
+foto PostgreSQL `REPEATABLE READ READ ONLY`, sin fijar anclas ni escribir
+caché. Devuelve
 `{mode:"shadow", calibrated:false, policyVersion:"elo-v1", params,
 rating, counts, bandSupport, problems[], totalProblems, truncated,
 computedAt}`. `counts` desglosa aplicadas, posteriores ignoradas,
@@ -588,7 +588,24 @@ añaden bindings nativos ni otra implementación.
 **Semántica exacta de replay.** Por problema se reconstruye el estado desde
 las sesiones de repaso cerradas **con valoración explícita** (`review=true`,
 `finished_at` y `review_rating` no nulos), en orden determinista
-`finished_at ASC, id ASC` (desempate por UUID de sesión). Mapeo de grados: el
+`finished_at ASC, id ASC` (desempate por UUID de sesión con el orden de
+PostgreSQL: bytes sin signo —equivalente al textual hex—, no el orden con
+signo de `UUID.compareTo`; es el mismo orden que aplica el `ORDER BY` de
+`readState` en la base de datos, así que el replay puro y el leído coinciden
+también a igual instante). El corte temporal es **estricto**: solo entra una
+valoración con `finishedAt < computedAt`; una valoración exactamente en
+`computedAt` queda fuera de estado, propuesta y conteos (la fila se conserva:
+el corte no borra nada), con la misma semántica que `TemporalEvaluation`
+(una evidencia solo se revela cuando `availableAt` es estrictamente anterior
+a `predictAt`). En la evaluación temporal FSRS (`TemporalEvaluation.fsrs`)
+el instante de evento de una valoración es también su cierre (`availableAt`,
+como el `finishedAt` de esta sección), no su inicio (`predictAt`): el
+intervalo entre valoraciones se mide entre los `availableAt` de cada
+valoración y de la última revelada, y la predicción emitida en `predictAt`
+usa la recuperabilidad con los días entre ese último `availableAt` y
+`predictAt`. Esto corrige el reloj anterior por inicios, que anclaba el
+estado en `predictAt` y acortaba o alargaba los intervalos cuando el
+cierre se retrasaba respecto al inicio. Mapeo de grados: el
 de la propia librería —`AGAIN=1, HARD=2, GOOD=3, EASY=4`—, fijado en
 `Learning.ReviewRating.fsrsRating`. Primera valoración → `initState`;
 siguientes → `nextState` con los días transcurridos entre cierres valorados:
@@ -609,10 +626,33 @@ ancla en el último cierre valorado, nunca en `computedAt`.
 **Fallback honesto y comparación.** Sin ninguna valoración el estado es
 `SIN_VALORACIONES`: no hay propuesta, intervalo ni fecha inventada (visible
 al consultar un problema existente sin valoraciones; el listado sin
-parámetro solo incluye problemas calculables). Con valoraciones, la lectura
+parámetro solo incluye problemas calculables). El universo del listado se
+filtra por el corte estricto (`finished_at < computedAt`) **antes** de contar
+y limitar a 200: un reto valorado solo tras el corte —o exactamente en él—
+no aparece, no cuenta en `totalProblems` y no consume plaza, aunque su
+consulta individual siga siendo `SIN_VALORACIONES`. El listado lee todas las
+valoraciones disponibles en una sola consulta (agrupadas en memoria, con el
+replay por problema y su orden `finished_at`/UUID sin signo) y los
+`review_at` vigentes en otra única consulta. Con valoraciones disponibles, la lectura
 devuelve siempre la propuesta junto al `study.review_at` vigente y el
 `deltaDays` entre ambas (nulo si falta alguna de las dos), sin escribir
 ninguna: es solo lectura sombra y jamás toca la programación vigente.
+
+**Pool REVIEW del híbrido.** La foto híbrida (`Learning.hybridSnapshot`)
+incorpora además al pool `REVIEW` del ranking —no a la sugerencia
+convencional `recomendaciones-v2`, que sigue siendo la primera fecha vigente
+vencida para comparar— los elegibles **sin** `study.review_at` cuya propuesta
+FSRS (replay con el `computedAt` de la foto) esté vencida o sea hoy, ordenados
+mezclados con los convencionales por fecha efectiva y problema (`baseOrder`
+refleja ese orden fusionado). Sin duplicar un reto ya convencional; una fecha
+vigente futura nunca se sustituye por FSRS (manda la vigente y el reto ni se
+evalúa por FSRS); sin valoración no hay entrada. Esto no escribe
+`study.review_at`: el `HybridSource` conserva la fecha vigente (nula en los
+incorporados por FSRS) y el factor `repaso` sigue derivando su fecha efectiva
+de la misma propuesta en `HybridShadow`. La foto calcula una sola vez el
+mapa problema→`ProblemShadow` de los elegibles sin fecha vigente y lo expone
+en `HybridSnapshot`; tanto el pool `REVIEW` como `HybridShadow` lo consumen
+sin releer FSRS por candidato (mismo ranking resultante).
 
 **Guarda anti-NaN.** Señalada en la revisión de R-604: la curva de olvido de
 `Fsrs7` solo acota la estabilidad por abajo, y con una estabilidad finita
@@ -632,10 +672,10 @@ serializadas, conteo de valoraciones, última valoración (instante, sesión y
 grado), retención objetivo, parámetros usados (los 34 efectivos) y
 `computedAt` —sin default de pared—. Es una proyección reconstruible fuera
 de la copia v3 (como los snapshots BKT/Elo): `Backup` la descarta al borrar
-y al restaurar, y tras restaurar se reconstruye idéntica replayando
-`practice_session` (probado en PostgreSQL 17). La lectura recalcula antes de
-responder —el snapshot nunca es la verdad— y con 0 valoraciones no persiste
-filas fantasma (borra un snapshot previo que hubiera quedado rancio).
+y al restaurar. El GET calcula exclusivamente desde `practice_session`
+y la fecha de repaso vigente, en una foto de solo lectura y sin consultar
+ni alterar la caché. Solo la materialización interna explícita puede
+actualizarla o borrar una fila previa sin valoraciones.
 
 **Qué se prototipa y qué sigue diferido.** Prototipo en sombra completo:
 replay con oráculo independiente paso a paso (segunda transcripción de las
@@ -834,6 +874,223 @@ El seguimiento distingue: sin elección o sesión abierta = `PENDING`; sesión c
 
 Con autorización expresa del propietario (2026-12-12), `hibrido-v2` es el recomendador principal **por defecto** (`Preferences.recommender`, defecto `hibrido-v2` también para preferencias antiguas sin el campo) y `recomendaciones-v2` queda como referencia comparativa y fallback. No es una validación científica: los parámetros siguen sin calibrar y la eficacia no está demostrada (deciden R-607/R-610 con datos reales).
 
-`GET /learning/experiment/dashboard/main` es la foto del dashboard (Inicio, Plan y Progreso) con las sugerencias ya compuestas por el motor activo: por familia toma el primer candidato del ranking híbrido (con sus factores presentes convertidos en códigos y una frase derivada solo de ellos), y si una familia no tiene candidato híbrido conserva la sugerencia v2 marcándola en `fallbackFamilies`; si el híbrido falla por completo devuelve v2 con `fallbackFamilies=["ALL"]` y el motivo, sin ocultar el error. En arranque en frío el híbrido no inventa dominio/Elo/recuerdo: sus factores están ausentes y las sugerencias NEXT son la cohorte de exploración separada, con la frase honesta correspondiente. FSRS influye en el factor de repaso híbrido: cuando no hay fecha vigente usa su propuesta como fecha efectiva (la vigente siempre manda), **sin modificar** `study.review_at`; el calendario convencional sigue siendo la fuente de `due` y se conserva como respaldo.
+`GET /learning/experiment/dashboard/main` es la foto del dashboard (Inicio, Plan y Progreso) con las sugerencias ya compuestas por el motor activo: por familia toma el primer candidato del ranking híbrido (con sus factores presentes convertidos en códigos y una frase derivada solo de ellos), y si una familia no tiene candidato híbrido conserva la sugerencia v2 marcándola en `fallbackFamilies`; si el híbrido falla por completo devuelve v2 con `fallbackFamilies=["ALL"]` (el motivo queda en el log del servidor; el JSON público no expone el nombre de la excepción). En arranque en frío el híbrido no inventa dominio/Elo/recuerdo: sus factores están ausentes y las sugerencias NEXT son la cohorte de exploración separada, con la frase honesta correspondiente. Las explicaciones siguen dos reglas de honestidad: «toca repasar este ejercicio» solo sale con factor `repaso == 1.0` (fecha vencida o de hoy; una fecha futura, con urgencia <1, no se anuncia como vencida), y «Exploración inicial…» solo en arranque en frío real de la familia (`coldStart`); fuera de él y sin ninguna frase sobre umbral se usa un texto neutro —ordena por la clasificación del catálogo y las señales disponibles, sin destacar ninguna— que no afirma ausencia de evidencia ni falta de personalización, tampoco con factores presentes pero bajos. FSRS influye en el factor de repaso híbrido: cuando no hay fecha vigente usa su propuesta como fecha efectiva (la vigente siempre manda), **sin modificar** `study.review_at`; el calendario convencional sigue siendo la fuente de `due` y se conserva como respaldo. La cola convencional de vencidos (`due`) ya no lleva `LIMIT 40` previo al filtro de elegibilidad (muestra, nivel, no aparcado): 40 retos aparcados vencidos no pueden expulsar al siguiente activo vencido de la lista ni de la sugerencia `REVIEW`.
 
-Cada foto principal capturable registra una decisión inmutable idempotente: su identificador se deriva del contenido del informe (política, tops, puntuaciones y factores presentes, más el resumen de evidencias), de modo que recargar sin cambios devuelve la misma decisión y solo una evidencia nueva produce otra. Practicar desde Inicio/Plan vincula la misma sesión real mediante el endpoint de elección existente (fuente `HYBRID` o `BASELINE` según la política de la sugerencia). Cambiar el recomendador en el plan es reversible y no borra historial ni capturas. La infraestructura de evaluación temporal (R-610) no cambia.
+Si las familias convencionales todavía no aportan candidatos tras las primeras ejecuciones, NEXT mantiene la exploración con retos elegibles de nivel 1 sin actividad reciente. Fuera del arranque en frío usa los factores que realmente estén disponibles. El informe híbrido que consumen la comparación y el dashboard se calcula en una transacción `REPEATABLE READ`. Si una proyección concurrente invalida esa transacción (`SQLSTATE 40001`), se repite con una foto nueva, hasta un total de tres intentos. El reintento solo abarca el informe; la captura de la decisión es posterior.
+
+**Oferta mostrada frente a comparativa bruta (fase 2).** Hay dos rutas de captura
+distintas y no deben mezclarse. (a) El dashboard principal (`dashboard/main`)
+persiste la **oferta mostrada**: `AdaptiveDecisionApi.compose` deduplica entre
+familias —un reto ya mostrado como top híbrido de REVIEW no puede ser el top
+mostrado de REINFORCE— y guarda, vía `captureReport`, un informe cuyas familias
+llevan el ranking híbrido ya filtrado empezando por el mostrado; `v2Suggestion`,
+`coldStart`, `totalCandidates` y `truncated` quedan intactos. El `decisionId`
+se deriva de ESE informe mostrado. (b) La comparativa explícita
+`PUT /decisions/{id}` sigue guardando el ranking híbrido bruto, sin filtrar,
+porque su objeto es comparar políticas, no reflejar lo enseñado. El origen
+queda persistido en `model_versions.capture`: la ruta del dashboard guarda
+`decisiones-adaptativas-v1:shown` y la explícita `PUT` guarda
+`decisiones-adaptativas-v1:explicit` (las filas legadas sin sufijo u otro valor
+se tratan como explícitas). La evaluación lee lo guardado y deriva la cohorte
+de cada decisión como `policyVersion + (coldStart ? ":cold-start" : "") +
+(shown ? ":shown" : "") + ":obs=" + (model_versions.observations || "sin-registrar")`:
+la oferta mostrada y la comparativa explícita nunca
+se agrupan, ni siquiera en la misma ventana y familia, porque sus tops no son
+comparables, y dos decisiones idénticas salvo la versión de observaciones
+guardada tampoco se agrupan (sin valor persistido se declara `sin-registrar`,
+nunca la versión vigente). Usa además la baseline real de `model_versions.baseline` y agrupa
+por (política de cohorte, baseline, familia) con `Result.baselinePolicy` salido
+del grupo; cada `Result` lleva el campo constante `measure` =
+«coincidencia con la elección registrada», que declara que la evaluación
+mide coincidencia con la elección observada, no eficacia pedagógica. La captura sintética de
+`RankingEvaluation.capture()` conserva su separación cold-start y su baseline
+por defecto `recomendaciones-v2` vía el constructor secundario compatible.
+
+Cada foto principal capturable registra una decisión inmutable idempotente. Su identificador incorpora política, tops, puntuaciones, concepto primario, factores presentes, resumen de evidencias y contadores de sesiones cerradas y elecciones (`adaptive_choice`) en la misma foto. Recargar sin cambios devuelve el mismo identificador. Elegir consume la oferta aunque la sesión siga abierta; reintentar la elección original conserva el vínculo. Reanudar no atribuye la sesión a una oferta posterior. Inicio/Plan usan `HYBRID` o `BASELINE` según la política mostrada. Cambiar de motor no borra capturas.
+
+Para deduplicar solapamientos, BKT (incluida evaluación), Elo, grafo y extracción temporal restan las pausas `[pausa,reanudación)` del intervalo original. El inicio de predicción y la disponibilidad al cierre no se desplazan. Un testigo repetido sigue contando una sola vez.
+
+## Proyecciones canónicas, deduplicación y evaluación temporal (fase 4, #58)
+
+**Conceptos canónicos en proyección.** `Taxonomy.resolveReference` resuelve
+una referencia por id, por nombre exacto o por nombre normalizado (trim,
+minúsculas, sin diacríticos) y `canonicalName` devuelve el nombre canónico o,
+si no resuelve, el texto original. Lo usan `BktShadow` (agrupa «bucles» con
+«Bucles»; «Bucles simples» no mapea y conserva su propia serie exacta),
+`PrerequisiteGraph.resolve`/`deduplicatedCounts` (la readiness de un reto cuyo
+prerrequisito es Bucles cuenta la observación «bucles», con conteos elegible y
+atribuible deduplicados como la sombra) y `HybridShadow`
+(preparación vía grafo y necesidad vía BKT sobre el concepto canónico). Las
+observaciones conservan su texto congelado: solo cambia la agrupación de la
+proyección; ningún hecho histórico se reescribe. Desde la corrección H
+(fase 4 G/H) también lo usan `BktEvaluation` (enumera y agrupa por nombre
+canónico, deduplica sobre TODAS las filas —mismo universo que `BktShadow` y
+la extracción temporal— y solo después filtra las elegibles por concepto
+canónico, devuelve el nombre canónico y canonicaliza la petición explícita;
+un testigo/sesión consumido por una primera fila no elegible no cuenta la
+siguiente elegible en ninguna de las tres proyecciones) y el matching de objetivo/diversidad
+del híbrido vía `Taxonomy.conceptIdentity` (canónico si resuelve; si no, el
+texto normalizado como identidad propia), compartida por `HybridShadow`
+(objetivo), `Hybrid.rankFamily` y `RankingEvaluation` (diversidad).
+
+**Deduplicación de evidencias en proyección** (`BktShadow.deduplicatedKeep`,
+compartida por BKT, Elo y la extracción temporal). En el orden
+`(finished_at, session_id)`: (a) un mismo testigo (`attemptId` del JSON de
+evidencia) cuenta una sola vez; (b) las sesiones del mismo reto con
+intervalos solapados o que se tocan forman un grupo representado solo por su
+primera observación; si el representante no es elegible, el grupo no aporta
+en absoluto (un UNKNOWN nunca se convierte en acierto ni en fallo). En Elo la
+primera candidata por problema se decide tras deduplicar, y las filas
+eliminadas solo por dedup conservan su cubeta en `counts` (candidatas →
+`posteriorIgnored`; repaso → `reviewIgnored`; excluidas → `excluded`).
+
+**Procedencia en captura.** `Learning.captureObservation` leía la
+clasificación y el `reviewed_source`/`stale` en dos sentencias; ahora una
+única consulta devuelve la fila cruda (pedagogía, fuentes, estimación y
+clasificación personal) y la foto —clasificación evidenciable, `stale` y
+`reviewed_source` del mismo corte— se deriva en Java replicando la semántica
+de `Catalog` y de las tres condiciones de `needsReview`, sin cambiar la
+semántica de captura ni tocar `Catalog`.
+
+**Evaluación temporal real.** `TemporalTrials` extrae desde
+`learning_observation` (observaciones canónicas ya deduplicadas) y desde
+`practice_session` (repasos valorados) hacia `TemporalEvaluation` sin fuga:
+`predictAt = started_at`, `availableAt = finished_at`, y solo entra lo
+disponible estrictamente antes de predecir. Cada extracción BKT/Elo se hace
+en una única foto repetible de solo lectura (`Db.readSnapshot`):
+observaciones y anclas del mismo corte. Elo usa dificultad solo si existe
+ancla `elo_anchor` por (problema, `start_classification_version`); sin
+ella, `difficulty=null` (abstención, sin nivel vigente inventado). FSRS toma
+solo sesiones de repaso valoradas y la etiqueta es recuerdo declarado
+(`rating != AGAIN`). Con datos insuficientes o monoclasse el informe es
+`INSUFFICIENT` con métricas nulas, vía el soporte existente de
+`BktEvaluator`. Endpoint de solo lectura:
+`GET /api/v1/learning/temporal/{bkt|elo|fsrs}?from=&until=` con la validación
+de ventana de `/evaluation` (`from < until`, `until` no futuro, 400 estable).
+No recalibra parámetros ni escribe snapshots.
+
+**Foto inicial de sesión (corrección G, migración V16).** Al abrir una sesión,
+`Learning.startSession` congela en `practice_session.start_level`,
+`start_concept` y `start_classification_version` la clasificación REVISADA
+vigente en ese instante (nivel, concepto primario y la misma huella que usa
+`Catalog.reviewedLevel`); sin revisión utilizable va todo a NULL, nunca una
+estimación provisional, y un primario revisado ausente o degenerado (vacío o
+>150) anula la tripleta completa, nunca una foto parcial. La foto se lee con
+una única sentencia dentro de la transacción de escritura (READ COMMITTED:
+coherente en su instante, sin bloquear la fila de clasificación; una
+reclasificación concurrente que commitee entre el SELECT y el INSERT la verá
+la sesión siguiente, nunca esta a posteriori). `captureObservation` copia esa foto a
+`learning_observation.start_*` sin tocar la clasificación de cierre
+(`oportunidades-v2` y `pedagogia-v1` intactos). La evaluación temporal
+atribuye el ensayo a `start_concept` y busca el ancla Elo por
+`start_classification_version`: una reclasificación durante la sesión no
+reescribe predicciones históricas (añadir ensayos posteriores tampoco altera
+las de una ventana anterior). Una fila legada con `start_*` NULL se abstiene
+(BKT: se excluye del ensayo; Elo: `difficulty=null`) aunque exista ancla por
+la versión del cierre. Las sombras en vivo (`BktShadow`/`EloShadow` a
+«ahora») conservan su semántica. La copia v5 lleva las filas completas con
+`start_*`; la validación de restauración comprueba rango/longitudes si están
+presentes **y** que los tres `start_*` de cada observación coincidan con los
+de su sesión en la copia (ausente = NULL; copias pre-V16: NULL=NULL, sin
+rechazo). Coma del grafo (P3b): su deduplicación es la misma proyección
+ciega al concepto que la sombra (por reto y testigo), así que un testigo
+compartido entre dos conceptos del mismo reto lo consume la primera fila y
+el segundo puede perder su único elegible/atribuible y bajar de estado; en
+el resto de casos solo corrige duplicados del mismo concepto. Semántica
+fijada por test cruzado grafo/sombra.
+
+## Actividad por reto, familias no vacías y AC en captura (fase 6, #60, 2026-12-15)
+
+**Actividad reciente por reto.** La actividad de 60 días
+(`Learning.activityEvidence`) ya no usa un `LIMIT 300` global: toma las
+3 últimas ejecuciones **de cada problema** (`ROW_NUMBER() OVER (PARTITION BY
+problem_id ORDER BY finished_at DESC, id DESC) <= 3`). Un reto practicado
+hace 10 días conserva su actividad aunque en otros retos haya habido más de
+300 ejecuciones posteriores: no aparece como «sin trabajo reciente» (NEXT) ni
+con novedad 1 por un recorte global ajeno.
+
+**Familias híbridas no vacías sin heredar exclusiones de v2.** En
+`hybridSnapshot`, fuera del arranque en frío, si el pool `NEXT` de v2 queda
+vacío se rellena como exploración con elegibles sin actividad reciente
+(orden nivel, id); si el pool `REINFORCE` queda vacío se rellena con
+elegibles sin aplicación autónoma vigente y con actividad reciente (orden:
+actividad más reciente, nivel, id). `REVIEW` vacío se respeta: no se
+inventan vencimientos. Los rellenos excluyen retos ya presentes en otra
+familia (la composición mostrada deduplica entre familias) y no alteran la
+referencia `recomendaciones-v2`, que se sigue publicando tal cual.
+
+**Política AC `oportunidades-v2` en captura (desde 2026-12-15).** Las
+capturas nuevas usan `policy_version='oportunidades-v2'`; las filas ya
+capturadas conservan su `oportunidades-v1`. El testigo elegible es (a) la
+ejecución local `MATCH` de la política anterior **o** (b) un resultado
+oficial declarado `AC` (`official_result verdict='AC'`) sobre la revisión
+**exacta** de la sesión (`revision_id`), con `submitted_on` hasta la fecha
+de cierre. Si hay ambos, hay **una sola** oportunidad: la evidencia registra
+el testigo local (`executionId`, `attemptId`, `testId`, `outcome`) más
+`officialId`. Si solo hay AC, la evidencia lleva `officialId` y
+`outcome='AC'`, sin `attemptId` inventado; la deduplicación de fase 4
+(`BktShadow.attemptIdOf`, compartida por BKT/Elo/temporal) lo trata como
+testigo propio estable `official:{id}`. Otros veredictos oficiales (WA, CE,
+…) no crean testigo ni cuentan como fallo conceptual: no existen negativos
+inventados. La autonomía sigue siendo exclusivamente la **declarada** al
+cerrar: un AC nunca convierte una sesión asistida en autónoma. La cascada
+`SESSION_W` de `pedagogia-v1` (`evidenceSessions`) **no cambia** en esta
+fase: el AC solo afecta a las oportunidades capturadas y, a través de
+ellas, a las proyecciones BKT/Elo. La evidencia con `officialId` viaja en
+el JSON existente `learning_observation.evidence` de la copia v5 sin
+cambiar el formato (verificado por roundtrip en `RestorationTest` y en la
+captura). Sin recalibración de parámetros.
+
+## Corrección A/B de captura en el cierre normal (fase 1, 2026-12-15)
+
+La vía anterior (a) era inalcanzable en el cierre normal: cerrar crea una
+revisión nueva, así que un AC declarado antes sobre la revisión enviada
+nunca coincidía por UUID con la revisión de la sesión. El contrato
+`oportunidades-v2` vigente (sin cambiar el nombre de la política ni
+`pedagogia-v1`) es:
+
+- **Identidad explícita del envío.** `Practice.Declare` admite los campos
+  opcionales `clientOperationId`, `sessionId` y `correctsId` (aditivos;
+  el JSON antiguo y el constructor de cuatro argumentos siguen válidos).
+  V15 añade a `official_result`: `declared_at` (instante de registro fijado
+  por el servidor al insertar; en filas anteriores queda `NULL` =
+  desconocido, no se reconstruye desde `submitted_on`), `client_operation_id`,
+  `session_id` (FK a `practice_session`) y `corrects_id` (FK a
+  `official_result`, trazabilidad de correcciones), índice único parcial en
+  `(problem_id, client_operation_id)` e índices parciales de apoyo a la
+  captura por revisión y por sesión para veredicto `AC`.
+- **Idempotencia de la declaración.** Con `clientOperationId`, el mismo
+  `(problem_id, client_operation_id)` con igual payload (`revisionId`,
+  veredicto, fecha, referencia, `sessionId`, `correctsId`) devuelve la fila
+  existente — incluida la carrera concurrente, que captura la violación de
+  unicidad fuera de la transacción fallida y relee —; con payload distinto
+  es un conflicto 409. Sin `clientOperationId` se mantiene la inserción
+  libre anterior. Se valida la pertenencia al reto de la revisión enviada
+  y, si vienen, de la sesión y de la corrección. El DTO `Official` expone
+  los campos nuevos de forma aditiva.
+- **Testigo AC en captura (`Learning.captureObservation`).** Es testigo un
+  `AC` declarado **antes del cierre** cuando (a) recae sobre la revisión
+  exacta de la sesión, o (b) trae `session_id` igual a la sesión cerrada y
+  la revisión enviada tiene igual código y lenguaje que la revisión de
+  cierre, con prioridad determinista para (a). «Antes del cierre» es
+  `declared_at <= finishedAt` si el instante se conoce; para el legado con
+  `declared_at` nulo, `submitted_on <=` fecha UTC de cierre. Sin
+  `session_id` no se deduce identidad por igualdad de texto. Un AC tardío
+  no reescribe la observación ya capturada (queda en `official_result`).
+  `MATCH`+AC sigue siendo una sola oportunidad (`attemptId` local +
+  `officialId`); solo-AC lleva `official:{id}`; WA/CE no crean testigo ni
+  negativo; la autonomía sigue siendo exclusivamente la declarada.
+- **Semántica de cierre (B).** En `endSession`, código omitido (`null`)
+  recupera el borrador guardado como antes; código explícitamente vacío o
+  solo espacios cierra **sin revisión** (observación `EXCLUDED`
+  `sin_revision`) y nunca recupera un borrador descartado por el usuario.
+  Los repasos siguen exigiendo código no blanco.
+- **Copias.** `official_result` viaja como fila completa en la copia v5
+  (incluye las columnas V15); las copias v1–v5 anteriores a V15 restauran
+  con esas columnas a `NULL`. La validación de restauración solo añade lo
+  imprescindible para lo presente: unicidad parcial de
+  `(problem_id, client_operation_id)` sin nulos y existencia/pertenencia
+  de `session_id`/`corrects_id` cuando vienen. Las FK diferidas de V15
+  permiten el orden de inserción de la copia (oficiales antes que
+  sesiones y correcciones en cualquier orden). Sin cambio de formato de
+  copia (se mantiene v5 como último) ni de `pedagogia-v1`.

@@ -8,17 +8,31 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
 
-/** Comparación offline de decisiones congeladas. La elección observada no mide aprendizaje. */
+/**
+ * Comparación offline de decisiones congeladas. La elección observada no
+ * mide aprendizaje: cada {@link Result} declara en {@code measure} que mide
+ * coincidencia con la elección registrada, no eficacia pedagógica.
+ */
 final class RankingEvaluation {
+    /** Qué mide cada resultado de la evaluación de rankings (constante). */
+    static final String MEASURE = "coincidencia con la elección registrada";
+
     private RankingEvaluation() {}
 
     record Candidate(int problemId, String concept) {}
 
-    record Decision(String id, Instant at, String policy, String family, Integer baselineChoice,
-                    List<Candidate> ranking) {
+    record Decision(String id, Instant at, String policy, String baselinePolicy, String family,
+                    Integer baselineChoice, List<Candidate> ranking) {
+        /** Compatibilidad sintética: sin baseline explícita, la vigente {@code recomendaciones-v2}. */
+        Decision(String id, Instant at, String policy, String family, Integer baselineChoice,
+                 List<Candidate> ranking) {
+            this(id, at, policy, Learning.SUGGESTION_POLICY, family, baselineChoice, ranking);
+        }
+
         Decision {
             Objects.requireNonNull(at);
-            if (id.isBlank() || policy.isBlank() || !Hybrid.FAMILY_ORDER.contains(family)) {
+            if (id.isBlank() || policy.isBlank() || baselinePolicy.isBlank()
+                    || !Hybrid.FAMILY_ORDER.contains(family)) {
                 throw new IllegalArgumentException("Identidad de comparativa inválida");
             }
             ranking = List.copyOf(ranking);
@@ -37,7 +51,13 @@ final class RankingEvaluation {
     record Result(TemporalEvaluation.Origin origin, String policy, String baselinePolicy, String family,
                   TemporalEvaluation.Support support, int decisions, int pending, int hybridAvailable,
                   int baselineAvailable, int paired, int hybridMatches, int baselineMatches, int agreement,
-                  Double meanDistinctConceptsAt3) {}
+                  Double meanDistinctConceptsAt3, String measure) {
+        Result {
+            if (measure == null || measure.isBlank()) {
+                throw new IllegalArgumentException("La medida de la evaluación debe declararse");
+            }
+        }
+    }
 
     private static String policyFor(HybridShadow.ShadowReport report, HybridShadow.FamilyComparison family) {
         return family.coldStart() ? report.policyVersion() + ":cold-start" : report.policyVersion();
@@ -65,12 +85,13 @@ final class RankingEvaluation {
                 throw new IllegalArgumentException("Seguimiento duplicado, huérfano o no posterior a la decisión");
             }
         }
-        record Group(String policy, String family) {}
+        record Group(String policy, String baselinePolicy, String family) {}
         var groups = new java.util.LinkedHashMap<Group, List<Decision>>();
         decisions.stream().filter(d -> window.includes(d.at()))
-                .sorted(Comparator.comparing(Decision::policy).thenComparing(Decision::family)
+                .sorted(Comparator.comparing(Decision::policy).thenComparing(Decision::baselinePolicy)
+                        .thenComparing(Decision::family)
                         .thenComparing(Decision::at).thenComparing(Decision::id))
-                .forEach(d -> groups.computeIfAbsent(new Group(d.policy(), d.family()), k -> new ArrayList<>()).add(d));
+                .forEach(d -> groups.computeIfAbsent(new Group(d.policy(), d.baselinePolicy(), d.family()), k -> new ArrayList<>()).add(d));
         var results = new ArrayList<Result>();
         groups.forEach((key, rows) -> {
             int pending = 0, hybridAvailable = 0, baselineAvailable = 0, paired = 0, informative = 0;
@@ -79,7 +100,9 @@ final class RankingEvaluation {
                 Integer hybridChoice = row.ranking().isEmpty() ? null : row.ranking().getFirst().problemId();
                 if (hybridChoice != null) {
                     hybridAvailable++;
-                    diversity += (int) row.ranking().stream().limit(3).map(Candidate::concept).distinct().count();
+                    // Identidad canónica (corrección H): los alias no cuentan como conceptos distintos.
+                    diversity += (int) row.ranking().stream().limit(3).map(Candidate::concept)
+                            .map(Taxonomy.INSTANCE::conceptIdentity).distinct().count();
                 }
                 if (row.baselineChoice() != null) baselineAvailable++;
                 var followUp = outcomes.get(row.id());
@@ -98,9 +121,9 @@ final class RankingEvaluation {
             }
             var support = informative >= BktEvaluator.MIN_SUPPORT ? TemporalEvaluation.Support.DESCRIPTIVE
                     : TemporalEvaluation.Support.INSUFFICIENT;
-            results.add(new Result(window.origin(), key.policy(), Learning.SUGGESTION_POLICY, key.family(), support,
+            results.add(new Result(window.origin(), key.policy(), key.baselinePolicy(), key.family(), support,
                     rows.size(), pending, hybridAvailable, baselineAvailable, paired, hybridMatches, baselineMatches,
-                    agreement, hybridAvailable == 0 ? null : (double) diversity / hybridAvailable));
+                    agreement, hybridAvailable == 0 ? null : (double) diversity / hybridAvailable, MEASURE));
         });
         return List.copyOf(results);
     }

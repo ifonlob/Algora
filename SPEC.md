@@ -148,7 +148,7 @@ Atajos: `Ctrl+Enter`/`⌘+Enter` ejecutan muestras; comprobar su interacción co
 | C | `solution.c` | Punto de entrada `main` | GCC, C17 |
 | C++ | `solution.cpp` | Punto de entrada `main` | G++, C++11 |
 
-**BASE.** Un borrador por reto y lenguaje. Plantillas previsualizables para caso único, contador de casos, centinela y EOF. Se puede corregir el esquema de entrada. Descarga del código exacto, con extensión correspondiente.
+**BASE.** Un borrador por reto y lenguaje. Plantillas para caso único, contador, centinela simple o múltiple, EOF y entrada desconocida. El selector del editor y el lector rápido aplican la elección directamente. Con trabajo previo, incluido un vacío intencional, exigen confirmación y revisión recuperable antes de sustituirlo. En repaso se conserva la copia local de esa sesión. La ficha personal permite guardar una preferencia sin sustituir el código. Descarga del código exacto, con extensión correspondiente.
 
 **NORMA.** No sobrescribir código existente al elegir una plantilla o cambiar de lenguaje. Selección de lenguaje recupera el borrador pertinente y cambia el resaltado. Plantillas no incluyen el algoritmo del problema; no imponer un tipo de entrada cuando no se conozca. Los perfiles se muestran como disponibles únicamente tras una comprobación real del ejecutor; distinguen compilador y compatibilidad declarada. Las convenciones locales no garantizan compatibilidad absoluta con el juez oficial.
 
@@ -209,6 +209,8 @@ Los tiempos y memoria son locales; no miden complejidad asintótica ni garantiza
 
 ## 13. F-011 — Veredictos de ¡Acepta el reto!
 
+«Enviar al juez» conserva una revisión y abre el formulario externo sin transmitir el código. «Confirmar aceptación del juez» muestra el código de la revisión preparada, su fecha y si coincide con el editor. Solo la confirmación expresa registra AC. El reintento conserva la operación y la sesión original; una edición posterior no cambia lo enviado. El cierre sin programar repaso es válido.
+
 **BASE.** Enlace al formulario oficial y descarga de código. El usuario envía el archivo fuera de Algora y registra manualmente AC, WA, PE, CE, RTE, TLE o MLE junto con fecha y referencia del envío. El veredicto se vincula a la revisión enviada y queda identificado como declarado manualmente. No hay sincronización ni verificación automática.
 
 **NORMA.** No presentar coincidencia local como «AC oficial», ni cambiar un veredicto histórico si falla una revisión posterior. Permitir correcciones del registro manual con trazabilidad razonable. La ausencia de registro es desconocido/no declarado, no rechazo. No automatizar inicio de sesión ni envío por vías no autorizadas.
@@ -242,6 +244,8 @@ Los tiempos y memoria son locales; no miden complejidad asintótica ni garantiza
 **Aceptación:** usar pista local sin proveedor; rechazar una consulta remota y comprobar que no sale la solicitud de inferencia; cancelar una consulta; probar respuesta inválida, cuota y timeout; verificar que una sugerencia sobre A no modifica B; confirmar nivel 5; comprobar que las notas no se incluyen automáticamente.
 
 ## 15. F-013 — Plan personal, sesiones y repasos
+
+Solo puede haber una sesión activa. Al cambiar de reto o modalidad se puede volver al editor para continuar o terminar, cancelar el cambio o suspender y cambiar. Reanudar conserva el identificador, la decisión original y el borrador. Una pausa no equivale a cierre, reflexión, valoración ni práctica acreditada.
 
 **BASE.** Objetivo, minutos disponibles, conceptos deseados e intervalos de repaso en días. Rutas temáticas enlazan catálogo filtrado, sin bloquear libre elección. Sesiones iniciables y reanudables, con reflexión opcional y declaración de autonomía al cerrar, e historial de sesiones cerradas. Repaso oculta inicialmente solución previa y registra código y lenguaje del intento; distingue pendiente y vencido.
 

@@ -8,7 +8,8 @@ export const workName: Record<Work, string> = {
   NEW: 'Sin empezar', ACTIVE: 'En curso', PARKED: 'Aparcado', REVIEW: 'Pendiente de repaso',
 };
 export const schemeName: Record<Scheme, string> = {
-  GENERIC: 'Genérica', COUNT: 'Número de casos', SENTINEL: 'Centinela', EOF: 'Fin de entrada (EOF)', SINGLE: 'Caso único',
+  GENERIC: 'Sin determinar (neutra)', COUNT: 'Número de casos', SENTINEL: 'Centinela simple',
+  SENTINEL_MULTI: 'Centinela doble (pareja)', EOF: 'Hasta fin de entrada (EOF)', SINGLE: 'Caso único',
 };
 export const originName: Record<Origin, string> = {
   PUBLIC: 'Muestra pública', PERSONAL: 'Personal', VALIDATED: 'Adicional validada', PROPOSED: 'Propuesta pendiente',
@@ -81,6 +82,6 @@ export function CodeDiff({ before, after }: { before: string; after: string }) {
   </span>)}</pre>;
 }
 
-export function ProblemLink({ id, children }: PropsWithChildren<{ id: number }>) {
-  return <a className="inline-link" href={`#/reto/${id}`}>{children ?? `Reto #${id}`} <ArrowRight size={15} /></a>;
+export function ProblemLink({ id, children, review = false }: PropsWithChildren<{ id: number; review?: boolean }>) {
+  return <a className="inline-link" href={`#/reto/${id}${review ? '?repaso=1' : ''}`}>{children ?? `Reto #${id}`} <ArrowRight size={15} /></a>;
 }

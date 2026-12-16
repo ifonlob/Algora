@@ -82,6 +82,53 @@ class BktTest {
     }
 
     @Test
+    void subnormalPositiveMassesUseExactBinaryOracles() {
+        double min = Double.MIN_VALUE;
+        // p=MIN, T=0, G=1, S=0.5, fallo: a=S=1/2, b=1-G=0; num=p/2>0 exacto, q=1 ⇒ 1.0.
+        // En double, MIN*0.5 redondea a 0 y el denominador parecería cero.
+        assertThat(Bkt.update(new Bkt.Params(0.30, 0.0, 1.0, 0.5), min, false)).isEqualTo(1.0);
+        // p=0 exacto en el mismo caso: probabilidad cero exacta, se rechaza.
+        assertThatIllegalArgumentException().isThrownBy(
+                () -> Bkt.update(new Bkt.Params(0.30, 0.0, 1.0, 0.5), 0.0, false));
+        // p=3/4, T=1/4, G=MIN, S=1, acierto: a=1-S=0, b=MIN; q=0/(MIN/4)=0 ⇒ p'=T=1/4.
+        // En double, (1-p)*G = MIN/4 redondea a 0. Con G=0 exacto sí se rechaza.
+        assertThat(Bkt.update(new Bkt.Params(0.30, 0.25, min, 1.0), 0.75, true)).isEqualTo(0.25);
+        assertThatIllegalArgumentException().isThrownBy(
+                () -> Bkt.update(new Bkt.Params(0.30, 0.25, 0.0, 1.0), 0.75, true));
+        // p=j*MIN, T=0, G=S=1/2: a=b=1/2 en acierto y en fallo ⇒ q=p y p'=p exactamente.
+        for (int j : new int[] {1, 2, 3, 5, 7}) {
+            double p = j * min;
+            var params = new Bkt.Params(0.30, 0.0, 0.5, 0.5);
+            assertThat(Bkt.update(params, p, true)).isEqualTo(p);
+            assertThat(Bkt.update(params, p, false)).isEqualTo(p);
+        }
+    }
+
+    @Test
+    void subnormalSweepJ1To64KeepsExactIdentity() {
+        var params = new Bkt.Params(0.30, 0.0, 0.5, 0.5);
+        for (int j = 1; j <= 64; j++) {
+            double p = j * Double.MIN_VALUE;
+            assertThat(Bkt.update(params, p, true)).isEqualTo(p);
+            assertThat(Bkt.update(params, p, false)).isEqualTo(p);
+        }
+    }
+
+    @Test
+    void replayShortPrefixesMatchExactOraclesAndEmptyIsEmpty() {
+        assertThat(Bkt.replay(SYNTHETIC, List.of())).isEmpty();
+        var collapsing = new Bkt.Params(Double.MIN_VALUE, 0.0, 1.0, 0.5);
+        assertThat(Bkt.replay(collapsing, List.of(false))).containsExactly(1.0);
+        assertThat(Bkt.replay(collapsing, List.of(false, true))).containsExactly(1.0, 1.0);
+        var identity = new Bkt.Params(Double.MIN_VALUE, 0.0, 0.5, 0.5);
+        assertThat(Bkt.replay(identity, List.of(true, false, true)))
+                .containsExactly(Double.MIN_VALUE, Double.MIN_VALUE, Double.MIN_VALUE);
+        var toTransition = new Bkt.Params(0.75, 0.25, Double.MIN_VALUE, 1.0);
+        assertThat(Bkt.replay(toTransition, List.of(true))).containsExactly(0.25);
+        assertThat(Bkt.replay(toTransition, List.of(true, true))).containsExactly(0.25, 0.25);
+    }
+
+    @Test
     void replayIsDeterministicAndDoesNotMutateInput() {
         var outcomes = new ArrayList<>(List.of(true, false, true, true, false, true));
         var first = Bkt.replay(SYNTHETIC, outcomes);

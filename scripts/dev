@@ -45,7 +45,7 @@ env -i PATH="$PATH" XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}" \
 pids+=("$!")
 
 LOGGING_FILE_NAME="$backend_log" LOGGING_THRESHOLD_CONSOLE=OFF \
-    java -jar backend/target/retolab-0.1.0.jar &
+    java -jar backend/target/retolab-1.0.0.jar &
 backend_pid=$!
 pids+=("$backend_pid")
 

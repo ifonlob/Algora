@@ -6,7 +6,10 @@ import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
 import java.util.UUID;
 import org.springframework.stereotype.Service;
 
@@ -17,7 +20,16 @@ import org.springframework.stereotype.Service;
  * sesiones de repaso cerradas con valoración explícita ({@code review=true},
  * {@code finished_at} no nulo y {@code review_rating} no nulo en
  * {@code practice_session}), en orden determinista {@code finished_at ASC,
- * id ASC}. Las sesiones cerradas sin valoración no cuentan ni se convierten:
+ * id ASC} —el desempate por UUID compara los 128 bits sin signo, como ordena
+ * PostgreSQL (el {@code ORDER BY finished_at ASC, id ASC} de {@link #readState}),
+ * no el orden con signo de {@code UUID.compareTo}—. Solo cuentan las
+ * valoraciones estrictamente anteriores al corte declarado: una valoración es
+ * disponible en la foto si y solo si {@code finishedAt < computedAt}; la
+ * igualdad exacta queda excluida, con la misma semántica estricta que
+ * {@code TemporalEvaluation} (una evidencia solo se revela cuando
+ * {@code availableAt} es estrictamente anterior a {@code predictAt}). Las
+ * sesiones cerradas sin valoración —y las futuras o en el corte— no cuentan
+ * ni se convierten: el corte no borra filas, solo las deja fuera de la foto.
  * nunca se deriva un grado de tiempo, muestras ni resultados (R-604).
  * Mapeo de grados a FSRS: el de la propia librería, fijado en
  * {@link Learning.ReviewRating#fsrsRating} —AGAIN=1, HARD=2, GOOD=3,
@@ -82,6 +94,20 @@ class FsrsShadow {
     private static final double DIFFICULTY_MIN = 1.0;
     private static final double DIFFICULTY_MAX = 10.0;
 
+    /**
+     * Orden de PostgreSQL para {@code uuid}: comparación byte a byte sin signo
+     * (equivale a comparar la representación textual hex). Difiere de
+     * {@code UUID.compareTo}, que compara los bits con signo: p. ej.
+     * {@code 8000…} es posterior a {@code 0000…} en PostgreSQL y anterior con
+     * signo. Es el orden que ya aplica el {@code ORDER BY finished_at, id} de
+     * {@link #readState} en la base de datos.
+     */
+    static final Comparator<UUID> PG_UUID_ORDER = (left, right) -> {
+        int byMajor = Long.compareUnsigned(left.getMostSignificantBits(), right.getMostSignificantBits());
+        return byMajor != 0 ? byMajor
+                : Long.compareUnsigned(left.getLeastSignificantBits(), right.getLeastSignificantBits());
+    };
+
     /** Parámetros versionados de la política: retención objetivo y los 34 W por defecto (efectivos tras el recorte del núcleo). */
     record PolicyParams(double desiredRetention, List<Double> parameters) {
         PolicyParams {
@@ -138,9 +164,13 @@ class FsrsShadow {
 
     /**
      * Replay puro y determinista: ordena por instante de cierre y desempata
-     * por id de sesión, aplica {@code initState}/{@code nextState} con la
-     * guarda anti-NaN y deriva la propuesta. Sin BD y sin reloj: {@code
-     * computedAt} es el corte declarado por el llamante.
+     * por id de sesión con el orden sin signo de PostgreSQL ({@link #PG_UUID_ORDER}),
+     * aplica {@code initState}/{@code nextState} con la guarda anti-NaN y deriva
+     * la propuesta. Sin BD y sin reloj: {@code computedAt} es el corte declarado
+     * por el llamante y es <b>estricto</b> —una valoración solo entra en la foto
+     * si {@code finishedAt} es estrictamente anterior a {@code computedAt}; una
+     * valoración exactamente en {@code computedAt} (o posterior) se excluye de
+     * estado, propuesta y conteos, sin borrar la sesión original—.
      */
     static ProblemShadow replay(int problemId, List<RatedReview> rated, LocalDate reviewAt,
                                 OffsetDateTime computedAt) {
@@ -150,14 +180,16 @@ class FsrsShadow {
         var sorted = new ArrayList<RatedReview>();
         if (rated != null) {
             for (RatedReview review : rated) {
+                // Corte estricto: disponible solo si finishedAt < computedAt.
                 if (review != null && review.sessionId() != null && review.finishedAt() != null
-                        && review.rating() != null) {
+                        && review.rating() != null
+                        && review.finishedAt().toInstant().isBefore(computedAt.toInstant())) {
                     sorted.add(review);
                 }
             }
         }
         sorted.sort(Comparator.comparing((RatedReview review) -> review.finishedAt().toInstant())
-                .thenComparing(RatedReview::sessionId));
+                .thenComparing(RatedReview::sessionId, PG_UUID_ORDER));
         if (sorted.isEmpty()) {
             return new ProblemShadow(problemId, STATUS_SIN_VALORACIONES, 0, null, null, null,
                     null, null, reviewAt, null, null, null, null, computedAt);
@@ -225,45 +257,15 @@ class FsrsShadow {
 
     /**
      * Recalcula el problema desde las sesiones valoradas y reproyecta el
-     * snapshot derivado en la misma transacción. Con proposal usable persiste
+     * snapshot derivado explícitamente (no desde GET), bajo el bloqueo de
+     * generación. Con propuesta usable persiste
      * el upsert por (problema, política) con el {@code computedAt} declarado;
      * sin valoraciones (o con estado no finito) borra un snapshot previo y no
      * persiste nada. Problema ausente del catálogo: 404, como el resto de la API.
      */
     ProblemShadow recompute(int problemId, OffsetDateTime computedAt) {
-        if (computedAt == null) {
-            throw new IllegalArgumentException("El cálculo FSRS en sombra exige un computedAt explícito.");
-        }
-        return db.transaction(() -> {
-            Boolean exists = db.sql.queryForObject("SELECT EXISTS(SELECT 1 FROM problem WHERE id=?)",
-                    Boolean.class, problemId);
-            if (!Boolean.TRUE.equals(exists)) {
-                throw Api.missing("El reto no está en el catálogo. Puedes importarlo por su enlace oficial.");
-            }
-            var stored = db.sql.query("""
-                    SELECT id,finished_at,review_rating FROM practice_session
-                    WHERE problem_id=? AND review AND finished_at IS NOT NULL AND review_rating IS NOT NULL
-                    ORDER BY finished_at ASC, id ASC
-                    """, (row, n) -> new StoredRow(row.getObject("id", UUID.class),
-                    row.getObject("finished_at", OffsetDateTime.class), row.getString("review_rating")),
-                    problemId);
-            var rated = new ArrayList<RatedReview>(stored.size());
-            for (StoredRow row : stored) {
-                Learning.ReviewRating rating;
-                try {
-                    rating = Learning.ReviewRating.parse(row.rating());
-                } catch (IllegalArgumentException unknown) {
-                    // Defensa ante una copia artesanal: el CHECK de V12 solo admite
-                    // los cuatro grados; uno desconocido no se convierte en dato.
-                    continue;
-                }
-                if (rating != null) {
-                    rated.add(new RatedReview(row.sessionId(), row.finishedAt(), rating));
-                }
-            }
-            LocalDate reviewAt = db.one("SELECT review_at FROM study WHERE problem_id=?",
-                    (row, n) -> row.getObject("review_at", LocalDate.class), problemId);
-            ProblemShadow replayed = replay(problemId, rated, reviewAt, computedAt);
+        return db.write(null, () -> {
+            ProblemShadow replayed = readState(problemId, computedAt);
             if (STATUS_CON_PROPUESTA.equals(replayed.status())) {
                 db.sql.update("""
                         INSERT INTO fsrs_shadow_snapshot(problem_id,policy_version,stability,difficulty,
@@ -288,36 +290,102 @@ class FsrsShadow {
         });
     }
 
+    /** Replay sin persistencia para los consumidores que ya tienen una foto del espacio. */
+    ProblemShadow readState(int problemId, OffsetDateTime computedAt) {
+        if (computedAt == null) {
+            throw new IllegalArgumentException("El cálculo FSRS en sombra exige un computedAt explícito.");
+        }
+        Boolean exists = db.sql.queryForObject("SELECT EXISTS(SELECT 1 FROM problem WHERE id=?)",
+                Boolean.class, problemId);
+        if (!Boolean.TRUE.equals(exists)) {
+            throw Api.missing("El reto no está en el catálogo. Puedes importarlo por su enlace oficial.");
+        }
+        var stored = db.sql.query("""
+                SELECT id,finished_at,review_rating FROM practice_session
+                WHERE problem_id=? AND review AND finished_at IS NOT NULL AND review_rating IS NOT NULL
+                ORDER BY finished_at ASC, id ASC
+                """, (row, n) -> new StoredRow(row.getObject("id", UUID.class),
+                row.getObject("finished_at", OffsetDateTime.class), row.getString("review_rating")),
+                problemId);
+        var rated = new ArrayList<RatedReview>(stored.size());
+        for (StoredRow row : stored) {
+            Learning.ReviewRating rating;
+            try {
+                rating = Learning.ReviewRating.parse(row.rating());
+            } catch (IllegalArgumentException unknown) {
+                // Defensa ante una copia artesanal: el CHECK de V12 solo admite
+                // los cuatro grados; uno desconocido no se convierte en dato.
+                continue;
+            }
+            if (rating != null) {
+                rated.add(new RatedReview(row.sessionId(), row.finishedAt(), rating));
+            }
+        }
+        LocalDate reviewAt = db.one("SELECT review_at FROM study WHERE problem_id=?",
+                (row, n) -> row.getObject("review_at", LocalDate.class), problemId);
+        return replay(problemId, rated, reviewAt, computedAt);
+    }
+
     /**
      * Lectura en sombra. Con problema: su estado recalculado (404 si no existe
      * en el catálogo; {@code SIN_VALORACIONES} si existe pero nadie lo valoró).
-     * Sin problema: todos los problemas con valoraciones o snapshot, en orden
-     * de id y acotados a {@link #MAX_PROBLEMS} con {@code totalProblems}/
-     * {@code truncated}. Cada problema se recalcula antes de responder.
+     * Sin problema: todos los problemas con valoraciones disponibles en el
+     * corte estricto, en orden de id y acotados a {@link #MAX_PROBLEMS} con
+     * {@code totalProblems}/{@code truncated} (conteo y límite tras el corte).
+     * Se recalcula sobre una foto de solo lectura sin consultar la caché.
      */
     ShadowReport shadow(Integer problemId, OffsetDateTime computedAt) {
         if (computedAt == null) {
             throw new IllegalArgumentException("El cálculo FSRS en sombra exige un computedAt explícito.");
         }
+        return db.readSnapshot(() -> report(problemId, computedAt));
+    }
+
+    private ShadowReport report(Integer problemId, OffsetDateTime computedAt) {
         if (problemId != null) {
-            ProblemShadow single = recompute(problemId, computedAt);
+            ProblemShadow single = readState(problemId, computedAt);
             return new ShadowReport(MODE, false, VERSION, POLICY, List.of(single), 1, false, computedAt);
         }
-        String universe = """
-                SELECT DISTINCT problem_id FROM practice_session
+        // I2+K2: el universo se acota por el corte estricto ANTES de contar y
+        // limitar, y todas las valoraciones disponibles se leen en una sola
+        // consulta (agrupadas en memoria; replay() reaplica corte y orden
+        // PG_UUID_ORDER). Un reto valorado solo tras el corte no consume plaza.
+        Map<Integer, List<RatedReview>> ratedByProblem = new TreeMap<>();
+        db.sql.query("""
+                SELECT problem_id,id,finished_at,review_rating FROM practice_session
                 WHERE review AND finished_at IS NOT NULL AND review_rating IS NOT NULL
-                UNION
-                SELECT problem_id FROM fsrs_shadow_snapshot
-                WHERE policy_version=? AND rating_count>0
-                """;
-        int total = db.sql.queryForObject("SELECT count(*) FROM (" + universe + ") problems",
-                Integer.class, VERSION);
-        List<Integer> ids = db.sql.query("SELECT problem_id FROM (" + universe + ") problems"
-                + " ORDER BY problem_id LIMIT ?",
-                (row, n) -> row.getInt("problem_id"), VERSION, MAX_PROBLEMS);
-        var problems = new ArrayList<ProblemShadow>(ids.size());
-        for (int id : ids) {
-            problems.add(recompute(id, computedAt));
+                    AND finished_at<?
+                ORDER BY finished_at ASC, id ASC
+                """, (row, n) -> {
+            int id = row.getInt("problem_id");
+            Learning.ReviewRating rating;
+            try {
+                rating = Learning.ReviewRating.parse(row.getString("review_rating"));
+            } catch (IllegalArgumentException unknown) {
+                // Misma defensa que readState ante una copia artesanal: un rating
+                // desconocido no crea problema en el universo ni consume plaza.
+                rating = null;
+            }
+            if (rating != null) {
+                ratedByProblem.computeIfAbsent(id, ignored -> new ArrayList<>())
+                        .add(new RatedReview(row.getObject("id", UUID.class),
+                                row.getObject("finished_at", OffsetDateTime.class), rating));
+            }
+            return null;
+        }, computedAt);
+        Map<Integer, LocalDate> reviewAtByProblem = new HashMap<>();
+        db.sql.query("SELECT problem_id,review_at FROM study",
+                (row, n) -> {
+                    reviewAtByProblem.put(row.getInt("problem_id"),
+                            row.getObject("review_at", LocalDate.class));
+                    return null;
+                });
+        int total = ratedByProblem.size();
+        var problems = new ArrayList<ProblemShadow>(Math.min(MAX_PROBLEMS, total));
+        for (var entry : ratedByProblem.entrySet()) {
+            if (problems.size() >= MAX_PROBLEMS) break;
+            int id = entry.getKey();
+            problems.add(replay(id, entry.getValue(), reviewAtByProblem.get(id), computedAt));
         }
         return new ShadowReport(MODE, false, VERSION, POLICY, problems, total, total > problems.size(), computedAt);
     }

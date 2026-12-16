@@ -1,5 +1,6 @@
 package es.retolab;
 
+import java.sql.SQLException;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
@@ -10,24 +11,26 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Supplier;
+import org.springframework.dao.DataAccessException;
 import org.springframework.stereotype.Service;
 
 /**
  * Comparativa sombra del recomendador híbrido (R-609, política
  * {@code hibrido-v1}) contra las reglas vigentes
- * ({@code recomendaciones-v2}, R-507). Solo lectura: no persiste rankings
- * (sin migración), no escribe {@code study} ni el dashboard y no cambia qué
- * se sugiere. Reutiliza las lecturas sombra existentes de cada modelo; las
- * únicas escrituras derivadas posibles son las que esos propios servicios ya
- * hacen al leer (reproyectar sus snapshots), nunca una nueva.
+ * ({@code recomendaciones-v2}, R-507). La comparativa no persiste rankings,
+ * anclas, snapshots ni fechas: los tres modelos replayan sobre la foto.
  *
  * <p><b>Foto única de datos.</b> Los pools por familia y las sugerencias v2
  * salen de la misma lectura repetible que el dashboard
  * ({@link Learning#hybridSnapshot}), con el mismo universo elegible y el
- * mismo orden base de v2 dentro de cada familia. El híbrido solo reordena
- * dentro de cada categoría (REVIEW antes que REINFORCE/NEXT, como en v2);
- * la sugerencia v2 de la familia es el primer elemento de su pool por
- * construcción y se devuelve al lado del top híbrido para comparar.
+ * mismo orden base de v2 dentro de cada familia —salvo el pool `REVIEW`
+ * híbrido, que la foto extiende con los elegibles sin fecha vigente y con
+ * propuesta FSRS vencida o de hoy, ordenados por fecha efectiva y problema;
+ * la sugerencia v2 de REVIEW sigue siendo la convencional—. El híbrido solo
+ * reordena dentro de cada categoría (REVIEW antes que REINFORCE/NEXT, como en
+ * v2); la sugerencia v2 de la familia se devuelve al lado del top híbrido
+ * para comparar.
  *
  * <p><b>Qué dato alimenta cada factor y por qué no se solapan</b> (un mismo
  * dato no cuenta dos veces; cada factor usa una sola fuente por candidato):
@@ -74,6 +77,7 @@ import org.springframework.stereotype.Service;
 class HybridShadow {
     static final String MODE = "shadow";
     static final int MAX_PER_FAMILY = 200;
+    private static final int MAX_SNAPSHOT_ATTEMPTS = 3;
 
     record Weights(double necesidad, double adecuacion, double repaso, double novedad, double objetivo, double grafoPrerrequisitos) {}
 
@@ -96,11 +100,16 @@ class HybridShadow {
         }
     }
 
+    record DashboardSnapshot(Learning.Workspace workspace, Learning.Dashboard baseline, ShadowReport report,
+                             long closedSessions, long choices) {}
+
     private final Db db;
     private final Learning learning;
     private final Catalog catalog;
     private final BktShadow bktShadow;
     private final EloShadow eloShadow;
+    // Residual solo por compatibilidad de cableado: no se lee. La única
+    // fuente FSRS del ranking es el mapa de la foto (HybridSnapshot.fsrsByProblem).
     private final FsrsShadow fsrsShadow;
     private final PrerequisiteGraph graph;
 
@@ -127,37 +136,59 @@ class HybridShadow {
         if (computedAt == null) {
             throw new IllegalArgumentException("La comparativa híbrida en sombra exige un computedAt explícito.");
         }
-        return db.transaction(() -> {
-            db.sql.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
-            var effective = db.sql.queryForObject("SELECT transaction_timestamp()",
-                    (rs, n) -> rs.getObject(1, OffsetDateTime.class)).withOffsetSameInstant(ZoneOffset.UTC);
-            var report = compute(effective);
-            return report;
+        return readWithRetry(() -> compute(db.snapshotTime()));
+    }
+
+    /** Preferencias, datos convencionales y ranking pertenecen a la misma generación y foto. */
+    DashboardSnapshot dashboardSnapshot() {
+        return readWithRetry(() -> {
+            var workspace = learning.workspace();
+            var baseline = learning.dashboard();
+            var report = Hybrid.VERSION.equals(workspace.preferences().recommender())
+                    ? compute(db.snapshotTime()) : null;
+            // En la misma foto repetible: cerrar una sesión (aunque no cree
+            // evidencia elegible) debe cambiar la identidad de la decisión.
+            long closedSessions = db.sql.queryForObject(
+                    "SELECT count(*) FROM practice_session WHERE finished_at IS NOT NULL", Long.class);
+            // Una elección consume la oferta aunque no cambie ninguna señal.
+            long choices = db.sql.queryForObject("SELECT count(*) FROM adaptive_choice", Long.class);
+            return new DashboardSnapshot(workspace, baseline, report, closedSessions, choices);
         });
     }
 
-    private ShadowReport compute(OffsetDateTime computedAt) {
+    private <T> T readWithRetry(Supplier<T> operation) {
+        for (int attempt = 1; ; attempt++) {
+            try {
+                return db.readSnapshot(operation);
+            } catch (DataAccessException failure) {
+                // Solo SQLSTATE 40001 permite repetir la foto completa tras el rollback.
+                if (attempt == MAX_SNAPSHOT_ATTEMPTS
+                        || !(failure.getMostSpecificCause() instanceof SQLException sql)
+                        || !"40001".equals(sql.getSQLState())) throw failure;
+            }
+        }
+    }
+
+    ShadowReport compute(OffsetDateTime computedAt) {
         var snapshot = learning.hybridSnapshot(computedAt);
         LocalDate today = computedAt.withOffsetSameInstant(ZoneOffset.UTC).toLocalDate();
+        // Identidad canónica en ambos lados (corrección H): el objetivo
+        // «Bucles» coincide con un primario «bucles»; lo desconocido se
+        // identifica por su texto normalizado.
         Set<String> goalConcepts = snapshot.preferences().concepts() == null
-                ? Set.of() : new HashSet<>(snapshot.preferences().concepts());
+                ? Set.of() : snapshot.preferences().concepts().stream()
+                        .map(Taxonomy.INSTANCE::conceptIdentity).collect(java.util.stream.Collectors.toSet());
 
         // Una lectura por modelo dueño, reutilizando sus servicios sombra.
-        var elo = eloShadow.shadow();
+        var elo = eloShadow.readSnapshot(computedAt);
         Double eloRating = elo.counts().applied() == 0 ? null : elo.rating();
         Map<String, Double> necesidadByConcept = new HashMap<>();
         for (Learning.HybridSource source : snapshot.candidates()) {
             necesidadByConcept.computeIfAbsent(source.primaryConcept(), concept -> necesidad(concept));
         }
-        Map<Integer, FsrsShadow.ProblemShadow> fsrsByProblem = new HashMap<>();
-        for (Learning.HybridSource source : snapshot.candidates()) {
-            // FSRS solo se consulta donde falta la fecha vigente: es el fallback
-            // documentado y evita reproyectar snapshots sin necesidad.
-            if (source.reviewAt() == null) {
-                fsrsByProblem.computeIfAbsent(source.problemId(),
-                        problemId -> fsrsShadow.recompute(problemId, computedAt));
-            }
-        }
+        // K1: la foto ya calculó una vez el mapa FSRS de los elegibles sin
+        // fecha vigente; aquí solo se consume, sin releer por candidato.
+        Map<Integer, FsrsShadow.ProblemShadow> fsrsByProblem = snapshot.fsrsByProblem();
 
         Map<String, List<Hybrid.Candidate>> candidatesByFamily = new LinkedHashMap<>();
         for (String family : Hybrid.FAMILY_ORDER) {
@@ -200,15 +231,19 @@ class HybridShadow {
         }
         Double repaso = effectiveDue == null ? null : Hybrid.reviewUrgency(today, effectiveDue);
         Double novedad = coldStart ? null : Hybrid.novelty(source.lastActivityAt(), today);
-        Double objetivo = goalConcepts.isEmpty() ? null : (goalConcepts.contains(source.primaryConcept()) ? 1.0 : 0.0);
+        Double objetivo = goalConcepts.isEmpty() ? null
+                : (goalConcepts.contains(Taxonomy.INSTANCE.conceptIdentity(source.primaryConcept())) ? 1.0 : 0.0);
         return new Hybrid.Candidate(source.problemId(), source.title(), source.family(),
                 source.primaryConcept(), source.baseOrder(), necesidad, adecuacion, repaso, novedad, objetivo, preparation, true);
     }
 
     /** 1 − maestría BKT del concepto; AUSENTE (null) si no hay observaciones elegibles BKT. */
     private Double preparation(String concept) {
-        if (Taxonomy.INSTANCE.conceptByName(concept).isEmpty()) return null;
-        var direct = graph.readiness(concept).prerequisites().stream()
+        // Resolución canónica (id, nombre exacto o normalizado) vía Taxonomy/BktShadow:
+        // una variante «bucles» prepara igual que «Bucles»; «Bucles simples» no resuelve.
+        var canonical = Taxonomy.INSTANCE.resolveReference(concept);
+        if (canonical.isEmpty()) return null;
+        var direct = graph.readiness(canonical.get().name()).prerequisites().stream()
                 .filter(PrerequisiteGraph.PrerequisiteReadiness::direct).toList();
         if (direct.isEmpty() || direct.stream().anyMatch(p ->
                 p.evidenceState() == PrerequisiteGraph.EvidenceState.SIN_DATOS)) return null;
@@ -220,7 +255,8 @@ class HybridShadow {
         if (concept == null || concept.isBlank() || concept.length() > Catalog.MAX_CONCEPT_LENGTH) {
             return null;
         }
-        BktShadow.State state = bktShadow.recompute(concept);
+        // BktShadow agrupa por el nombre canónico de la variante recibida.
+        BktShadow.State state = bktShadow.readState(Taxonomy.INSTANCE.canonicalName(concept));
         if (state.observations() == 0) {
             return null;
         }

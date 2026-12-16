@@ -40,7 +40,18 @@ import org.springframework.stereotype.Service;
  * {@code CON_EVIDENCIA} si existe al menos una observación elegible de
  * aplicación (misma constante SQL de elegibilidad que BKT en
  * {@link BktShadow#ELIGIBLE}: INCLUDED revisada, concepto congelado y
- * categoría AUTONOMOUS/ASSISTED; REVIEW no cuenta), {@code SIN_EVIDENCIA} si
+ * categoría AUTONOMOUS/ASSISTED; REVIEW no cuenta), con los conteos
+ * deduplicados como la proyección BKT (corrección H: el testigo repetido o
+ * las sesiones solapadas del mismo reto cuentan una sola vez). Coma explícita
+ * (P3b, semántica fijada por test): la deduplicación es la misma proyección
+ * ciega al concepto que la sombra —por reto, no por (reto, testigo,
+ * concepto)—, así que un testigo o una sesión solapada compartidos entre
+ * DOS conceptos del mismo reto los consume la primera fila y el segundo
+ * concepto puede perder su único elegible/atribuible y bajar de estado
+ * (CON_EVIDENCIA → SIN_DATOS en el caso límite); fuera de ese caso, la
+ * deduplicación solo corrige duplicados del mismo concepto y el estado no
+ * cambia. Ambas proyecciones acuerdan por construcción: el mismo testigo
+ * nunca es evidencia de dos conceptos a la vez. {@code SIN_EVIDENCIA} si
  * hay observaciones atribuibles por ese concepto congelado pero ninguna
  * elegible, y {@code SIN_DATOS} si no hay ninguna observación atribuible.
  * Lo desconocido es {@code SIN_DATOS}, nunca un falso ni un bloqueo: ningún
@@ -335,6 +346,8 @@ class PrerequisiteGraph {
                 }
             }
         }
+        Map<String, Long> eligibleCounts = deduplicatedCounts(true);
+        Map<String, Long> attributableCounts = deduplicatedCounts(false);
         List<PrerequisiteReadiness> prerequisites = new ArrayList<>();
         for (String id : topologicalOrder) {
             Integer dist = distance.get(id);
@@ -342,7 +355,8 @@ class PrerequisiteGraph {
                 continue;
             }
             var node = byId.get(id);
-            Counts counts = countsFor(node.name());
+            Counts counts = new Counts(eligibleCounts.getOrDefault(node.name(), 0L),
+                    attributableCounts.getOrDefault(node.name(), 0L));
             EvidenceState state = counts.eligible() > 0 ? EvidenceState.CON_EVIDENCIA
                     : counts.attributable() > 0 ? EvidenceState.SIN_EVIDENCIA
                     : EvidenceState.SIN_DATOS;
@@ -354,28 +368,40 @@ class PrerequisiteGraph {
                 requested.level(), false, prerequisites);
     }
 
-    private Counts countsFor(String conceptName) {
-        long eligible = value("""
-                SELECT count(*) FROM learning_observation
-                WHERE concept=? AND (""" + BktShadow.ELIGIBLE + ")",
-                conceptName);
-        long attributable = value("""
-                SELECT count(*) FROM learning_observation WHERE concept=?
-                """, conceptName);
-        return new Counts(eligible, attributable);
-    }
+    private record CountRow(String concept, BktShadow.ProjectionRow projection) {}
 
-    private long value(String query, String conceptName) {
-        Long count = db.sql.queryForObject(query, Long.class, conceptName);
-        return count == null ? 0L : count;
-    }
-
-    /** Vocabulario canónico por id o por nombre exacto; el anexo provisional no resuelve. */
-    private Optional<Taxonomy.Concept> resolve(String reference) {
-        if (reference == null || reference.isBlank()) {
-            return Optional.empty();
+    /**
+     * Conteos deduplicados por nombre CANÓNICO (corrección H): una observación
+     * congelada «bucles» cuenta para «Bucles» (Taxonomy.resolveReference);
+     * «Bucles simples» no mapea y cuenta solo para su propio texto. El conteo
+     * elegible se deduplica sobre el universo elegible y el atribuible sobre
+     * todas las filas con concepto, ambos con la misma
+     * {@link BktShadow#deduplicatedKeep} de la sombra (mismo testigo o sesiones
+     * solapadas/tocándose del mismo reto cuentan una sola vez). La deduplicación
+     * es ciega al concepto —una fila de otro concepto del mismo reto puede
+     * consumir el testigo/grupo—, igual que en la sombra; véase la coma de la
+     * clase (P3b). Las filas conservan su texto original.
+     */
+    private Map<String, Long> deduplicatedCounts(boolean eligibleOnly) {
+        String where = eligibleOnly
+                ? " WHERE concept IS NOT NULL AND (" + BktShadow.ELIGIBLE + ")"
+                : " WHERE concept IS NOT NULL";
+        var rows = db.sql.query("""
+                SELECT problem_id,started_at,finished_at,concept,evidence
+                """ + BktShadow.ACTIVE_WINDOWS + where + """
+                 ORDER BY finished_at ASC, session_id ASC
+                """, (row, n) -> new CountRow(row.getString("concept"), BktShadow.projection(db, row)));
+        boolean[] keep = BktShadow.deduplicatedKeep(rows.stream().map(CountRow::projection).toList());
+        Map<String, Long> counts = new HashMap<>();
+        for (int i = 0; i < rows.size(); i++) {
+            if (keep[i]) counts.merge(taxonomy.canonicalName(rows.get(i).concept()), 1L, Long::sum);
         }
-        return taxonomy.conceptById(reference).or(() -> taxonomy.conceptByName(reference));
+        return counts;
+    }
+
+    /** Vocabulario canónico por id, nombre exacto o nombre normalizado; el anexo provisional no resuelve. */
+    private Optional<Taxonomy.Concept> resolve(String reference) {
+        return taxonomy.resolveReference(reference);
     }
 
     private Taxonomy.Concept resolveOrThrow(String reference) {

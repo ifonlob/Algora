@@ -99,6 +99,61 @@ class BktEvaluatorTest {
     }
 
     @Test
+    void bandsOfSingleClassCohortAreNeverSupportedButKeepCounts() {
+        // 80 aciertos: cohorte completa monocalse ⇒ ninguna banda supported,
+        // sin media ni tasa publicadas, aunque la banda 9 tenga n=57.
+        var allCorrect = new ArrayList<BktEvaluator.Scored>();
+        for (int i = 0; i < 57; i++) allCorrect.add(new BktEvaluator.Scored(0.95, 0.5, true));
+        for (int i = 0; i < 23; i++) allCorrect.add(new BktEvaluator.Scored(0.85, 0.5, true));
+        var bands = BktEvaluator.bands(allCorrect);
+        var high = bands.get(9);
+        assertThat(high.n()).isEqualTo(57);
+        assertThat(high.correct()).isEqualTo(57);
+        assertThat(high.supported()).isFalse();
+        assertThat(high.meanModelPrediction()).isNull();
+        assertThat(high.observedRate()).isNull();
+        assertThat(bands).allSatisfy(b -> {
+            assertThat(b.supported()).isFalse();
+            assertThat(b.meanModelPrediction()).isNull();
+            assertThat(b.observedRate()).isNull();
+        });
+        assertThat(bands.stream().mapToInt(BktEvaluator.Band::n).sum()).isEqualTo(80);
+
+        // Espejo: 80 fallos, cohorte monocalse ⇒ tampoco hay soporte en ninguna banda.
+        var allIncorrect = new ArrayList<BktEvaluator.Scored>();
+        for (int i = 0; i < 57; i++) allIncorrect.add(new BktEvaluator.Scored(0.05, 0.5, false));
+        for (int i = 0; i < 23; i++) allIncorrect.add(new BktEvaluator.Scored(0.15, 0.5, false));
+        var lowBands = BktEvaluator.bands(allIncorrect);
+        assertThat(lowBands.get(0).n()).isEqualTo(57);
+        assertThat(lowBands.get(0).correct()).isZero();
+        assertThat(lowBands).allSatisfy(b -> {
+            assertThat(b.supported()).isFalse();
+            assertThat(b.meanModelPrediction()).isNull();
+            assertThat(b.observedRate()).isNull();
+        });
+    }
+
+    @Test
+    void bandsOfMixedCohortCanSupportMonochromeBandWithEnoughN() {
+        // Ambas clases en la cohorte (30 aciertos + 1 fallo): la banda 9 es
+        // monocalse ella sola, pero con n>=30 sí puede estar supported.
+        var scored = new ArrayList<BktEvaluator.Scored>();
+        for (int i = 0; i < 30; i++) scored.add(new BktEvaluator.Scored(0.95, 0.5, true));
+        scored.add(new BktEvaluator.Scored(0.05, 0.5, false));
+
+        var bands = BktEvaluator.bands(scored);
+        var high = bands.get(9);
+        assertThat(high.n()).isEqualTo(30);
+        assertThat(high.correct()).isEqualTo(30);
+        assertThat(high.supported()).isTrue();
+        assertThat(high.meanModelPrediction()).isCloseTo(0.95, offset(1e-12));
+        assertThat(high.observedRate()).isEqualTo(1.0);
+        // La banda con n<30 sigue sin soporte aunque la cohorte sea mixta.
+        assertThat(bands.get(0).supported()).isFalse();
+        assertThat(bands.get(0).observedRate()).isNull();
+    }
+
+    @Test
     void predictionsOutsideUnitIntervalAreRejected() {
         assertThatIllegalArgumentException().isThrownBy(
                 () -> BktEvaluator.metrics(List.of(new BktEvaluator.Scored(1.01, 0.5, true))));

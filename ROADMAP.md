@@ -346,6 +346,9 @@ Roles: ai-engineer, research, backend, database, frontend, QA. Requisitos F-002,
 | R-610 | EN CURSO — infraestructura en `feature/r-609-senales`: cortes estrictos `availableAt < predictAt` para BKT/Elo/FSRS con Brier/log loss frente a referencia determinista, comparación de rankings congelados por pares informativos y captura inmutable de decisiones/elecciones (V14) con copia v4; escenarios sintéticos identificados y abstención sin soporte. No HECHA: sin datos reales suficientes no hay conclusión de eficacia (deciden R-607/R-611). | P2 / L | R-602, R-608, R-605, R-609 |
 | R-611 | EN CURSO — activación experimental en `feature/activacion-motor-adaptativo`: `hibrido-v2` como recomendador principal predeterminado (`GET /learning/experiment/dashboard/main` compone Inicio/Plan/Progreso desde el ranking híbrido, con `recomendaciones-v2` de referencia y fallback visible por familia, captura idempotente de la decisión mostrada y sugerencia extra de repaso FSRS sin tocar `study.review_at`); selector reversible en el plan (`Preferences.recommender`, defecto híbrido). No HECHA: activación experimental autorizada por el propietario sin eficacia demostrada; R-607 sigue decidiendo la continuidad con datos. | P2 / L | R-509, R-603, R-609, R-610, R-607 |
 
+Seguimiento de R-105 y R-611: [regresión del flujo de práctica](docs/verificacion.md#flujo-de-práctica-tras-astra). R-607 permanece pendiente de validación empírica.
+R-609/R-611: [cambio entre recomendaciones y evidencias durante pausas](docs/verificacion.md#cambio-entre-recomendaciones-2026-12-16).
+
 ### Secuencia de PR del motor adaptativo
 
 Cada fila tiene una rama desde `develop` y un PR revisable. La rama se abre
@@ -364,6 +367,26 @@ en el plan o el progreso. Véase [política y referencias](docs/learning-engine.
 | 6 | `feature/r-609-recomendador-hibrido` | Candidatos y categorías auditables, ranking determinista, razones derivadas de datos, respaldo del recomendador vigente. |
 | 7 | `feature/r-610-evaluacion-modelos` | Reproducción sintética aislada; evaluación temporal con recuentos, línea base y resultados «no concluyente» cuando falten datos. |
 | 8 | `feature/r-611-experiencia-adaptativa` | Inicio, Progreso, Plan, Cuaderno y Ajustes consumen datos reales; sin pistas involuntarias; Playwright, accesibilidad y vuelta al plan base. |
+
+### Estabilización del motor adaptativo activo
+
+`hibrido-v2` permanece como motor predeterminado; `recomendaciones-v2` sigue
+como referencia y respaldo operativo. La estabilización corrige defectos de
+R-501/R-506/R-507/R-509/R-511 y R-601–R-611; no valida eficacia ni recalibra los modelos.
+
+| Fase | Rama e incidencia | Base y puerta de aceptación |
+|---|---|---|
+| 1 · Elo y concurrencia | [`fix/adaptive-elo-concurrency` · #55](https://github.com/ifonlob/Algora/issues/55) · INTEGRADA (PR #61, merge `726195d`) | `origin/develop` con #54. PostgreSQL 17: regresión roja/verde, ráfagas con y sin nueva evidencia, huellas personales, restauración y primera sesión. |
+| 2 · Decisiones y sesiones | [`fix/adaptive-decision-integrity` · #56](https://github.com/ifonlob/Algora/issues/56) · INTEGRADA (PR #62, merge `de129a7`) | Fase 1 integrada. Oferta visible congelada, trazabilidad hasta evaluación y sesiones/repasos verificados en Playwright. |
+| 3 · FSRS-7 temporal | [`fix/fsrs-review-consistency` · #57](https://github.com/ifonlob/Algora/issues/57) · INTEGRADA (PR #63, merge `d1142c9`) | Fases 1–2 integradas. Propuesta vencida elegible, corte y orden reproducibles, calendario convencional intacto. |
+| 4 · Evidencia y evaluación | [`fix/adaptive-evidence-evaluation` · #58](https://github.com/ifonlob/Algora/issues/58) · INTEGRADA (PR #64, merge `a87b522`) | Fases 1–3 integradas. Propiedades, oráculos y evaluación sin fuga ni afirmaciones de eficacia sin soporte. |
+| 5 · Copia y reconstrucción | [`fix/adaptive-backup-integrity` · #59](https://github.com/ifonlob/Algora/issues/59) · INTEGRADA (PR #65, merge `8e345ec`) | Fases 1–4 integradas. Exportación, rechazo sin efectos, compatibilidad y equivalencia tras restaurar en PostgreSQL 17. |
+| 6 · Selección e interfaz | [`fix/adaptive-selection-ux` · #60](https://github.com/ifonlob/Algora/issues/60) · EN CURSO | Fases 1–5 integradas. Elegibilidad y orden reproducibles, errores y estados vacíos diferenciados, accesibilidad, flujo completo de práctica con AC oficial versionado y recorridos de navegador. |
+
+Cada fase abre una PR hacia `develop` desde la base comprobada, con
+`scripts/task check`, revisión independiente y CI Gate del HEAD publicado.
+La integración es manual. Las pruebas que escriben, restauran o eliminan
+datos se ejecutan solamente en instancias desechables.
 
 ### Condiciones de investigación
 

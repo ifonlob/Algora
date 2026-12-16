@@ -250,7 +250,8 @@ los registros de versiones anteriores se conservan aparte.
 ## Contrato de la aplicación
 
 La API local está en `/api/v1`. Los cambios requieren
-`X-RetoLab: 1`, JSON y `X-RetoLab-Workspace` (UUID de `GET /workspace`).
+`X-RetoLab: 1` y `X-RetoLab-Workspace` (UUID de `GET /workspace`).
+Los `POST` y `PUT` requieren JSON salvo las dos transiciones sin cuerpo de sesión.
 
 Los GET de listas grandes aceptan `page` a partir de cero. Los errores
 incluyen `code`, `detail` y `diagnosticId`; `409` indica desactualización,
@@ -286,16 +287,65 @@ cuaderno. La versión cambia al guardar; si falta se recibe `428` y, si ya no es
 vigente, `409 preferencias_en_conflicto`. Así, una pestaña abierta no puede
 deshacer un cambio guardado en otra, incluida una revocación del permiso de IA.
 
+**Pausa y reanudación (R-611, V18).** `Session.pausedAt` es un instante
+o `null`. Solo la sesión con `finishedAt` y `pausedAt` nulos es activa en
+el dashboard. `GET /sessions/paused` devuelve todas las pausadas, sin
+paginación, de la pausa más reciente a la más antigua (desempate por UUID).
+`PUT /sessions/{id}/pause` y `PUT /sessions/{id}/resume` requieren la
+generación y cuerpo de longitud cero, sin necesidad de `Content-Type`.
+Devuelven `200` y la misma `Session` actualizada; repetir la transición
+no cambia el instante ni duplica efectos. No escriben borradores,
+revisiones, observaciones ni fechas de repaso. Una elección adaptativa
+sigue pendiente, vinculada a la misma sesión, con su foto inicial intacta.
+
+La escritura bloquea la fila y comprueba la generación (`409 espacio_cambiado`).
+Dos índices parciales garantizan una activa global y una sin terminar
+por `(problem_id, review)`. Sesión desconocida: `404 no_encontrado`.
+`POST /sessions`, `PUT /sessions/{id}/resume` y `PUT /learning/experiment/decisions/{id}/choice`
+aceptan `?previous=<UUID>` tras confirmar el cambio. El bloqueo exclusivo de
+workspace comprueba la activa esperada y agrupa pausa, apertura o reanudación
+y eventual vínculo en una transacción. Un fallo revierte la pausa. El inicio
+usa el instante de la sentencia, posterior a la pausa. Un PUT repetido con
+el destino ya activo valida su identidad sin volver a pausar. Sin parámetro
+se conserva el contrato anterior. Desplegar servidor y cliente juntos.
+
+Pausar o reanudar una cerrada, cerrar una pausada, reanudar con otra activa
+o iniciar una sesión duplicada devuelve `409 conflicto`. Tampoco el
+reintento de una elección adaptativa reanuda implícitamente: hay que
+reanudar por el UUID original.
+
+`practice_session.paused_at` marca la pausa en curso. Al reanudar se
+acumula `[pausa, reanudación)` en `paused_periods` (`tstzmultirange`):
+las ejecuciones solicitadas (`created_at`) o finalizadas (`finished_at`)
+en esos intervalos no sirven de testigo local para esa sesión ni en la
+captura al cierre ni en las consultas de progreso. Un AC declarado durante
+la pausa (`declared_at`) tampoco cuenta en el cierre, aunque se reintente
+después: se conserva el resultado oficial y su operación original. Sin
+`declared_at` se mantiene la regla de fecha de las declaraciones antiguas.
+No se altera `started_at` ni se pierde un testigo anterior.
+Las copias conservan ambos campos en la fila de sesión sin cambiar de
+formato; los ausentes en copias anteriores a V18 se restauran a `NULL`.
+En sesiones sin terminar, la restauración compara `paused_at` y el extremo
+superior del último intervalo con el reloj de PostgreSQL. Una fecha futura
+rechaza la copia con `400 entrada_invalida` y revierte toda la restauración.
+Tras insertar las filas y antes de confirmar, PostgreSQL contrasta cada
+testigo de `learning_observation.evidence` con las pausas de su propia
+sesión. Resuelve `attemptId` mediante `execution_case` aunque se omita
+`executionId`, y `officialId` mediante `official_result`. Si la solicitud
+o finalización de la ejecución, o la declaración del AC, cae en una pausa,
+se rechaza toda la copia con `400 entrada_invalida`, incluso si otro testigo
+es válido. Un `declared_at` histórico nulo se conserva sin inferir un instante.
+
 Al cerrar una sesión de repaso mediante `PUT /sessions/{id}`, hay que enviar el
 código y el lenguaje del editor de repaso. En una sesión ordinaria sigue siendo
 posible cerrar usando el borrador guardado. R-604 añade a ese cierre el campo
 opcional `reviewRating` (`AGAIN`/`HARD`/`GOOD`/`EASY`, solo en repasos):
 contrato completo en la sección de unidad y valoración del repaso.
 
-Precisión del cierre (R-508): un código vacío o solo con espacios se trata como
-ausente —en el repaso devuelve `400 entrada_invalida` con el mismo mensaje y la
-sesión permanece abierta, sin crear revisión ni observación; en la sesión
-ordinaria se usa el borrador guardado en lugar de crear una revisión vacía—.
+Precisión del cierre (R-508, corrección B): un código vacío o solo con espacios
+en el repaso devuelve `400 entrada_invalida` y la sesión permanece abierta,
+sin crear revisión ni observación. En sesión ordinaria solo el código omitido
+o nulo recupera el borrador; el vacío explícito cierra sin revisión.
 El cierre repetido de una sesión ya cerrada sigue devolviendo esa sesión sin
 efectos (sin revisión, sin reprogramación y sin segunda observación R-601), y
 la respuesta al iniciar un repaso no incluye la revisión anterior (`revisionId`
@@ -438,9 +488,11 @@ la fuente única que lo alimenta (sin doble cómputo) están en
 [learning-engine](learning-engine.md#recomendador-híbrido-en-sombra-r-609-implementado-en-rama).
 El factor de grafo (`grafo_prerrequisitos`, R-506) queda diferido por decisión
 de alcance y declarado en `deferredFactors`, sin peso, aunque su código ya
-está en esta base (merge #31 vía `develop`). La lectura reutiliza los servicios sombra BKT/Elo/FSRS (sus
-snapshots derivados pueden reproyectarse al leer, como ya hacen); jamás
-escribe `study`, el dashboard ni un ranking propio. Sin datos reales
+está en esta base (merge #31 vía `develop`). La comparativa reutiliza el
+replay de BKT/Elo/FSRS en una sola foto `REPEATABLE READ READ ONLY`; no
+escribe anclas, snapshots, `study` ni un ranking propio. El dashboard principal
+lee también sus preferencias y referencia convencional en esa foto; captura
+la decisión fuera de ella solo si sigue vigente su generación. Sin datos reales
 suficientes la comparación es mecánica/no concluyente (R-610/R-607 deciden).
 
 El dashboard y el detalle se calculan cada uno en una lectura repetible
@@ -496,8 +548,19 @@ revisiones. El formato es una instantánea privada, no un API de intercambio ni 
 dos espacios. Excluye la caché, los trabajos de importación y la configuración
 secreta. La restauración valida el formato y las relaciones en una transacción;
 `learning_observation` forma parte de `PERSONAL` (espacio vacío y borrado).
+La validación previa a escribir es profunda por versión: coherencia de
+sesión/revisión/lenguaje y tiempos en observaciones, decisión/categoría/
+clasificación según la captura vigente, testigo válido en `execution_case` u
+`official_result` AC de la copia para toda observación `INCLUDED`, `D` y
+`anchor_key` de `elo_anchor` según `elo-v1`/`EloShadow.anchorKey`, y enlaces
+de `practice_session`, `execution_case` y `official_result` al mismo reto u
+a su ejecución/revisión; los campos ausentes en copias viejas se omiten.
 `Backup.restore` considera ocupadas también las preferencias distintas de las
-predeterminadas. Las lee bajo el mismo bloqueo exclusivo de `workspace` que
+predeterminadas —con una excepción: un destino cuya única personalidad sean
+impresiones automáticas mostradas (`adaptive_decision` con captura
+`shown` de `dashboardMain`, sin ninguna elección) no bloquea la restauración
+y esas filas se sustituyen dentro de la misma transacción; una elección o una
+captura explícita sí mantienen el rechazo—. Las lee bajo el mismo bloqueo exclusivo de `workspace` que
 usa el guardado de preferencias. Si el guardado se confirma primero, se
 rechaza la restauración; si la restauración gana, el guardado con la
 generación anterior se rechaza. Los valores predeterminados explícitos se
@@ -566,15 +629,14 @@ Contrato técnico de la taxonomía (el pedagógico, en [learning-engine](learnin
 - **Lectura**: `GET /api/v1/learning/bkt/shadow[?concept=…]` devuelve
   `{mode: "shadow", calibrated: false, policyVersion, params, states[],
   totalConcepts, truncated}` (concepto válido ≤150 caracteres; sin
-  concepto, unión de conceptos elegibles y con snapshot `observations>0`
+  concepto, solo conceptos con observaciones elegibles, en lista
   ordenada y acotada a 200, filtrando conceptos degenerados —blancos o
   >150— para no abortar el listado; `truncated` si el total supera lo
   devuelto). Cada estado lleva mastery, `nextPrediction`, conteos y
-  última observación aplicada. La lectura puede reproyectar el snapshot
-  (escritura derivada) pero con n=0 no persiste nada; como siempre se
-  recalcula antes de responder, un snapshot rancio se autocorrige en la
-  siguiente lectura. Sin frontend en este incremento; no toca dashboard,
-  progreso ni repasos.
+  última observación aplicada. El GET recalcula en una foto de solo
+  lectura, sin consultar ni modificar la caché. `computedAt` identifica
+  el cálculo de la respuesta cuando hay observaciones (si no, `null`).
+  Solo la materialización interna explícita puede modificar la caché.
 
 ### Señales estáticas léxicas (R-606)
 
@@ -694,38 +756,44 @@ Contrato técnico (el pedagógico, en
   consume la oportunidad aunque sea «sin ancla» (las siguientes son
   posteriores ignoradas). `REVIEW` y todo `EXCLUDED` fuera: sin negativos
   fiables en v1 (un fallo de compilación no es S=0).
-- **Persistencia**: migración aditiva `V11` crea `elo_anchor` (PK
-  `(problem_id, anchor_key, policy_version)`; nivel y D fijados en el
-  primer uso bajo la huella congelada de la observación —clave
+- **Persistencia**: `elo_anchor` (V11, PK
+  `(problem_id, anchor_key, policy_version)`) conserva nivel y D
+  históricos. Se fija por inserción inmutable en el cierre elegible o
+  la restauración, bajo el bloqueo de generación, nunca al consultar.
+  La huella congelada de la observación es la clave
   preferente `classification_version` (liga el nivel), y solo sin ella
-  `reviewed_source`/`classification_source_version`—) y
-  `elo_shadow_snapshot` (PK `policy_version`; rating, aplicadas, última
-  aplicada, `params` jsonb, `computed_at`). Sin fila de ancla, el nivel
-  se deriva de `Catalog.reviewedLevel` (semántica
+  `reviewed_source`/`classification_source_version`. La tabla
+  `elo_shadow_snapshot` (V11) era una caché derivada; se conserva el
+  esquema, pero no se lee ni se publica el rating global. Sin fila de
+  ancla, para la observación del cierre se usa su clasificación
+  capturada; para las demás se consulta `Catalog.reviewedLevel` (semántica
   `REVIEWED_CLASSIFICATION` de `Catalog`, sin SQL divergente) solo si
   lo congelado liga ese nivel: con `classification_version` presente se
   exige igualdad con la versión vigente (las huellas de fuente solas no
   ligan el nivel y quedan solo como fallback sin versión congelada);
   sin coincidencia no se inventa dificultad. Si el nivel revisado
   cambia **tras** fijar el ancla, el replay usa el ancla fijada para la
-  huella congelada: el historial no se reescribe. Si cambia **antes**
-  del primer uso (también solo el nivel, bajo la misma huella de
+  huella congelada: el historial no se reescribe. Si cambia con el ancla
+  todavía ausente (también solo el nivel, bajo la misma huella de
   fuente), la oportunidad pasa a «sin ancla» en vez de derivar el nivel
   equivocado.
-- **Copia y lectura**: ninguna de las dos tablas entra en la copia v3 y
-  `Backup` las descarta al borrar y al restaurar; tras restaurar v3 se
-  reconstruyen desde la pedagogía restaurada y las huellas congeladas
+- **Copia y lectura**: ninguna de las dos tablas entra en las copias
+  hasta v4 y `Backup` las descarta al borrar/restaurar. La restauración
+  solo vuelve a fijar anclas verificables desde la pedagogía y huellas congeladas
   en las observaciones **si la clasificación revisada no cambió desde
   la captura** (rating, conteos y anclas idénticos, probado en
   PostgreSQL 17). Si cambió solo el nivel, la oportunidad histórica
-  queda «sin ancla» tras restaurar (fallo cerrado, nunca la D nueva). `GET /api/v1/learning/elo/shadow` devuelve
+  queda «sin ancla» tras restaurar (fallo cerrado, nunca la D nueva;
+  la portabilidad del ancla histórica queda para la fase 5).
+  `GET /api/v1/learning/elo/shadow` calcula en una foto
+  `REPEATABLE READ READ ONLY`, sin escribir anclas ni caché, y devuelve
   `{mode:"shadow", calibrated:false, policyVersion, params, rating,
   counts{applied,posteriorIgnored,reviewIgnored,withoutAnchor,excluded},
   bandSupport, problems[], totalProblems, truncated, computedAt}`;
   problemas sin ancla = estimación insuficiente declarada por su conteo,
   nunca con dificultad inventada; listado acotado a 200 (rating y
-  conteos cubren todo el historial); con 0 aplicadas no persiste
-  ninguna fila. Sin frontend; no toca dashboard, progreso ni plan.
+  conteos cubren todo el historial). El híbrido usa el mismo replay en
+  su foto de lectura, sin depender de un rating persistido.
 
 ### Prototipo FSRS en sombra (R-605)
 
@@ -734,20 +802,25 @@ Decisión y semántica completa en [learning-engine](learning-engine.md#prototip
 - **Servicio**: `es.retolab.FsrsShadow` (patrón BKT/Elo). Por problema replaya
   SOLO sesiones de repaso cerradas con valoración explícita (`review=true`,
   `finished_at` y `review_rating` no nulos de `practice_session`), en orden
-  `finished_at ASC, id ASC`: primera valoración `Fsrs7.initState` y siguientes
-  `nextState` con los días calendario UTC entre cierres valorados (entero,
-  mínimo 0; dos el mismo día UTC = 0). Mapeo `AGAIN=1, HARD=2, GOOD=3, EASY=4`
-  (el de la propia librería, `Learning.ReviewRating.fsrsRating`). Las sesiones
-  sin valoración no cuentan ni se convierten en grado.
-- **Reloj controlado**: ningún `now()` en el servicio ni en el replay puro;
-  `computedAt` entra siempre por parámetro (en tests, un instante fijo). El
+  `finished_at ASC, id ASC` con desempate UUID por bytes sin signo (el orden
+  de PostgreSQL, no `UUID.compareTo` con signo): primera valoración
+  `Fsrs7.initState` y siguientes `nextState` con los días calendario UTC entre
+  cierres valorados (entero, mínimo 0; dos el mismo día UTC = 0). Mapeo
+  `AGAIN=1, HARD=2, GOOD=3, EASY=4` (el de la propia librería,
+  `Learning.ReviewRating.fsrsRating`). Las sesiones sin valoración no cuentan
+  ni se convierten en grado. El corte es estricto: solo cuentan las
+  valoraciones con `finishedAt < computedAt` (la igualdad queda excluida, como
+  el `availableAt < predictAt` de `TemporalEvaluation`; las filas se conservan).
+- **Reloj controlado**: ningún `now()` en el servicio ni en el replay puro
+  (verificado por inspección: todo `computedAt` entra por parámetro; en tests,
+  un instante fijo). El
   endpoint `GET /learning/fsrs/shadow` declara como corte la fecha actual del
   servidor y la devuelve en la respuesta. La propuesta se ancla en la fecha
   UTC del último cierre valorado más `max(1, round(intervalo a retención
   objetivo))` días —la redondez ya fijada en `ReviewSimulation`—.
 - **Fallback y comparación**: sin valoraciones, estado `SIN_VALORACIONES`,
   sin propuesta ni fecha inventada (visible al pedir un problema existente; el
-  listado solo incluye problemas con valoraciones o snapshot). Con
+  listado solo incluye problemas con valoraciones). Con
   valoraciones, la respuesta devuelve siempre la propuesta junto al
   `study.review_at` vigente y su `deltaDays` (propuesta − vigente, nulo si
   falta alguno), sin escribir ninguno.
@@ -767,9 +840,9 @@ Decisión y semántica completa en [learning-engine](learning-engine.md#prototip
   `computed_at` sin default de pared). Es una proyección reconstruible fuera
   de la copia v3: `Backup` la descarta al borrar y al restaurar (como BKT/Elo)
   y tras restaurar se reconstruye replayando `practice_session` (probado en
-  PostgreSQL 17). La lectura recalcula antes de responder —nunca lee el
-  snapshot como verdad— y con 0 valoraciones borra el snapshot previo sin
-  persistir filas fantasma.
+  PostgreSQL 17). El GET recalcula en una foto de solo lectura y no usa
+  ni modifica la caché. La materialización interna explícita conserva el
+  bloqueo de generación y elimina una fila previa sin valoraciones.
 - **Lectura**: `GET /api/v1/learning/fsrs/shadow[?problemId=…]` devuelve
   `{mode:"shadow", calibrated:false, policyVersion:"fsrs-v1",
   params{desiredRetention:0.90, parameters[34]}, problems[], totalProblems,
@@ -779,8 +852,13 @@ Decisión y semántica completa en [learning-engine](learning-engine.md#prototip
   `proposedIntervalDays`, `reviewAt`, `deltaDays`, `lastRatedAt`,
   `lastRatedSessionId`, `lastRating`, `computedAt`. Sin problema, listado
   acotado a 200 por `problem_id`; problema ausente `404`, parámetro mal
-  formado `400` (patrón del proyecto). Sin frontend; no toca dashboard,
-  progreso, plan ni `study.review_at`. La paridad binaria `f32` contra el
+  formado `400` (patrón del proyecto). Sin frontend; no toca progreso, plan ni
+  `study.review_at`. La única vía al dashboard es indirecta y en sombra
+  híbrida: `Learning.hybridSnapshot` añade al pool `REVIEW` híbrido (no a la
+  sugerencia v2, que sigue siendo la vigente vencida) los elegibles sin
+  `review_at` con propuesta FSRS vencida o de hoy según el `computedAt` de la
+  foto, ordenados por fecha efectiva y problema; una fecha vigente futura
+  nunca se sustituye por FSRS. La paridad binaria `f32` contra el
   binario ascendente sigue pendiente (sin `cargo`/`rustc` en el entorno) y la
   incorporación se decide en R-607.
 
@@ -911,6 +989,32 @@ Procesamiento en el orden de la petición, con progreso persistido tras cada fic
 - **Lote**: 1..50 ids distintos en rango 100..999999 (mismo patrón que R-204); vacío, exceso, duplicados o ids inválidos → `400` sin escrituras. Cada ficha se evalúa en su propia transacción: estados `PROMOTED|ALREADY_REVIEWED|REJECTED` por ficha, y una rechazada no aborta el lote. El informe del lote no se persiste; lo durable es `classification_change`.
 - **Rechazos** (individual: `400` con código estable `clasificacion_rechazada` y los códigos en el mensaje; ficha inexistente: `404 no_encontrado`; sin escritura parcial): `justificacion_obligatoria`, `justificacion_excedida`, `justificacion_invalida`, `origen_obligatorio`, `sin_fuente_actual`, `estimacion_obsoleta` (hash de la estimación de enunciado no coincidente con el `statementHash` vigente), `clasificacion_obsoleta` (semilla o personal obsoletas en modo `PROVISIONAL`; en `MANUAL` sí cabe corregirlas contra la huella actual), `sin_estimacion_aplicable`, `clasificacion_manual_obligatoria`, `edicion_en_conflicto`, más los códigos de `validateClassification` (`nivel_fuera_de_escala`, `sin_conceptos`, `concepto_desconocido:<texto>`, `prerrequisito_desconocido:<texto>`, `confianza_fuera_de_enum:<texto>`, `prerrequisitos_no_lista`) y las reglas de Bean Validation que el validador no re-chequea (`razon_obligatoria`, `razon_excedida`, `conceptos_excedidos`, `prerrequisitos_excedidos`, `concepto_vacio/excedido`, `prerrequisito_vacio/excedido`, `concepto_duplicado:<texto>`, `prerrequisito_duplicado:<texto>`, `prerrequisitos_obligatorios`). Errores estructurales del JSON (p. ej. un `confidence` fuera del enum al deserializar) son `400 entrada_invalida` de toda la petición, como el resto de la API.
 - **Compatibilidad**: `needsReview`, la precedencia personal&gt;revisada&gt;provisional y la captura R-601 no cambian. La semántica de candidatas replica sobre la foto cruda la misma precedencia y las tres condiciones de obsolescencia de `Catalog` (sin redefinirlas en SQL divergente). Promover no convierte observaciones `EXCLUDED` pasadas en `INCLUDED` (véase [learning-engine](learning-engine.md#revisión-de-clasificaciones-r-502)). No hizo falta índice nuevo (la lista se filtra en memoria sobre filas ordenadas por clave primaria, como el inventario R-203) ni migración V10.
+
+### Proyecciones canónicas, deduplicación y evaluación temporal (fase 4, #58)
+
+Las proyecciones (nunca los hechos) resuelven conceptos con
+`Taxonomy.resolveReference` (id, nombre exacto o normalizado trim/minúsculas/
+sin diacríticos) y deduplican evidencias con `BktShadow.deduplicatedKeep`:
+mismo `attemptId` cuenta una vez y un grupo de sesiones solapadas/tocándose
+del mismo reto lo representa solo su primera observación
+`(finished_at, session_id)`; si el representante no es elegible el grupo no
+aporta. Se aplica en `BktShadow.readState`, en el replay de `EloShadow`
+(las eliminadas por dedup conservan su cubeta en `counts`) y en la extracción
+temporal. `PrerequisiteGraph`/`HybridShadow` consumen la resolución canónica
+(readiness, preparación y necesidad vía BKT). La captura en
+`Learning.captureObservation` lee clasificación, versión, `reviewed_source`
+y `stale` en una sola consulta/foto, sin cambiar su semántica.
+
+`TemporalTrials` alimenta `TemporalEvaluation` desde la persistencia con
+`predictAt=started_at` y `availableAt=finished_at` (sin fuga por
+disponibilidad). Elo solo ancla con fila `elo_anchor` por la
+`classification_version` congelada; sin ella hay abstención
+(`difficulty=null`). FSRS solo con repasos valorados y etiqueta
+`rating != AGAIN`. Contrato HTTP aditivo de solo lectura:
+`GET /api/v1/learning/temporal/{bkt|elo|fsrs}?from=&until=` (ventana como
+`/evaluation`: `from < until` y `until` no futuro; modelo desconocido, 400).
+Sin migración ni persistencia nueva; el soporte insuficiente/monoclase sale
+como `INSUFFICIENT` con métricas nulas.
 
 ## Evolución y decisiones pendientes
 

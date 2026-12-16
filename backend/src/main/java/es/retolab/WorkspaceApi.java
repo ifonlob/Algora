@@ -9,6 +9,7 @@ import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
@@ -35,11 +36,13 @@ class WorkspaceApi {
     private final FsrsShadow fsrsShadow;
     private final HybridShadow hybridShadow;
     private final PrerequisiteGraph prerequisiteGraph;
+    private final TemporalTrials temporalTrials;
 
+    @Autowired
     WorkspaceApi(Catalog catalog, Practice practice, Importer importer, Runs runs, Learning learning, Tutor tutor,
                  Backup backup, CodeRunner runner, ChatProvider chatProvider, ClassificationReview classificationReview,
                  BktShadow bktShadow, BktEvaluation bktEvaluation, EloShadow eloShadow, FsrsShadow fsrsShadow,
-                 HybridShadow hybridShadow, PrerequisiteGraph prerequisiteGraph) {
+                 HybridShadow hybridShadow, PrerequisiteGraph prerequisiteGraph, TemporalTrials temporalTrials) {
         this.catalog = catalog;
         this.practice = practice;
         this.importer = importer;
@@ -56,6 +59,16 @@ class WorkspaceApi {
         this.fsrsShadow = fsrsShadow;
         this.hybridShadow = hybridShadow;
         this.prerequisiteGraph = prerequisiteGraph;
+        this.temporalTrials = temporalTrials;
+    }
+
+    /** Conservado para las pruebas existentes que montan la API sin el servicio temporal. */
+    WorkspaceApi(Catalog catalog, Practice practice, Importer importer, Runs runs, Learning learning, Tutor tutor,
+                 Backup backup, CodeRunner runner, ChatProvider chatProvider, ClassificationReview classificationReview,
+                 BktShadow bktShadow, BktEvaluation bktEvaluation, EloShadow eloShadow, FsrsShadow fsrsShadow,
+                 HybridShadow hybridShadow, PrerequisiteGraph prerequisiteGraph) {
+        this(catalog, practice, importer, runs, learning, tutor, backup, runner, chatProvider, classificationReview,
+                bktShadow, bktEvaluation, eloShadow, fsrsShadow, hybridShadow, prerequisiteGraph, null);
     }
 
     @GetMapping("/workspace")
@@ -289,10 +302,46 @@ class WorkspaceApi {
         return hybridShadow.shadow(OffsetDateTime.now(ZoneOffset.UTC));
     }
 
+    // Evaluación temporal real sin fuga (fase 4, #58): extracción desde las
+    // observaciones/sesiones almacenadas hacia TemporalEvaluation, solo lectura.
+    // Ventana validada como /evaluation: from < until y until no futuro.
+    @GetMapping("/learning/temporal/{model}")
+    TemporalEvaluation.Report temporalEvaluation(@PathVariable String model,
+                                                 @RequestParam OffsetDateTime from,
+                                                 @RequestParam OffsetDateTime until) {
+        if (!from.isBefore(until) || until.isAfter(OffsetDateTime.now())) {
+            throw Api.invalid("El corte debe ser posterior al inicio y no estar en el futuro.");
+        }
+        if (temporalTrials == null) {
+            throw Api.invalid("La evaluación temporal no está disponible.");
+        }
+        return switch (model) {
+            case "bkt" -> temporalTrials.bkt(from, until);
+            case "elo" -> temporalTrials.elo(from, until);
+            case "fsrs" -> temporalTrials.fsrs(from, until);
+            default -> throw Api.invalid("Modelo de evaluación temporal no soportado: " + model);
+        };
+    }
+
     @PostMapping("/sessions")
     @ResponseStatus(HttpStatus.CREATED)
-    Learning.Session startSession(@RequestHeader(Api.WORKSPACE) UUID workspace, @Valid @RequestBody Learning.StartSession request) {
-        return learning.startSession(workspace, request);
+    Learning.Session startSession(@RequestHeader(Api.WORKSPACE) UUID workspace, @RequestParam(required = false) UUID previous,
+                                  @Valid @RequestBody Learning.StartSession request) {
+        return learning.switchSession(workspace, previous, () -> learning.startSession(workspace, request));
+    }
+
+    @GetMapping("/sessions/paused")
+    List<Learning.Session> pausedSessions() { return learning.pausedSessions(); }
+
+    @PutMapping("/sessions/{id}/pause")
+    Learning.Session pauseSession(@PathVariable UUID id, @RequestHeader(Api.WORKSPACE) UUID workspace) {
+        return learning.pauseSession(id, workspace);
+    }
+
+    @PutMapping("/sessions/{id}/resume")
+    Learning.Session resumeSession(@PathVariable UUID id, @RequestHeader(Api.WORKSPACE) UUID workspace,
+                                   @RequestParam(required = false) UUID previous) {
+        return learning.switchSession(workspace, previous, id::equals, () -> learning.resumeSession(id, workspace));
     }
 
     @PutMapping("/sessions/{id}")
@@ -330,7 +379,7 @@ class WorkspaceApi {
 
     @GetMapping("/backup")
     ResponseEntity<JsonNode> export() {
-        return ResponseEntity.ok().header("Content-Disposition", "attachment; filename=\"algora-copia-v3.json\"").body(backup.export());
+        return ResponseEntity.ok().header("Content-Disposition", "attachment; filename=\"algora-copia.json\"").body(backup.export());
     }
 
     @PostMapping("/backup")

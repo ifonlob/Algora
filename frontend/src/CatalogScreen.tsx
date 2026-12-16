@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { ArrowDownToLine, ArrowRight, BookOpen, CalendarClock, ChevronRight, CircleCheck, FolderOpen, Search, Star } from 'lucide-react';
+import { sessionHref, useSessionSwitch } from './SessionSwitch';
+import { ArrowDownToLine, ArrowRight, BookOpen, CalendarClock, ChevronRight, CircleCheck, FolderOpen, RotateCw, Search, Star } from 'lucide-react';
 import { api, message, stored, useRemote, writeStored } from './api';
 import { Chip, Empty, LoadState, Notice, Pagination, ProblemLink, Title, levels, workName } from './ui';
 import type { CatalogPage, Coverage, Dashboard, ImportJob, ProblemDetail, Session, Suggestion, Workspace } from './types';
@@ -18,6 +19,41 @@ function StudyIllustration() {
   </svg>;
 }
 
+const fallbackFamilyNames: Record<string, string> = {
+  REVIEW: 'Repaso', REINFORCE: 'Refuerzo', NEXT: 'Reto siguiente',
+};
+
+/** Texto honesto del respaldo del motor, sin nombres técnicos de excepción. */
+function fallbackNoticeText(families: string[] | undefined): string | null {
+  const normalized = (families ?? []).map(family => family.toUpperCase());
+  if (!normalized.length) return null;
+  const parts: string[] = [];
+  if (normalized.includes('ALL')) {
+    parts.push('El motor adaptativo no está disponible temporalmente; se muestra la recomendación convencional.');
+  } else {
+    const concrete = normalized.filter(family => family in fallbackFamilyNames);
+    if (concrete.length) {
+      parts.push(`Recomendación convencional para ${concrete.map(family => fallbackFamilyNames[family]).join(', ')}: `
+        + 'el motor adaptativo no propuso una alternativa para esa familia.');
+    }
+  }
+  if (normalized.includes('CAPTURA')) {
+    parts.push('La sugerencia adaptativa se muestra, pero no quedó registrada para evaluación; '
+      + 'practicarla desde aquí no la vinculará a esa evaluación.');
+  }
+  return parts.join(' ');
+}
+
+/** Motivo neutro por familia para el modo sin pistas: no nombra conceptos ni niveles. */
+function blindReasonText(suggestion: Suggestion): string {
+  switch (suggestion.family) {
+    case 'REVIEW': return 'Un repaso recomendado para hoy. El motivo concreto está oculto mientras dure el modo sin pistas.';
+    case 'REINFORCE': return 'Una práctica adicional recomendada para hoy. El motivo concreto está oculto mientras dure el modo sin pistas.';
+    case 'NEXT': return 'Un reto siguiente recomendado para hoy. El motivo concreto está oculto mientras dure el modo sin pistas.';
+    default: return 'Una recomendación para hoy. El motivo concreto está oculto mientras dure el modo sin pistas.';
+  }
+}
+
 export function Home({ blind = false }: { blind?: boolean }) {
   const data = useRemote<Dashboard>('/learning/experiment/dashboard/main');
   const workspace = useRemote<Workspace>('/workspace');
@@ -30,26 +66,56 @@ export function Home({ blind = false }: { blind?: boolean }) {
     }
   }, [importStatus.value?.id, importStatus.value?.state, data.reload, coverage.reload]);
   const dashboard = data.value;
+  const sessions = useSessionSwitch(workspace.value, dashboard?.active, data.reload);
   const resume = dashboard?.resume;
+  const [linkError, setLinkError] = useState('');
+  const [failedSuggestion, setFailedSuggestion] = useState<Suggestion | null>(null);
+  const [openingProblemId, setOpeningProblemId] = useState<number | null>(null);
   async function openSuggestion(suggestion: Suggestion) {
-    if (dashboard?.decisionId && suggestion.problemId && suggestion.family && workspace.value) {
-      try {
-        const session = await api<Session>(`/learning/experiment/decisions/${dashboard.decisionId}/choice`, {
-          method: 'PUT', generation: workspace.value.generation,
-          data: { family: suggestion.family, source: suggestion.policyVersion === 'hibrido-v2' ? 'HYBRID' : 'BASELINE',
-            problemId: suggestion.problemId },
+    if (!suggestion.problemId || openingProblemId !== null) return;
+    setOpeningProblemId(suggestion.problemId);
+    setLinkError('');
+    setFailedSuggestion(null);
+    try {
+      if (dashboard?.decisionId) {
+        if (!suggestion.family) {
+          setFailedSuggestion(suggestion);
+          setLinkError('La recomendación mostrada no indica su familia; no se ha abierto el reto. Recarga el inicio e inténtalo de nuevo.');
+          return;
+        }
+        if (!workspace.value) {
+          setFailedSuggestion(suggestion);
+          setLinkError('Tu cuaderno aún no está disponible para vincular la práctica; no se ha abierto el reto. Recarga el inicio e inténtalo de nuevo.');
+          return;
+        }
+        const generation = workspace.value.generation;
+        await sessions.change({
+          problemId: suggestion.problemId, review: suggestion.family === 'REVIEW',
+          create: query => api<Session>(`/learning/experiment/decisions/${dashboard.decisionId}/choice${query}`, {
+            method: 'PUT', generation,
+            data: { family: suggestion.family, source: suggestion.policyVersion === 'hibrido-v2' ? 'HYBRID' : 'BASELINE',
+              problemId: suggestion.problemId },
+          }),
         });
-        window.location.hash = `/reto/${session.problemId}${session.review ? '?repaso=1' : ''}`;
         return;
-      } catch { /* Sin vínculo con la comparativa: se abre el reto igualmente. */ }
+      }
+      await sessions.change({ problemId: suggestion.problemId, review: suggestion.family === 'REVIEW' });
+    } catch (issue) {
+      setFailedSuggestion(suggestion);
+      setLinkError(`No se pudo vincular tu práctica con la recomendación mostrada y sigues en Inicio. ${message(issue)}`);
+    } finally {
+      setOpeningProblemId(null);
     }
-    if (suggestion.problemId) window.location.hash = `/reto/${suggestion.problemId}`;
   }
 
   return <>
     <Title title="Tu espacio de práctica" action={<a className="button" href="#/catalogo"><BookOpen size={17}/> Explorar catálogo</a>}>
       Resuelve retos en Java, C o C++, comprueba tus ejemplos y retoma cada intento donde lo dejaste.
     </Title>
+    {sessions.controls}
+    {dashboard?.active && <div className="session-bar"><a className="inline-link" href={sessionHref(dashboard.active)}>
+      Continuar o finalizar #{dashboard.active.problemId}</a></div>}
+    {sessions.suspendedList}
     <div className="home-top">
       <section className="continue">
         <div className="continue-copy">
@@ -66,28 +132,48 @@ export function Home({ blind = false }: { blind?: boolean }) {
       <section className="panel review-card">
         <div className="section-heading"><span className="section-icon"><CalendarClock size={20}/></span><h2>Repasos pendientes</h2></div>
         {!dashboard ? <LoadState error={data.error} retry={data.reload} /> : dashboard.reviews.length ? <ul className="simple-list">
-          {dashboard.reviews.slice(0, 3).map(item => <li key={item.id}><a href={`#/reto/${item.id}?repaso=1`}>
+          {dashboard.reviews.slice(0, 3).map(item => <li key={item.id}><button className="text-button" disabled={!workspace.value || sessions.busy}
+            onClick={() => void sessions.change({ problemId: item.id, review: true })}>
             <span><span className="mono muted">#{item.id}</span> {item.title}</span><ChevronRight size={16}/>
-          </a></li>)}
+          </button></li>)}
         </ul> : <div className="review-empty"><CircleCheck size={18}/><div><strong>Estás al día</strong><p>Programa un repaso después de una sesión y aparecerá aquí cuando toque.</p></div></div>}
         <a className="inline-link" href="#/plan">Ver plan de práctica <ArrowRight size={16}/></a>
       </section>
     </div>
     <div className="home-bottom">
       <section className="panel recommendations">
-        <div className="panel-head"><div><h2>Tres formas de avanzar</h2><p>Elige según lo que quieras trabajar hoy.</p></div></div>
-        {dashboard?.fallbackFamilies?.length ? <p className="muted">Sin motor adaptativo disponible para estas familias ({dashboard.fallbackFamilies.join(', ')}): se muestra la recomendación convencional.</p> : null}
+        <div className="panel-head"><div><h2>Tres formas de avanzar</h2><p>Elige según lo que quieras trabajar hoy.</p>
+          {linkError && <Notice error>{linkError}
+            {failedSuggestion && <button className="button" disabled={openingProblemId !== null}
+              onClick={() => {
+                const current = dashboard?.suggestions.find(s => s.problemId === failedSuggestion.problemId &&
+                  s.family === failedSuggestion.family && s.policyVersion === failedSuggestion.policyVersion);
+                if (current) void openSuggestion(current);
+                else {
+                  setFailedSuggestion(null);
+                  setLinkError('Las recomendaciones cambiaron. Elige un reto de la lista actual.');
+                }
+              }}><RotateCw size={15}/> Reintentar vinculación</button>}
+            <button className="button" onClick={() => { setLinkError(''); setFailedSuggestion(null); data.reload(); workspace.reload(); }}>
+              <RotateCw size={15}/> Recargar inicio</button></Notice>}
+        </div></div>
+        {fallbackNoticeText(dashboard?.fallbackFamilies) && <p className="muted">{fallbackNoticeText(dashboard?.fallbackFamilies)}</p>}
         {!dashboard ? <LoadState error={data.error} retry={data.reload}/> :
+          dashboard.suggestions.length === 0 ? <Empty title="Aún sin recomendaciones"
+            action={<a className="button" href="#/catalogo"><BookOpen size={16}/> Explorar catálogo</a>}>
+            Todavía no hay evidencia suficiente para recomendar un reto. Explora el catálogo y practica
+            cualquier reto: tus próximas recomendaciones se construirán a partir de esa práctica.
+          </Empty> :
           <ul className="recommendation-list">{dashboard.suggestions.map((suggestion, index) => <li key={suggestion.kind}>
             <span className="recommendation-number">0{index + 1}</span>
             <div className="recommendation-copy">
               <p className="recommendation-kind">{suggestion.kind}</p>
               <h3>{suggestion.title ?? 'Datos insuficientes'}</h3>
-              <p>{suggestion.reason}</p>
+              <p>{blind ? blindReasonText(suggestion) : suggestion.reason}</p>
               {!blind && suggestion.policyVersion && <p className="mono muted">{suggestion.policyVersion}</p>}
               {suggestion.evidence.length > 0 && <p className="mono evidence">Evidencia: {suggestion.evidence.length} intento(s) reciente(s)</p>}
             </div>
-            {suggestion.problemId && <button className="icon-button" aria-label={`Practicar ${suggestion.title}`} onClick={() => void openSuggestion(suggestion)}><ArrowRight size={19}/></button>}
+            {suggestion.problemId && <button className="icon-button" disabled={sessions.busy || data.loading || !workspace.value || openingProblemId !== null} aria-label={`Practicar ${suggestion.title}`} onClick={() => void openSuggestion(suggestion)}><ArrowRight size={19}/></button>}
           </li>)}</ul>}
       </section>
       <section className="panel week">
@@ -119,7 +205,7 @@ export function CatalogScreen({ blind, initialConcept }: { blind: boolean; initi
     const { due, ...saved } = stored<Partial<typeof defaults> & { due?: boolean }>(storageKey, {}, sessionStorage);
     return { ...defaults, concept: initialConcept ?? '', ...saved, review: saved.review ?? due ?? false };
   });
-  const concept = !blind || initialConcept ? filters.concept : '';
+  const concept = blind ? '' : filters.concept;
   const level = blind ? '' : filters.level;
   const args = new URLSearchParams({
     q: filters.q, favorite: String(filters.favorite), review: String(filters.review), page: String(filters.page),
@@ -129,6 +215,9 @@ export function CatalogScreen({ blind, initialConcept }: { blind: boolean; initi
   if (concept) args.set('concept', concept);
   if (level) args.set('level', level);
   const page = useRemote<CatalogPage>(`/catalog?${args}`);
+  const workspace = useRemote<Workspace>('/workspace');
+  const dash = useRemote<Dashboard>('/dashboard');
+  const switching = useSessionSwitch(workspace.value, dash.value?.active, dash.reload);
   const coverage = useRemote<Coverage>('/catalog/coverage');
   const imports = useImport();
   const active = imports.value?.state === 'QUEUED' || imports.value?.state === 'RUNNING';
@@ -136,7 +225,7 @@ export function CatalogScreen({ blind, initialConcept }: { blind: boolean; initi
   const concepts = coverage.value?.concepts ?? [];
   const availableLevels = coverage.value?.levels;
   const filtered = Boolean(filters.q.trim() || filters.volume || concept || level || filters.work || filters.favorite || filters.review);
-  const returnTopic = initialConcept ? `?tema=${encodeURIComponent(initialConcept)}` : '';
+  const returnTopic = initialConcept && !blind ? `?tema=${encodeURIComponent(initialConcept)}` : '';
 
   function filter(change: Partial<typeof filters>) {
     const updated = { ...filters, page: 0, ...change };
@@ -154,6 +243,8 @@ export function CatalogScreen({ blind, initialConcept }: { blind: boolean; initi
     <Title title="Catálogo de retos" action={<a className="button" href="#/ajustes"><ArrowDownToLine size={17}/> Importar contenido</a>}>
       Busca en todo el catálogo por identificador, título, volumen, concepto o nivel.
     </Title>
+    {switching.controls}
+    {workspace.value && dash.value && switching.suspendedList}
     {initialConcept && concept && <Notice>Ruta por tema: <strong>{concept}</strong>. Esta selección ya da una orientación conceptual.</Notice>}
     {indexing ? <Notice>Actualizando los volúmenes y sus categorías oficiales. Puedes seguir usando el catálogo disponible.</Notice>
       : active && <Notice>Importando contenido público · {imports.value?.processed ?? 0} fichas procesadas. Puedes practicar con las muestras ya disponibles.</Notice>}

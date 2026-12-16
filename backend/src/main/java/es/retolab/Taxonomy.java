@@ -49,6 +49,7 @@ final class Taxonomy {
     private final List<Concept> concepts;
     private final Map<String, Concept> byId;
     private final Map<String, Concept> byExactName;
+    private final Map<String, Concept> byNormalizedName;
     private final List<String> coreSkillNames;
     private final int levelMin;
     private final int levelMax;
@@ -60,9 +61,11 @@ final class Taxonomy {
         this.concepts = List.copyOf(parsed.concepts());
         this.byId = new LinkedHashMap<>();
         this.byExactName = new LinkedHashMap<>();
+        this.byNormalizedName = new LinkedHashMap<>();
         for (Concept concept : concepts) {
             byId.put(concept.id(), concept);
             byExactName.put(concept.name(), concept);
+            byNormalizedName.put(normalizeName(concept.name()), concept);
         }
         this.coreSkillNames = concepts.stream().filter(Concept::coreSkill).map(Concept::name).toList();
         this.levelMin = parsed.levelMin();
@@ -232,6 +235,44 @@ final class Taxonomy {
 
     Optional<Concept> conceptByName(String name) {
         return Optional.ofNullable(byExactName.get(name));
+    }
+
+    /**
+     * Resolución canónica de una referencia de proyección: por id, por nombre
+     * exacto o por nombre normalizado (trim, minúsculas, sin diacríticos).
+     * «bucles» → Bucles; «Bucles simples» no resuelve a ningún concepto.
+     * Solo cambia la agrupación en proyecciones: los textos congelados de las
+     * observaciones nunca se reescriben.
+     */
+    Optional<Concept> resolveReference(String reference) {
+        if (reference == null || reference.isBlank()) {
+            return Optional.empty();
+        }
+        return Optional.ofNullable(byId.get(reference))
+                .or(() -> Optional.ofNullable(byExactName.get(reference)))
+                .or(() -> Optional.ofNullable(byNormalizedName.get(normalizeName(reference))));
+    }
+
+    /** Nombre canónico si la referencia resuelve; en caso contrario el texto original (null si null). */
+    String canonicalName(String reference) {
+        if (reference == null) {
+            return null;
+        }
+        return resolveReference(reference).map(Concept::name).orElse(reference);
+    }
+
+    /**
+     * Identidad de concepto para matching/diversidad (corrección H): nombre
+     * canónico si la referencia resuelve («bucles» ≡ «Bucles»); si no resuelve,
+     * el texto normalizado (trim, minúsculas, sin diacríticos) como identidad
+     * propia. Nunca fusiona un desconocido con un canónico distinto.
+     */
+    String conceptIdentity(String reference) {
+        if (reference == null) {
+            return null;
+        }
+        return resolveReference(reference).map(Concept::name)
+                .orElseGet(() -> normalizeName(reference));
     }
 
     /** Nombres de los conceptos core (coreSkill) en el orden declarado de la taxonomía. */

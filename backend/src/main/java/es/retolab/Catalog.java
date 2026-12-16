@@ -325,7 +325,7 @@ class Catalog {
             }
             return new ClassificationEvidence("REVIEWED", source, Db.hash(classification.toString()),
                     classification.path("concepts").valueStream().map(JsonNode::asText).toList(),
-                    classification.path("level").asInt(), problem.classificationSource());
+                    reviewedDifficultyLevel(classification), problem.classificationSource());
         }, problemId);
         if (snapshot == null) throw Api.missing("El reto no está en tu catálogo. Carga su ficha con el enlace oficial.");
         return snapshot;
@@ -348,12 +348,34 @@ class Catalog {
         return db.one(SELECT + " WHERE p.id=?", (row, n) -> {
             if (!row.getBoolean("reviewed")) return null;
             JsonNode classification = db.node(row, "classification");
-            if (classification == null || !classification.path("level").isIntegralNumber()) return null;
-            int level = classification.path("level").asInt(0);
-            if (level < 1 || level > 5) return null;
+            Integer level = reviewedDifficultyLevel(classification);
+            if (level == null) return null;
             return new ReviewedLevel(level, Db.hash(classification.toString()),
                     evidenceSource(row.getString("fingerprint")), row.getString("reviewed_source"));
         }, problemId);
+    }
+
+    private static Integer reviewedDifficultyLevel(JsonNode classification) {
+        if (classification == null) return null;
+        JsonNode level = classification.path("level");
+        if (!level.isIntegralNumber() || !level.canConvertToInt()) return null;
+        int value = level.intValue();
+        return value >= 1 && value <= 5 ? value : null;
+    }
+
+    /**
+     * Esquema de entrada declarado en la pedagogía revisada. Un valor
+     * desconocido o futuro (p. ej. de una revisión posterior del catálogo)
+     * no debe romper el catálogo: se degrada a GENERIC, que es la plantilla
+     * neutra, en vez de propagar el IllegalArgumentException de valueOf.
+     */
+    static Practice.Scheme resolveScheme(String scheme) {
+        if (scheme == null) return Practice.Scheme.GENERIC;
+        try {
+            return Practice.Scheme.valueOf(scheme);
+        } catch (IllegalArgumentException e) {
+            return Practice.Scheme.GENERIC;
+        }
     }
 
     static String evidenceSource(String sourceVersion) {
@@ -384,7 +406,7 @@ class Catalog {
         var due = row.getObject("review_at", java.time.LocalDate.class);
         return new Problem(id, row.getString("title"), row.getInt("volume"), statement(id), state,
                 row.getBoolean("starter"), hasSample, concepts, classification, provenance, provisional, needsReview,
-                Practice.Scheme.valueOf(scheme), row.getBoolean("favorite"), Practice.Work.valueOf(row.getString("work")),
+                resolveScheme(scheme), row.getBoolean("favorite"), Practice.Work.valueOf(row.getString("work")),
                 due != null && !due.isAfter(java.time.LocalDate.now()), db.node(row, "stats"));
     }
 

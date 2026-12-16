@@ -71,8 +71,10 @@ class BktShadowTest {
     @BeforeEach
     void cleanup() {
         jdbc.update("DELETE FROM bkt_shadow_snapshot");
+        jdbc.update("DELETE FROM official_result");
         jdbc.update("DELETE FROM learning_observation");
         jdbc.update("DELETE FROM practice_session");
+        jdbc.update("DELETE FROM revision");
         jdbc.update("DELETE FROM problem");
         jdbc.update("UPDATE workspace SET settings='{}'::jsonb");
     }
@@ -84,15 +86,44 @@ class BktShadowTest {
     /** Siembra una observación; devuelve el session_id usado como desempate cronológico. */
     private UUID observation(int problemId, String concept, String decision, String category,
                              OffsetDateTime finishedAt, UUID sessionId) {
+        // Testigo oficial AC genuino (E): una INCLUDED sin testigo válido ya
+        // no supera la validación de exportación/restauración.
+        var officialId = UUID.randomUUID();
+        var witnessRevision = UUID.randomUUID();
+        jdbc.update("INSERT INTO revision(id,problem_id,code,name,kind,language) "
+                + "VALUES (?,?, 'class Solution {}','Testigo','RUN','JAVA')", witnessRevision, problemId);
+        jdbc.update("INSERT INTO official_result(id,problem_id,revision_id,verdict,submitted_on,reference) "
+                + "VALUES (?, ?, ?, 'AC', ?, 'ref-testigo')", officialId, problemId, witnessRevision,
+                finishedAt.toLocalDate());
+        String evidence = "[{\"officialId\":\"" + officialId + "\",\"outcome\":\"AC\"}]";
+        jdbc.update("""
+                INSERT INTO practice_session(id,problem_id,revision_id,goal,minutes,review,reflection,autonomous,started_at,finished_at)
+                VALUES (?,?,?,'',25,false,'reflexión sintética',true,?,?)
+                """, sessionId, problemId, witnessRevision, finishedAt.minusHours(1), finishedAt);
+        jdbc.update("""
+                INSERT INTO learning_observation(session_id,problem_id,revision_id,started_at,finished_at,is_review,
+                    reflection_length,concept,classification_status,policy_version,decision,category,reasons,evidence)
+                VALUES (?,?,?,?,?,false,10,?,'REVIEWED','oportunidades-v1',?,?,'["ok"]'::jsonb,CAST(? AS jsonb))
+                """, sessionId, problemId, witnessRevision, finishedAt.minusHours(1), finishedAt, concept, decision, category, evidence);
+        return sessionId;
+    }
+
+    /** Observación con ventana y testigo explícitos (solapes y attemptId compartido). */
+    private UUID timedObservation(int problemId, String concept, String decision, String category,
+                                  OffsetDateTime startedAt, OffsetDateTime finishedAt, UUID sessionId,
+                                  String attemptId) {
         jdbc.update("""
                 INSERT INTO practice_session(id,problem_id,goal,minutes,review,reflection,autonomous,started_at,finished_at)
                 VALUES (?,?,'',25,false,'reflexión sintética',true,?,?)
-                """, sessionId, problemId, finishedAt.minusHours(1), finishedAt);
+                """, sessionId, problemId, startedAt, finishedAt);
+        String evidence = attemptId == null ? "[]"
+                : "[{\"executionId\":\"" + UUID.randomUUID() + "\",\"attemptId\":\"" + attemptId
+                        + "\",\"testId\":\"" + UUID.randomUUID() + "\",\"outcome\":\"MATCH\"}]";
         jdbc.update("""
                 INSERT INTO learning_observation(session_id,problem_id,started_at,finished_at,is_review,
                     reflection_length,concept,classification_status,policy_version,decision,category,reasons,evidence)
-                VALUES (?,?,?, ?,false,10,?,'REVIEWED','oportunidades-v1',?,?,'["ok"]'::jsonb,'[]'::jsonb)
-                """, sessionId, problemId, finishedAt.minusHours(1), finishedAt, concept, decision, category);
+                VALUES (?,?,?, ?,false,10,?,'REVIEWED','oportunidades-v1',?,?,'["ok"]'::jsonb,CAST(? AS jsonb))
+                """, sessionId, problemId, startedAt, finishedAt, concept, decision, category, evidence);
         return sessionId;
     }
 
@@ -163,6 +194,7 @@ class BktShadowTest {
         assertThat(report.states()).singleElement().satisfies(state -> {
             assertThat(state.nextPrediction()).isEqualTo(Bkt.predict(Bkt.SYNTHETIC_V1, state.mastery()));
             assertThat(state.nextPrediction()).isBetween(0.0, 1.0);
+            assertThat(state.computedAt()).isNotNull();
         });
 
         // Un concepto pedido sin observaciones (n=0) no contamina el listado.
@@ -170,22 +202,29 @@ class BktShadowTest {
         assertThat(jdbc.queryForObject(
                 "SELECT count(*) FROM bkt_shadow_snapshot WHERE concept='SinObservaciones'", Integer.class)).isZero();
 
-        // Sin concepto: todos los conceptos con observaciones elegibles o snapshot.
+        // Sin concepto: solo conceptos con observaciones elegibles, aunque exista una caché anterior.
+        jdbc.update("UPDATE bkt_shadow_snapshot SET concept='SoloEnCache' WHERE concept='Bucles'");
         var all = shadow.shadow(null);
         assertThat(all.states()).extracting(BktShadow.State::concept)
                 .containsExactlyInAnyOrder("Bucles", "Arrays");
         assertThat(all.totalConcepts()).isEqualTo(2);
         assertThat(all.truncated()).isFalse();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM bkt_shadow_snapshot WHERE concept='SoloEnCache'",
+                Integer.class)).isOne();
     }
 
     @Test
     void chronologicalOrderUsesSessionIdAsTieBreak() {
         problem(602003);
+        // El empate se siembra en retos distintos: dos sesiones del mismo reto
+        // con la misma ventana se solapan y la fase 4 las deduplica (representa
+        // solo la primera), lo que nada dice sobre el desempate global.
+        problem(602009);
         var early = UUID.fromString("00000000-0000-0000-0000-000000000001");
         var low = UUID.fromString("00000000-0000-0000-0000-000000000002");
         var high = UUID.fromString("00000000-0000-0000-0000-000000000003");
         // Se insertan en orden inverso al cronológico; manda finished_at y, en empate, session_id.
-        observation(602003, "Bucles", "INCLUDED", "AUTONOMOUS_SOLVED", BASE.plusDays(5), high);
+        observation(602009, "Bucles", "INCLUDED", "AUTONOMOUS_SOLVED", BASE.plusDays(5), high);
         observation(602003, "Bucles", "INCLUDED", "AUTONOMOUS_SOLVED", BASE, early);
         observation(602003, "Bucles", "INCLUDED", "AUTONOMOUS_SOLVED", BASE.plusDays(5), low);
 
@@ -300,6 +339,56 @@ class BktShadowTest {
         assertThat(after.correct()).isEqualTo(before.correct());
         assertThat(after.lastSessionId()).isEqualTo(before.lastSessionId());
         assertThat(after.lastFinishedAt()).isEqualTo(before.lastFinishedAt());
+    }
+
+    @Test
+    void canonicalVariantsGroupTogetherAndOverlappingDuplicateWitnessCountsOnce() {
+        problem(602101);
+        String attempt = UUID.randomUUID().toString();
+        // Solapadas del mismo reto y con el MISMO testigo: una sola aplicación.
+        // La variante «bucles» proyecta al canónico «Bucles» sin reescribir la fila.
+        var first = timedObservation(602101, "bucles", "INCLUDED", "AUTONOMOUS_SOLVED",
+                BASE.minusHours(2), BASE, UUID.randomUUID(), attempt);
+        timedObservation(602101, "Bucles", "INCLUDED", "AUTONOMOUS_SOLVED",
+                BASE.minusHours(1), BASE.plusHours(1), UUID.randomUUID(), attempt);
+
+        var state = shadow.recompute("Bucles");
+        assertThat(state.concept()).isEqualTo("Bucles");
+        assertThat(state.observations()).isEqualTo(1);
+        assertThat(state.correct()).isEqualTo(1);
+        assertThat(state.lastSessionId()).isEqualTo(first);
+        assertThat(state.mastery()).isCloseTo(expectedAfterCorrects(1),
+                org.assertj.core.api.Assertions.offset(1e-12));
+
+        // Pedir por la variante resuelve al mismo estado canónico.
+        var byVariant = shadow.readState("  BUCLES ");
+        assertThat(byVariant.concept()).isEqualTo("Bucles");
+        assertThat(byVariant.observations()).isEqualTo(1);
+
+        // «Bucles simples» NO mapea al canónico: serie exacta distinta y vacía.
+        assertThat(shadow.readState("Bucles simples").observations()).isZero();
+        assertThat(shadow.shadow(null).states()).extracting(BktShadow.State::concept)
+                .containsExactly("Bucles");
+
+        // La observación congelada conserva su texto original.
+        assertThat(jdbc.queryForObject("SELECT concept FROM learning_observation WHERE session_id=?",
+                String.class, first)).isEqualTo("bucles");
+    }
+
+    @Test
+    void overlappingGroupWithIneligibleRepresentativeContributesNothing() {
+        problem(602102);
+        // Grupo solapado cuyo representante (primero por finished_at) es EXCLUDED:
+        // la elegible posterior del grupo no se convierte en acierto (UNKNOWN no cuenta).
+        timedObservation(602102, null, "EXCLUDED", "INSUFFICIENT_EVIDENCE",
+                BASE.minusHours(2), BASE, UUID.randomUUID(), null);
+        timedObservation(602102, "Arrays", "INCLUDED", "AUTONOMOUS_SOLVED",
+                BASE.minusHours(1), BASE.plusHours(1), UUID.randomUUID(), null);
+
+        var state = shadow.recompute("Arrays");
+        assertThat(state.observations()).isZero();
+        assertThat(state.correct()).isZero();
+        assertThat(state.mastery()).isEqualTo(0.30);
     }
 
     @Test

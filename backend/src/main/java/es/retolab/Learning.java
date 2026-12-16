@@ -14,8 +14,10 @@ import java.util.LinkedHashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
@@ -25,7 +27,7 @@ class Learning {
     private static final String RULE_VERSION = "pedagogia-v1";
     /** R-507: política del recomendador (reglas explicables, sin ranking probabilístico). */
     static final String SUGGESTION_POLICY = "recomendaciones-v2";
-    static final String OBSERVATION_POLICY = "oportunidades-v1";
+    static final String OBSERVATION_POLICY = "oportunidades-v2";
     private static final int EVIDENCE_PAGE_SIZE = 30;
     private static final Set<String> EVIDENCE_OUTCOMES = Set.of("MATCH", "DIFFERENT", "OBSERVED", "COMPILE_ERROR",
             "RUNTIME_ERROR", "TIME_LIMIT", "MEMORY_LIMIT", "OUTPUT_LIMIT", "SERVICE_ERROR", "CANCELED");
@@ -37,6 +39,8 @@ class Learning {
             JOIN execution_case c ON c.execution_id=e.id JOIN test_case t ON t.id=c.test_id
             WHERE e.problem_id=s.problem_id AND e.state='DONE' AND e.source_version=src.fingerprint
               AND er.language=r.language AND er.code=r.code AND e.finished_at BETWEEN s.started_at AND s.finished_at
+              AND (s.paused_periods @> e.created_at) IS NOT TRUE
+              AND (s.paused_periods @> e.finished_at) IS NOT TRUE
               AND t.origin IN ('PUBLIC','VALIDATED') AND c.result->>'outcome'='MATCH'
               AND NOT EXISTS (SELECT 1 FROM execution_case other WHERE other.execution_id=e.id
                               AND COALESCE(other.result->>'outcome','') NOT IN ('MATCH','OBSERVED'))
@@ -111,7 +115,8 @@ class Learning {
     }
     record Session(UUID id, int problemId, UUID revisionId, String goal, int minutes, boolean review,
                    String reflection, Boolean autonomous, OffsetDateTime startedAt, OffsetDateTime finishedAt,
-                   ReviewRating reviewRating) {}
+                   ReviewRating reviewRating, Integer startLevel, String startConcept,
+                   String startClassificationVersion, OffsetDateTime pausedAt) {}
     record Skill(String name, String level, List<Integer> practiced, List<Integer> autonomous, List<Integer> reviewed) {}
     record TestEvidence(UUID testId, UUID attemptId, String origin, String outcome) {}
     record Evidence(UUID runId, int problemId, UUID revisionId, OffsetDateTime at, Language language,
@@ -148,9 +153,12 @@ class Learning {
                                String classificationSourceVersion, String classificationVersion,
                                String classificationProvenance, String reviewedSource, String policyVersion,
                                String decision, String category, List<String> reasons, JsonNode evidence,
-                               OffsetDateTime createdAt) {}
+                               OffsetDateTime createdAt, Integer startLevel, String startConcept,
+                               String startClassificationVersion) {}
     private record WitnessCapture(UUID runId, UUID attemptId, UUID testId, String outcome) {}
     private record ClassificationCapture(boolean stale, String reviewedSource) {}
+    /** Foto única de captura (fase 4, #58): clasificación, stale y reviewed_source del mismo corte. */
+    private record CaptureSnapshot(Catalog.ClassificationEvidence classification, boolean stale, String reviewedSource) {}
     private record Activity(Catalog.Problem problem, List<Evidence> runs, Set<Integer> autonomous, Set<Integer> reviewed) {}
     private record Eligible(Activity activity, String primary, List<String> concepts) {}
     /** Resultado interno de v2 (R-507): sugerencias elegidas y, por familia, el pool ordenado del que salieron. */
@@ -164,9 +172,20 @@ class Learning {
      */
     record HybridSource(int problemId, String title, String family, String primaryConcept,
                         LocalDate reviewAt, OffsetDateTime lastActivityAt, int baseOrder) {}
-    /** Foto de datos del comparador sombra R-609: pools v2, sugerencias v2 elegidas y preferencias. */
+    /**
+     * Foto de datos del comparador sombra R-609: pools v2, sugerencias v2
+     * elegidas y preferencias. {@code fsrsByProblem} (K1) es la única lectura
+     * FSRS de la foto, por problema elegible sin fecha vigente: la consumen
+     * el pool REVIEW de {@link #hybridSnapshot} y {@code HybridShadow} sin
+     * releer {@code FsrsShadow.readState} para el mismo candidato.
+     */
     record HybridSnapshot(List<HybridSource> candidates, List<Suggestion> v2Suggestions,
-                          Preferences preferences, OffsetDateTime computedAt, boolean coldStart) {}
+                          Preferences preferences, OffsetDateTime computedAt, boolean coldStart,
+                          Map<Integer, FsrsShadow.ProblemShadow> fsrsByProblem) {
+        HybridSnapshot {
+            fsrsByProblem = fsrsByProblem == null ? Map.of() : Map.copyOf(fsrsByProblem);
+        }
+    }
     private record ActivityData(Challenge resume, List<Challenge> due, Map<Integer, LocalDate> dueDates,
                                 List<Activity> activity, List<Skill> skills, List<Observation> observations) {}
     private record SessionEvidence(int problemId, boolean subsequentReview) {}
@@ -175,11 +194,24 @@ class Learning {
     private final Db db;
     private final Catalog catalog;
     private final Practice practice;
+    private final EloShadow elo;
+    private final FsrsShadow fsrs;
 
     Learning(Db db, Catalog catalog, Practice practice) {
+        this(db, catalog, practice, new EloShadow(db, catalog), new FsrsShadow(db));
+    }
+
+    @Autowired
+    Learning(Db db, Catalog catalog, Practice practice, EloShadow elo, FsrsShadow fsrs) {
         this.db = db;
         this.catalog = catalog;
         this.practice = practice;
+        this.elo = elo;
+        this.fsrs = fsrs != null ? fsrs : new FsrsShadow(db);
+    }
+
+    void rebuildEloAfterRestore() {
+        elo.rebuildAfterRestore();
     }
 
     Workspace workspace() {
@@ -214,11 +246,69 @@ class Learning {
     }
 
     Session activeSession() {
-        return db.one("SELECT * FROM practice_session WHERE finished_at IS NULL", this::sessionRow);
+        return db.one("SELECT * FROM practice_session WHERE finished_at IS NULL AND paused_at IS NULL", this::sessionRow);
     }
 
-    Session session(UUID id) {
-        return db.one("SELECT * FROM practice_session WHERE id=?", this::sessionRow, id);
+    List<Session> pausedSessions() {
+        return db.sql.query("""
+                SELECT * FROM practice_session WHERE finished_at IS NULL AND paused_at IS NOT NULL
+                ORDER BY paused_at DESC, id
+                """, this::sessionRow);
+    }
+
+    Session lockSession(UUID id) {
+        Session current = db.one("SELECT * FROM practice_session WHERE id=? FOR UPDATE", this::sessionRow, id);
+        if (current == null) throw Api.missing("No existe la sesión.");
+        return current;
+    }
+
+    Session switchSession(UUID generation, UUID previous, java.util.function.Supplier<Session> open) {
+        return switchSession(generation, previous, ignored -> false, open);
+    }
+
+    Session switchSession(UUID generation, UUID previous, java.util.function.Predicate<UUID> replay,
+                          java.util.function.Supplier<Session> open) {
+        if (previous == null) return open.get();
+        // Serializa el cambio con las escrituras del cuaderno. Los db.write
+        // anidados participan en la misma transacción (también la elección).
+        return db.replace(generation, () -> {
+            var current = activeSession();
+            if (current != null && replay.test(current.id())) return open.get();
+            if (current == null || !current.id().equals(previous)) {
+                throw Api.conflict("La sesión activa cambió. Comprueba qué reto está abierto antes de cambiar.");
+            }
+            pauseSession(previous, generation);
+            return open.get();
+        });
+    }
+
+    Session pauseSession(UUID id, UUID generation) {
+        return db.write(generation, () -> {
+            Session current = lockSession(id);
+            if (current.finishedAt() != null) throw Api.conflict("La sesión ya está cerrada.");
+            if (current.pausedAt() != null) return current;
+            return db.one("UPDATE practice_session SET paused_at=statement_timestamp() WHERE id=? RETURNING *",
+                    this::sessionRow, id);
+        });
+    }
+
+    Session resumeSession(UUID id, UUID generation) {
+        try {
+            return db.write(generation, () -> {
+                Session current = lockSession(id);
+                if (current.finishedAt() != null) throw Api.conflict("La sesión ya está cerrada.");
+                if (current.pausedAt() == null) return current;
+                // El índice de activa arbitra también dos reanudaciones de filas distintas.
+                return db.one("""
+                        UPDATE practice_session SET paused_at=NULL,
+                            paused_periods=coalesce(paused_periods, '{}'::tstzmultirange)
+                                + tstzmultirange(tstzrange(paused_at, statement_timestamp(), '[)'))
+                        WHERE id=? RETURNING *
+                        """, this::sessionRow, id);
+            });
+        } catch (org.springframework.dao.DuplicateKeyException conflict) {
+            throw Api.conflict("Pausa o termina la sesión activa antes de reanudar otra.");
+        }
     }
 
     List<Session> sessions(int page) {
@@ -230,11 +320,54 @@ class Learning {
         Db.checkedText(input.goal(), 1000, "El objetivo");
         return db.write(generation, () -> {
             practice.requireProblem(input.problemId());
+            // Foto inicial (corrección G): en esta misma transacción de escritura
+            // se congela la clasificación REVISADA vigente en este instante
+            // (nivel, versión —la misma huella que Catalog.reviewedLevel— y
+            // concepto primario). Sin revisión utilizable va todo a NULL:
+            // jamás una estimación provisional, que podría ser posterior a la
+            // decisión de abrir la sesión. Así queda también para las sesiones
+            // iniciadas vía AdaptiveDecisions, que pasan por aquí.
+            // Ventana READ COMMITTED (P3c): la transacción de escritura corre
+            // con el aislamiento por defecto y el SELECT de
+            // evidenceClassification es una foto coherente de un único
+            // instante (el de esa sentencia), pero no bloquea la fila de
+            // clasificación: una reclasificación concurrente que commitee
+            // entre ese SELECT y el INSERT no se ve en esta foto (la verá la
+            // sesión siguiente). La foto es, sin excepción, la vigente al
+            // ejecutar el SELECT de apertura, nunca una posterior al inicio.
+            Catalog.ClassificationEvidence reviewed = catalog.evidenceClassification(input.problemId());
+            Integer startLevel = null;
+            String startConcept = null;
+            String startVersion = null;
+            String primary = "REVIEWED".equals(reviewed.status()) && reviewed.level() != null
+                    && reviewed.version() != null && !reviewed.concepts().isEmpty()
+                    ? reviewed.concepts().getFirst() : null;
+            // P3(a): primario ausente o degenerado (vacío/>150) anula la
+            // tripleta completa; jamás una foto parcial nivel+versión sin
+            // concepto, que la evaluación temporal trataría como utilizable
+            // a medias (ancla sí, concepto no).
+            if (primary != null && !primary.isBlank()
+                    && primary.length() <= Catalog.MAX_CONCEPT_LENGTH) {
+                startLevel = reviewed.level();
+                startVersion = reviewed.version();
+                startConcept = primary;
+            }
             Session session = db.one("""
-                    INSERT INTO practice_session(problem_id,goal,minutes,review) VALUES (?,?,?,?)
+                    INSERT INTO practice_session(started_at,problem_id,goal,minutes,review,
+                        start_level,start_concept,start_classification_version)
+                    VALUES (statement_timestamp(),?,?,?,?,?,?,?)
                     ON CONFLICT DO NOTHING RETURNING *
-                    """, this::sessionRow, input.problemId(), input.goal(), input.minutes(), input.review());
-            if (session == null) throw Api.conflict("Ya tienes una sesión abierta. Termínala antes de iniciar otra.");
+                    """, this::sessionRow, input.problemId(), input.goal(), input.minutes(), input.review(),
+                    startLevel, startConcept, startVersion);
+            if (session == null) {
+                if (Boolean.TRUE.equals(db.sql.queryForObject("""
+                        SELECT EXISTS (SELECT FROM practice_session WHERE problem_id=? AND review=?
+                            AND finished_at IS NULL AND paused_at IS NOT NULL)
+                        """, Boolean.class, input.problemId(), input.review()))) {
+                    throw Api.conflict("Esta sesión está en pausa. Reanúdala para continuar.");
+                }
+                throw Api.conflict("Ya tienes una sesión activa. Páusala o termínala antes de iniciar otra.");
+            }
             return session;
         });
     }
@@ -246,9 +379,9 @@ class Learning {
         // de duración, muestras ni resultados: solo vale la declarada.
         ReviewRating rating = parseReviewRating(input.reviewRating());
         return db.write(generation, () -> {
-            Session current = db.one("SELECT * FROM practice_session WHERE id=? FOR UPDATE", this::sessionRow, id);
-            if (current == null) throw Api.missing("No existe la sesión.");
+            Session current = lockSession(id);
             if (current.finishedAt() != null) return current;
+            if (current.pausedAt() != null) throw Api.conflict("Reanuda la sesión antes de cerrarla.");
             if (!current.review() && rating != null) {
                 throw Api.invalid("La valoración AGAIN/HARD/GOOD/EASY solo se registra al cerrar un repaso.");
             }
@@ -257,19 +390,29 @@ class Learning {
             }
             Language language = Language.orJava(input.language());
             String code = input.code();
-            if (code == null || code.isBlank()) {
-                code = null;
+            // Semántica de cierre (hallazgo B): código OMITIDO (null) recupera
+            // el borrador guardado, como hasta ahora (cierre desde Plan o con
+            // el editor aún sin enviar su contenido). Código EXPLÍCITAMENTE
+            // vacío o solo espacios ("" / "   ") significa «cierro sin
+            // código»: NO se recupera ningún borrador y la sesión se cierra
+            // sin revisión, de modo que la captura queda EXCLUDED
+            // sin_revision en vez de atribuir al cierre un contenido que el
+            // usuario acababa de vaciar. Los repasos ya exigen arriba código
+            // no blanco, así que esta distinción solo aplica fuera de repaso.
+            if (code == null) {
                 Practice.Draft draft = input.language() == null ? practice.latestDraft(current.problemId())
                         : practice.draft(current.problemId(), language);
                 if (draft != null && draft.code() != null && !draft.code().isBlank()) {
                     code = draft.code();
                     language = draft.language();
                 }
+            } else if (code.isBlank()) {
+                code = null;
             }
             UUID revision = code == null ? null
                     : practice.addRevision(current.problemId(), language, code, "Cierre de sesión", "MANUAL", null).id();
             Session finished = db.one("""
-                    UPDATE practice_session SET finished_at=now(),revision_id=?,reflection=?,autonomous=?,review_rating=?
+                    UPDATE practice_session SET finished_at=statement_timestamp(),revision_id=?,reflection=?,autonomous=?,review_rating=?
                     WHERE id=? RETURNING *
                     """, this::sessionRow, revision, input.reflection(), input.autonomous(),
                     rating == null ? null : rating.name(), id);
@@ -296,7 +439,7 @@ class Learning {
         });
     }
 
-    // R-601 (oportunidades-v1): captura en modo sombra, misma transacción que el cierre.
+    // R-601 (oportunidades-v2 desde fase 6): captura en modo sombra, misma transacción que el cierre.
     // No alimenta pedagogia-v1 ni el dashboard. Sin backfill: solo se invoca tras cerrar
     // una sesión abierta; el retorno temprano de endSession no fabrica observaciones.
     // La categoría autónoma/asistida es la autonomía declarada al cerrar; no se infiere
@@ -321,21 +464,66 @@ class Learning {
                 """, (row, n) -> new WitnessCapture(row.getObject("run_id", UUID.class),
                 row.getObject("attempt_id", UUID.class), row.getObject("test_id", UUID.class),
                 row.getString("outcome")), finished.id());
-        var classification = catalog.evidenceClassification(finished.problemId());
-        var capture = db.one("""
-                SELECT p.reviewed_source AS reviewed_source,
-                    ((p.pedagogy IS NOT NULL AND s.fingerprint IS NOT NULL
-                      AND p.reviewed_source IS DISTINCT FROM s.fingerprint)
-                     OR (st.classification IS NOT NULL
-                      AND s.fingerprint IS DISTINCT FROM st.classification_source_version)
-                     OR (s.fingerprint IS NOT NULL
-                      AND (p.catalog_topics #>> '{statementEstimate,hash}') IS NOT NULL
-                      AND (s.metadata->>'statementHash') IS DISTINCT FROM
-                          (p.catalog_topics #>> '{statementEstimate,hash}'))) AS stale
+        // Fase 6 (#60) + corrección A (oportunidades-v2): testigo oficial
+        // elegible = AC declarado ANTES del cierre y (a) sobre la revisión
+        // EXACTA de la sesión, o (b) vinculado explícitamente a esta sesión
+        // (session_id), con la revisión enviada de igual código y lenguaje
+        // que la revisión de cierre. La vía (b) es la que hace alcanzable el
+        // AC en el cierre normal: cerrar crea una revisión nueva B, así que
+        // el AC sobre la revisión enviada A nunca coincide por UUID; sin
+        // session_id tampoco se deduce identidad por igualdad de texto.
+        // «Declarado antes del cierre»: declared_at <= finishedAt cuando el
+        // instante de registro se conoce (filas desde V15); en legado
+        // (declared_at NULL) submitted_on <= fecha UTC de cierre. Un AC
+        // declarado en pausa o DESPUÉS del cierre no es testigo aquí ni reescribe esta
+        // observación histórica: queda solo en official_result. Otros
+        // veredictos (WA/CE/…) no crean testigo ni cuentan como fallo. Si
+        // hay testigo local y AC, es UNA sola oportunidad (abajo).
+        UUID officialId = revisionId == null ? null : db.one("""
+                SELECT candidates.id FROM (
+                    SELECT o.id AS id, 0 AS priority, o.submitted_on, o.declared_at
+                    FROM official_result o
+                    WHERE o.problem_id=? AND o.revision_id=? AND o.verdict='AC'
+                      AND ((o.declared_at IS NOT NULL AND o.declared_at<=?)
+                           OR (o.declared_at IS NULL AND o.submitted_on<=?))
+                    UNION ALL
+                    SELECT o.id, 1, o.submitted_on, o.declared_at
+                    FROM official_result o
+                    JOIN revision sent ON sent.id=o.revision_id
+                    JOIN revision closing ON closing.id=?
+                    WHERE o.problem_id=? AND o.session_id=? AND o.verdict='AC'
+                      AND sent.language=closing.language AND sent.code=closing.code
+                      AND ((o.declared_at IS NOT NULL AND o.declared_at<=?)
+                           OR (o.declared_at IS NULL AND o.submitted_on<=?))
+                ) candidates
+                JOIN practice_session s ON s.id=?
+                WHERE (s.paused_periods @> candidates.declared_at) IS NOT TRUE
+                ORDER BY priority,submitted_on,candidates.id LIMIT 1
+                """, (row, n) -> row.getObject("id", UUID.class), finished.problemId(), revisionId,
+                finished.finishedAt(), finished.finishedAt()
+                        .withOffsetSameInstant(java.time.ZoneOffset.UTC).toLocalDate(),
+                revisionId, finished.problemId(), finished.id(), finished.finishedAt(),
+                finished.finishedAt().withOffsetSameInstant(java.time.ZoneOffset.UTC).toLocalDate(), finished.id());
+        // Una sola consulta/foto para clasificación + versión + reviewed_source/stale:
+        // dos sentencias separadas podían mezclar cortes si la clasificación cambiaba
+        // entre ambas. La semántica replicada es la exacta de Catalog.evidenceClassification
+        // y de la anterior condición stale (mismas tres condiciones de needsReview).
+        var snapshot = db.one("""
+                SELECT p.pedagogy,p.reviewed_source,p.catalog_topics,s.fingerprint,
+                    s.metadata AS source_metadata,st.classification AS personal_classification,
+                    st.classification_source_version
                 FROM problem p LEFT JOIN problem_source s ON s.problem_id=p.id AND s.current
                 LEFT JOIN study st ON st.problem_id=p.id WHERE p.id=?
-                """, (row, n) -> new ClassificationCapture(row.getBoolean("stale"), row.getString("reviewed_source")),
+                """, (row, n) -> captureSnapshot(
+                nonNullJson(db.node(row, "pedagogy")), row.getString("reviewed_source"),
+                nonNullJson(db.node(row, "catalog_topics")), row.getString("fingerprint"),
+                nonNullJson(db.node(row, "source_metadata")),
+                nonNullJson(db.node(row, "personal_classification")),
+                row.getString("classification_source_version")),
                 finished.problemId());
+        if (snapshot == null) throw Api.missing("El reto no está en tu catálogo. Carga su ficha con el enlace oficial.");
+        var classification = snapshot.classification();
+        var capture = new ClassificationCapture(snapshot.stale(), snapshot.reviewedSource());
         String status;
         if ("REVIEWED".equals(classification.status())) status = "REVIEWED";
         else if (capture != null && capture.stale()) status = "STALE";
@@ -348,7 +536,7 @@ class Learning {
         if (revisionId == null) {
             reasons.add("sin_revision");
             excluded = true;
-        } else if (witness == null) {
+        } else if (witness == null && officialId == null) {
             reasons.add("sin_testigo_elegible");
             excluded = true;
         }
@@ -385,20 +573,99 @@ class Learning {
             item.put("attemptId", witness.attemptId().toString());
             item.put("testId", witness.testId().toString());
             item.put("outcome", witness.outcome());
+            if (officialId != null) item.put("officialId", officialId.toString());
+        } else if (officialId != null) {
+            // Solo AC: outcome oficial sin attemptId inventado; la dedup de
+            // fase 4 usa official:{id} como testigo propio estable
+            // (BktShadow.attemptIdOf).
+            var item = evidenceNode.addObject();
+            item.put("officialId", officialId.toString());
+            item.put("outcome", "AC");
         }
         int reflectionLength = finished.reflection() == null ? 0 : finished.reflection().strip().length();
-        db.sql.update("""
+        int inserted = db.sql.update("""
                 INSERT INTO learning_observation(session_id,problem_id,revision_id,language,started_at,finished_at,
                     is_review,autonomous,reflection_length,concept,classification_status,classification_source_version,
                     classification_version,classification_provenance,reviewed_source,policy_version,decision,category,
-                    reasons,evidence)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?::jsonb,?::jsonb)
+                    reasons,evidence,start_level,start_concept,start_classification_version)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?::jsonb,?::jsonb,?,?,?)
                 ON CONFLICT(session_id) DO NOTHING
                 """, finished.id(), finished.problemId(), revisionId, language == null ? null : language.name(),
                 finished.startedAt(), finished.finishedAt(), finished.review(), finished.autonomous(),
                 reflectionLength, concept, status, classification.sourceVersion(), classification.version(),
                 classification.provenance(), capture == null ? null : capture.reviewedSource(),
-                OBSERVATION_POLICY, decision, category, db.encode(reasons), evidenceNode.toString());
+                OBSERVATION_POLICY, decision, category, db.encode(reasons), evidenceNode.toString(),
+                finished.startLevel(), finished.startConcept(), finished.startClassificationVersion());
+        if (inserted > 0 && !excluded && !finished.review()) {
+            elo.afterObservation(finished.id(), classification);
+        }
+    }
+
+    private static JsonNode nonNullJson(JsonNode node) {
+        return node == null || node.isNull() ? null : node;
+    }
+
+    private static String jsonText(JsonNode node) {
+        return node == null || node.isMissingNode() || node.isNull() ? null : node.asText();
+    }
+
+    /** Nivel anclable 1–5, misma regla que Catalog.reviewedDifficultyLevel (privado allí). */
+    private static Integer captureLevel(JsonNode classification) {
+        if (classification == null) return null;
+        JsonNode level = classification.path("level");
+        if (!level.isIntegralNumber() || !level.canConvertToInt()) return null;
+        int value = level.intValue();
+        return value >= 1 && value <= 5 ? value : null;
+    }
+
+    /**
+     * Replica, sobre la fila cruda de la foto única, la clasificación evidenciable de
+     * Catalog (personal ligada a la huella, pedagogía semilla vigente, estimación de
+     * enunciado no obsoleta o estimación por categorías) y la condición `stale` de
+     * needsReview (pedagogía obsoleta, personal obsoleta o estimación obsoleta).
+     */
+    private static CaptureSnapshot captureSnapshot(JsonNode pedagogy, String reviewedSource, JsonNode catalogTopics,
+                                                   String fingerprint, JsonNode metadata,
+                                                   JsonNode personalClassification, String personalSourceVersion) {
+        JsonNode personal = Objects.equals(fingerprint, personalSourceVersion) ? personalClassification : null;
+        boolean seedHasLevel = pedagogy != null && pedagogy.hasNonNull("level");
+        JsonNode reviewed = personal != null ? personal
+                : (seedHasLevel && Objects.equals(fingerprint, reviewedSource) ? pedagogy : null);
+        String statementHash = catalogTopics == null ? null
+                : jsonText(catalogTopics.path("statementEstimate").path("hash"));
+        boolean staleEstimate = fingerprint != null && statementHash != null
+                && !statementHash.equals(metadata == null ? null : jsonText(metadata.path("statementHash")));
+        JsonNode estimateHolder = catalogTopics == null ? null : catalogTopics.path("statementEstimate");
+        JsonNode statementEstimate = staleEstimate || estimateHolder == null ? null
+                : nonNullJson(estimateHolder.get("estimate"));
+        JsonNode catalogEstimate = catalogTopics == null ? null : nonNullJson(catalogTopics.get("estimate"));
+        JsonNode classification = reviewed != null ? reviewed
+                : (statementEstimate != null ? statementEstimate : catalogEstimate);
+        // Catalog convierte a null una clasificación sin nivel presente (problemRow).
+        if (classification != null && !classification.hasNonNull("level")) classification = null;
+        boolean provisional = classification != null && reviewed == null;
+        String provenance = null;
+        if (provisional) {
+            provenance = statementEstimate != null ? "Estimación a partir del enunciado"
+                    : "Estimación por categorías oficiales";
+        } else if (classification != null) {
+            provenance = classification.has("id") ? "Revisión inicial de Algora" : "Revisión personal";
+        }
+        String source = Catalog.evidenceSource(fingerprint);
+        Catalog.ClassificationEvidence evidence;
+        if (classification == null) {
+            evidence = new Catalog.ClassificationEvidence("UNCLASSIFIED", source, null, List.of(), null, null);
+        } else if (provisional) {
+            evidence = new Catalog.ClassificationEvidence("PROVISIONAL", source, null, List.of(), null, provenance);
+        } else {
+            evidence = new Catalog.ClassificationEvidence("REVIEWED", source, Db.hash(classification.toString()),
+                    classification.path("concepts").valueStream().map(JsonNode::asText).toList(),
+                    captureLevel(classification), provenance);
+        }
+        boolean stale = (pedagogy != null && fingerprint != null && !Objects.equals(reviewedSource, fingerprint))
+                || (personalClassification != null && !Objects.equals(fingerprint, personalSourceVersion))
+                || staleEstimate;
+        return new CaptureSnapshot(evidence, stale, reviewedSource);
     }
 
     List<LearningObservation> learningObservations(Integer problemId) {
@@ -407,7 +674,8 @@ class Learning {
         return db.sql.query("""
                 SELECT id,session_id,problem_id,revision_id,language,started_at,finished_at,is_review,autonomous,
                     reflection_length,concept,classification_status,classification_source_version,classification_version,
-                    classification_provenance,reviewed_source,policy_version,decision,category,reasons,evidence,created_at
+                    classification_provenance,reviewed_source,policy_version,decision,category,reasons,evidence,created_at,
+                    start_level,start_concept,start_classification_version
                 FROM learning_observation
                 """ + where + "ORDER BY finished_at ASC,session_id ASC", this::learningObservationRow, args);
     }
@@ -426,7 +694,9 @@ class Learning {
                 row.getString("classification_source_version"), row.getString("classification_version"),
                 row.getString("classification_provenance"), row.getString("reviewed_source"),
                 row.getString("policy_version"), row.getString("decision"), row.getString("category"),
-                reasonList, db.node(row, "evidence"), row.getObject("created_at", OffsetDateTime.class));
+                reasonList, db.node(row, "evidence"), row.getObject("created_at", OffsetDateTime.class),
+                row.getObject("start_level", Integer.class), row.getString("start_concept"),
+                row.getString("start_classification_version"));
     }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
@@ -461,9 +731,12 @@ class Learning {
                 SELECT p.id,p.title,st.review_at FROM draft d JOIN problem p ON p.id=d.problem_id
                 LEFT JOIN study st ON st.problem_id=p.id ORDER BY d.updated_at DESC LIMIT 1
                 """, this::challenge);
+        // I1: sin LIMIT previo al filtro de elegibilidad de computeSuggestions
+        // (muestra, nivel, no aparcado): truncar aquí expulsaba vencidos
+        // activos tras 40 aparcados. Se leen todos en el mismo orden.
         List<Challenge> due = db.sql.query("""
                 SELECT p.id,p.title,st.review_at FROM study st JOIN problem p ON p.id=st.problem_id
-                WHERE st.review_at<=CURRENT_DATE ORDER BY st.review_at,p.id LIMIT 40
+                WHERE st.review_at<=CURRENT_DATE ORDER BY st.review_at,p.id
                 """, this::challenge);
         var recent = activityEvidence();
         Set<Integer> autonomous = new HashSet<>();
@@ -501,6 +774,20 @@ class Learning {
      * repaso de cada candidato es la vigente en {@code study} (incluidas las
      * futuras, que v2 no lista como vencidas) y la última actividad es la de
      * la ventana de 60 días ya usada por v2.
+     *
+     * <p>Pool REVIEW híbrido (no el de v2): al pool convencional —cuya primera
+     * {@code Suggestion} v2 sigue intacta en {@code v2Suggestions} para comparar—
+     * se incorporan los elegibles <b>sin</b> {@code study.review_at} cuya
+     * propuesta FSRS (replay con el {@code computedAt} de esta foto) esté
+     * vencida o sea hoy, ordenados junto a los convencionales por fecha
+     * efectiva (la vigente, o la propuesta cuando falta) y problema. Un reto ya
+     * en el pool convencional no se duplica; una fecha vigente futura nunca es
+     * sustituida por FSRS (la fecha vigente manda y el reto ni siquiera se
+     * evalúa por FSRS); sin valoración no hay propuesta ni entrada. En el
+     * {@code HybridSource} resultante, {@code reviewAt} sigue siendo la fecha
+     * vigente (nula para los incorporados por FSRS: el factor {@code repaso}
+     * deriva su fecha efectiva de la misma propuesta en {@code HybridShadow}).
+     * Nada de esto escribe {@code study.review_at}.
      */
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     HybridSnapshot hybridSnapshot(OffsetDateTime computedAt) {
@@ -516,17 +803,69 @@ class Learning {
                     reviewDates.put(row.getInt(1), row.getObject(2, LocalDate.class));
                     return null;
                 });
+        // K1: una sola lectura FSRS por elegible sin fecha vigente en esta foto.
+        var fsrsByProblem = new HashMap<Integer, FsrsShadow.ProblemShadow>();
+        for (Eligible eligible : computation.eligible()) {
+            int problemId = eligible.activity().problem().id();
+            if (reviewDates.get(problemId) == null) {
+                fsrsByProblem.put(problemId, fsrs.readState(problemId, computedAt));
+            }
+        }
         var candidates = new ArrayList<HybridSource>();
-        addPool(candidates, Hybrid.FAMILY_REVIEW, computation.reviewPool(), reviewDates);
+        addReviewPool(candidates, computation, reviewDates,
+                computedAt.withOffsetSameInstant(java.time.ZoneOffset.UTC).toLocalDate(), fsrsByProblem);
         addPool(candidates, Hybrid.FAMILY_REINFORCE, computation.reinforcePool(), reviewDates);
         addPool(candidates, Hybrid.FAMILY_NEXT, computation.nextPool(), reviewDates);
         boolean cold = candidates.isEmpty() && data.activity().stream().allMatch(a -> a.runs().isEmpty());
         if (cold) {
+            // Starter de arranque en frío: nivel 1 sin actividad, por id.
             var starters = computation.eligible().stream().filter(e -> level(e.activity()) == 1)
+                    .filter(e -> e.activity().runs().isEmpty())
                     .sorted(Comparator.comparingInt(e -> e.activity().problem().id())).toList();
             addPool(candidates, Hybrid.FAMILY_NEXT, starters, reviewDates);
+        } else {
+            // Fase 6 (#60): fuera del arranque en frío, una familia híbrida no
+            // queda vacía por heredar las exclusiones de señal de v2
+            // (objetivo/observación/prerrequisito practicado). REVIEW vacío
+            // se respeta: no se inventan vencimientos. Los rellenos no
+            // repiten retos ya presentes en otra familia (la composición
+            // mostrada deduplica entre familias) y no alteran la referencia
+            // v2, que sigue publicándose tal cual en v2Suggestions.
+            var used = new HashSet<Integer>();
+            candidates.forEach(c -> used.add(c.problemId()));
+            if (computation.reinforcePool().isEmpty()) {
+                var reinforceFill = computation.eligible().stream()
+                        .filter(e -> !used.contains(e.activity().problem().id()))
+                        .filter(e -> !e.activity().autonomous().contains(e.activity().problem().id()))
+                        .filter(e -> !e.activity().runs().isEmpty())
+                        .sorted(Comparator
+                                .comparing((Eligible e) -> lastActivity(e),
+                                        Comparator.nullsLast(Comparator.reverseOrder()))
+                                .thenComparingInt(e -> level(e.activity()))
+                                .thenComparingInt(e -> e.activity().problem().id()))
+                        .toList();
+                addPool(candidates, Hybrid.FAMILY_REINFORCE, reinforceFill, reviewDates);
+                reinforceFill.forEach(e -> used.add(e.activity().problem().id()));
+            }
+            if (computation.nextPool().isEmpty()) {
+                var nextFill = computation.eligible().stream()
+                        .filter(e -> !used.contains(e.activity().problem().id()))
+                        .filter(e -> e.activity().runs().isEmpty())
+                        .sorted(Comparator.comparingInt((Eligible e) -> level(e.activity()))
+                                .thenComparingInt(e -> e.activity().problem().id()))
+                        .toList();
+                addPool(candidates, Hybrid.FAMILY_NEXT, nextFill, reviewDates);
+            }
+            if (candidates.isEmpty()) {
+                // Sin candidatos convencionales pero con actividad reciente
+                // (no es arranque en frío): exploración NEXT de nivel 1.
+                var starters = computation.eligible().stream().filter(e -> level(e.activity()) == 1)
+                        .filter(e -> e.activity().runs().isEmpty())
+                        .sorted(Comparator.comparingInt(e -> e.activity().problem().id())).toList();
+                addPool(candidates, Hybrid.FAMILY_NEXT, starters, reviewDates);
+            }
         }
-        return new HybridSnapshot(List.copyOf(candidates), computation.suggestions(), prefs, computedAt, cold);
+        return new HybridSnapshot(List.copyOf(candidates), computation.suggestions(), prefs, computedAt, cold, fsrsByProblem);
     }
 
     private static void addPool(List<HybridSource> candidates, String family, List<Eligible> pool,
@@ -534,15 +873,62 @@ class Learning {
         for (int i = 0; i < pool.size(); i++) {
             Eligible eligible = pool.get(i);
             var problem = eligible.activity().problem();
-            OffsetDateTime lastActivity = eligible.activity().runs().stream()
-                    .map(Evidence::at).filter(java.util.Objects::nonNull).max(OffsetDateTime::compareTo).orElse(null);
             candidates.add(new HybridSource(problem.id(), problem.title(), family, eligible.primary(),
-                    reviewDates.get(problem.id()), lastActivity, i));
+                    reviewDates.get(problem.id()), lastActivity(eligible), i));
         }
     }
 
+    private void addReviewPool(List<HybridSource> candidates, SuggestionComputation computation,
+                               Map<Integer, LocalDate> reviewDates, LocalDate today,
+                               Map<Integer, FsrsShadow.ProblemShadow> fsrsByProblem) {
+        record Due(Eligible eligible, LocalDate effective) {}
+        var entries = new ArrayList<Due>();
+        var conventional = new HashSet<Integer>();
+        for (Eligible eligible : computation.reviewPool()) {
+            int problemId = eligible.activity().problem().id();
+            conventional.add(problemId);
+            entries.add(new Due(eligible, reviewDates.get(problemId)));
+        }
+        for (Eligible eligible : computation.eligible()) {
+            int problemId = eligible.activity().problem().id();
+            if (conventional.contains(problemId)) {
+                continue; // ya está en el pool convencional: sin duplicar
+            }
+            if (reviewDates.get(problemId) != null) {
+                continue; // fecha vigente presente (futura incluida): manda y nunca se sustituye por FSRS
+            }
+            var shadow = fsrsByProblem.get(problemId);
+            if (shadow == null || !FsrsShadow.STATUS_CON_PROPUESTA.equals(shadow.status())
+                    || shadow.proposedReviewAt() == null
+                    || shadow.proposedReviewAt().isAfter(today)) {
+                continue; // sin valoración utilizable o propuesta aún futura
+            }
+            entries.add(new Due(eligible, shadow.proposedReviewAt()));
+        }
+        entries.sort(Comparator.comparing(Due::effective, Comparator.nullsFirst(Comparator.naturalOrder()))
+                .thenComparingInt(entry -> entry.eligible().activity().problem().id()));
+        for (int i = 0; i < entries.size(); i++) {
+            Eligible eligible = entries.get(i).eligible();
+            var problem = eligible.activity().problem();
+            // reviewAt conserva la fecha vigente (nula en los incorporados por FSRS).
+            candidates.add(new HybridSource(problem.id(), problem.title(), Hybrid.FAMILY_REVIEW,
+                    eligible.primary(), reviewDates.get(problem.id()), lastActivity(eligible), i));
+        }
+    }
+
+    private static OffsetDateTime lastActivity(Eligible eligible) {
+        return eligible.activity().runs().stream()
+                .map(Evidence::at).filter(java.util.Objects::nonNull).max(OffsetDateTime::compareTo).orElse(null);
+    }
+
     private List<Evidence> activityEvidence() {
-        return db.sql.query("SELECT " + CASE_COLUMNS + """
+        // Fase 6 (#60): actividad por reto (3 últimas ejecuciones de cada
+        // problema en la ventana de 60 días), sin tope global que expulse a
+        // un reto practicado hace días si hubo >300 ejecuciones posteriores
+        // en otros retos (falso «sin actividad reciente»/novedad 1).
+        return db.sql.query("SELECT * FROM (SELECT " + CASE_COLUMNS + """
+                , ROW_NUMBER() OVER (PARTITION BY e.problem_id
+                    ORDER BY e.finished_at DESC,e.id DESC) AS rn
                 FROM execution e JOIN revision er ON er.id=e.revision_id
                 JOIN LATERAL (
                     SELECT test_id,attempt_id,result FROM execution_case
@@ -550,7 +936,8 @@ class Learning {
                     ORDER BY position LIMIT 1
                 ) c ON true JOIN test_case t ON t.id=c.test_id
                 WHERE e.state='DONE' AND e.finished_at>now()-interval '60 days'
-                ORDER BY e.finished_at DESC,e.id LIMIT 300
+                ) ranked WHERE ranked.rn<=3
+                ORDER BY finished_at DESC,id DESC
                 """, this::evidence);
     }
 
@@ -666,7 +1053,7 @@ class Learning {
                 """ + CASE_RELATIONS + """
                 WHERE e.state='DONE' AND e.finished_at>now()-interval '30 days' AND
                   c.result->>'outcome' IN ('COMPILE_ERROR','RUNTIME_ERROR','DIFFERENT','TIME_LIMIT','MEMORY_LIMIT','OUTPUT_LIMIT')
-                ORDER BY e.finished_at DESC,e.id,c.position LIMIT 400
+                ORDER BY e.finished_at DESC,e.id,c.position
                 """, (row, n) -> {
             String category = switch (row.getString("outcome")) {
                 case "COMPILE_ERROR" -> "compilacion";
@@ -1001,6 +1388,8 @@ class Learning {
                 row.getString("goal"), row.getInt("minutes"), row.getBoolean("review"), row.getString("reflection"),
                 row.getObject("autonomous", Boolean.class), row.getObject("started_at", OffsetDateTime.class),
                 row.getObject("finished_at", OffsetDateTime.class),
-                ReviewRating.parse(row.getString("review_rating")));
+                ReviewRating.parse(row.getString("review_rating")),
+                row.getObject("start_level", Integer.class), row.getString("start_concept"),
+                row.getString("start_classification_version"), row.getObject("paused_at", OffsetDateTime.class));
     }
 }

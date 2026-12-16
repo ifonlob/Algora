@@ -134,6 +134,87 @@ class FsrsShadowReplayTest {
     }
 
     @Test
+    void ratingExactlyAtComputedAtIsExcludedByStrictCut() {
+        // Corte estricto, como TemporalEvaluation (availableAt < predictAt):
+        // finishedAt == computedAt todavía no está disponible en la foto.
+        var atCut = FsrsShadow.replay(605108, List.of(
+                rated(ID1, BASE, Learning.ReviewRating.GOOD),
+                rated(ID2, COMPUTED_AT, Learning.ReviewRating.EASY)),
+                null, COMPUTED_AT);
+        var baseline = FsrsShadow.replay(605108, List.of(
+                rated(ID1, BASE, Learning.ReviewRating.GOOD)), null, COMPUTED_AT);
+        assertThat(atCut).isEqualTo(baseline);
+        assertThat(atCut.ratingCount()).isEqualTo(1);
+        assertThat(atCut.lastRatedSessionId()).isEqualTo(ID1);
+        assertThat(atCut.lastRating()).isEqualTo("GOOD");
+        // Si la única valoración cae en el corte, no hay estado que proponer.
+        var onlyAtCut = FsrsShadow.replay(605109, List.of(
+                rated(ID1, COMPUTED_AT, Learning.ReviewRating.GOOD)), null, COMPUTED_AT);
+        assertThat(onlyAtCut.status()).isEqualTo(FsrsShadow.STATUS_SIN_VALORACIONES);
+        assertThat(onlyAtCut.ratingCount()).isZero();
+        assertThat(onlyAtCut.proposedReviewAt()).isNull();
+    }
+
+    @Test
+    void ratingOneNanosecondBeforeComputedAtIsIncluded() {
+        var shadow = FsrsShadow.replay(605110, List.of(
+                rated(ID1, BASE, Learning.ReviewRating.GOOD),
+                rated(ID2, COMPUTED_AT.minusNanos(1), Learning.ReviewRating.EASY)),
+                null, COMPUTED_AT);
+        assertThat(shadow.status()).isEqualTo(FsrsShadow.STATUS_CON_PROPUESTA);
+        assertThat(shadow.ratingCount()).isEqualTo(2);
+        assertThat(shadow.lastRatedSessionId()).isEqualTo(ID2);
+        assertThat(shadow.lastRating()).isEqualTo("EASY");
+        assertThat(shadow.lastRatedAt()).isEqualTo(COMPUTED_AT.minusNanos(1));
+    }
+
+    @Test
+    void ratingAfterCutDoesNotAlterProposalRatingCountOrLastRated() {
+        var before = FsrsShadow.replay(605111, List.of(
+                rated(ID1, BASE, Learning.ReviewRating.GOOD),
+                rated(ID2, BASE.plusDays(10), Learning.ReviewRating.HARD)),
+                LocalDate.of(2026, 2, 10), COMPUTED_AT);
+        // Valoraciones en el corte y después no existen para esta foto:
+        // ni estado, ni propuesta, ni conteos cambian (las filas se conservan;
+        // solo quedan fuera de replay por el corte declarado).
+        var withLater = FsrsShadow.replay(605111, List.of(
+                rated(ID1, BASE, Learning.ReviewRating.GOOD),
+                rated(ID3, COMPUTED_AT.plusDays(30), Learning.ReviewRating.AGAIN),
+                rated(ID2, BASE.plusDays(10), Learning.ReviewRating.HARD),
+                rated(ID3, COMPUTED_AT, Learning.ReviewRating.EASY)),
+                LocalDate.of(2026, 2, 10), COMPUTED_AT);
+        assertThat(withLater).isEqualTo(before);
+    }
+
+    @Test
+    void sameInstantTieBreakUsesPostgresUnsignedUuidOrder() {
+        // Oráculo PostgreSQL: uuid se ordena por bytes como unsigned, así que
+        // 0000…0001 < 8000…0001. UUID.compareTo (con signo) ordenaría al revés:
+        // el bit alto de 8000… vuelve negativo su mostSignificantBits.
+        var low = UUID.fromString("00000000-0000-0000-0000-000000000001");
+        var high = UUID.fromString("80000000-0000-0000-0000-000000000001");
+        // En orden PG: primero AGAIN (low, init), después EASY (high, 0 días).
+        var againThenEasy = FsrsShadow.replay(605112, List.of(
+                rated(high, BASE, Learning.ReviewRating.EASY),
+                rated(low, BASE, Learning.ReviewRating.AGAIN)),
+                null, COMPUTED_AT);
+        assertThat(againThenEasy.lastRatedSessionId()).isEqualTo(high);
+        assertThat(againThenEasy.lastRating()).isEqualTo("EASY");
+        // Inverso de grados, mismo desempate: primero EASY (low), luego AGAIN (high).
+        var easyThenAgain = FsrsShadow.replay(605112, List.of(
+                rated(low, BASE, Learning.ReviewRating.EASY),
+                rated(high, BASE, Learning.ReviewRating.AGAIN)),
+                null, COMPUTED_AT);
+        assertThat(easyThenAgain.lastRatedSessionId()).isEqualTo(high);
+        assertThat(easyThenAgain.lastRating()).isEqualTo("AGAIN");
+        // Estabilidad: el orden de entrada no cambia el resultado.
+        assertThat(FsrsShadow.replay(605112, List.of(
+                rated(low, BASE, Learning.ReviewRating.AGAIN),
+                rated(high, BASE, Learning.ReviewRating.EASY)),
+                null, COMPUTED_AT)).isEqualTo(againThenEasy);
+    }
+
+    @Test
     void replayIsDeterministicAndOrderIndependentOfInput() {
         var ordered = List.of(
                 rated(ID1, BASE, Learning.ReviewRating.GOOD),
@@ -177,7 +258,10 @@ class FsrsShadowReplayTest {
                 events.add(rated(UUID.randomUUID(), at,
                         ratings[random.nextInt(ratings.length)]));
             }
-            var shadow = FsrsShadow.replay(605106, events, LocalDate.of(2026, 3, 1), COMPUTED_AT);
+            // Corte muy posterior: el barrido cubre la cadena completa (el corte
+            // estricto en sí se prueba en los tests dedicados de arriba).
+            var shadow = FsrsShadow.replay(605106, events, LocalDate.of(2026, 3, 1),
+                    BASE.plusDays(3650));
             if (length == 0) {
                 assertThat(shadow.status()).isEqualTo(FsrsShadow.STATUS_SIN_VALORACIONES);
                 assertThat(shadow.proposedReviewAt()).isNull();
@@ -205,7 +289,7 @@ class FsrsShadowReplayTest {
         for (int i = 0; i < 120; i++) {
             events.add(rated(UUID.randomUUID(), BASE.plusDays(365L * i), Learning.ReviewRating.EASY));
         }
-        var shadow = FsrsShadow.replay(605107, events, null, COMPUTED_AT);
+        var shadow = FsrsShadow.replay(605107, events, null, BASE.plusDays(365L * 121));
         assertThat(shadow.status()).isEqualTo(FsrsShadow.STATUS_CON_PROPUESTA);
         assertThat(shadow.stability()).isFinite().isLessThanOrEqualTo(FsrsShadow.STABILITY_MAX);
         assertThat(shadow.stabilityFast()).isFinite().isLessThanOrEqualTo(FsrsShadow.STABILITY_MAX);

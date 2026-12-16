@@ -101,6 +101,12 @@ class AdaptiveDecisions {
                 (rs, n) -> new Capture(id, db.node(rs, "report")), id);
     }
 
+    boolean linked(UUID decision, UUID session) {
+        return Boolean.TRUE.equals(db.sql.queryForObject(
+                "SELECT EXISTS(SELECT FROM adaptive_choice WHERE decision_id=? AND session_id=?)",
+                Boolean.class, decision, session));
+    }
+
     Learning.Session start(UUID generation, UUID id, Selection selection) {
         return db.write(generation, () -> {
             var capture = stored(id, true);
@@ -111,7 +117,7 @@ class AdaptiveDecisions {
                     """, (rs, n) -> new Choice(rs.getObject(1, UUID.class),
                     new Selection(rs.getString(2), Source.valueOf(rs.getString(3)), rs.getInt(4))), id);
             if (existing != null) {
-                if (!selection.equals(existing.selection())) throw Api.conflict("La comparativa ya tiene una elección distinta.");
+                if (!selection.equals(existing.selection())) throw Api.conflict("Ya elegiste otro reto de esta lista. Elige de nuevo en la lista actualizada.");
                 var session = learning.lockSession(existing.sessionId());
                 if (session.finishedAt() != null) throw Api.conflict("Esa comparativa ya se practicó en una sesión cerrada.");
                 if (session.pausedAt() != null) throw Api.conflict("Esta sesión está en pausa. Reanúdala para continuar.");

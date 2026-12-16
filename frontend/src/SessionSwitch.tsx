@@ -7,7 +7,7 @@ export function sessionHref(session: Session) {
   return `#/reto/${session.problemId}${session.review ? '?repaso=1' : ''}`;
 }
 
-type Target = { problemId: number; review: boolean; resumeId?: string; create?: () => Promise<Session> };
+type Target = { problemId: number; review: boolean; resumeId?: string; create?: (query: string) => Promise<Session> };
 
 // Una sesión retomada conserva la decisión que la originó. No se vuelve a
 // atribuir a la oferta de hoy, aunque coincidan reto y modalidad.
@@ -38,10 +38,11 @@ export function useSessionSwitch(workspace: Workspace | undefined, active: Sessi
     lock.current = true;
     setBusy(true);
     const { generation, preferences } = workspace;
-    const update = (id: string, action: 'pause' | 'resume') =>
-      api<Session>(`/sessions/${id}/${action}`, { method: 'PUT', generation });
+    const query = previous ? `?previous=${encodeURIComponent(previous.id)}` : '';
+    const origin = window.location.href;
     try {
       const list = await api<Session[]>('/sessions/paused');
+      if (origin !== window.location.href) return;
       const suspended = target.resumeId ? list.find(s => s.id === target.resumeId)
         : list.find(s => s.problemId === target.problemId && s.review === target.review);
       if (target.resumeId && !suspended) {
@@ -49,16 +50,16 @@ export function useSessionSwitch(workspace: Workspace | undefined, active: Sessi
         setError('Esta sesión ya no está suspendida. Comprueba si se retomó o terminó en otra pestaña.');
         return;
       }
-      if (previous) await update(previous.id, 'pause');
-      const session = suspended ? await update(suspended.id, 'resume') : target.create
-        ? await target.create()
-        : await api<Session>('/sessions', { method: 'POST', generation, data: {
+      const session = suspended ? await api<Session>(`/sessions/${suspended.id}/resume${query}`, { method: 'PUT', generation }) : target.create
+        ? await target.create(query)
+        : await api<Session>(`/sessions${query}`, { method: 'POST', generation, data: {
           problemId: target.problemId, review: target.review, goal: preferences.goal, minutes: preferences.minutes,
         } });
+      if (origin !== window.location.href) return;
       window.location.hash = sessionHref(session);
       opened?.();
     } catch (issue) {
-      // Si falló el segundo paso, la pausa anterior sigue siendo recuperable.
+      // Puede haberse perdido la respuesta después del commit.
       paused.reload();
       refresh();
       if (previous || !target.create) setError(`${message(issue)} Comprueba la sesión activa o retoma una suspendida desde Plan.`);
@@ -80,8 +81,8 @@ export function useSessionSwitch(workspace: Workspace | undefined, active: Sessi
       <div className="actions wrap">
         <button className="button primary" disabled={busy}
           onClick={() => void change(pending.target, pending.previous)}>Suspender y cambiar</button>
-        <a className="button" href={sessionHref(pending.previous)}
-          onClick={() => setPending(undefined)}>Continuar o finalizar #{pending.previous.problemId}</a>
+        <a className="button" href={busy ? undefined : sessionHref(pending.previous)} aria-disabled={busy}
+          onClick={() => !busy && setPending(undefined)}>Continuar o finalizar #{pending.previous.problemId}</a>
         <button className="button" disabled={busy} onClick={() => setPending(undefined)}>Cancelar</button>
       </div>
     </dialog>}

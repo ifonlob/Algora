@@ -64,18 +64,52 @@ class BktShadow {
 
     private record Applied(UUID sessionId, OffsetDateTime finishedAt, boolean correct) {}
 
-    /** Fila mínima de proyección para deduplicar evidencias (fase 4, #58). */
-    record ProjectionRow(int problemId, OffsetDateTime startedAt, OffsetDateTime finishedAt, String attemptId) {}
+    // Los tiempos congelados siguen siendo los de predicción y disponibilidad.
+    // Solo la intersección usa los tramos activos: [inicio,cierre] menos pausas [p,r).
+    static final String ACTIVE_WINDOWS = """
+            , CASE WHEN paused_periods IS NOT NULL AND started_at <= finished_at THEN
+                (SELECT coalesce(jsonb_agg(jsonb_build_array(lower(w), upper(w), upper_inc(w))), '[]'::jsonb)
+                 FROM unnest(tstzmultirange(tstzrange(started_at, finished_at, '[]')) - paused_periods) w)
+              END AS active_windows
+            FROM learning_observation
+            JOIN (SELECT id AS session_id, paused_periods FROM practice_session) s USING (session_id)
+            """;
 
-    private record FullRow(int problemId, UUID sessionId, OffsetDateTime startedAt, OffsetDateTime finishedAt,
-                           String concept, boolean eligible, String attemptId) {}
+    private record Window(OffsetDateTime start, OffsetDateTime end, boolean inclusive) {}
+    private record Segment(int index, Window window) {}
+
+    record ProjectionRow(int problemId, List<Window> windows, String attemptId) {
+        ProjectionRow(int problemId, OffsetDateTime start, OffsetDateTime finish, String attemptId) {
+            this(problemId, start == null || finish == null ? List.of()
+                    : List.of(new Window(start, finish, true)), attemptId);
+        }
+    }
+
+    static ProjectionRow projection(Db db, ResultSet row) throws SQLException {
+        int problem = row.getInt("problem_id");
+        String attempt = attemptIdOf(db.node(row, "evidence"));
+        var active = db.node(row, "active_windows");
+        if (active == null) {
+            return new ProjectionRow(problem, row.getObject("started_at", OffsetDateTime.class),
+                    row.getObject("finished_at", OffsetDateTime.class), attempt);
+        }
+        var windows = new ArrayList<Window>();
+        for (var w : active) {
+            windows.add(new Window(OffsetDateTime.parse(w.get(0).asText()),
+                    OffsetDateTime.parse(w.get(1).asText()), w.get(2).asBoolean()));
+        }
+        return new ProjectionRow(problem, windows, attempt);
+    }
+
+    private record FullRow(int problemId, UUID sessionId, OffsetDateTime finishedAt,
+                           String concept, boolean eligible, ProjectionRow projection) {}
 
     /**
      * Deduplicación de evidencias en proyección (sin reescribir hechos):
      * (a) un mismo testigo ({@code attemptId} del JSON de evidencia) cuenta una
      * sola vez —la primera aparición en el orden de entrada
      * ({@code finished_at, session_id})—; (b) las sesiones del mismo reto con
-     * intervalos [started_at, finished_at] solapados o que se tocan forman un
+     * tramos activos que comparten algún instante forman un
      * grupo (componente conexa) representado solo por su primera observación
      * en ese mismo orden: si el representante no es elegible, el grupo no
      * aporta (nunca se convierte un UNKNOWN en acierto). La entrada debe venir
@@ -84,51 +118,49 @@ class BktShadow {
      */
     static boolean[] deduplicatedKeep(List<ProjectionRow> rowsInOrder) {
         boolean[] keep = new boolean[rowsInOrder.size()];
-        boolean[] representative = new boolean[rowsInOrder.size()];
-        Map<Integer, List<Integer>> byProblem = new HashMap<>();
+        int[] parent = new int[rowsInOrder.size()];
+        Map<Integer, List<Segment>> byProblem = new HashMap<>();
         for (int i = 0; i < rowsInOrder.size(); i++) {
-            byProblem.computeIfAbsent(rowsInOrder.get(i).problemId(), ignored -> new ArrayList<>()).add(i);
+            parent[i] = i;
+            var row = rowsInOrder.get(i);
+            var segments = byProblem.computeIfAbsent(row.problemId(), ignored -> new ArrayList<>());
+            for (var window : row.windows()) segments.add(new Segment(i, window));
         }
-        for (List<Integer> indexes : byProblem.values()) {
-            // Barrido por started_at; quien no tiene ventana completa es singleton.
-            var timed = indexes.stream()
-                    .filter(i -> rowsInOrder.get(i).startedAt() != null && rowsInOrder.get(i).finishedAt() != null)
-                    .sorted(java.util.Comparator.comparing(i -> rowsInOrder.get(i).startedAt())).toList();
-            for (int i : indexes) {
-                if (rowsInOrder.get(i).startedAt() == null || rowsInOrder.get(i).finishedAt() == null) {
-                    representative[i] = true;
+        // Los tramos separados de una sesión enlazan componentes sin rellenar la pausa.
+        for (var segments : byProblem.values()) {
+            segments.sort(java.util.Comparator.comparing(s -> s.window().start()));
+            Segment furthest = null;
+            for (var segment : segments) {
+                var w = segment.window();
+                if (furthest == null || w.start().isAfter(furthest.window().end())
+                        || (w.start().isEqual(furthest.window().end()) && !furthest.window().inclusive())) {
+                    furthest = segment;
+                    continue;
                 }
-            }
-            List<Integer> group = new ArrayList<>();
-            OffsetDateTime groupFinish = null;
-            for (int i : timed) {
-                var row = rowsInOrder.get(i);
-                if (!group.isEmpty() && row.startedAt().compareTo(groupFinish) > 0) {
-                    markRepresentative(group, representative);
-                    group = new ArrayList<>();
-                    groupFinish = null;
+                int a = root(parent, furthest.index());
+                int b = root(parent, segment.index());
+                parent[Math.max(a, b)] = Math.min(a, b);
+                if (w.end().isAfter(furthest.window().end())
+                        || (w.end().isEqual(furthest.window().end()) && w.inclusive())) {
+                    furthest = segment;
                 }
-                group.add(i);
-                if (groupFinish == null || row.finishedAt().compareTo(groupFinish) > 0) {
-                    groupFinish = row.finishedAt();
-                }
-            }
-            if (!group.isEmpty()) {
-                markRepresentative(group, representative);
             }
         }
         Set<String> seenAttempts = new HashSet<>();
         for (int i = 0; i < rowsInOrder.size(); i++) {
             String attemptId = rowsInOrder.get(i).attemptId();
             boolean firstWitness = attemptId == null || attemptId.isBlank() || seenAttempts.add(attemptId);
-            keep[i] = representative[i] && firstWitness;
+            keep[i] = parent[i] == i && firstWitness;
         }
         return keep;
     }
 
-    private static void markRepresentative(List<Integer> group, boolean[] representative) {
-        int first = group.stream().min(Integer::compareTo).orElseThrow();
-        representative[first] = true;
+    private static int root(int[] parent, int i) {
+        while (parent[i] != i) {
+            parent[i] = parent[parent[i]];
+            i = parent[i];
+        }
+        return i;
     }
 
     /** attemptId del primer elemento del JSON de evidencia, o null si no hay testigo. */
@@ -195,7 +227,7 @@ class BktShadow {
         var universe = db.sql.query("""
                 SELECT problem_id, concept FROM learning_observation
                 WHERE concept IS NOT NULL AND """ + ELIGIBLE,
-                (row, n) -> new FullRow(row.getInt("problem_id"), null, null, null,
+                (row, n) -> new FullRow(row.getInt("problem_id"), null, null,
                         row.getString("concept"), true, null));
         Set<Integer> problemIds = new HashSet<>();
         for (var row : universe) {
@@ -208,20 +240,18 @@ class BktShadow {
             String placeholders = String.join(",", problemIds.stream().map(ignored -> "?").toList());
             var all = db.sql.query("""
                     SELECT problem_id,session_id,started_at,finished_at,concept,decision,category,
-                        classification_status,evidence FROM learning_observation
+                        classification_status,evidence %s
                     WHERE problem_id IN (%s)
                     ORDER BY finished_at ASC, session_id ASC
-                    """.formatted(placeholders), (row, n) -> new FullRow(row.getInt("problem_id"),
+                    """.formatted(ACTIVE_WINDOWS, placeholders), (row, n) -> new FullRow(row.getInt("problem_id"),
                     row.getObject("session_id", UUID.class),
-                    row.getObject("started_at", OffsetDateTime.class),
                     row.getObject("finished_at", OffsetDateTime.class),
                     row.getString("concept"),
                     eligible(row.getString("decision"), row.getString("category"),
                             row.getString("classification_status"), row.getString("concept")),
-                    attemptIdOf(db.node(row, "evidence"))),
+                    projection(db, row)),
                     problemIds.toArray());
-            boolean[] keep = deduplicatedKeep(all.stream()
-                    .map(r -> new ProjectionRow(r.problemId(), r.startedAt(), r.finishedAt(), r.attemptId())).toList());
+            boolean[] keep = deduplicatedKeep(all.stream().map(FullRow::projection).toList());
             for (int i = 0; i < all.size(); i++) {
                 var row = all.get(i);
                 if (keep[i] && row.eligible() && canonical.equals(Taxonomy.INSTANCE.canonicalName(row.concept()))) {

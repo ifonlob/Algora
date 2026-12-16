@@ -242,7 +242,7 @@ test('sesión abandonada, Inicio, Catálogo, repaso suspendido y pestaña obsole
   await button('Cancelar').click();
   expect((await get('/dashboard')).active.id).toBe(review.id);
   await suggestion.click();
-  const selected = page.waitForResponse(r => r.url().endsWith('/choice'));
+  const selected = page.waitForResponse(r => new URL(r.url()).pathname.endsWith('/choice'));
   await button('Suspender y cambiar').click();
   const chosen = await selected;
   expect(chosen.ok()).toBeTruthy();

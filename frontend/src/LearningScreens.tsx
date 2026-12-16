@@ -110,7 +110,7 @@ function AdaptiveComparison({ workspace, active, refresh }: { workspace: Workspa
     setBusy(true); setError('');
     try {
       await switching.change({ problemId, review: family === 'REVIEW',
-        create: () => api<Session>(`/learning/experiment/decisions/${capture.id}/choice`, {
+        create: query => api<Session>(`/learning/experiment/decisions/${capture.id}/choice${query}`, {
           method: 'PUT', generation, data: { family, source, problemId },
         }),
       });
@@ -184,7 +184,7 @@ export function Plan({ workspace, onWorkspace, blind }: SettingsProps & { blind:
     try {
       if (current.decisionId && suggestion) {
         await switching.change({ problemId: item.id, review: true,
-          create: () => api<Session>(`/learning/experiment/decisions/${current.decisionId}/choice`, {
+          create: query => api<Session>(`/learning/experiment/decisions/${current.decisionId}/choice${query}`, {
             method: 'PUT', generation: workspace.generation,
             data: { family: 'REVIEW', source: suggestion.policyVersion === 'hibrido-v2' ? 'HYBRID' : 'BASELINE',
               problemId: item.id },

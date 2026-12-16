@@ -126,6 +126,48 @@ class TemporalTrialsTest {
     }
 
     @Test
+    void reviewInsidePauseDoesNotSuppressIndependentPractice() {
+        problem(580020);
+        anchor(580020, "v1", 1, 800);
+        var practice = observation(580020, "Bucles", T0, T0.plusHours(6), "v1", UUID.randomUUID().toString());
+        jdbc.update("UPDATE practice_session SET paused_periods=tstzmultirange(tstzrange(?,?,'[)')) WHERE id=?",
+                T0.plusHours(1), T0.plusHours(5), practice);
+        var review = observation(580020, "Bucles", T0.plusHours(2), T0.plusHours(3), "v1", UUID.randomUUID().toString());
+        jdbc.update("UPDATE practice_session SET review=true WHERE id=?", review);
+        jdbc.update("UPDATE learning_observation SET is_review=true,category='REVIEW' WHERE session_id=?", review);
+
+        var counts = new EloShadow(db, new Catalog(db, new Practice(db))).shadow().counts();
+        var loops = new PrerequisiteGraph(db).readiness("Arrays").prerequisites().stream()
+                .filter(p -> p.conceptId().equals("bucles")).findFirst().orElseThrow();
+        org.junit.jupiter.api.Assertions.assertAll(
+                () -> assertThat(new BktShadow(db).readState("Bucles").observations()).isOne(),
+                () -> assertThat(new BktEvaluation(db).evaluate("Bucles").totalObservations()).isOne(),
+                () -> assertThat(counts.applied()).isOne(),
+                () -> assertThat(counts.reviewIgnored()).isOne(),
+                () -> assertThat(loops.eligibleObservations()).isOne(),
+                () -> assertThat(loops.attributableObservations()).isEqualTo(2),
+                () -> assertThat(trials.bkt(T0.minusHours(1), T0.plusHours(4)).pending()).isOne(),
+                () -> assertThat(trials.elo(T0.minusHours(1), T0.plusHours(7)).predictions())
+                        .extracting(p -> p.id()).containsExactly(practice.toString()));
+    }
+
+    @Test
+    void pausedSessionStillConnectsOverlapsOnBothSidesAndWitnessesRemainUnique() {
+        problem(580021);
+        var bridge = observation(580021, "Bucles", T0, T0.plusHours(6), "v1", null);
+        jdbc.update("UPDATE practice_session SET paused_periods=tstzmultirange(tstzrange(?,?,'[)')) WHERE id=?",
+                T0.plusHours(1), T0.plusHours(5), bridge);
+        var first = observation(580021, "Bucles", T0, T0.plusMinutes(30), "v1", null);
+        String witness = UUID.randomUUID().toString();
+        var inside = observation(580021, "Bucles", T0.plusHours(1), T0.plusHours(2), "v1", witness);
+        observation(580021, "Bucles", T0.plusHours(3), T0.plusHours(4), "v1", witness);
+        // El contacto en la reanudación sí conecta con la primera, por la práctica puente.
+        observation(580021, "Bucles", T0.plusHours(5), T0.plusHours(5).plusMinutes(10), "v1", null);
+        assertThat(trials.bkt(T0.minusHours(1), T0.plusHours(7)).predictions())
+                .extracting(p -> p.id()).containsExactly(first.toString(), inside.toString());
+    }
+
+    @Test
     void bktExtractionIsCanonicalDeduplicatedAndSingleClassIsInsufficient() {
         problem(580001);
         String attempt = UUID.randomUUID().toString();

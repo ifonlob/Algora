@@ -1,6 +1,5 @@
 package es.retolab;
 
-import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -54,8 +53,7 @@ class BktEvaluation {
         }
     }
 
-    private record ProjectionRow(int problemId, OffsetDateTime startedAt, OffsetDateTime finishedAt,
-                                 String concept, boolean eligible, boolean correct, String attemptId) {}
+    private record ProjectionRow(BktShadow.ProjectionRow projection, String concept, boolean eligible, boolean correct) {}
 
     private final Db db;
 
@@ -79,7 +77,7 @@ class BktEvaluation {
         // valida y se canonicaliza.
         var rows = allRows();
         boolean[] keep = BktShadow.deduplicatedKeep(rows.stream()
-                .map(r -> new BktShadow.ProjectionRow(r.problemId(), r.startedAt(), r.finishedAt(), r.attemptId()))
+                .map(ProjectionRow::projection)
                 .toList());
         Map<String, List<Boolean>> outcomesByCanonical = new LinkedHashMap<>();
         for (int i = 0; i < rows.size(); i++) {
@@ -121,7 +119,7 @@ class BktEvaluation {
     private List<ProjectionRow> allRows() {
         return db.sql.query("""
                 SELECT problem_id,started_at,finished_at,concept,decision,category,classification_status,evidence
-                FROM learning_observation
+                """ + BktShadow.ACTIVE_WINDOWS + """
                 ORDER BY finished_at ASC, session_id ASC
                 """, (row, n) -> {
             String concept = row.getString("concept");
@@ -130,11 +128,7 @@ class BktEvaluation {
             boolean eligible = "INCLUDED".equals(row.getString("decision"))
                     && "REVIEWED".equals(row.getString("classification_status"))
                     && concept != null && concept.length() <= 150 && !concept.isBlank() && solved;
-            return new ProjectionRow(row.getInt("problem_id"),
-                    row.getObject("started_at", OffsetDateTime.class),
-                    row.getObject("finished_at", OffsetDateTime.class),
-                    concept, eligible, solved,
-                    BktShadow.attemptIdOf(db.node(row, "evidence")));
+            return new ProjectionRow(BktShadow.projection(db, row), concept, eligible, solved);
         });
     }
 

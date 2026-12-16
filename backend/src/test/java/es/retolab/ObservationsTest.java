@@ -453,6 +453,16 @@ class ObservationsTest {
     }
 
     @Test
+    void repeatedFailuresCannotHideOtherCodeWithinThirtyDays() {
+        UUID test = addTestWithExpected(problemId, "entrada\n", "salida\n");
+        var first = completeCompilationFailure(test, "// distinto");
+        jdbc.update("UPDATE execution SET finished_at=now()-interval '1 day' WHERE id=?", first.id());
+        for (int i = 0; i < 400; i++) completeCompilationFailure(test, "// repetido");
+        assertThat(learning.dashboard().observations()).singleElement()
+                .satisfies(o -> assertThat(o.attempts()).hasSize(2));
+    }
+
+    @Test
     void runningUnchangedCodeTwiceDoesNotCreateAnObservation() {
         UUID test = addTestWithExpected(problemId, "entrada\n", "salida\n");
         var first = completeCompilationFailure(test, "// original");

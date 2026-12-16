@@ -347,6 +347,7 @@ Roles: ai-engineer, research, backend, database, frontend, QA. Requisitos F-002,
 | R-611 | EN CURSO — activación experimental en `feature/activacion-motor-adaptativo`: `hibrido-v2` como recomendador principal predeterminado (`GET /learning/experiment/dashboard/main` compone Inicio/Plan/Progreso desde el ranking híbrido, con `recomendaciones-v2` de referencia y fallback visible por familia, captura idempotente de la decisión mostrada y sugerencia extra de repaso FSRS sin tocar `study.review_at`); selector reversible en el plan (`Preferences.recommender`, defecto híbrido). No HECHA: activación experimental autorizada por el propietario sin eficacia demostrada; R-607 sigue decidiendo la continuidad con datos. | P2 / L | R-509, R-603, R-609, R-610, R-607 |
 
 Seguimiento de R-105 y R-611: [regresión del flujo de práctica](docs/verificacion.md#flujo-de-práctica-tras-astra). R-607 permanece pendiente de validación empírica.
+R-609/R-611: [cambio entre recomendaciones y evidencias durante pausas](docs/verificacion.md#cambio-entre-recomendaciones-2026-12-16).
 
 ### Secuencia de PR del motor adaptativo
 

@@ -1405,6 +1405,16 @@ class HybridShadowTest {
     }
 
     @Test
+    void switchStartsReviewOnlyAfterPracticeWasPaused() throws Exception {
+        classified(609731, List.of("Bucles"), 1);
+        var generation = learning.workspace().generation();
+        var practice = learning.startSession(generation, new Learning.StartSession(609731, "", 20, false));
+        var review = learning.switchSession(generation, practice.id(), () -> learning.startSession(generation,
+                new Learning.StartSession(609731, "", 20, true)));
+        assertThat(review.startedAt()).isAfterOrEqualTo(learning.pausedSessions().getFirst().pausedAt());
+    }
+
+    @Test
     void closingSessionWithoutEvidenceChangeProducesNewDecisionIdAndAcceptsNewChoice() throws Exception {
         classified(609731, List.of("Bucles"), 1);
         preferences(List.of("Bucles"));
@@ -1420,11 +1430,16 @@ class HybridShadowTest {
         var selection = new AdaptiveDecisions.Selection(shown.path("family").asText(),
                 AdaptiveDecisions.Source.HYBRID, 609731);
         var session = decisions.start(generation, firstId, selection);
+        var next = api.dashboardMain().path("decisionId").asText();
+        assertThat(next).isNotEqualTo(firstId.toString());
+        assertThat(decisions.start(generation, firstId, selection).id()).isEqualTo(session.id());
+        assertThat(api.dashboardMain().path("decisionId").asText()).isEqualTo(next);
         // Cierre sin ejecución ni evidencia elegible nueva.
         learning.endSession(session.id(), generation,
                 new Learning.EndSession("", false, false, null, null));
         var second = api.dashboardMain();
         var secondId = UUID.fromString(second.path("decisionId").asText());
+        assertThat(secondId.toString()).isNotEqualTo(next);
         assertThat(secondId).isNotEqualTo(firstId);
         var shownAgain = second.path("suggestions").valueStream()
                 .filter(s -> s.path("problemId").asInt() == 609731).findFirst().orElseThrow();

@@ -32,7 +32,7 @@ git archive "$commit" -- backend/{pom.xml,mvnw,.mvn/wrapper/maven-wrapper.proper
     'backend/src/main/resources/db/migration/V*__*.sql' \
     frontend/{package.json,package-lock.json,index.html,tsconfig.json,vite.config.ts,public/algora.svg} \
     'frontend/src/*.ts' 'frontend/src/*.tsx' 'frontend/src/*.css' \
-    runner/{server.py,sandbox.sh} scripts/start-release.sh docs/distribucion.md \
+    runner/{server.py,sandbox.sh} scripts/start-release.sh docs/distribucion.md docs/THIRD-PARTY-NOTICES.md \
     .env.example compose.yaml | tar -xf - -C "$tmp"
 [[ -z $(find "$tmp" -type l -print -quit) ]] || die "Entrada de compilación enlazada."
 (cd "$tmp/backend" && ./mvnw -B -Dmaven.test.skip=true -Dproject.build.outputTimestamp="$epoch" package)
@@ -50,9 +50,15 @@ shopt -s nullglob
 assets=("$tmp/frontend/dist/assets/"*.{js,css,woff2,woff})
 [[ ${#assets[@]} -gt 0 ]] || die "El frontend no generó recursos."
 install -m 644 "${assets[@]}" "$pkg/frontend/assets/"
-for file in docs/distribucion.md scripts/start-release.sh; do
+for file in docs/distribucion.md docs/THIRD-PARTY-NOTICES.md scripts/start-release.sh; do
     install -m 644 "$tmp/$file" "$pkg/$file"
 done
+# Licencias de las fuentes OFL redistribuidas en assets (exigidas por la OFL 1.1).
+mkdir -p "$pkg/frontend/licenses"
+install -m 644 "$tmp/frontend/node_modules/@fontsource-variable/manrope/LICENSE" \
+    "$pkg/frontend/licenses/manrope-OFL.txt"
+install -m 644 "$tmp/frontend/node_modules/@fontsource-variable/jetbrains-mono/LICENSE" \
+    "$pkg/frontend/licenses/jetbrains-mono-OFL.txt"
 chmod 755 "$pkg/scripts/start-release.sh"
 previous=$(git describe --tags --match 'v[0-9]*' --abbrev=0 "$commit^" 2>/dev/null || true)
 range=${previous:+$previous..}$commit

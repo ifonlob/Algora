@@ -279,8 +279,7 @@ límites— vive en [`docs/verificacion.md`](docs/verificacion.md).
 ## Contribuir
 
 Algora es un proyecto personal abierto a lectura y propuestas. Para desarrollar
-necesitas Git, [GitHub CLI](https://cli.github.com/) autenticado y el toolchain
-de «desde el código fuente». El flujo de trabajo (ramas desde `develop`, PRs con
+necesitas Git y las [herramientas para compilar desde fuentes](#instalación-desde-el-código-fuente). El flujo de trabajo (ramas desde `develop`, PRs con
 CI verde, Conventional Commits) está en
 [`docs/development-workflow.md`](docs/development-workflow.md); usa
 `scripts/task --help` para los comandos habituales.

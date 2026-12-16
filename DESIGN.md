@@ -12,7 +12,7 @@ Este documento distingue tres tipos de decisiones:
 - **Norma:** comportamiento de diseño que debe respetar cualquier implementación nueva.
 - **Propuesta:** valor o funcionalidad que debe contrastarse con el repositorio y validarse antes de incorporarse.
 
-La fuente de tokens implementados es [`frontend/src/styles.css`](frontend/src/styles.css). Los valores nuevos de este documento son propuestas hasta que se incorporen y comprueben en dicha fuente. SPEC.md determina el alcance funcional; AGENTS.md determina el flujo de trabajo. No simular funcionalidades ausentes para satisfacer una propuesta visual.
+La fuente de tokens implementados es [`frontend/src/styles.css`](frontend/src/styles.css). Los valores nuevos de este documento son propuestas hasta que se incorporen y comprueben en dicha fuente. La [especificación](SPEC.md) determina el alcance funcional; la [guía de contribución](docs/development-workflow.md) describe cómo probar y presentar los cambios. No simular funcionalidades ausentes para satisfacer una propuesta visual.
 
 ## 2. Visión y usuarios
 
@@ -329,14 +329,16 @@ Evitar:
 
 Estas restricciones no prohíben una solución visual justificada; exigen que contribuya a la tarea y respete la identidad.
 
-## 25. Flujo de trabajo para agentes de diseño
+## 25. Evolución del sistema visual
 
-1. Identificar necesidad, tarea y fricción. Consultar `AGENTS.md`, `SPEC.md`, este documento y los tokens efectivos. Antes de editar, inspeccionar los componentes y recorrer la interfaz real si está disponible; fijar estado, datos, tema y ancho de referencia.
-2. Elegir dirección con `impeccable` cuando el cambio visual lo requiera: Operate para el trabajo, Read para el enunciado y las explicaciones. Mantener el cuaderno como prioridad, su identidad, Manrope Variable, JetBrains Mono Variable, ambos temas, tokens y CodeMirror 6. Revisar la propuesta y su implementación con `web-design-guidelines` para semántica, teclado, foco, contraste y recuperación.
-3. Implementar con los componentes y tokens existentes. Usar `typescript-pro` para contratos y estados y `vercel-react-best-practices` para render y peticiones cuando aporten valor en React/Vite. No introducir una librería o sistema visual paralelo sin necesidad demostrada.
-4. Verificar con `playwright-expert` según alcance: repetir acciones con navegador real, comparar capturas antes/después con datos y ajustes equivalentes y revisar manualmente lo que la prueba automática no observa. Registrar cambios, regresiones y limitaciones en [docs/verificacion.md](docs/verificacion.md).
+Antes de cambiar una pantalla, identifica la tarea y su fricción. Conserva la
+prioridad del cuaderno: modo Operate para escribir y ejecutar, Read para el
+enunciado y las explicaciones. Reutiliza componentes y tokens de la aplicación.
 
-Consultar las capacidades reales en [docs/skills.md](docs/skills.md). Si no es posible ejecutar un lanzador, trabajar con producto, diseño y evidencia visual existente indicando su revisión; no activar hooks ni inventar capturas. Conservar cambios del usuario. Si una decisión contradice este archivo, justificarla y actualizarlo con la implementación aprobada. El diseño no autoriza por sí solo cambios de contrato, de dependencias o de proveedores.
+Comprueba la interfaz con estados, temas y anchos equivalentes antes y después.
+Revisa manualmente teclado, foco, contraste y recuperación: una captura no
+sustituye la interacción. Para reproducir las comprobaciones, consulta la
+[guía de verificación](docs/verificacion.md).
 
 ## 26. Verificación visual y Definition of Done
 

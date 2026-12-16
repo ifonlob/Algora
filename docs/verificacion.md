@@ -16,7 +16,7 @@ El estado remoto se consulta para el HEAD concreto del PR (`scripts/task ci`): l
 
 ## 1. Propósito y relación documental
 
-Este registro conserva procedimientos reproducibles, resultados y límites de la evidencia. [SPEC.md](../SPEC.md) define requisitos; [ARCHITECTURE.md](../ARCHITECTURE.md) e [arquitectura.md](arquitectura.md) definen invariantes y contratos; [DESIGN.md](../DESIGN.md) define el comportamiento visual; [ROADMAP.md](../ROADMAP.md) organiza las tareas; [AGENTS.md](../AGENTS.md) gobierna el proceso. Los resultados históricos ayudan a priorizar M0 y M1, pero no cierran automáticamente sus tareas.
+Este registro conserva procedimientos reproducibles, resultados y límites de la evidencia. [SPEC.md](../SPEC.md) define requisitos; [ARCHITECTURE.md](../ARCHITECTURE.md) e [arquitectura.md](arquitectura.md) definen invariantes y contratos; [DESIGN.md](../DESIGN.md) define el comportamiento visual; [ROADMAP.md](../ROADMAP.md) organiza las tareas; la [guía de desarrollo](development-workflow.md) documenta el proceso. Los resultados históricos ayudan a priorizar M0 y M1, pero no cierran automáticamente sus tareas.
 
 Distinguir tres ejes al registrar una evidencia:
 
@@ -58,7 +58,7 @@ cd frontend
 RETOLAB_E2E_URL=http://127.0.0.1:5174 npm run test:e2e
 ```
 
-Para verificar la caída del ejecutor, arranca el JAR `backend/target/retolab-0.1.0.jar` con la base desechable y el puerto de API configurados, sin proceso de ejecución ni `RETOLAB_RUNNER_TOKEN`. Usa `scripts/verificar.py` con `--solo-fallo-ejecutor`. Confirma la existencia y versión del JAR antes de usarlo; los comandos y nombres proceden del registro original.
+Para verificar la caída del ejecutor, arranca el JAR `backend/target/retolab-1.0.0.jar` con la base desechable y el puerto de API configurados, sin proceso de ejecución ni `RETOLAB_RUNNER_TOKEN`. Usa `scripts/verificar.py` con `--solo-fallo-ejecutor`. Confirma la existencia y versión del JAR antes de usarlo; los comandos y nombres proceden del registro original.
 
 ### Proveedor IA usado en la prueba
 
@@ -171,7 +171,7 @@ Selecciona el nivel más pequeño que observe el requisito y añade integración
 
 Si el árbol incluye un workflow de CI, comprobar sus trabajos y comandos antes de decidir qué evidencia aporta. Maven `verify`, compilación del frontend y sintaxis Python en CI no sustituyen PostgreSQL, Chromium ni sandbox reales; tampoco se da por ejecutado un workflow por el hecho de encontrar su YAML.
 
-Para TDD usa la secuencia de [AGENTS.md §7.4](../AGENTS.md#74-depuración-sistemática-y-tdd). Registra el fallo esperado y observado antes de editar, el mismo caso después y las regresiones pertinentes. Para R-107 la unidad de confianza es la transacción con PostgreSQL real; para R-105/R-106, la coordinación de cliente y servidor; para R-503, fechas y filas de evidencia controladas. Da preferencia a fixtures explícitas o un reloj controlado en reglas temporales. Si un RED previo no es viable, registra el motivo y el escenario que queda por demostrar.
+Para TDD usa la [secuencia de depuración sistemática y TDD, §7.4](https://github.com/ifonlob/Algora/blob/5e191aa827f1fd0cbde3e4626f7e516d3d110158/AGENTS.md#74-depuración-sistemática-y-tdd). Registra el fallo esperado y observado antes de editar, el mismo caso después y las regresiones pertinentes. Para R-107 la unidad de confianza es la transacción con PostgreSQL real; para R-105/R-106, la coordinación de cliente y servidor; para R-503, fechas y filas de evidencia controladas. Da preferencia a fixtures explícitas o un reloj controlado en reglas temporales. Si un RED previo no es viable, registra el motivo y el escenario que queda por demostrar.
 
 ### Pruebas basadas en propiedades
 

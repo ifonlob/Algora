@@ -2,6 +2,8 @@
 
 `main` contiene revisiones estables; `develop` integra cambios verificados. El agente trabaja en una rama temporal por tarea. La preparación del paquete es continua; publicar una versión, integrar un PR y desplegar son decisiones separadas del propietario.
 
+El protocolo que antes se encontraba en `AGENTS.md` se conserva en su [última revisión antes de retirarlo de `main`](https://github.com/ifonlob/Algora/blob/5e191aa827f1fd0cbde3e4626f7e516d3d110158/AGENTS.md). Para el flujo de entrega usa esta guía; para las skills y los agentes disponibles, consulta [el inventario](skills.md) y [la guía de agentes](agentes.md).
+
 ```mermaid
 flowchart LR
   T[Tarea y aceptación] --> B[Rama desde origin/develop]
@@ -39,6 +41,8 @@ Si el bloqueo persiste, documenta diagnóstico, revisión, logs sanitizados y c�
 `Algora CI` se ejecuta en PR y pushes a las dos ramas permanentes. Los jobs independientes se agregan en **CI Gate** sin filtros de rutas. La integración usa un PostgreSQL 17 nuevo y una red sin salida; no ejecuta el importador contra el catálogo oficial. `Capacidad del runner` es manual y exige el sandbox real: si faltan namespaces, systemd de usuario o cgroups delegados, falla. No debe ser obligatorio hasta tener infraestructura compatible comprobada. La prueba local equivalente es `python3 scripts/verify-sandbox.py`; no desactives controles ni ejecutes soluciones directamente.
 
 Backend CI guarda la caché Maven tras ejecutar `verify` correctamente. El job de PostgreSQL y Playwright solo la lee: prepara el JAR con `-DskipTests` y podría dejar fuera el proveedor de Surefire. La clave compartida depende del POM y de las propiedades del Maven Wrapper. Con una caché vacía, ambos jobs todavía necesitan descargar los artefactos que les falten.
+
+Si falta la distribución de Maven, `backend/mvnw` prefiere `curl` y limita los reintentos ante fallos transitorios de descarga. La versión y el SHA-256 están fijados en `backend/.mvn/wrapper/maven-wrapper.properties`; la distribución se valida antes de instalarla. Los PR que cambian el script o sus propiedades también ejecutan «Preparar distribución».
 
 Una VM estándar Ubuntu de GitHub es efímera; la [especificación](https://docs.github.com/en/actions/reference/runners/github-hosted-runners) no garantiza todos los permisos del ejecutor. Si la sonda no funciona, usa una VM nueva para una revisión de confianza, sin datos personales ni secretos, con cgroups v2, systemd de usuario y Bubblewrap. Destrúyela tras el ensayo. No registres el equipo personal ni conectes un runner persistente a PR públicos.
 

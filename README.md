@@ -1,5 +1,7 @@
 # Algora
 
+**Versión 1.0.0** — véase el [registro de cambios](CHANGELOG.md).
+
 Cuaderno privado para practicar problemas reales de **¡Acepta el reto!** en Java, C y C++.
 Abre un reto, programa con su muestra ya cargada y vuelve al mismo borrador
 cuando quieras. El resultado de la práctica queda ligado a la revisión que
@@ -278,7 +280,7 @@ navegadores ni servicios de IA.
 
 ## Más información
 
-- [Protocolo de ingeniería y selección de skills](AGENTS.md).
+- [Flujo de trabajo de ingeniería](docs/development-workflow.md) e [inventario de skills](docs/skills.md).
 - [Inventario, procedencia y compatibilidad de skills](docs/skills.md).
 - [Arquitectura, fuentes y decisiones](docs/arquitectura.md).
 - [Pruebas reproducibles y alcance comprobado](docs/verificacion.md).

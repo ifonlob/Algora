@@ -28,6 +28,7 @@ export function Progress({ workspace, onWorkspace, blind }: SettingsProps & { bl
   const data = useRemote<Dashboard>('/learning/experiment/dashboard/main');
   const [error, setError] = useState('');
   const dashboard = data.value;
+  const switching = useSessionSwitch(workspace, dashboard?.active, data.reload);
   async function dismiss(category: string) {
     try {
       const updated = await api<Workspace>('/workspace/preferences', { method: 'PUT', generation: workspace.generation,
@@ -39,6 +40,8 @@ export function Progress({ workspace, onWorkspace, blind }: SettingsProps & { bl
   }
   return <>
     <Title title="Progreso">Qué has practicado, qué puedes explicar y qué conviene comprobar en un repaso.</Title>
+    {switching.controls}
+    {dashboard && switching.suspendedList}
     {!dashboard ? <LoadState error={data.error} retry={data.reload}/> : <>
       <section className="panel settings-panel">
         <h2>Resumen semanal</h2>
@@ -72,7 +75,7 @@ export function Progress({ workspace, onWorkspace, blind }: SettingsProps & { bl
             </div><button className="button" onClick={() => void dismiss(item.category)}>Descartar</button>
           </li>)}</ul>}
       </section>
-      {!blind && <AdaptiveComparison key={workspace.generation} workspace={workspace} active={dashboard.active} refresh={data.reload}/>}
+      {!blind && <AdaptiveComparison key={workspace.generation} workspace={workspace} switching={switching}/>}
     </>}
   </>;
 }
@@ -84,9 +87,9 @@ const factorLabels: Record<string, string> = {
   grafo_prerrequisitos: 'Evidencia en prerrequisitos directos',
 };
 
-function AdaptiveComparison({ workspace, active, refresh }: { workspace: Workspace; active: Session | null; refresh: () => void }) {
+function AdaptiveComparison({ workspace, switching }: { workspace: Workspace;
+  switching: ReturnType<typeof useSessionSwitch> }) {
   const { generation } = workspace;
-  const switching = useSessionSwitch(workspace, active, refresh);
   const [open, setOpen] = useState(false);
   const remote = useRemote<HybridComparison>(open ? '/learning/hybrid/shadow' : null);
   const [capture, setCapture] = useState<{ id: string; report: HybridComparison }>();
@@ -110,7 +113,7 @@ function AdaptiveComparison({ workspace, active, refresh }: { workspace: Workspa
     setBusy(true); setError('');
     try {
       await switching.change({ problemId, review: family === 'REVIEW',
-        create: () => api<Session>(`/learning/experiment/decisions/${capture.id}/choice`, {
+        create: query => api<Session>(`/learning/experiment/decisions/${capture.id}/choice${query}`, {
           method: 'PUT', generation, data: { family, source, problemId },
         }),
       });
@@ -184,7 +187,7 @@ export function Plan({ workspace, onWorkspace, blind }: SettingsProps & { blind:
     try {
       if (current.decisionId && suggestion) {
         await switching.change({ problemId: item.id, review: true,
-          create: () => api<Session>(`/learning/experiment/decisions/${current.decisionId}/choice`, {
+          create: query => api<Session>(`/learning/experiment/decisions/${current.decisionId}/choice${query}`, {
             method: 'PUT', generation: workspace.generation,
             data: { family: 'REVIEW', source: suggestion.policyVersion === 'hibrido-v2' ? 'HYBRID' : 'BASELINE',
               problemId: item.id },

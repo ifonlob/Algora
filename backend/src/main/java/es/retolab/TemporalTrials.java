@@ -48,7 +48,7 @@ class TemporalTrials {
 
     private record ObsRow(int problemId, UUID sessionId, OffsetDateTime startedAt, OffsetDateTime finishedAt,
                           String concept, String decision, String category, String classificationStatus,
-                          String classificationVersion, String attemptId,
+                          String classificationVersion, BktShadow.ProjectionRow projection,
                           String startConcept, String startClassificationVersion) {}
 
     private final Db db;
@@ -118,7 +118,7 @@ class TemporalTrials {
                 SELECT problem_id,session_id,started_at,finished_at,concept,decision,category,
                     classification_status,classification_version,evidence,
                     start_concept,start_classification_version
-                FROM learning_observation
+                """ + BktShadow.ACTIVE_WINDOWS + """
                 ORDER BY finished_at ASC, session_id ASC
                 """, (row, n) -> new ObsRow(row.getInt("problem_id"),
                 row.getObject("session_id", UUID.class),
@@ -126,10 +126,10 @@ class TemporalTrials {
                 row.getObject("finished_at", OffsetDateTime.class),
                 row.getString("concept"), row.getString("decision"), row.getString("category"),
                 row.getString("classification_status"), row.getString("classification_version"),
-                BktShadow.attemptIdOf(db.node(row, "evidence")),
+                BktShadow.projection(db, row),
                 row.getString("start_concept"), row.getString("start_classification_version")));
         boolean[] keep = BktShadow.deduplicatedKeep(rows.stream()
-                .map(r -> new BktShadow.ProjectionRow(r.problemId(), r.startedAt(), r.finishedAt(), r.attemptId()))
+                .map(ObsRow::projection)
                 .toList());
         var kept = new ArrayList<ObsRow>();
         for (int i = 0; i < rows.size(); i++) {

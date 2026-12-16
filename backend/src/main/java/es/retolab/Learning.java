@@ -262,6 +262,26 @@ class Learning {
         return current;
     }
 
+    Session switchSession(UUID generation, UUID previous, java.util.function.Supplier<Session> open) {
+        return switchSession(generation, previous, ignored -> false, open);
+    }
+
+    Session switchSession(UUID generation, UUID previous, java.util.function.Predicate<UUID> replay,
+                          java.util.function.Supplier<Session> open) {
+        if (previous == null) return open.get();
+        // Serializa el cambio con las escrituras del cuaderno. Los db.write
+        // anidados participan en la misma transacción (también la elección).
+        return db.replace(generation, () -> {
+            var current = activeSession();
+            if (current != null && replay.test(current.id())) return open.get();
+            if (current == null || !current.id().equals(previous)) {
+                throw Api.conflict("La sesión activa cambió. Comprueba qué reto está abierto antes de cambiar.");
+            }
+            pauseSession(previous, generation);
+            return open.get();
+        });
+    }
+
     Session pauseSession(UUID id, UUID generation) {
         return db.write(generation, () -> {
             Session current = lockSession(id);
@@ -333,9 +353,9 @@ class Learning {
                 startConcept = primary;
             }
             Session session = db.one("""
-                    INSERT INTO practice_session(problem_id,goal,minutes,review,
+                    INSERT INTO practice_session(started_at,problem_id,goal,minutes,review,
                         start_level,start_concept,start_classification_version)
-                    VALUES (?,?,?,?,?,?,?)
+                    VALUES (statement_timestamp(),?,?,?,?,?,?,?)
                     ON CONFLICT DO NOTHING RETURNING *
                     """, this::sessionRow, input.problemId(), input.goal(), input.minutes(), input.review(),
                     startLevel, startConcept, startVersion);
@@ -1033,7 +1053,7 @@ class Learning {
                 """ + CASE_RELATIONS + """
                 WHERE e.state='DONE' AND e.finished_at>now()-interval '30 days' AND
                   c.result->>'outcome' IN ('COMPILE_ERROR','RUNTIME_ERROR','DIFFERENT','TIME_LIMIT','MEMORY_LIMIT','OUTPUT_LIMIT')
-                ORDER BY e.finished_at DESC,e.id,c.position LIMIT 400
+                ORDER BY e.finished_at DESC,e.id,c.position
                 """, (row, n) -> {
             String category = switch (row.getString("outcome")) {
                 case "COMPILE_ERROR" -> "compilacion";

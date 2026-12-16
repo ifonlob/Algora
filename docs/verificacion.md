@@ -2181,3 +2181,42 @@ pausas, testigos incompatibles y rollback de copias; limpieza de metadatos
 de envío verificada con borrado explícito en una base desechable aparte.
 La suite anterior de 45 casos de frontend incluye dobles HTTP y se
 contabiliza aparte. R-607 sigue pendiente: no se evaluó eficacia pedagógica.
+
+### Cambio entre recomendaciones (2026-12-16)
+
+Base `8882ccc`, R-105/R-609/R-611, F-014/015, INV-09. P1: Inicio 116 → Inicio
+217 → Suspender y cambiar: elección 200, pausa 200, misma decisión 409;
+repetir, reintentar y recargar reproducían el conflicto sin activa. El caso
+anterior pasaba por Plan y no consumía dos recomendaciones. `fetch` ya usaba
+no-store. Corrección: nueva oferta al elegir, cambio transaccional y validación
+del destino del reintento. P1 adicional: práctica y repaso en una pausa se
+deduplicaban indebidamente; la revisión independiente detectó además que
+`now()` anticipaba el inicio unos 9 ms frente a la pausa. P2: 400 fallos
+idénticos ocultaban otra revisión de los últimos 30 días. RED/GREEN en
+HybridShadowTest, TemporalTrialsTest y ObservationsTest.
+
+En PostgreSQL 17 desechable tras completar la importación de muestras, sin
+sesiones, preparar únicamente el repaso de hoy:
+
+```sql
+INSERT INTO study(problem_id,version,work,favorite,notes,private_statement,review_at)
+VALUES (217,gen_random_uuid(),'REVIEW',false,'','',current_date);
+```
+
+Desde frontend, con `RETOLAB_E2E_URL` y `ALGORA_SWITCH_GENERATION` de esa
+instancia, ejecutar `node_modules/.bin/playwright test cambio-real`. Comprobar
+ambos títulos antes de empezar: durante la importación puede faltar el segundo.
+Chromium, Spring Java 21 y runner Zulu 7: 1/1 (doble clic, atrás, 116 → 217 →
+621, recarga, alternancia, rollback de 409, desconexión y recuperación), más
+5/5 de `flujo-real` con estado inicial independiente. Solo se simuló el juez
+externo. Por separado 27 pruebas de interfaz con dobles. `scripts/task check`:
+504 aprobadas, un benchmark optativo omitido y build web correcto.
+
+El mismo caso continúa sin truncados externos: borrador de #116 conservado
+al suspender y reanudar desde Plan, Catálogo y Progreso —estas dos últimas
+no exponían las sesiones suspendidas (P2 corregido añadiendo el conmutador
+de sesión a ambas, con una única instancia en Progreso)—; dos pestañas
+confirman a la vez la reanudación del mismo repaso dejando una única sesión
+activa, sin nuevas elecciones (`/choice` sigue en 2) y sin observaciones.
+Los dos casos de `catalogo.spec.ts` sobre el reto 212 requieren la siembra
+de CI y no corren contra esta base de muestras.

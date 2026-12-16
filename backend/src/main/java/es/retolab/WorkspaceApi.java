@@ -325,8 +325,9 @@ class WorkspaceApi {
 
     @PostMapping("/sessions")
     @ResponseStatus(HttpStatus.CREATED)
-    Learning.Session startSession(@RequestHeader(Api.WORKSPACE) UUID workspace, @Valid @RequestBody Learning.StartSession request) {
-        return learning.startSession(workspace, request);
+    Learning.Session startSession(@RequestHeader(Api.WORKSPACE) UUID workspace, @RequestParam(required = false) UUID previous,
+                                  @Valid @RequestBody Learning.StartSession request) {
+        return learning.switchSession(workspace, previous, () -> learning.startSession(workspace, request));
     }
 
     @GetMapping("/sessions/paused")
@@ -338,8 +339,9 @@ class WorkspaceApi {
     }
 
     @PutMapping("/sessions/{id}/resume")
-    Learning.Session resumeSession(@PathVariable UUID id, @RequestHeader(Api.WORKSPACE) UUID workspace) {
-        return learning.resumeSession(id, workspace);
+    Learning.Session resumeSession(@PathVariable UUID id, @RequestHeader(Api.WORKSPACE) UUID workspace,
+                                   @RequestParam(required = false) UUID previous) {
+        return learning.switchSession(workspace, previous, id::equals, () -> learning.resumeSession(id, workspace));
     }
 
     @PutMapping("/sessions/{id}")

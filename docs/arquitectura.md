@@ -301,6 +301,14 @@ sigue pendiente, vinculada a la misma sesión, con su foto inicial intacta.
 La escritura bloquea la fila y comprueba la generación (`409 espacio_cambiado`).
 Dos índices parciales garantizan una activa global y una sin terminar
 por `(problem_id, review)`. Sesión desconocida: `404 no_encontrado`.
+`POST /sessions`, `PUT /sessions/{id}/resume` y `PUT /learning/experiment/decisions/{id}/choice`
+aceptan `?previous=<UUID>` tras confirmar el cambio. El bloqueo exclusivo de
+workspace comprueba la activa esperada y agrupa pausa, apertura o reanudación
+y eventual vínculo en una transacción. Un fallo revierte la pausa. El inicio
+usa el instante de la sentencia, posterior a la pausa. Un PUT repetido con
+el destino ya activo valida su identidad sin volver a pausar. Sin parámetro
+se conserva el contrato anterior. Desplegar servidor y cliente juntos.
+
 Pausar o reanudar una cerrada, cerrar una pausada, reanudar con otra activa
 o iniciar una sesión duplicada devuelve `409 conflicto`. Tampoco el
 reintento de una elección adaptativa reanuda implícitamente: hay que

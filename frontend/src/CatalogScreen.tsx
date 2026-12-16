@@ -91,7 +91,7 @@ export function Home({ blind = false }: { blind?: boolean }) {
         const generation = workspace.value.generation;
         await sessions.change({
           problemId: suggestion.problemId, review: suggestion.family === 'REVIEW',
-          create: () => api<Session>(`/learning/experiment/decisions/${dashboard.decisionId}/choice`, {
+          create: query => api<Session>(`/learning/experiment/decisions/${dashboard.decisionId}/choice${query}`, {
             method: 'PUT', generation,
             data: { family: suggestion.family, source: suggestion.policyVersion === 'hibrido-v2' ? 'HYBRID' : 'BASELINE',
               problemId: suggestion.problemId },
@@ -145,7 +145,15 @@ export function Home({ blind = false }: { blind?: boolean }) {
         <div className="panel-head"><div><h2>Tres formas de avanzar</h2><p>Elige según lo que quieras trabajar hoy.</p>
           {linkError && <Notice error>{linkError}
             {failedSuggestion && <button className="button" disabled={openingProblemId !== null}
-              onClick={() => void openSuggestion(failedSuggestion)}><RotateCw size={15}/> Reintentar vinculación</button>}
+              onClick={() => {
+                const current = dashboard?.suggestions.find(s => s.problemId === failedSuggestion.problemId &&
+                  s.family === failedSuggestion.family && s.policyVersion === failedSuggestion.policyVersion);
+                if (current) void openSuggestion(current);
+                else {
+                  setFailedSuggestion(null);
+                  setLinkError('Las recomendaciones cambiaron. Elige un reto de la lista actual.');
+                }
+              }}><RotateCw size={15}/> Reintentar vinculación</button>}
             <button className="button" onClick={() => { setLinkError(''); setFailedSuggestion(null); data.reload(); workspace.reload(); }}>
               <RotateCw size={15}/> Recargar inicio</button></Notice>}
         </div></div>
@@ -165,7 +173,7 @@ export function Home({ blind = false }: { blind?: boolean }) {
               {!blind && suggestion.policyVersion && <p className="mono muted">{suggestion.policyVersion}</p>}
               {suggestion.evidence.length > 0 && <p className="mono evidence">Evidencia: {suggestion.evidence.length} intento(s) reciente(s)</p>}
             </div>
-            {suggestion.problemId && <button className="icon-button" disabled={openingProblemId !== null} aria-label={`Practicar ${suggestion.title}`} onClick={() => void openSuggestion(suggestion)}><ArrowRight size={19}/></button>}
+            {suggestion.problemId && <button className="icon-button" disabled={sessions.busy || data.loading || !workspace.value || openingProblemId !== null} aria-label={`Practicar ${suggestion.title}`} onClick={() => void openSuggestion(suggestion)}><ArrowRight size={19}/></button>}
           </li>)}</ul>}
       </section>
       <section className="panel week">
@@ -207,6 +215,9 @@ export function CatalogScreen({ blind, initialConcept }: { blind: boolean; initi
   if (concept) args.set('concept', concept);
   if (level) args.set('level', level);
   const page = useRemote<CatalogPage>(`/catalog?${args}`);
+  const workspace = useRemote<Workspace>('/workspace');
+  const dash = useRemote<Dashboard>('/dashboard');
+  const switching = useSessionSwitch(workspace.value, dash.value?.active, dash.reload);
   const coverage = useRemote<Coverage>('/catalog/coverage');
   const imports = useImport();
   const active = imports.value?.state === 'QUEUED' || imports.value?.state === 'RUNNING';
@@ -232,6 +243,8 @@ export function CatalogScreen({ blind, initialConcept }: { blind: boolean; initi
     <Title title="Catálogo de retos" action={<a className="button" href="#/ajustes"><ArrowDownToLine size={17}/> Importar contenido</a>}>
       Busca en todo el catálogo por identificador, título, volumen, concepto o nivel.
     </Title>
+    {switching.controls}
+    {workspace.value && dash.value && switching.suspendedList}
     {initialConcept && concept && <Notice>Ruta por tema: <strong>{concept}</strong>. Esta selección ya da una orientación conceptual.</Notice>}
     {indexing ? <Notice>Actualizando los volúmenes y sus categorías oficiales. Puedes seguir usando el catálogo disponible.</Notice>
       : active && <Notice>Importando contenido público · {imports.value?.processed ?? 0} fichas procesadas. Puedes practicar con las muestras ya disponibles.</Notice>}

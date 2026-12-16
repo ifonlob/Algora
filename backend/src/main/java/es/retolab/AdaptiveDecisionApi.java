@@ -49,8 +49,9 @@ class AdaptiveDecisionApi {
 
     @PutMapping("/decisions/{id}/choice")
     Learning.Session choose(@RequestHeader(Api.WORKSPACE) UUID workspace, @PathVariable UUID id,
-                            @Valid @RequestBody Choice input) {
-        return decisions.start(workspace, id, new AdaptiveDecisions.Selection(input.family(), input.source(), input.problemId()));
+                            @RequestParam(required = false) UUID previous, @Valid @RequestBody Choice input) {
+        return learning.switchSession(workspace, previous, active -> decisions.linked(id, active), () -> decisions.start(workspace, id,
+                new AdaptiveDecisions.Selection(input.family(), input.source(), input.problemId())));
     }
 
     @GetMapping("/decisions/{id}/follow-up")
@@ -78,7 +79,7 @@ class AdaptiveDecisionApi {
         }
         if (snapshot.report() == null) return conventionalDashboard(snapshot.baseline(), List.of());
         var node = (ObjectNode) db.json.valueToTree(snapshot.baseline());
-        return compose(node, snapshot.baseline(), snapshot.workspace(), snapshot.report(), snapshot.closedSessions());
+        return compose(node, snapshot.baseline(), snapshot.workspace(), snapshot.report(), snapshot.closedSessions(), snapshot.choices());
     }
 
     private ObjectNode conventionalDashboard(Learning.Dashboard base, List<String> fallback) {
@@ -90,7 +91,7 @@ class AdaptiveDecisionApi {
     }
 
     private ObjectNode compose(ObjectNode node, Learning.Dashboard base, Learning.Workspace workspace,
-                               HybridShadow.ShadowReport report, long closedSessions) {
+                               HybridShadow.ShadowReport report, long closedSessions, long choices) {
         var suggestions = new ArrayList<Learning.Suggestion>();
         var fallback = new ArrayList<String>();
         var seen = new HashSet<Integer>();
@@ -126,7 +127,7 @@ class AdaptiveDecisionApi {
         node.set("fallbackFamilies", db.json.valueToTree(fallback));
         try {
             var captured = decisions.captureReport(workspace.generation(),
-                    decisionId(shownReport, base, workspace, closedSessions), shownReport);
+                    decisionId(shownReport, base, workspace, closedSessions, choices), shownReport);
             node.put("decisionId", captured.id().toString());
             return node;
         } catch (Api captureFailure) {
@@ -191,7 +192,7 @@ class AdaptiveDecisionApi {
     }
 
     private static UUID decisionId(HybridShadow.ShadowReport report, Learning.Dashboard base,
-                                   Learning.Workspace workspace, long closedSessions) {
+                                   Learning.Workspace workspace, long closedSessions, long choices) {
         var prefs = workspace.preferences();
         var text = new StringBuilder(report.policyVersion())
                 .append('|').append(report.computedAt().toLocalDate())
@@ -209,6 +210,7 @@ class AdaptiveDecisionApi {
             }
         }
         text.append("|closedSessions=").append(closedSessions);
+        text.append("|choices=").append(choices);
         text.append("|obs=").append(base.observations().size()).append("|skills=").append(base.skills().stream()
                 .map(s -> s.name() + s.practiced().size() + s.autonomous().size() + s.reviewed().size()).toList());
         return UUID.nameUUIDFromBytes(Db.hash(text.toString()).getBytes(StandardCharsets.UTF_8));

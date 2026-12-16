@@ -101,7 +101,7 @@ class HybridShadow {
     }
 
     record DashboardSnapshot(Learning.Workspace workspace, Learning.Dashboard baseline, ShadowReport report,
-                             long closedSessions) {}
+                             long closedSessions, long choices) {}
 
     private final Db db;
     private final Learning learning;
@@ -150,7 +150,9 @@ class HybridShadow {
             // evidencia elegible) debe cambiar la identidad de la decisión.
             long closedSessions = db.sql.queryForObject(
                     "SELECT count(*) FROM practice_session WHERE finished_at IS NOT NULL", Long.class);
-            return new DashboardSnapshot(workspace, baseline, report, closedSessions);
+            // Una elección consume la oferta aunque no cambie ninguna señal.
+            long choices = db.sql.queryForObject("SELECT count(*) FROM adaptive_choice", Long.class);
+            return new DashboardSnapshot(workspace, baseline, report, closedSessions, choices);
         });
     }
 

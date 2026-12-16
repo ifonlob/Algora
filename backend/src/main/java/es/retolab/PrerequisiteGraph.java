@@ -368,8 +368,7 @@ class PrerequisiteGraph {
                 requested.level(), false, prerequisites);
     }
 
-    private record CountRow(int problemId, java.time.OffsetDateTime startedAt,
-                            java.time.OffsetDateTime finishedAt, String concept, String attemptId) {}
+    private record CountRow(String concept, BktShadow.ProjectionRow projection) {}
 
     /**
      * Conteos deduplicados por nombre CANÓNICO (corrección H): una observación
@@ -388,16 +387,11 @@ class PrerequisiteGraph {
                 ? " WHERE concept IS NOT NULL AND (" + BktShadow.ELIGIBLE + ")"
                 : " WHERE concept IS NOT NULL";
         var rows = db.sql.query("""
-                SELECT problem_id,started_at,finished_at,concept,evidence FROM learning_observation
-                """ + where + """
+                SELECT problem_id,started_at,finished_at,concept,evidence
+                """ + BktShadow.ACTIVE_WINDOWS + where + """
                  ORDER BY finished_at ASC, session_id ASC
-                """, (row, n) -> new CountRow(row.getInt("problem_id"),
-                row.getObject("started_at", java.time.OffsetDateTime.class),
-                row.getObject("finished_at", java.time.OffsetDateTime.class),
-                row.getString("concept"), BktShadow.attemptIdOf(db.node(row, "evidence"))));
-        boolean[] keep = BktShadow.deduplicatedKeep(rows.stream()
-                .map(r -> new BktShadow.ProjectionRow(r.problemId(), r.startedAt(), r.finishedAt(), r.attemptId()))
-                .toList());
+                """, (row, n) -> new CountRow(row.getString("concept"), BktShadow.projection(db, row)));
+        boolean[] keep = BktShadow.deduplicatedKeep(rows.stream().map(CountRow::projection).toList());
         Map<String, Long> counts = new HashMap<>();
         for (int i = 0; i < rows.size(); i++) {
             if (keep[i]) counts.merge(taxonomy.canonicalName(rows.get(i).concept()), 1L, Long::sum);

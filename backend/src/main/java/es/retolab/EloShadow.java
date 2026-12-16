@@ -83,10 +83,10 @@ class EloShadow {
         }
     }
 
-    private record Observation(int problemId, UUID sessionId, OffsetDateTime startedAt, OffsetDateTime finishedAt,
+    private record Observation(int problemId, UUID sessionId, OffsetDateTime finishedAt,
                                String decision, String category, String classificationStatus,
                                String classificationSourceVersion, String classificationVersion,
-                               String reviewedSource, String attemptId) {}
+                               String reviewedSource, BktShadow.ProjectionRow projection) {}
 
     private record Anchor(int level, double difficulty) {}
     private record Capture(UUID sessionId, Catalog.ClassificationEvidence classification) {}
@@ -122,25 +122,24 @@ class EloShadow {
         var observations = db.sql.query("""
                 SELECT problem_id,session_id,started_at,finished_at,decision,category,classification_status,
                     classification_source_version,classification_version,reviewed_source,evidence
-                FROM learning_observation
+                """ + BktShadow.ACTIVE_WINDOWS + """
                 ORDER BY finished_at ASC, session_id ASC
                 """, (row, n) -> new Observation(row.getInt("problem_id"),
                 row.getObject("session_id", UUID.class),
-                row.getObject("started_at", OffsetDateTime.class),
                 row.getObject("finished_at", OffsetDateTime.class),
                 row.getString("decision"), row.getString("category"),
                 row.getString("classification_status"),
                 row.getString("classification_source_version"),
                 row.getString("classification_version"),
                 row.getString("reviewed_source"),
-                BktShadow.attemptIdOf(db.node(row, "evidence"))));
+                BktShadow.projection(db, row)));
 
         // Deduplicación en proyección (fase 4, #58): mismo testigo o sesiones
         // solapadas/tocándose del mismo reto cuentan una sola vez. La primera
         // candidata se decide TRAS deduplicar; las eliminadas solo por dedup
         // conservan su cubeta en counts (candidatas -> posteriorIgnored).
         boolean[] keep = BktShadow.deduplicatedKeep(observations.stream()
-                .map(o -> new BktShadow.ProjectionRow(o.problemId(), o.startedAt(), o.finishedAt(), o.attemptId()))
+                .map(Observation::projection)
                 .toList());
 
         Set<Integer> seenProblems = new HashSet<>();

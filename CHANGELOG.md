@@ -68,6 +68,5 @@ seguimiento del aprendizaje basado en evidencias.
 
 ### Instalación
 
-Véase la [instalación desde la release](README.md#instalación-desde-la-release-v100)
-y la [guía de distribución](docs/distribucion.md). Antes de actualizar, exporta la copia privada del
-cuaderno desde Ajustes y guárdala fuera del paquete.
+Véase la [guía de distribución](docs/distribucion.md). Antes de actualizar,
+exporta la copia privada del cuaderno desde Ajustes y guárdala fuera del paquete.

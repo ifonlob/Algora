@@ -33,6 +33,6 @@ Si la causa está en el cambio, corrige en el mismo PR y vuelve a comprobar. No 
 
 ## Distribución y evolución
 
-La [guía de distribución](distribucion.md) describe requisitos, preparación, checksums, instalación y recuperación. `scripts/prepare-release.sh` empaqueta una revisión de `HEAD`; para una entrega formal usa una revisión de confianza con historial y etiquetas disponibles. Revisa los asuntos de commit que aparecerán en el changelog antes de compartir el paquete.
+La [guía de distribución](distribucion.md) describe requisitos, preparación, checksums, instalación y recuperación. `scripts/prepare-release.sh` empaqueta los archivos permitidos de `HEAD`; para una entrega formal usa una revisión de confianza y revisa el [changelog público](../CHANGELOG.md), que se incluye en el paquete.
 
 [**Preparar distribución**](../.github/workflows/release.yml) ejecuta el empaquetado en PR que afectan a sus entradas, bajo demanda con una versión SemVer y para etiquetas `v…`. Comprueba los checksums externos e internos y conserva el artefacto siete días. Crear un artefacto no crea una etiqueta ni una publicación, no demuestra que el runner funcione en el equipo de destino y no despliega la aplicación. La publicación y cualquier despliegue requieren una decisión explícita. Antes de exponer la aplicación fuera de loopback, revisa autenticación, aislamiento, gestión de secretos, migraciones y recuperación.

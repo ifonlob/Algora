@@ -215,6 +215,9 @@ export function CatalogScreen({ blind, initialConcept }: { blind: boolean; initi
   if (concept) args.set('concept', concept);
   if (level) args.set('level', level);
   const page = useRemote<CatalogPage>(`/catalog?${args}`);
+  const workspace = useRemote<Workspace>('/workspace');
+  const dash = useRemote<Dashboard>('/dashboard');
+  const switching = useSessionSwitch(workspace.value, dash.value?.active, dash.reload);
   const coverage = useRemote<Coverage>('/catalog/coverage');
   const imports = useImport();
   const active = imports.value?.state === 'QUEUED' || imports.value?.state === 'RUNNING';
@@ -240,6 +243,8 @@ export function CatalogScreen({ blind, initialConcept }: { blind: boolean; initi
     <Title title="Catálogo de retos" action={<a className="button" href="#/ajustes"><ArrowDownToLine size={17}/> Importar contenido</a>}>
       Busca en todo el catálogo por identificador, título, volumen, concepto o nivel.
     </Title>
+    {switching.controls}
+    {workspace.value && dash.value && switching.suspendedList}
     {initialConcept && concept && <Notice>Ruta por tema: <strong>{concept}</strong>. Esta selección ya da una orientación conceptual.</Notice>}
     {indexing ? <Notice>Actualizando los volúmenes y sus categorías oficiales. Puedes seguir usando el catálogo disponible.</Notice>
       : active && <Notice>Importando contenido público · {imports.value?.processed ?? 0} fichas procesadas. Puedes practicar con las muestras ya disponibles.</Notice>}

@@ -2211,3 +2211,12 @@ Chromium, Spring Java 21 y runner Zulu 7: 1/1 (doble clic, atrás, 116 → 217 �
 5/5 de `flujo-real` con estado inicial independiente. Solo se simuló el juez
 externo. Por separado 27 pruebas de interfaz con dobles. `scripts/task check`:
 504 aprobadas, un benchmark optativo omitido y build web correcto.
+
+El mismo caso continúa sin truncados externos: borrador de #116 conservado
+al suspender y reanudar desde Plan, Catálogo y Progreso —estas dos últimas
+no exponían las sesiones suspendidas (P2 corregido añadiendo el conmutador
+de sesión a ambas, con una única instancia en Progreso)—; dos pestañas
+confirman a la vez la reanudación del mismo repaso dejando una única sesión
+activa, sin nuevas elecciones (`/choice` sigue en 2) y sin observaciones.
+Los dos casos de `catalogo.spec.ts` sobre el reto 212 requieren la siembra
+de CI y no corren contra esta base de muestras.

@@ -195,7 +195,7 @@ if [ -z "${MVNW_USERNAME-}" ] && command -v curl >/dev/null; then
   # Retry transient HTTP and network errors during the bootstrap, before SHA-256 validation.
   verbose "Found curl ... using curl"
   curl ${__MVNW_QUIET_CURL:+"$__MVNW_QUIET_CURL"} -f -L -S \
-    --retry 3 --retry-max-time 90 --connect-timeout 10 --max-time 45 \
+    --retry 3 --retry-all-errors --retry-delay 5 --retry-max-time 900 --connect-timeout 10 --max-time 300 \
     -o "$TMP_DOWNLOAD_DIR/$distributionUrlName" "$distributionUrl" || die "curl: Failed to fetch $distributionUrl"
 elif [ -z "${MVNW_USERNAME-}" ] && command -v wget >/dev/null; then
   verbose "Found wget ... using wget"

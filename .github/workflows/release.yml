@@ -4,6 +4,7 @@ on:
     branches: [develop, main]
     paths:
       - '.github/workflows/release.yml'
+      - '.github/actions/preparar-maven/**'
       - 'backend/pom.xml'
       - 'backend/mvnw'
       - 'backend/.mvn/wrapper/maven-wrapper.properties'
@@ -39,10 +40,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
-        with:
-          distribution: temurin
-          java-version: '21'
+      - uses: ./.github/actions/preparar-maven
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: '24'

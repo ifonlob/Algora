@@ -1,6 +1,6 @@
 # Skills de Algora
 
-Registro de instalación y criterio de selección. [AGENTS.md](../AGENTS.md) gobierna el trabajo; el `SKILL.md` efectivo aporta la metodología; los manifiestos fijan la procedencia. Una skill no cambia [los requisitos](../SPEC.md), [las fronteras técnicas](../ARCHITECTURE.md) ni las capacidades de la aplicación.
+Registro de instalación y criterio de selección. La [guía de desarrollo](development-workflow.md) documenta el flujo y enlaza el protocolo original; el `SKILL.md` efectivo aporta la metodología; los manifiestos fijan la procedencia. Una skill no cambia [los requisitos](../SPEC.md), [las fronteras técnicas](../ARCHITECTURE.md) ni las capacidades de la aplicación.
 
 ## Inventario efectivo
 
@@ -78,7 +78,7 @@ En el corte no se encontraron otras raíces con skills registradas en esta ubica
 | UI | M3 → necesidad y línea base con `impeccable` → `web-design-guidelines` y especialistas del frontend → `playwright-expert` y [verificación visual](../DESIGN.md#26-verificación-visual-y-definition-of-done). |
 | Plan y revisión | `writing-plans` → ruta directa o delegada → revisión según riesgo → `verification-before-completion`. |
 
-En esta ubicación `opencode debug agents` mostró `build` y `plan` como agentes principales visibles, y `explore` y `general` como subagentes. `explore` está destinado a búsqueda de solo lectura y no tiene permiso de carga de skills en la configuración efectiva examinada; `general` es generalista y no puede redelegar. Los roles del roadmap se asignan por encargo, sin suponer perfiles backend, de revisión o un orquestador GPT/Astra configurados. Para el contenido, archivos y permisos de un encargo, aplica [AGENTS.md §6.2](../AGENTS.md#62-orquestador-y-subagentes).
+En esta ubicación `opencode debug agents` mostró `build` y `plan` como agentes principales visibles, y `explore` y `general` como subagentes. `explore` está destinado a búsqueda de solo lectura y no tiene permiso de carga de skills en la configuración efectiva examinada; `general` es generalista y no puede redelegar. Los roles del roadmap se asignan por encargo, sin suponer perfiles backend, de revisión o un orquestador GPT/Astra configurados. Para el contenido, archivos y permisos de un encargo, aplica el [protocolo de orquestación y subagentes, §6.2](https://github.com/ifonlob/Algora/blob/5e191aa827f1fd0cbde3e4626f7e516d3d110158/AGENTS.md#62-orquestador-y-subagentes).
 
 ## Instalación, recuperación y comprobación
 

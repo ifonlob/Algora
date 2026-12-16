@@ -55,8 +55,9 @@ seguimiento del aprendizaje basado en evidencias.
 - Las estimaciones BKT/Elo/FSRS/híbrido son experimentales y no están
   calibradas empíricamente (R-607).
 - Alcance exclusivamente local, privado y monousuario (loopback).
-- Sin licencia pública de redistribución del código propio en esta versión;
-  véase `docs/THIRD-PARTY-NOTICES.md` para los componentes de terceros.
+- El código propio se publica bajo licencia MIT (`LICENSE`); véase
+  `docs/THIRD-PARTY-NOTICES.md` para los componentes de terceros y contenidos
+  del catálogo.
 
 ### Requisitos
 

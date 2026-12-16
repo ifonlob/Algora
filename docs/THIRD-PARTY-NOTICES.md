@@ -1,9 +1,9 @@
 # Avisos de terceros
 
 El paquete de distribución de Algora incluye los siguientes componentes de
-terceros. El código propio de Algora no lleva una licencia pública de
-redistribución en esta versión; el paquete se publica para uso local y
-personal del proyecto.
+terceros. El código propio de Algora se publica bajo la licencia MIT incluida
+en el paquete (`LICENSE`); los contenidos del catálogo conservan sus
+condiciones propias, descritas más abajo.
 
 ## Fuentes tipográficas (SIL Open Font License 1.1)
 

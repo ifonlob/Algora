@@ -583,7 +583,8 @@ public class JavaAnalysis {
                 String doc = documentation(analysis, element);
                 if (doc != null) result.put("info", doc);
                 int boost = compatible(analysis, candidate, expected) ? 0 : 1;
-                scored.add(new int[]{candidate.tier(), boost, name.length()});
+                // Menos sobrecargas primero: `println` (2) antes que `print` (8).
+                scored.add(new int[]{candidate.tier(), boost, overloads.size(), name.length()});
                 results.add(result);
                 if (results.size() >= COMPLETIONS) break;
             }
@@ -596,6 +597,7 @@ public class JavaAnalysis {
         order.sort(Comparator.comparingInt((Integer i) -> scored.get(i)[0])
                 .thenComparingInt(i -> scored.get(i)[1])
                 .thenComparingInt(i -> scored.get(i)[2])
+                .thenComparingInt(i -> scored.get(i)[3])
                 .thenComparing(i -> (String) results.get(manual + i).get("label")));
         var ordered = new ArrayList<Map<String, Object>>();
         ordered.addAll(results.subList(0, manual));

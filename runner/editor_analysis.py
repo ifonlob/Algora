@@ -16,7 +16,7 @@ OPERATIONS = frozenset({"completion", "diagnostics", "hover", "signature", "defi
 NATIVE = {"C": ("solution.c", "c", "c17"), "CPP": ("solution.cpp", "cpp", "c++11")}
 MAX_OUTPUT = 512 * 1024
 MAX_RESULTS = 80
-TIMEOUT = 4
+TIMEOUT = 6
 JAVA_SOURCE = Path(__file__).with_name("JavaAnalysis.java").resolve()
 TRIPLET = "x86_64-linux-gnu"
 # clangd offers existing filenames, even when their APIs require a newer standard.
@@ -330,15 +330,18 @@ class EditorAnalysis:
 
     def verify_limits(self, unit, process, deadline):
         while process.poll() is None and time.monotonic() < deadline:
-            group = self.sandbox.accounting(unit)
-            if group:
-                cpu = (group / "cpu.max").read_text().split()
-                if (int((group / "memory.max").read_text()) <= 512 * 1024 * 1024
-                        and int((group / "memory.swap.max").read_text()) == 0
-                        and int((group / "pids.max").read_text()) <= 32
-                        and int(cpu[0]) <= int(cpu[1])):
-                    return
-                break
+            try:
+                group = self.sandbox.accounting(unit)
+                if group:
+                    cpu = (group / "cpu.max").read_text().split()
+                    if (int((group / "memory.max").read_text()) <= 512 * 1024 * 1024
+                            and int((group / "memory.swap.max").read_text()) == 0
+                            and int((group / "pids.max").read_text()) <= 32
+                            and int(cpu[0]) <= int(cpu[1])):
+                        return
+                    break
+            except (OSError, ValueError, IndexError):
+                pass  # La unidad puede estar siendo creada; se reintenta hasta el plazo.
             time.sleep(.025)
         raise ValueError("Límites de análisis no activos")
 
@@ -352,6 +355,29 @@ class EditorAnalysis:
         if "result" not in pipe.until(lambda message: message.get("id") == 1):
             raise ValueError("No se pudo iniciar clangd")
         pipe.send("initialized", {})
+        # Calienta el índice de la biblioteca estándar: sin esto, las primeras
+        # consultas en frío pierden símbolos de cabeceras y de `std::`.
+        if language == "CPP":
+            warm = "#include <vector>\n#include <algorithm>\n#include <string>\nvoid f(){ std::"
+            uri = "file:///work/warmup.cpp"
+        else:
+            warm = "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\nvoid f(){ pri"
+            uri = "file:///work/warmup.c"
+        try:
+            pipe.send("textDocument/didOpen", {"textDocument": {
+                "uri": uri, "languageId": "cpp" if language == "CPP" else "c", "version": 1, "text": warm}})
+            pipe.until(lambda message: message.get("method") == "textDocument/publishDiagnostics"
+                       and message["params"].get("uri") == uri)
+            position = {"line": warm.count("\n"), "character": len(warm.rsplit("\n", 1)[-1])}
+            while True:
+                pipe.send("textDocument/completion", {"textDocument": {"uri": uri}, "position": position}, 99)
+                response = pipe.until(lambda message: message.get("id") == 99).get("result") or {}
+                if response.get("items") or time.monotonic() > pipe.deadline - 0.4:
+                    break
+                time.sleep(.25)
+            pipe.send("textDocument/didClose", {"textDocument": {"uri": uri}})
+        except (OSError, ValueError, TimeoutError):
+            pass  # El calentamiento es una ayuda; la consulta real aún puede responder.
 
     @staticmethod
     def native(pipe, language, operation, code, offset):
@@ -370,8 +396,15 @@ class EditorAnalysis:
         params = {"textDocument": target, "position": document.position(offset)}
         if operation == "references":
             params["context"] = {"includeDeclaration": True}
-        pipe.send("textDocument/" + method, params, 2)
-        response = pipe.until(lambda message: message.get("id") == 2).get("result")
+        # En frío, el índice de la biblioteca estándar puede no estar listo en la
+        # primera respuesta; una segunda consulta sobre el mismo documento ya lo usa.
+        for attempt in (1, 2):
+            pipe.send("textDocument/" + method, params, 2)
+            response = pipe.until(lambda message: message.get("id") == 2).get("result")
+            items = response.get("items", []) if isinstance(response, dict) else response
+            if operation != "completion" or items:
+                break
+            time.sleep(.3)
         pipe.send("textDocument/didClose", {"textDocument": target})
         if operation == "completion":
             return document.completion(response, C17_HEADERS if language == "C" else CPP11_HEADERS)

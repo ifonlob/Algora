@@ -534,7 +534,7 @@ public class JavaAnalysis {
                 TypeElement object = analysis.elements.getTypeElement("java.lang.Object");
                 candidates.members(object.asType(), false, false, true, Set.of());
                 candidates.names.remove("call:clone");
-            } else if (qualifier == null || type == null || type.getKind() == TypeKind.ERROR) {
+            } else if (type == null || type.getKind() == TypeKind.ERROR) {
                 // `java.nio.file.Fi` — javac atribuye el paquete como clase de error.
                 String receiverText = source.text.substring(analysis.start(select.getExpression()),
                         analysis.end(select.getExpression()));

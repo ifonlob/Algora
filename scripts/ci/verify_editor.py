@@ -40,6 +40,8 @@ def main():
                "substring", "repeat")
     completion("JAVA", "enum Color { RED, GREEN } class solution { Object f(){ return Color.G|; } }", "GREEN")
     completion("JAVA", "class solution { Object f(){ return java.nio.file.Fi|; } }", "Files")
+    completion("JAVA", "class solution { Object f(boolean c, java.util.List<String> a){ return (c ? a : a).ge|; } }",
+               "get")
     scanner = analyze("JAVA", "completion", "class solution { Object f(java.util.Scanner s){ return s.ne|; } }")
     assert [item["label"] for item in scanner].index("nextInt") < 5, scanner
     completion("JAVA", "class solution { Object f() { return java.util.List.of|; } }", excluded="of")

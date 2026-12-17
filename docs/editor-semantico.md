@@ -46,6 +46,23 @@ ni distribuye el ejecutable con Algora. Si falta el perfil, se conserva la
 edición normal y la ayuda básica. Para revertir, desactiva la ayuda en
 Ajustes o retira la configuración y reinicia; no hay migración de datos.
 
+## Calidad de las sugerencias
+
+El corpus reproducible de `scripts/ci/verify_editor.py` cubre los tres
+lenguajes con casos positivos y negativos (APIs posteriores al perfil).
+En Java, los candidatos se ordenan por relevancia (coincidencia de prefijo y
+nombre más corto; las sobrecargas conservan su orden y su firma en el
+detalle). El índice de la biblioteca estándar de clangd se calienta al
+arrancar el worker: sin ese paso, las primeras consultas en frío perdían
+símbolos (`std::` vacío, `printf` sin include). Las respuestas vacías se
+reintentan una vez dentro del mismo plazo. En el editor no se ofrecen
+sugerencias dentro de comentarios ni de cadenas, ni siquiera los fragmentos
+básicos. Referencia de corpus (42 casos, instancia desechable): recall
+42/42, MRR 0,930, 0 sugerencias prohibidas; latencia por lenguaje en la
+misma sesión: mediana Java 73 ms, C 12 ms, C++ 21 ms (el primer arranque
+de la JVM de análisis tarda ~1,9 s). Cambiar de lenguaje reinicia el
+worker: la primera sugerencia tras el cambio puede tardar ~0,5 s.
+
 ## Frontera y contrato
 
 `POST /api/v1/editor/analyze` admite solo `language`, `code`, `operation` y

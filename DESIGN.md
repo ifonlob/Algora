@@ -168,6 +168,8 @@ Los iconos decorativos se ocultan a tecnologías de asistencia. Los iconos de es
 
 Objetivo: volver a practicar con la menor fricción.
 
+Si existe una sesión abierta, el acceso principal recupera esa sesión y su modalidad. Un borrador distinto o el borrador normal de un repaso tienen un enlace secundario. Así la edición más reciente no se confunde con la sesión activa.
+
 Conservar una acción principal para empezar o continuar y hasta tres sugerencias en una lista. Mostrar motivo breve de cada sugerencia, estado de la sesión y acceso a repasos pendientes si existen. Las cifras semanales provienen de actividad almacenada. No asumir que una muestra está disponible por conocer el título del reto.
 
 No introducir gráficos sin una decisión que faciliten. Si no existen datos, mostrar una invitación a resolver el primer reto; no inventar rachas ni porcentajes. No repetir el mismo botón de empezar en múltiples tarjetas. Evitar mensajes de culpa por ausencia de actividad.

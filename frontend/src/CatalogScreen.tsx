@@ -54,6 +54,7 @@ export function Home({ blind = false }: { blind?: boolean }) {
   const dashboard = data.value;
   const sessions = useSessionSwitch(workspace.value, dashboard?.active, data.reload);
   const resume = dashboard?.resume;
+  const active = dashboard?.active;
   const [linkError, setLinkError] = useState('');
   const [failedSuggestion, setFailedSuggestion] = useState<Suggestion | null>(null);
   const [openingProblemId, setOpeningProblemId] = useState<number | null>(null);
@@ -97,12 +98,17 @@ export function Home({ blind = false }: { blind?: boolean }) {
   return <>
     <Title title="Tu espacio de práctica" action={<a className="inline-link" href="#/catalogo"><BookOpen size={17}/> Explorar catálogo</a>}/>
     {sessions.controls}
-    {dashboard?.active && <div className="session-bar"><a className="inline-link" href={sessionHref(dashboard.active)}>
-      Continuar o finalizar #{dashboard.active.problemId}</a></div>}
-    {sessions.suspendedList}
     <div className="home-top">
       <section className="continue">
-        {dashboard ? <div className="continue-copy">
+        {active ? <div className="continue-copy">
+          <h2>{active.review ? 'Repaso abierto' : 'Sesión abierta'} · {active.minutes} min previstos</h2>
+          <p><span className="mono">#{active.problemId}</span> {resume?.id === active.problemId && resume.title}</p>
+          <div className="actions wrap">
+            <a className="button primary" href={sessionHref(active)}>Continuar o finalizar <ArrowRight size={17}/></a>
+            {resume && (active.review || resume.id !== active.problemId) &&
+              <a className="inline-link" href={`#/reto/${resume.id}`}>Último borrador: #{resume.id}</a>}
+          </div>
+        </div> : dashboard ? <div className="continue-copy">
           <h2>{resume ? 'Continúa practicando' : 'Empieza por un reto'}</h2>
           <p><span className="mono">#{resume?.id ?? 595}</span> {resume?.title ?? '¿En qué volumen?'}</p>
           <a className="button primary continue-button" href={`#/reto/${resume?.id ?? 595}`}>
@@ -121,6 +127,7 @@ export function Home({ blind = false }: { blind?: boolean }) {
         <a className="inline-link" href="#/plan">Ver plan de práctica</a>
       </section>
     </div>
+    {sessions.suspendedList}
     <div className="home-bottom">
       <section className="panel recommendations">
         <div className="panel-head"><div><h2>Qué practicar ahora</h2><p>Repaso, refuerzo o un reto nuevo, según tu práctica.</p>

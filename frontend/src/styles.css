@@ -401,6 +401,7 @@ tbody td { color: var(--muted); }
 
 @container (max-width: 480px) {
   .sample-grid { grid-template-columns: minmax(0, 1fr); }
+  .test-toolbar label { flex-basis: 100%; }
   .editor-foot { gap: var(--space-1); padding-inline: var(--space-1); }
   .editor-foot > .button { padding-inline: .25rem; }
   .editor-foot > .button svg { display: none; }

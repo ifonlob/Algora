@@ -86,7 +86,7 @@ export function App() {
       <div className="private"><LockKeyhole size={17} /><div><strong>Espacio privado</strong><small>Solo en este equipo</small></div></div>
     </aside>
     <div className="app-content">
-      <div className="topbar">
+      <header className="topbar">
         <span>{problem ? sectionName : 'Cuaderno de práctica'}</span>
         <div className="top-actions">
           <button className="environment" onClick={services.reload} title="Volver a consultar el estado del ejecutor">
@@ -98,7 +98,7 @@ export function App() {
             {display.theme === 'light' ? <Moon size={18} /> : <Sun size={18} />}
           </button>
         </div>
-      </div>
+      </header>
       <main id="contenido" tabIndex={-1} className={problem ? 'practice-main' : 'main'}>
         {!workspace ? <><LoadState error={workspaceRequest.error} retry={workspaceRequest.reload} text="Abriendo tu cuaderno…"/>
           {workspaceRequest.error && <RecoverOffline/>}</> :

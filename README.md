@@ -226,6 +226,7 @@ Usa `develop` en lugar de la etiqueta si quieres contribuir.
 |---|---|
 | `RETOLAB_DB_PASSWORD` | Contraseña de PostgreSQL en instalación nueva |
 | `RETOLAB_DB_PORT` / `RETOLAB_API_PORT` / `RETOLAB_RUNNER_PORT` | Puertos si conviven varias instalaciones; `RETOLAB_WEB_PORT` solo en desarrollo |
+| `RETOLAB_CLANGD_HOME` | Directorio opcional de clangd para el [análisis del editor](docs/editor-semantico.md) de C y C++ |
 | `COMPOSE_PROJECT_NAME` | Aísla instalaciones paralelas (proyecto/volumen propios) |
 | `RETOLAB_SANDBOX_JDK` | Ruta al OpenJDK 17 para el perfil Java aproximado |
 | `RETOLAB_SANDBOX_JDK7` | Ruta a un JDK 7 real completo (perfil Java verificado) |

@@ -188,6 +188,15 @@ Los conceptos y niveles se pueden ocultar. Las rutas temáticas informan de que 
 
 ## 14. Cuaderno de resolución
 
+La asistencia del editor usa el menú de CodeMirror con texto, tipo y
+documentación; se activa desde Ajustes. Básico ofrece fragmentos, Estándar
+añade completado semántico y diagnósticos, y Completo incorpora firmas,
+documentación y ubicaciones. `Ctrl+Espacio` abre las propuestas; en Completo,
+`Ctrl+Mayús+Espacio` consulta la firma. Las
+ediciones que afectan otras partes del borrador se pueden revisar, aplicar
+o descartar desde el editor. Los mensajes de análisis se identifican
+aparte de Resultados.
+
 Es la pantalla central del producto. Debe minimizar el tiempo entre abrir un problema y escribir código.
 
 ### Enunciado (Read)

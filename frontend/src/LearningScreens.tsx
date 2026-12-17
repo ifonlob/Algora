@@ -10,6 +10,7 @@ import { languageIds, languages } from './languages';
 import type { Display } from './App';
 import { profileCompatibility } from './types';
 import type { Challenge, Coverage, Dashboard, HybridComparison, Language, Preferences, ReviewRating, Services, Session, Workspace } from './types';
+import { editorMode, editorModes } from './editorAssistance';
 import { Chip, LoadState, Notice, ProblemLink, Title, timestamp } from './ui';
 
 type SettingsProps = { workspace: Workspace; onWorkspace: (workspace: Workspace) => void };
@@ -528,7 +529,7 @@ export function Settings({ workspace, services, display, onDisplay, onWorkspace,
     } finally { setPending(false); }
   }
   return <>
-    <Title title="Ajustes">La apariencia y el modo sin pistas se guardan en este navegador.</Title>
+    <Title title="Ajustes">La apariencia, las opciones del editor y el modo sin pistas se guardan en este navegador.</Title>
     <div className="learning-sheet">
       <section>
         <h2>Lectura y editor</h2>
@@ -539,7 +540,16 @@ export function Settings({ workspace, services, display, onDisplay, onWorkspace,
           <label>Fuente del editor<select value={display.font} onChange={e => onDisplay({ ...display, font: Number(e.target.value) })}>
             {[12, 14, 16, 18, 20].map(size => <option key={size} value={size}>{size} px</option>)}
           </select></label>
+          <label>Asistencia del editor<select value={display.editorMode} aria-describedby="editor-assistance-help"
+            onChange={e => onDisplay({ ...display, editorMode: editorMode(e.target.value) })}>
+            {Object.entries(editorModes).map(([key, name]) => <option key={key} value={key}>{name}</option>)}
+          </select></label>
         </div>
+        <p id="editor-assistance-help">Básico ofrece fragmentos disponibles en el navegador. Estándar consulta el servicio
+          local de Algora para sugerencias y diagnósticos; Completo añade documentación, firmas, definiciones y referencias.
+          Usa Ctrl+Espacio en el editor para pedir sugerencias.</p>
+        <label className="check"><input type="checkbox" checked={display.editorAutomatic} disabled={display.editorMode === 'off'}
+          onChange={e => onDisplay({ ...display, editorAutomatic: e.target.checked })}/> Sugerencias y diagnósticos automáticos al escribir (según el modo)</label>
         <label className="check"><input type="checkbox" checked={display.blind} onChange={e => onDisplay({ ...display, blind: e.target.checked })}/> Modo sin pistas: ocultar conceptos y niveles</label>
       </section>
       <section>

@@ -1,0 +1,81 @@
+#!/usr/bin/env python3
+"""Verify editor analysis on a disposable Algora instance with real engines."""
+
+import argparse
+import json
+import statistics
+import time
+import urllib.request
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--port", required=True, type=int)
+    port = parser.parse_args().port
+    timings = {}
+
+    def analyze(language, operation, marked):
+        prefix, source = marked.split("|", 1)
+        payload = json.dumps({
+            "language": language, "operation": operation, "code": prefix + source,
+            "offset": len(prefix.encode("utf-16-le")) // 2,
+        }).encode()
+        request = urllib.request.Request(f"http://127.0.0.1:{port}/api/v1/editor/analyze", payload,
+                                         {"Content-Type": "application/json", "X-RetoLab": "1"})
+        started = time.monotonic()
+        with urllib.request.urlopen(request, timeout=8) as response:
+            result = json.load(response)
+        timings.setdefault(language, []).append((time.monotonic() - started) * 1000)
+        return result
+
+    def completion(language, source, expected=None, excluded=None):
+        choices = analyze(language, "completion", source)
+        names = {choice["label"] for choice in choices}
+        assert expected is None or expected in names, (language, expected, names)
+        assert excluded is None or excluded not in names, (language, excluded, names)
+
+    completion("JAVA", "class solution { Object f(java.util.List<String> a) { return a.ge|; } }",
+               "get", "stream")
+    completion("JAVA", "class solution { Object f(java.util.List<String> a) { return a.get(0).sub|; } }",
+               "substring", "repeat")
+    completion("JAVA", "class solution { Object f() { return java.util.List.of|; } }", excluded="of")
+    completion("JAVA", "class solution { Object f(java.util.List<String> a) { return a.str|; } }", excluded="stream")
+    completion("JAVA", 'class solution { Object f() { return "a".rep|; } }', excluded="repeat")
+    completion("JAVA", "class solution { void f(final int outer) { class Local { int f() { return out|; } } } }",
+               "outer")
+    shadow = analyze("JAVA", "completion", 'class solution { void f(final int outer) { class Local {'
+                     ' Object f() { String outer = ""; return out|; } } } }')
+    assert any(item["label"] == "outer" and item["detail"] == "outer : java.lang.String" for item in shadow), shadow
+    completion("C", "#include <stdio.h>\nvoid f(void) { fpri|; }", "fprintf")
+    completion("C", "struct A { int cuenta; }; void f(struct A *p) { p->cu|; }", "cuenta")
+    completion("C", "#include <stdi|", "stdio.h>")
+    completion("CPP", "#include <vector>\nvoid f(){ std::vector<int> v; v.pu|; }", "push_back")
+    completion("CPP", "namespace datos { int total; } int n = datos::to|;", "total")
+    completion("CPP", "#include <vec|", "vector>")
+    completion("CPP", "#include <opti|", excluded="optional>")
+    for header, prefix, excluded in (
+        ("memory", "make_uni", "make_unique"), ("numeric", "gc", "gcd"),
+        ("optional", "opt", "optional"), ("ranges", "ran", "ranges"),
+    ):
+        completion("CPP", f"#include <{header}>\nvoid f(){{ std::{prefix}|; }}", excluded=excluded)
+
+    function = "int suma(int a, int b) { return a+b; }"
+    for language in ("JAVA", "C", "CPP"):
+        if language == "JAVA":
+            body = "class solution { " + function + " int main() { return %s; } }"
+        else:
+            body = function + " int main() { return %s; }"
+        assert analyze(language, "definition", body % "su|ma(1,2)"), language
+        assert len(analyze(language, "references", body % "su|ma(1,2)")) >= 2, language
+        assert analyze(language, "hover", body % "su|ma(1,2)"), language
+        assert any(item.get("activeParameter") == 1
+                   for item in analyze(language, "signature", body % "suma(1,|2)")), language
+        assert any(item["severity"] == "error"
+                   for item in analyze(language, "diagnostics", body % "inexistente|")), language
+    for language, values in timings.items():
+        print(f"{language}: {len(values)} consultas correctas; "
+              f"mediana {statistics.median(values):.0f} ms; máximo {max(values):.0f} ms")
+
+
+if __name__ == "__main__":
+    main()

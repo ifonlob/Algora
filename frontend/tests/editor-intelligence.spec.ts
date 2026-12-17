@@ -1,0 +1,199 @@
+import { expect, test } from '@playwright/test';
+import type { Page, Route } from '@playwright/test';
+
+const code = '// 🧪\npri';
+const documentation = '<strong>Documentación sintética</strong>';
+const completion = { label: 'printfSintetico', from: code.indexOf('pri'), to: code.length,
+  insert: 'printfSintetico', detail: 'Prueba', type: 'function', info: documentation };
+
+async function setup(page: Page, analyze: (route: Route) => Promise<void>) {
+  const storedCode = { JAVA: code, C: 'int main(void) {}', CPP: 'int main() {}' };
+  await page.route('**/api/v1/**', async route => {
+    const request = route.request();
+    const { pathname, searchParams } = new URL(request.url());
+    const path = pathname.slice('/api/v1'.length);
+    if (path === '/editor/analyze') return analyze(route);
+    if (path === '/workspace') return route.fulfill({ json: {
+      generation: 'editor-test', preferencesVersion: 'p1', skills: [],
+      preferences: { goal: '', minutes: 30, concepts: [], intervals: [1, 3, 7], dismissed: [], allowAi: false },
+    } });
+    if (path === '/services') return route.fulfill({ json: {
+      runner: { available: false, profiles: {}, message: null }, ai: { configured: false },
+    } });
+    if (path === '/dashboard') return route.fulfill({ json: { active: null } });
+    if (path === '/imports/latest') return route.fulfill({ body: 'null', contentType: 'application/json' });
+    if (path === '/catalog/coverage') return route.fulfill({ json: { volumes: [], concepts: [], discovered: 0, indexed: 0 } });
+    if (path === '/problems/991') return route.fulfill({ json: {
+      problem: { id: 991, title: 'Reto sintético', volume: 1, state: 'IMPORTED', concepts: [],
+        scheme: 'GENERIC', starter: false, hasSample: false },
+      drafts: Object.fromEntries(Object.entries(storedCode).map(([language, text]) =>
+        [language, { language, code: text, version: 'v1', updatedAt: null }])),
+      study: { version: null, work: 'ACTIVE', favorite: false, notes: '', inputScheme: null },
+      tests: [],
+    } });
+    if (path === '/problems/991/draft') {
+      const current = request.postDataJSON();
+      const language = (searchParams.get('language') ?? current.language ?? 'JAVA') as keyof typeof storedCode;
+      storedCode[language] = current.code;
+      return route.fulfill({ json: { language, code: current.code, version: 'v2', updatedAt: null } });
+    }
+    return route.fulfill({ json: [] });
+  });
+}
+
+async function open(page: Page, mode: 'off' | 'basic' | 'standard' | 'full', automatic = false) {
+  await page.goto('/#/ajustes');
+  await page.getByLabel('Asistencia del editor').selectOption(mode);
+  if (automatic) await page.getByRole('checkbox', { name: /Sugerencias y diagnósticos automáticos/ }).check();
+  await page.goto('/#/reto/991');
+  if ((page.viewportSize()?.width ?? 0) <= 680) await page.getByRole('tab', { name: 'Editor' }).click();
+  const editor = page.getByRole('textbox', { name: 'Código Java' });
+  await editor.press('Control+End');
+  return editor;
+}
+
+async function query(page: Page, operation: string) {
+  await page.getByLabel('Asistencia del editor').selectOption(operation);
+  await page.getByRole('button', { name: 'Consultar', exact: true }).press('Enter');
+}
+
+test('solicita y aplica una sugerencia con posiciones UTF-16 y documentación literal', { tag: '@sin-runner' }, async ({ page }) => {
+  await setup(page, async route => {
+    expect(route.request().method()).toBe('POST');
+    expect(route.request().postDataJSON()).toEqual({ code, language: 'JAVA', operation: 'completion', offset: code.length });
+    await route.fulfill({ json: [completion] });
+  });
+  const editor = await open(page, 'standard');
+  await editor.press('Control+Space');
+  await expect(page.getByRole('option', { name: /printfSintetico/ })).toBeVisible();
+  await expect(page.getByText(documentation, { exact: true })).toBeVisible();
+  await editor.press('Tab');
+  await expect(editor).toContainText('printfSintetico');
+  await editor.press('Control+z');
+  await expect(editor).toHaveText(code, { useInnerText: true });
+});
+
+test('rechaza rangos superpuestos y exige revisar las ediciones adicionales antes de aplicarlas', { tag: '@sin-runner' }, async ({ page }) => {
+  await setup(page, route => route.fulfill({ json: [
+    { ...completion, label: 'Solapamiento inválido', additional: [{ from: completion.from + 1, to: completion.to, insert: 'no' }] },
+    { ...completion, label: 'Parte de carácter inválida', additional: [{ from: code.indexOf('🧪') + 1, to: 5, insert: 'no' }] },
+    { ...completion, additional: [{ from: 0, to: 0, insert: '// importación sintética\n' }] },
+  ] }));
+  const editor = await open(page, 'full');
+  await editor.press('Control+Space');
+  await expect(page.getByRole('option', { name: /printfSintetico/ })).toBeVisible();
+  await expect(page.getByRole('option', { name: /inválid/ })).toHaveCount(0);
+  await editor.press('Enter');
+  const review = page.getByRole('heading', { name: 'Revisar sugerencia' });
+  await expect(review).toBeFocused();
+  await expect(editor).toHaveText(code, { useInnerText: true });
+  await review.press('Escape');
+  await expect(review).toHaveCount(0);
+  await expect(editor).toBeFocused();
+  await editor.press('Control+Space');
+  await expect(page.getByRole('option', { name: /printfSintetico/ })).toBeVisible();
+  await editor.press('Enter');
+  await expect(review).toBeFocused();
+  await page.getByRole('button', { name: 'Aplicar cambios' }).press('Enter');
+  await expect(editor).toContainText('// importación sintética');
+  await expect(editor).toContainText('printfSintetico');
+  await editor.press('Control+z');
+  await expect(editor).toHaveText(code, { useInnerText: true });
+});
+
+test('consulta diagnósticos, documentación, firmas y ubicaciones sin cambiar el código', { tag: '@sin-runner' }, async ({ page }) => {
+  await setup(page, route => {
+    const { operation } = route.request().postDataJSON();
+    if (operation === 'diagnostics') return route.fulfill({ json: [
+      { from: completion.from, to: completion.to, severity: 'warning', message: 'Advertencia de prueba' },
+      { from: -1, to: 0, severity: 'error', message: 'Rango inválido' },
+    ] });
+    if (operation === 'hover' || operation === 'signature') return route.fulfill({ json: [
+      { label: 'función(int, int)', info: documentation, activeParameter: 1 },
+    ] });
+    return route.fulfill({ json: [{ from: 0, to: 2 }] });
+  });
+  const editor = await open(page, 'full');
+  const result = page.getByRole('region', { name: 'Resultado de asistencia' });
+  await query(page, 'diagnostics');
+  await expect(result.getByText('Advertencia de prueba', { exact: false })).toBeVisible();
+  await expect(result.getByText('Rango inválido')).toHaveCount(0);
+  await expect(editor.locator('.cm-lintRange-warning')).toHaveCount(1);
+  await query(page, 'hover');
+  await expect(result.getByText(documentation, { exact: true })).toBeVisible();
+  await query(page, 'signature');
+  await expect(result.getByText('Parámetro activo: 2')).toBeVisible();
+  for (const [operation, label] of [['definition', 'Definición'], ['references', 'Referencias']]) {
+    await query(page, operation!);
+    await expect(result.getByRole('heading', { name: label })).toBeVisible();
+    await result.getByRole('button', { name: 'Línea 1, columna 1' }).press('Enter');
+    await expect(editor).toBeFocused();
+  }
+  await expect(editor).toHaveText(code, { useInnerText: true });
+});
+
+test('ignora resultados obsoletos al editar y vuelve a analizar con la opción automática', { tag: '@sin-runner' }, async ({ page }) => {
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  await setup(page, async route => {
+    const input = route.request().postDataJSON();
+    if (input.operation === 'hover') {
+      await held;
+      await route.fulfill({ json: [{ label: 'Resultado obsoleto' }] }).catch(() => undefined);
+      return;
+    }
+    await route.fulfill({ json: [] });
+  });
+  const editor = await open(page, 'full', true);
+  try {
+    const hover = page.waitForRequest(request => request.url().endsWith('/editor/analyze')
+      && request.postDataJSON().operation === 'hover');
+    await query(page, 'hover');
+    await hover;
+    const diagnostics = page.waitForResponse(response => response.url().endsWith('/editor/analyze')
+      && response.request().postDataJSON().operation === 'diagnostics'
+      && response.request().postDataJSON().code === `${code}n`);
+    await editor.press('End');
+    await page.keyboard.insertText('n');
+    release();
+    await diagnostics;
+    await expect(page.getByText('Resultado obsoleto')).toHaveCount(0);
+  } finally { release(); }
+});
+
+test('conserva los fragmentos ante 503 y permite desactivar y recuperar la asistencia en Ajustes', { tag: '@sin-runner' }, async ({ page }) => {
+  let requests = 0;
+  await setup(page, route => {
+    requests++;
+    return route.fulfill({ status: 503, json: { detail: 'Motor no disponible' } });
+  });
+  const editor = await open(page, 'standard');
+  await editor.press('Control+Space');
+  await expect(page.getByText(/Análisis no disponible/)).toBeVisible();
+  await expect(page.getByRole('option', { name: /println/ })).toBeVisible();
+  await editor.press('Escape');
+  await open(page, 'off');
+  await editor.press('Control+Space');
+  await expect(page.getByRole('option', { name: /println/ })).toHaveCount(0);
+  await open(page, 'basic');
+  await editor.press('Control+Space');
+  await expect(page.getByRole('option', { name: /println/ })).toBeVisible();
+  expect(requests).toBe(1);
+});
+
+test('mantiene el editor accesible en móvil y usa el analizador del lenguaje seleccionado', { tag: '@sin-runner' }, async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 800 });
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await setup(page, async route => {
+    expect(route.request().postDataJSON()).toEqual({ code: 'int main() {}', language: 'CPP', operation: 'diagnostics', offset: 13 });
+    await route.fulfill({ json: [] });
+  });
+  await open(page, 'standard');
+  await page.getByLabel('Lenguaje').selectOption('CPP');
+  const editor = page.getByRole('textbox', { name: 'Código C++', exact: true });
+  await editor.press('Control+End');
+  await query(page, 'diagnostics');
+  await expect(page.getByText('No se encontraron diagnósticos.')).toBeVisible();
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(360);
+});

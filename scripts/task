@@ -74,6 +74,7 @@ check)
     (cd backend && bash mvnw -B verify)
     (cd frontend && npm ci && npm run build)
     python3 -m compileall -q runner
+    python3 -m unittest discover -s runner
     bash -n scripts/task
     sh -n runner/sandbox.sh
     ;;

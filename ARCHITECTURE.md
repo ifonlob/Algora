@@ -116,6 +116,10 @@ Propuesta: casos de uso coordinan dominio y puertos; adaptadores concretan acces
 | INV-14 | Las copias privadas excluyen secretos; restaurar exige espacio personal vacío, validación y desactivación de permiso remoto. |
 | INV-15 | Los resultados oficiales son declarados manualmente y asociados a la revisión enviada, no inferidos del runner. |
 
+El [análisis semántico del editor](docs/editor-semantico.md) usa un cupo
+aislado del ejecutor local. No crea revisiones ni resultados; solo una
+edición explícita aceptada vuelve al flujo normal del borrador.
+
 Convertir estas invariantes en pruebas de dominio, integración y E2E cuando sea posible. No exigir un rediseño de clases para introducir sus IDs; sirven para trazabilidad documental.
 
 ## 5. Frontend

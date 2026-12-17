@@ -15,6 +15,7 @@ on:
       - 'scripts/*-release.sh'
       - 'scripts/ci/publication.py'
       - 'docs/distribucion.md'
+      - 'docs/editor-semantico.md'
       - 'docs/THIRD-PARTY-NOTICES.md'
       - 'CHANGELOG.md'
       - 'LICENSE'

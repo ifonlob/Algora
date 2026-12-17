@@ -12,12 +12,19 @@ expresan objetivos y criterios de decisión, no fechas de entrega.
 | **M0 · Línea base** | Mantener reproducibles los flujos esenciales y la distribución. | Compilación, CI, arranque y empaquetado desde fuentes limpias; [guía de verificación](docs/verificacion.md). |
 | **M1 · Integridad y seguridad** | Proteger borradores, revisiones y copias; mantener el aislamiento cerrado ante fallos (R-101–R-112). | Regresiones con PostgreSQL, recuperación en destino desechable y pruebas del sandbox en un host compatible. |
 | **M2 · Catálogo y muestras** | Ampliar la cobertura por lotes revisables (R-201–R-210) y distinguir títulos, fichas, muestras y clasificaciones. | Medir cobertura por fuente y fecha; reintentos idempotentes, preservación de fichas ante fallos y respeto de las condiciones de uso. |
-| **M3 · Cuaderno y accesibilidad** | Mejorar la edición, las plantillas y la continuidad entre sesiones (R-301–R-310), conservando CodeMirror y los borradores por lenguaje. | Recorridos con teclado, pantallas pequeñas, ambos temas, conflictos de guardado y reanudación. |
+| **M3 · Cuaderno y accesibilidad** | Mejorar la edición, las plantillas y la continuidad entre sesiones (R-301–R-311), conservando CodeMirror y los borradores por lenguaje. | Recorridos con teclado, pantallas pequeñas, ambos temas, conflictos de guardado y reanudación. |
 | **M4 · Tutor opcional** | Evaluar la calidad de las pistas, la progresividad y los cambios revisables (R-401–R-408). | Evaluar por separado estructura, valor pedagógico y privacidad; consentimiento visible por consulta y práctica disponible sin proveedor. |
 | **M5 · Aprendizaje explicable** | Ampliar clasificaciones revisadas y razones de recomendación (R-501–R-510). | Procedencia y confianza explícitas; ejercicios reproducibles para cronología, ventanas de evidencia y deduplicación. |
 | **M6 · Motor adaptativo experimental** | Evaluar BKT, Elo, FSRS-7, grafo e híbrido antes de hacer promesas sobre eficacia (R-601–R-611). | Comparaciones temporales reproducibles, cobertura declarada y referencia convencional disponible. |
 | **M7 · Visual Lab** | Explorar visualizaciones interactivas de algoritmos en incrementos independientes. | Una visualización accesible por teclado que ayude a anticipar un paso y explicar su efecto. No forma parte de v1.0.0. |
 | **M8 · Integraciones y acceso remoto** | Alcance opcional; requiere una decisión de producto separada. | Permisos de integración, modelo de amenazas, autenticación, aislamiento, recuperación y pruebas previas. No forma parte de v1.0.0. |
+
+## Editor
+
+- **R-311 — en curso:** análisis semántico local en Java, C y C++. Mantener
+  F-004, NF-004 y NF-005; verificar E2E-02/E2E-10, compatibilidad de perfiles,
+  privacidad, cancelación y degradación sin afectar el cuaderno. Véase
+  [decisión y verificación](docs/editor-semantico.md).
 
 ## Motor adaptativo: estado y decisiones pendientes
 

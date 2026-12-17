@@ -36,6 +36,8 @@ PostgreSQL 17 fijada en `compose.yaml`. Para ejecutar soluciones necesitas
 además una sesión de usuario systemd con cgroups v2, Bubblewrap, `/usr/bin/dash`,
 OpenJDK 17 y las herramientas GCC/G++ de Debian/Ubuntu (`build-essential`).
 El paquete incluye la web compilada: no requiere Node ni Maven para arrancar.
+El análisis semántico de C/C++ requiere instalar clangd aparte; consulta
+`docs/editor-semantico.md` en el paquete. Java usa el OpenJDK 17 local.
 
 ```bash
 # En el directorio con el tar.gz y SHA256SUMS obtenidos de una fuente de confianza:

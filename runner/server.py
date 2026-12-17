@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
+from editor_analysis import EditorAnalysis, OPERATIONS, utf16
 
 SOURCE_LIMIT = 65536
 OUTPUT_LIMIT = 65536
@@ -394,6 +395,8 @@ class Handler(BaseHTTPRequestHandler):
         runner = self.server.runner
         if method == "GET" and self.path == "/profiles":
             return self.reply(200, runner.sandbox.profiles)
+        if method == "POST" and self.path == "/editor/analyze":
+            return self.analyze()
         match = UUID_PATH.fullmatch(self.path)
         if not match:
             return self.reply(404, {})
@@ -426,6 +429,33 @@ class Handler(BaseHTTPRequestHandler):
                 job.cancel.set()
             response = {"state": job.state, "result": job.result}
         self.reply(200, response)
+
+    def analyze(self):
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            if not 0 < length <= 512 * 1024:
+                return self.reply(413, {})
+            body = json.loads(self.rfile.read(length))
+            if set(body) != {"language", "operation", "code", "offset"}:
+                return self.reply(400, {})
+            language, operation, code, offset = (body[key] for key in ("language", "operation", "code", "offset"))
+            if (language not in SOURCES or operation not in OPERATIONS or type(offset) is not int
+                    or not isinstance(code, str) or "\0" in code or "\r" in code or len(code.encode()) > SOURCE_LIMIT
+                    or not 0 <= offset <= utf16(code)):
+                return self.reply(400, {})
+        except (ValueError, KeyError, TypeError):
+            return self.reply(400, {})
+        analyzer = self.server.analyzer
+        if not analyzer.slot.acquire(blocking=False):
+            return self.reply(429, {})
+        try:
+            result = analyzer.run(language, operation, code, offset)
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            LOG.info("editor=%s resultado=NO_DISPONIBLE causa=%s", language, type(error).__name__)
+            return self.reply(503, {})
+        finally:
+            analyzer.slot.release()
+        return self.reply(200, result)
 
     def do_GET(self):
         self.dispatch("GET")
@@ -468,6 +498,7 @@ def main(artifact_root: Path | None = None):
                 return 1
             server.authorization = ("Bearer " + token).encode()
             server.runner = Runner(sandbox)
+            server.analyzer = EditorAnalysis(sandbox)
             signal.signal(signal.SIGTERM, terminate)
             message = f"Ejecutor privado disponible en 127.0.0.1:{port}."
             LOG.info("%s", message)
@@ -477,6 +508,9 @@ def main(artifact_root: Path | None = None):
                 server.serve_forever()
             except KeyboardInterrupt:
                 server.runner.stop()
+            finally:
+                with server.analyzer.slot:
+                    server.analyzer.close()
     except (OSError, RuntimeError, subprocess.SubprocessError) as error:
         LOG.error("No se pudo preparar el ejecutor privado (puerto=%s, causa=%s).", port, type(error).__name__)
         return 1

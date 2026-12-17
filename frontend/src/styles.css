@@ -373,6 +373,20 @@ tbody td { color: var(--muted); }
 .editor-language { display: flex; align-items: center; gap: .45rem; }
 .editor-language select { width: auto; padding-block: .4rem; }
 .editor-area { height: var(--editor-height); }
+.editor-with-assistance { display: flex; flex-direction: column; height: 100%; }
+.editor-with-assistance > .editor { flex: 1; min-height: 0; }
+.editor-assistance-bar, .editor-assistance-result {
+  border-bottom: 1px solid var(--line); background: var(--inset); padding: var(--space-1) var(--space-3);
+}
+.editor-assistance-result { max-height: 48%; overflow: auto; overflow-wrap: anywhere; }
+.editor-assistance-result h3 { margin: 0; font-size: .9rem; }
+.editor-assistance-result p { margin: var(--space-1) 0; white-space: pre-wrap; }
+.editor-assistance-result ul { margin-block: var(--space-2); padding-inline-start: var(--space-5); }
+.editor-assistance-result li + li { margin-block-start: var(--space-2); }
+.editor-assistance-result pre { margin: 0; white-space: pre-wrap; background: var(--surface); padding: var(--space-1); }
+.editor .cm-tooltip { background: var(--inset); color: var(--ink); border-color: var(--line-strong); }
+.editor .cm-tooltip-autocomplete > ul > li[aria-selected='true'] { background: var(--tint); color: var(--ink); }
+.editor .cm-completionInfo { white-space: pre-wrap; overflow-wrap: anywhere; }
 .editor { height: 100%; }
 .editor .cm-editor { color: var(--ink); background: var(--surface); }
 .editor .cm-gutters { background: var(--inset); color: var(--muted); border-color: var(--line); }

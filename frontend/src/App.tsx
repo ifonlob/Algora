@@ -5,6 +5,8 @@ import { download, stored, useRemote, writeStored } from './api';
 import { CatalogScreen, Home } from './CatalogScreen';
 import { Plan, Progress, Settings } from './LearningScreens';
 import { browserDrafts } from './draft';
+import { editorMode } from './editorAssistance';
+import type { EditorMode } from './editorAssistance';
 import { languages } from './languages';
 import type { Services, Workspace } from './types';
 import { LoadState, timestamp } from './ui';
@@ -22,6 +24,8 @@ export interface Display {
   theme: 'light' | 'dark';
   font: number;
   blind: boolean;
+  editorMode: EditorMode;
+  editorAutomatic: boolean;
 }
 
 function subscribe(change: () => void) {
@@ -42,10 +46,14 @@ class ViewBoundary extends Component<PropsWithChildren, { failed: boolean }> {
 
 export function App() {
   const [location, query = ''] = useSyncExternalStore(subscribe, route).split('?');
-  const [display, setDisplay] = useState<Display>(() => stored('retolab:display:v1', {
-    theme: window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light',
-    font: 14, blind: false,
-  }));
+  const [display, setDisplay] = useState<Display>(() => {
+    const defaults = {
+      theme: window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light',
+      font: 14, blind: false,
+    } as const;
+    const saved = stored<Partial<Display> | null>('retolab:display:v1', null);
+    return { ...defaults, ...saved, editorMode: editorMode(saved?.editorMode), editorAutomatic: saved?.editorAutomatic === true };
+  });
   const workspaceRequest = useRemote<Workspace>('/workspace');
   const services = useRemote<Services>('/services');
   const [workspaceOverride, setWorkspace] = useState<Workspace>();

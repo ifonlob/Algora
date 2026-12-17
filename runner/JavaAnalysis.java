@@ -583,8 +583,7 @@ public class JavaAnalysis {
                 String doc = documentation(analysis, element);
                 if (doc != null) result.put("info", doc);
                 int boost = compatible(analysis, candidate, expected) ? 0 : 1;
-                // Menos sobrecargas primero: `println` (2) antes que `print` (8).
-                scored.add(new int[]{candidate.tier(), boost, overloads.size(), name.length()});
+                scored.add(new int[]{candidate.tier(), boost, name.length(), overloads.size()});
                 results.add(result);
                 if (results.size() >= COMPLETIONS) break;
             }

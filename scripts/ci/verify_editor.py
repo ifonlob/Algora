@@ -47,10 +47,12 @@ def main():
                      ' Object f() { String outer = ""; return out|; } } } }')
     assert any(item["label"] == "outer" and item["detail"] == "outer : java.lang.String" for item in shadow), shadow
     completion("C", "#include <stdio.h>\nvoid f(void) { fpri|; }", "fprintf")
+    completion("C", "int main() { pri|", "printf")
     completion("C", "struct A { int cuenta; }; void f(struct A *p) { p->cu|; }", "cuenta")
     completion("C", "#include <stdi|", "stdio.h>")
     completion("CPP", "#include <vector>\nvoid f(){ std::vector<int> v; v.pu|; }", "push_back")
     completion("CPP", "namespace datos { int total; } int n = datos::to|;", "total")
+    assert analyze("CPP", "completion", "void f(){ std::| }"), "std:: vacío en frío"
     completion("CPP", "#include <vec|", "vector>")
     completion("CPP", "#include <opti|", excluded="optional>")
     for header, prefix, excluded in (

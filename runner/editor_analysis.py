@@ -174,7 +174,7 @@ class NativeDocument:
         cursor_char = columns.index(column) if column in columns else start_char
         return base + start, base + end, line[start_char:cursor_char]
 
-    def completion(self, response, headers, widen=None):
+    def completion(self, response, headers, widen=None, typed=""):
         kinds = {2: "method", 3: "function", 4: "function", 5: "property", 6: "variable",
                  7: "class", 8: "interface", 9: "namespace", 13: "enum",
                  14: "keyword", 20: "constant", 21: "constant", 22: "type"}
@@ -202,6 +202,17 @@ class NativeDocument:
                           "info": documentation(item.get("documentation")), "additional": additional})
             if len(found) == MAX_RESULTS:
                 break
+        if typed:
+            # Reordenar: prefijo antes que fuzzy, y funciones/métodos antes que
+            # constantes (las macros PRI* de <inttypes.h> tapaban a printf).
+            kind_rank = {"method": 0, "function": 0, "class": 1, "interface": 1,
+                         "variable": 2, "property": 2, "enum": 3, "namespace": 4,
+                         "constant": 5, "keyword": 6, "type": 1, "text": 7}
+            def rank(item):
+                label = item["label"]
+                tier = 0 if label.lower().startswith(typed.lower()) else (1 if fuzzy_match(label, typed) else 2)
+                return tier, kind_rank.get(item["type"], 7)
+            found.sort(key=rank)  # estable: conserva el orden de clangd dentro de cada grupo
         return found
 
     @staticmethod
@@ -482,7 +493,7 @@ class EditorAnalysis:
                     widen = (start, end)
         pipe.send("textDocument/didClose", {"textDocument": target})
         if operation == "completion":
-            return document.completion(response, headers, widen)
+            return document.completion(response, headers, widen, typed)
         if operation == "signature":
             return [{"label": entry["label"][:600], "info": documentation(entry.get("documentation")),
                      "activeParameter": entry.get("activeParameter", response.get("activeParameter", 0))}

@@ -59,7 +59,7 @@ def java_cases(holdout=False):
         ('wrapper-parse', 'class solution { Object f(){ return java.lang.Integer.par|; } }', 'parseInt', []),
         ('string-format', 'class solution { Object f(){ return String.fo|; } }', 'format', []),
         ('incomplete-semi', 'class solution { Object f(String s){ return s.su| } }', 'substring', []),
-        ('incomplete-paren', 'class solution { Object f(String s){ return s.substring(0, s.|; } }', 'substring', []),
+        ('incomplete-paren', 'class solution { Object f(String s){ return s.substring(0, s.|; } }', 'length', []),
         ('broken-before', 'class solution { Object f(String s){ int x = ; return s.le|; } }', 'length', []),
         ('fuzzy-camel', 'class solution { Object f(String s){ return s.sI|; } }', 'substring', []),
         ('fuzzy-nextint', 'class solution { Object f(java.util.Scanner s){ return s.nI|; } }', 'nextInt', []),

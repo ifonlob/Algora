@@ -11,6 +11,7 @@ import javax.lang.model.util.Elements;
 import javax.lang.model.util.Types;
 import javax.tools.*;
 import java.io.BufferedInputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStreamWriter;
 import java.io.Writer;
@@ -28,11 +29,9 @@ public class JavaAnalysis {
     private static final int REFERENCES = 80;
     private static final Set<String> OPERATIONS =
             Set.of("completion", "diagnostics", "hover", "signature", "definition", "references");
-    // A small Java standard library search surface; actual names/accessibility come from javac.
-    // Solo paquetes presentes en la API pública de Java 7 (ct.sym --release 7 los acota).
-    private static final List<String> IMPORT_PACKAGES = List.of(
-            "java.util", "java.io", "java.math", "java.text", "java.util.regex",
-            "java.util.concurrent", "java.nio", "java.nio.charset", "java.nio.file", "java.net");
+    // Índice simple -> cualificados construido una sola vez desde el classpath de
+    // plataforma del file manager; `--release 7` sigue acotando qué tipos existen.
+    private static volatile Map<String, List<String>> CLASS_INDEX;
 
     public static void main(String[] args) throws Exception {
         try (var out = new OutputStreamWriter(System.out, StandardCharsets.UTF_8)) {
@@ -117,9 +116,11 @@ public class JavaAnalysis {
         final Types types;
         final Elements elements;
         final SourcePositions positions;
+        final StandardJavaFileManager manager;
         final List<Diagnostic<? extends JavaFileObject>> messages = new ArrayList<>();
 
         Analysis(JavaCompiler compiler, StandardJavaFileManager manager, String text) throws Exception {
+            this.manager = manager;
             source = new Source(text);
             var file = new SimpleJavaFileObject(URI.create("mem:///solution.java"), JavaFileObject.Kind.SOURCE) {
                 @Override public CharSequence getCharContent(boolean ignoreEncodingErrors) {
@@ -372,7 +373,18 @@ public class JavaAnalysis {
         return parent instanceof QualifiedNameable named ? limitText(named.getQualifiedName().toString(), 240) : "";
     }
 
-    private record Candidate(Element element, TypeMirror type) {}
+    private record Candidate(Element element, TypeMirror type, int tier) {}
+
+    /** 0 prefijo exacto, 1 prefijo sin distinción de caso, 2 fuzzy (subsecuencia), -1 sin coincidencia. */
+    private static int matchTier(String name, String prefix) {
+        if (prefix.isEmpty() || name.startsWith(prefix)) return 0;
+        if (name.regionMatches(true, 0, prefix, 0, prefix.length())) return 1;
+        int matched = 0;
+        for (int i = 0; i < name.length() && matched < prefix.length(); i++) {
+            if (Character.toLowerCase(name.charAt(i)) == Character.toLowerCase(prefix.charAt(matched))) matched++;
+        }
+        return matched == prefix.length() ? 2 : -1;
+    }
 
     private static final class Candidates {
         final Analysis analysis;
@@ -390,13 +402,14 @@ public class JavaAnalysis {
         void add(Element element, TypeMirror type, Set<String> hidden) {
             if (!isSymbol(element)) return;
             String name = symbolName(element);
-            if (!name.startsWith(prefix) || hidden.contains(namespace(element) + name)) return;
+            int tier = matchTier(name, prefix);
+            if (tier < 0 || hidden.contains(namespace(element) + name)) return;
             String key = namespace(element) + name;
             var overloads = names.computeIfAbsent(key, ignored -> new ArrayList<>());
             if (!(element instanceof ExecutableElement) && !overloads.isEmpty()) return;
             if (overloads.size() < COMPLETIONS
                     && overloads.stream().noneMatch(candidate -> candidate.element.equals(element))) {
-                overloads.add(new Candidate(element, type));
+                overloads.add(new Candidate(element, type, tier));
             }
         }
 
@@ -411,7 +424,7 @@ public class JavaAnalysis {
             } else if (type instanceof DeclaredType declared && type.getKind() == TypeKind.DECLARED
                     && declared.asElement() instanceof TypeElement owner) {
                 for (Element member : analysis.elements.getAllMembers(owner)) {
-                    if (!isSymbol(member) || !symbolName(member).startsWith(prefix)
+                    if (!isSymbol(member) || matchTier(symbolName(member), prefix) < 0
                             || member.getKind() == ElementKind.CONSTRUCTOR) continue;
                     boolean nested = member instanceof TypeElement;
                     boolean isStatic = member.getModifiers().contains(Modifier.STATIC);
@@ -557,6 +570,11 @@ public class JavaAnalysis {
             if ("length".startsWith(prefix)) results.add(completion("length", "int", "property", from, to));
             if ("clone".startsWith(prefix)) results.add(completion("clone", "clone() : " + array, "method", from, to));
         }
+        // Ranking: tier de coincidencia, compatibilidad con el tipo esperado
+        // (retorno/asignación/argumento) y longitud del nombre. Las sobrecargas
+        // de un mismo nombre conservan su orden relativo (sort estable).
+        TypeMirror expected = expectedType(analysis, path);
+        var scored = new ArrayList<int[]>();
         for (var overloads : candidates.names.values()) {
             for (Candidate candidate : overloads) {
                 Element element = candidate.element;
@@ -564,29 +582,97 @@ public class JavaAnalysis {
                 var result = completion(name, label(element, candidate.type, name), completionKind(element), from, to);
                 String doc = documentation(analysis, element);
                 if (doc != null) result.put("info", doc);
+                int boost = compatible(analysis, candidate, expected) ? 0 : 1;
+                scored.add(new int[]{candidate.tier(), boost, name.length()});
                 results.add(result);
-                if (results.size() >= COMPLETIONS) return results;
+                if (results.size() >= COMPLETIONS) break;
             }
+            if (results.size() >= COMPLETIONS) break;
         }
+        int header = array != null ? Math.min(2, scored.size() + (results.size() - scored.size())) : 0;
+        int manual = results.size() - scored.size();
+        var order = new ArrayList<Integer>();
+        for (int i = 0; i < scored.size(); i++) order.add(i);
+        order.sort(Comparator.comparingInt((Integer i) -> scored.get(i)[0])
+                .thenComparingInt(i -> scored.get(i)[1])
+                .thenComparingInt(i -> scored.get(i)[2])
+                .thenComparing(i -> (String) results.get(manual + i).get("label")));
+        var ordered = new ArrayList<Map<String, Object>>();
+        ordered.addAll(results.subList(0, manual));
+        for (int i : order) ordered.add(results.get(manual + i));
+        results.clear();
+        results.addAll(ordered);
         if (!member && !insideImport(path) && prefix.length() >= 2 && Character.isUpperCase(prefix.codePointAt(0))) {
             addImports(candidates, source, from, to, results);
         }
-        // Relevancia: coincidencia exacta en mayúsculas primero y nombres cortos
-        // antes que largos (nextInt antes que nextBoolean); las sobrecargas de un
-        // mismo nombre conservan su orden relativo. Los imports añadidos al final
-        // tampoco deben adelantar a los miembros del receptor.
-        int semantic = results.size();
-        var ranked = new ArrayList<>(results.subList(0, semantic));
-        ranked.sort(Comparator.comparingInt(result -> ((String) result.get("label")).length()));
-        var ordered = new ArrayList<Map<String, Object>>();
-        if (array != null) ordered.addAll(results.subList(0, Math.min(2, semantic)));
-        boolean isArray = array != null;
-        ordered.addAll(ranked.stream().filter(result -> !(isArray
-                && (result.get("label").equals("length") || result.get("label").equals("clone")))).toList());
-        ordered.addAll(results.subList(semantic, results.size()));
-        results.clear();
-        results.addAll(ordered);
+        if (results.size() > COMPLETIONS) results.subList(COMPLETIONS, results.size()).clear();
         return results;
+    }
+
+    private static boolean compatible(Analysis analysis, Candidate candidate, TypeMirror expected) {
+        if (expected == null || expected.getKind() == TypeKind.ERROR) return false;
+        try {
+            TypeMirror produced = candidate.type();
+            if (produced instanceof ExecutableType executable) produced = executable.getReturnType();
+            if (produced == null || produced.getKind() == TypeKind.ERROR) return false;
+            return analysis.types.isAssignable(produced, expected)
+                    || analysis.types.isAssignable(analysis.types.erasure(produced), analysis.types.erasure(expected));
+        } catch (IllegalArgumentException ignored) {
+            return false;
+        }
+    }
+
+    private static TypeMirror expectedType(Analysis analysis, TreePath path) {
+        try {
+            for (TreePath cursor = path.getParentPath(); cursor != null; cursor = cursor.getParentPath()) {
+                Tree leaf = cursor.getLeaf();
+                if (leaf instanceof VariableTree) {
+                    Element element = analysis.trees.getElement(cursor);
+                    if (element != null) return element.asType();
+                } else if (leaf instanceof AssignmentTree assignment) {
+                    TypeMirror type = analysis.trees.getTypeMirror(new TreePath(cursor, assignment.getVariable()));
+                    if (type != null) return type;
+                } else if (leaf instanceof ReturnTree) {
+                    for (TreePath up = cursor.getParentPath(); up != null; up = up.getParentPath()) {
+                        if (up.getLeaf() instanceof MethodTree || up.getLeaf() instanceof LambdaExpressionTree) {
+                            Element element = analysis.trees.getElement(up);
+                            if (element instanceof ExecutableElement executable
+                                    && executable.asType() instanceof ExecutableType type) {
+                                return type.getReturnType();
+                            }
+                            return null;
+                        }
+                    }
+                } else if (leaf instanceof MethodInvocationTree invocation) {
+                    Tree child = childOnPath(path, cursor);
+                    int index = invocation.getArguments().indexOf(child);
+                    Element element = analysis.trees.getElement(cursor);
+                    if (index >= 0 && element instanceof ExecutableElement executable
+                            && executable.asType() instanceof ExecutableType type
+                            && index < type.getParameterTypes().size()) {
+                        return type.getParameterTypes().get(index);
+                    }
+                } else if (leaf instanceof NewClassTree creation) {
+                    Tree child = childOnPath(path, cursor);
+                    int index = creation.getArguments().indexOf(child);
+                    Element element = analysis.trees.getElement(cursor);
+                    if (index >= 0 && element instanceof ExecutableElement executable
+                            && executable.asType() instanceof ExecutableType type
+                            && index < type.getParameterTypes().size()) {
+                        return type.getParameterTypes().get(index);
+                    }
+                }
+            }
+        } catch (IllegalArgumentException ignored) {
+            return null;
+        }
+        return null;
+    }
+
+    private static Tree childOnPath(TreePath path, TreePath ancestor) {
+        TreePath cursor = path;
+        while (cursor != null && cursor.getParentPath() != ancestor) cursor = cursor.getParentPath();
+        return cursor == null ? path.getLeaf() : cursor.getLeaf();
     }
 
     private static TreePath markerPath(Analysis analysis, String marker, int from, boolean member) {
@@ -605,6 +691,18 @@ public class JavaAnalysis {
                     matches.add(getCurrentPath());
                 }
                 return super.visitMemberSelect(node, ignored);
+            }
+
+            @Override public Void visitMemberReference(MemberReferenceTree node, Void ignored) {
+                // El nombre no es un IdentifierTree: se localiza por posición del marcador.
+                if (!member && node.getName().contentEquals(marker)) {
+                    int start = Math.max(0, analysis.start(node));
+                    int end = Math.min(analysis.source.text.length(), analysis.end(node));
+                    if (analysis.source.text.indexOf(marker, start) == from && from < end) {
+                        matches.add(getCurrentPath());
+                    }
+                }
+                return super.visitMemberReference(node, ignored);
             }
         }.scan(analysis.unit, null);
         return matches.isEmpty() ? null : matches.get(0);
@@ -630,13 +728,13 @@ public class JavaAnalysis {
         }
         if (insertAt < 0 || insertAt >= from || insertAt > original.text.length()) return;
         var typesByName = new TreeMap<String, List<TypeElement>>();
-        for (String packageName : IMPORT_PACKAGES) {
-            PackageElement pack = analysis.elements.getPackageElement(packageName);
-            if (pack == null) continue;
-            for (Element element : pack.getEnclosedElements()) {
-                if (!(element instanceof TypeElement type)) continue;
-                String name = symbolName(type);
-                if (name.startsWith(candidates.prefix) && !candidates.names.containsKey("type:" + name)
+        for (var entry : classIndex(analysis.manager).entrySet()) {
+            String name = entry.getKey();
+            if (!name.startsWith(candidates.prefix) || candidates.names.containsKey("type:" + name)) continue;
+            for (String qualified : entry.getValue()) {
+                TypeElement type = analysis.elements.getTypeElement(qualified);
+                if (type == null || !isSymbol(type)) continue;  // Fuera del perfil --release 7.
+                if (type.getEnclosingElement() instanceof PackageElement
                         && analysis.trees.isAccessible(candidates.scope, type)) {
                     typesByName.computeIfAbsent(name, ignored -> new ArrayList<>()).add(type);
                 }
@@ -664,6 +762,35 @@ public class JavaAnalysis {
                     "insert", (afterPackage ? newline : "") + "import " + qualified + ";" + newline)));
             results.add(result);
             if (results.size() >= COMPLETIONS) return;
+        }
+    }
+
+    /** Índice nombre-simple -> cualificados desde el classpath de plataforma (una vez por JVM). */
+    private static Map<String, List<String>> classIndex(StandardJavaFileManager manager) {
+        var index = CLASS_INDEX;
+        if (index != null) return index;
+        synchronized (JavaAnalysis.class) {
+            if (CLASS_INDEX != null) return CLASS_INDEX;
+            var built = new TreeMap<String, List<String>>();
+            try {
+                var location = StandardLocation.PLATFORM_CLASS_PATH;
+                for (JavaFileObject file : manager.list(location, "", Set.of(JavaFileObject.Kind.CLASS), true)) {
+                    String binary;
+                    try {
+                        binary = manager.inferBinaryName(location, file);
+                    } catch (IllegalArgumentException ignored) {
+                        continue;
+                    }
+                    if (binary.contains("$")) continue;
+                    String simple = binary.substring(binary.lastIndexOf('.') + 1);
+                    built.computeIfAbsent(simple, ignored -> new ArrayList<>()).add(binary);
+                }
+            } catch (IOException ignored) {
+                // Sin índice: no se ofrecen imports automáticos.
+            }
+            built.values().forEach(java.util.Collections::sort);
+            CLASS_INDEX = built;
+            return built;
         }
     }
 
@@ -768,7 +895,7 @@ public class JavaAnalysis {
                 if (member.getKind() == ElementKind.CONSTRUCTOR
                         && (name.equals("super") && member.getModifiers().contains(Modifier.PROTECTED)
                         || analysis.trees.isAccessible(scope, member, type))) {
-                    overloads.add(new Candidate(member, analysis.types.asMemberOf(type, member)));
+                    overloads.add(new Candidate(member, analysis.types.asMemberOf(type, member), 0));
                 }
             }
         } else {

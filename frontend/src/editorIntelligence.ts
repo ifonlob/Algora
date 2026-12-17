@@ -9,7 +9,7 @@ import type { EditorMode, EditorOperation } from './editorAssistance';
 import type { Language } from './types';
 
 type Range = { from: number; to: number };
-type Edit = Range & { insert: string };
+type Edit = Range & { insert: string; cursor?: number };
 type SymbolInfo = { label: string; detail?: string; info?: string; activeParameter?: number };
 type Snapshot = { doc: Text; offset: number };
 type Proposal = Snapshot & { label: string; main: Edit; changes: Edit[] };
@@ -62,6 +62,13 @@ function editOf(item: Record<string, unknown>, code: string): Edit | undefined {
 function completionEdits(item: Record<string, unknown>, code: string) {
   const main = editOf(item, code);
   if (!main) return;
+  // Inserción inteligente: métodos y funciones reciben `()` con el cursor dentro,
+  // salvo que el texto siguiente ya abra paréntesis (nada de duplicados).
+  if ((item.type === 'method' || item.type === 'function') && /^[\p{L}\p{N}_$]+$/u.test(main.insert)
+      && code.charAt(main.to) !== '(') {
+    main.insert += '()';
+    main.cursor = main.insert.length - 1;
+  }
   const changes = [main];
   if (item.additional != null) {
     if (!Array.isArray(item.additional) || item.additional.length > 30) return;
@@ -140,7 +147,7 @@ export function applyProposal(view: EditorView, proposal: Proposal, completion?:
   const changes = state.changes(proposal.changes);
   view.dispatch({
     changes,
-    selection: { anchor: changes.mapPos(proposal.main.from, -1) + proposal.main.insert.length },
+    selection: { anchor: changes.mapPos(proposal.main.from, -1) + (proposal.main.cursor ?? proposal.main.insert.length) },
     annotations: completion && pickedCompletion.of(completion),
     scrollIntoView: true,
     userEvent: 'input.complete',

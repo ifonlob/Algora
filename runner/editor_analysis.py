@@ -215,8 +215,7 @@ class EditorAnalysis:
     def __init__(self, sandbox):
         self.sandbox = sandbox
         self.slot = threading.BoundedSemaphore(1)
-        self.worker = None
-        self.idle = None
+        self.workers = {}  # language -> [pipe, started_at, idle_timer, unit]
         clangd = os.environ.get("RETOLAB_CLANGD_HOME")
         self.clangd = Path(clangd).resolve() if clangd else None
 
@@ -262,43 +261,53 @@ class EditorAnalysis:
         return command
 
     def run(self, language, operation, code, offset):
+        # Pool por lenguaje: cambiar de lenguaje ya no destruye el otro worker;
+        # el semáforo del servidor serializa las consultas y cada worker expira
+        # a los 60 s sin uso (30 s tras la última consulta, ver `arm_idle`).
         deadline = time.monotonic() + TIMEOUT
-        if self.idle is not None:
-            self.idle.cancel()
+        entry = self.workers.get(language)
+        if entry is not None and entry[2] is not None:
+            entry[2].cancel()
+            entry[2] = None
         try:
-            if (self.worker is None or self.worker[0] != language or self.worker[2].process.poll() is not None
-                    or time.monotonic() - self.worker[3] > 60):
-                self.close(deadline)
-                self.start(language, deadline)
+            if (entry is None or entry[0].process.poll() is not None
+                    or time.monotonic() - entry[1] > 60):
+                if entry is not None:
+                    self.close(language, deadline)
+                entry = self.start(language, deadline)
             else:
-                self.worker[2].reset(deadline)
-            pipe = self.worker[2]
+                entry[0].reset(deadline)
+                entry[1] = time.monotonic()
+            pipe = entry[0]
             if language == "JAVA":
                 data = code.encode()
                 pipe.write(f"{operation} {offset} {len(data)}\n".encode() + data)
                 return pipe.line()
             return self.native(pipe, language, operation, code, offset)
         except (OSError, ValueError, subprocess.SubprocessError):
-            self.close(deadline + 1)
+            self.close(language, deadline + 1)
             raise
         finally:
-            if self.worker is not None:
-                self.idle = threading.Timer(10, self.expire)
-                self.idle.daemon = True
-                self.idle.start()
+            current = self.workers.get(language)
+            if current is not None:
+                timer = threading.Timer(30, self.expire, args=(language,))
+                timer.daemon = True
+                current[2] = timer
+                timer.start()
 
-    def expire(self):
+    def expire(self, language):
         with self.slot:
-            if self.idle is threading.current_thread():
-                self.close()
+            self.close(language)
 
-    def close(self, deadline=None):
-        if self.idle is not None:
-            self.idle.cancel()
-            self.idle = None
-        if self.worker is not None:
-            _, unit, pipe, _ = self.worker
-            self.worker = None
+    def close(self, language=None, deadline=None):
+        languages = [language] if language else list(self.workers)
+        for lang in languages:
+            entry = self.workers.pop(lang, None)
+            if entry is None:
+                continue
+            pipe, _, timer, unit = entry
+            if timer is not None:
+                timer.cancel()
             try:
                 if pipe.process.poll() is None:
                     if deadline is None:
@@ -323,10 +332,12 @@ class EditorAnalysis:
         process = subprocess.Popen(self.command(unit, language), stdin=subprocess.PIPE,
                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         pipe = AnalysisPipe(process, deadline)
-        self.worker = language, unit, pipe, time.monotonic()
+        entry = [pipe, time.monotonic(), None, unit]
+        self.workers[language] = entry
         self.verify_limits(unit, process, pipe.deadline)
         if language != "JAVA":
             self.initialize_native(pipe, language)
+        return entry
 
     def verify_limits(self, unit, process, deadline):
         while process.poll() is None and time.monotonic() < deadline:

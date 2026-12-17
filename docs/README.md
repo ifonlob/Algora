@@ -1,0 +1,58 @@
+# Documentación de Algora
+
+Índice general de la memoria académica del proyecto. Cada documento incluye navegación **anterior / índice / siguiente** y enlaces relativos entre todos los documentos de la carpeta.
+
+Esta memoria documenta la versión publicada **v1.0.0** de Algora y, cuando se indica expresamente, el desarrollo vigente en la rama `develop`. Cada afirmación se contrasta con el código, las migraciones, los contratos técnicos y las evidencias de prueba del repositorio. No se presentan como implementadas funcionalidades pendientes, ni se inventan pruebas, métricas ni experiencias personales.
+
+## Documentos principales
+
+| # | Documento | Contenido |
+|---|---|---|
+| 01 | [Introducción, objetivos y alcance](01-introduccion.md) | Motivación, problemática, justificación, objetivos, público, alcance y metodología |
+| 02 | [Descripción funcional](02-descripcion.md) | Funcionalidades, requisitos funcionales y no funcionales, historias de usuario, reglas de negocio, casos de uso y criterios de aceptación |
+| 03 | [Instalación y configuración](03-instalacion.md) | Requisitos, instalación desde release y código fuente, dependencias, configuración, primer arranque y resolución de problemas |
+| 04 | [Guía de estilos e identidad visual](04-guia-estilos.md) | Identidad, logo, colores reales, tipografía, componentes, tokens, responsive, temas y accesibilidad |
+| 05 | [Diseño](05-diseno.md) | Arquitectura, modelo de datos, relaciones, clases, navegación, componentes, secuencias y decisiones justificadas |
+| 06 | [Desarrollo](06-desarrollo.md) | Stack tecnológico, estructura, implementación frontend/backend/runner, algoritmos, integración y dificultades resueltas |
+| 07 | [Pruebas](07-pruebas.md) | Estrategia, matriz de trazabilidad, unitarias, integración, E2E, concurrencia, seguridad y resultados reproducibles |
+| 08 | [Despliegue y distribución](08-despliegue.md) | Docker, servicios, Flyway, CI/CD, distribución, releases, actualización, recuperación y verificaciones |
+| 09 | [Manual de usuario](09-manual-usuario.md) | Guía paso a paso de todas las funcionalidades disponibles con capturas reales |
+| 10 | [Conclusiones](10-conclusiones.md) | Objetivos alcanzados, resultados, limitaciones y mejoras futuras |
+
+## Anexos
+
+| Anexo | Contenido |
+|---|---|
+| [A. Arquitectura](anexos/arquitectura.md) | Arquitectura de referencia, invariantes, módulos y fronteras |
+| [B. Modelo entidad-relación](anexos/modelo-entidad-relacion.md) | Esquema de datos, entidades, relaciones e índices |
+| [C. API REST](anexos/api-rest.md) | Endpoints de `/api/v1`, cabeceras, operaciones y contratos |
+| [D. Seguridad del sandbox](anexos/seguridad-sandbox.md) | Aislamiento de ejecución, Bubblewrap, cgroups v2, límites y recuperación |
+| [E. Copias privadas](anexos/copias.md) | Exportación, restauración, borrado, versiones de copia y validación |
+| [F. CI/CD](anexos/cicd.md) | Pipeline de Algora CI, CI Gate, Preparar distribución, releases y verificaciones |
+| [G. Bibliografía](anexos/bibliografia.md) | Referencias primarias citadas en el proyecto |
+| [H. Motor adaptativo](anexos/motor-adaptativo.md) | BKT, Elo, FSRS-7, grafo e híbrido: fundamentos, fórmulas, parámetros, ejemplos, pseudocódigo y limitaciones R-607 |
+
+## Navegación rápida
+
+[Inicio: README.md](README.md) | [01: Introducción](01-introduccion.md) | [02: Descripción](02-descripcion.md) | [03: Instalación](03-instalacion.md) | [04: Estilos](04-guia-estilos.md) | [05: Diseño](05-diseno.md) | [06: Desarrollo](06-desarrollo.md) | [07: Pruebas](07-pruebas.md) | [08: Despliegue](08-despliegue.md) | [09: Manual de usuario](09-manual-usuario.md) | [10: Conclusiones](10-conclusiones.md)
+
+## Documentos relacionados del repositorio
+
+| Documento | Ruta | Contenido |
+|---|---|---|
+| README del producto | [`../README.md`](../README.md) | Presentación del producto, funcionalidades, motor adaptativo, instalación, seguridad, testing, limitaciones |
+| Especificación | [`../SPEC.md`](../SPEC.md) | Requisitos funcionales y no funcionales (F-xxx / NF-xxx) y aceptación |
+| Arquitectura técnica | [`../ARCHITECTURE.md`](../ARCHITECTURE.md) | Decisiones de ingeniería, invariantes y fronteras |
+| Diseño UX | [`../DESIGN.md`](../DESIGN.md) | Contrato de diseño y experiencia de usuario |
+| Roadmap | [`../ROADMAP.md`](../ROADMAP.md) | Prioridades, hito del motor adaptativo y decisiones pendientes |
+| Contratos técnicos | [`docs/arquitectura.md`](arquitectura.md) | Contratos detallados del API y decisiones existentes |
+| Verificación | [`docs/verificacion.md`](verificacion.md) | Estrategia, ejecuciones y evidencias de prueba |
+| Distribución | [`docs/distribucion.md`](distribucion.md) | Preparación, instalación y recuperación de la distribución |
+| Motor de aprendizaje | [`docs/learning-engine.md`](learning-engine.md) | Diseño del motor de aprendizaje adaptativo |
+| Flujo de contribución | [`docs/development-workflow.md`](development-workflow.md) | Ramas, PR, CI y desarrollo |
+
+## Calidad editorial
+
+Español de España, tono académico natural, explicaciones detalladas, terminología consistente y sin relleno. Cada documento responde a qué se hace, cómo funciona y por qué se eligió.
+
+Los diagramas se generan con Mermaid y las capturas con Playwright sobre datos sintéticos propios, en WebP, con texto alternativo.

@@ -284,7 +284,7 @@ test('sin borrador: se aplica la plantilla detectada (COUNT) y la automática la
   await page.getByText('Plantillas', { exact: true }).click();
   const schemeSelect = page.locator('.editor-foot').getByRole('combobox', { name: 'Esquema' });
   await expect(schemeSelect).toHaveValue('');
-  await expect(schemeSelect.locator('option:checked')).toContainText('Automática (tu ficha o el enunciado) — Número de casos');
+  await expect(schemeSelect.locator('option:checked')).toHaveText('Automática · Número de casos');
   await expect(page.locator('.editor-foot').getByText(/Automática: Número de casos/)).toBeVisible();
 });
 

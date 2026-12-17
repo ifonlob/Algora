@@ -1,0 +1,120 @@
+/* Una columna de títulos al margen y otra de trabajo en el mismo renglón. */
+.learning-sheet {
+  min-width: 0;
+  container-type: inline-size;
+  overflow-wrap: anywhere;
+}
+
+.learning-sheet > section {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-3) var(--space-6);
+  padding: var(--space-5) 0;
+  border: 0;
+  border-top: 1px solid var(--line-strong);
+  background: transparent;
+  border-radius: 0;
+  align-items: start;
+}
+
+.learning-sheet > section > * { min-width: 0; }
+.learning-sheet :is(section, form) > p,
+.learning-sheet .skill-evidence span { color: var(--muted); font-size: .875rem; }
+.learning-sheet p strong { color: var(--ink); }
+.learning-sheet :is(.button, summary, label, legend) { font-size: .875rem; }
+.learning-sheet .button { max-width: 100%; white-space: normal; }
+.learning-sheet > section > .button { justify-self: start; }
+.learning-sheet :is(input:not([type='checkbox']), textarea, select) {
+  font-size: var(--body);
+  font-weight: 550;
+}
+.learning-sheet .check { min-height: 2rem; cursor: pointer; }
+.learning-sheet summary { padding-block: var(--space-2); }
+.learning-sheet summary:is(:hover, :focus-visible) { text-decoration: underline; }
+.learning-sheet .records li { flex-wrap: wrap; }
+.learning-sheet .records li:first-child { padding-top: 0; }
+.learning-sheet .records li:last-child { padding-bottom: 0; }
+
+/* Plan */
+.learning-sheet .stack, .start-session {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-4);
+}
+.start-session { align-items: center; justify-items: start; gap: var(--space-3); }
+.start-session > label:first-child { width: min(100%, 12rem); }
+.start-session > p { align-self: end; padding-bottom: var(--space-2); }
+.learning-sheet input[type='number'] { font-family: var(--mono); }
+.learning-sheet fieldset { padding: 0; border: 0; }
+.learning-sheet legend { padding: 0; }
+.learning-sheet fieldset p { font-size: var(--small); margin-block: var(--space-1); }
+.learning-sheet .checks, .study-routes, .unpracticed {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
+  gap: var(--space-1) var(--space-4);
+  padding: 0;
+  list-style: none;
+}
+.study-routes a {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding-block: var(--space-2);
+  border-bottom: 1px solid var(--line);
+  text-decoration: none;
+  font-weight: 700;
+}
+.study-routes a:hover { text-decoration: underline; }
+
+/* Progreso */
+.practice-week {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr));
+  gap: 0 var(--space-6);
+}
+.practice-week > div {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-3);
+  border-bottom: 1px solid var(--line);
+  padding-block: var(--space-2);
+}
+.practice-week dd { font: 700 1rem var(--mono); }
+.skill-evidence a { font-family: var(--mono); min-height: 1.75rem; }
+.unpracticed { font-size: .875rem; color: var(--muted); }
+.comparison > section, .provider-form, .delete-data {
+  border-top: 1px solid var(--line);
+  padding-top: var(--space-4);
+}
+.comparison > section { display: grid; gap: var(--space-2); justify-items: start; }
+.comparison ol { margin: 0; padding-left: var(--space-5); }
+.comparison ul { margin-block: var(--space-3); padding-left: var(--space-4); }
+
+/* Ajustes */
+.learning-sheet .compiler-list li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: var(--space-2) var(--space-4);
+}
+.compiler-list li > :nth-child(3) { grid-column: 1 / -1; }
+.compiler-list code { font-size: var(--small); }
+.compiler-list strong + code { margin-inline-start: var(--space-1); }
+.learning-sheet .compiler-list summary { padding-bottom: 0; font-size: var(--small); }
+.learning-sheet .delete-data summary { color: var(--danger); }
+.delete-data form { margin-top: var(--space-3); }
+
+@container (min-width: 34rem) {
+  .start-session { grid-template-columns: 10rem minmax(0, 1fr); gap: var(--space-3) var(--space-5); }
+  .start-session > :is(.check, .notice) { grid-column: 1 / -1; }
+  .learning-sheet .compiler-list li { grid-template-columns: 11rem minmax(0, 1fr) auto; }
+  .compiler-list .chip { grid-column: 3; }
+  .compiler-list li > :nth-child(3) { grid-column: 2; grid-row: 1; }
+}
+
+@container (min-width: 50rem) {
+  .learning-sheet > section { grid-template-columns: minmax(12rem, 23%) minmax(0, 1fr); }
+  .learning-sheet > section > :not(h2) { grid-column: 2; }
+}

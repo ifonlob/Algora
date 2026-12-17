@@ -28,7 +28,8 @@ export default function CodeEditor({ language, code, theme, font, disabled, onCh
   const extensions = useMemo(() => [
     syntax,
     spanish,
-    EditorView.contentAttributes.of({ 'aria-label': `Código ${languages[language].label}` }),
+    EditorView.contentAttributes.of({ 'aria-label': `Código ${languages[language].label}`, spellcheck: 'false' }),
+    EditorView.lineWrapping,
     EditorView.theme({ '&': { fontSize: `${font}px` } }),
   ], [font, language, syntax]);
   return <CodeMirror

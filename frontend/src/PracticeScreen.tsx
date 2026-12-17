@@ -100,7 +100,7 @@ function WorkbenchInner({ detail, refresh, importJob, pollImport, id, workspace,
   const [mobile, setMobile] = useState<MobilePane>(initialRun ? 'results' : 'read');
   const compact = useSyncExternalStore(subscribeMobile, isMobile);
   const [width, setWidth] = useState(43);
-  const [height, setHeight] = useState(410);
+  const [height, setHeight] = useState(() => Math.max(255, Math.min(520, Math.round(window.innerHeight * .41))));
   const [selectedId, setSelectedId] = useState('');
   const [additional, setAdditional] = useState<TestCase[]>([]);
   const [runId, setRunId] = useState<string>();
@@ -283,7 +283,7 @@ function WorkbenchInner({ detail, refresh, importJob, pollImport, id, workspace,
   }
 
   return <div className="workbench" style={{ '--left': `${width}%`, '--editor-height': `${height}px` } as CSSProperties}>
-    <header className="workbench-header">
+    <header className="workbench-header" ref={observeHeader}>
       <a href={catalogHref} className="inline-link"><ArrowLeft size={16}/> Catálogo</a>
       <div className="workbench-title">
         <div><h1><span className="mono">#{id}</span> {problem.title}</h1>
@@ -305,14 +305,14 @@ function WorkbenchInner({ detail, refresh, importJob, pollImport, id, workspace,
               : <Chip>Oficial: no registrado</Chip>}
           </div>
         </div>
-        <div className="actions wrap">
+        <div className="actions wrap practice-actions">
           <button className="icon-button" disabled={savingStudy || restoring}
             aria-label={study.favorite ? 'Quitar de favoritos' : 'Añadir a favoritos'} aria-pressed={study.favorite}
             onClick={() => void saveStudy({ ...study, favorite: !study.favorite }).catch(issue => setError(message(issue)))}>
             <Star size={19} fill={study.favorite ? 'currentColor' : 'none'}/></button>
           <button className="button primary run-action" disabled={!hasPublic || !runCanStart} onClick={() => void execute(null)}
             aria-keyshortcuts="Control+Enter Meta+Enter">
-            <Play size={17}/>{posting ? 'Enviando…' : 'Ejecutar muestras'} <kbd>Ctrl ↵</kbd>
+            <Play size={17}/>{posting ? 'Enviando…' : <>Ejecutar<span className="action-detail"> muestras</span></>} <kbd>Ctrl ↵</kbd>
           </button>
           <JudgeActions key={`${id}:${language}:${reviewSessionId ?? review}`} id={id} generation={workspace.generation}
             language={language} code={draft.code} sessionId={linkedSession}
@@ -333,7 +333,7 @@ function WorkbenchInner({ detail, refresh, importJob, pollImport, id, workspace,
     </div>}
     {switching.controls}
     {!linkedSession && dashboard.value && <div className="session-bar actions wrap">
-      <span>{review ? 'Repaso sin iniciar' : 'Práctica libre · sin sesión en este modo'}</span>
+      <span>{review ? 'Repaso sin iniciar' : 'Práctica libre'}</span>
       <button className="button compact" disabled={switching.busy}
         onClick={() => void switching.change({ problemId: id, review })}>Iniciar o retomar sesión</button>
     </div>}
@@ -357,7 +357,7 @@ function WorkbenchInner({ detail, refresh, importJob, pollImport, id, workspace,
       <section id="pane-read" className="reading panel" role={compact ? 'tabpanel' : undefined}
         aria-labelledby={compact ? 'tab-read' : undefined} aria-label="Enunciado, notas e historial">
         <div className="read-tabs" aria-label="Sección del reto">
-          <button className="text-button" aria-pressed={reading === 'statement'} onClick={() => setReading('statement')}><BookOpen size={16}/> Enunciado</button>
+          <button className="text-button" aria-pressed={reading === 'statement'} onClick={() => setReading('statement')}><BookOpen size={16}/> {compact ? 'Texto' : 'Enunciado'}</button>
           <button className="text-button" disabled={previewReview} aria-pressed={reading === 'notes'} onClick={() => setReading('notes')}><NotebookPen size={16}/> Notas</button>
           <button className="text-button" disabled={previewReview} aria-pressed={reading === 'history'} onClick={() => setReading('history')}><GitBranch size={16}/> Historial</button>
         </div>
@@ -423,7 +423,7 @@ function WorkbenchInner({ detail, refresh, importJob, pollImport, id, workspace,
                 {/* Los bloqueos transitorios se validan en applyTemplate sin quitar el foco de teclado. */}
                 <label>Esquema<select value={templateScheme} aria-disabled={templateDisabled} aria-describedby="template-help"
                   onChange={e => void applyTemplate(e.target.value as Scheme | '', fast)}>
-                  <option value="">Automática (tu ficha o el enunciado) — {schemeName[automaticScheme]}</option>
+                  <option value="">Automática · {schemeName[automaticScheme]}</option>
                   {Object.entries(schemeName).map(([key, name]) => <option value={key} key={key}>{name}</option>)}
                 </select></label>
                 {language === 'JAVA' && <label className="check"><input type="checkbox" checked={fast} aria-disabled={templateDisabled}
@@ -469,6 +469,16 @@ function WorkbenchInner({ detail, refresh, importJob, pollImport, id, workspace,
   </div>;
 }
 
+// Un título largo o texto ampliado no debe tapar el foco al recorrer el editor.
+function observeHeader(header: HTMLElement | null) {
+  if (!header) return;
+  const observer = new ResizeObserver(() => {
+    header.toggleAttribute('data-pinnable', header.offsetHeight <= 132);
+  });
+  observer.observe(header);
+  return () => observer.disconnect();
+}
+
 function Statement({ detail, study, selected, blind, importing, onImport }: {
   detail: ProblemDetail; study: Study; selected?: TestCase; blind: boolean; importing: boolean; onImport: () => void;
 }) {
@@ -481,7 +491,7 @@ function Statement({ detail, study, selected, blind, importing, onImport }: {
     <div className="actions wrap"><Chip>Volumen {problem.volume}</Chip><Chip tone={problem.hasSample ? 'ok' : 'neutral'}>
       {problem.hasSample ? 'Muestra comprobada' : problem.state === 'IMPORTED' ? 'Ficha importada' : 'Pendiente de importar'}
     </Chip></div>
-    <h2>{problem.title}</h2>
+    <h2 className="visually-hidden">{problem.title}</h2>
     <External url={problem.url}>Leer el enunciado original</External>
     {study.privateStatement ? <><h3>Mi enunciado privado</h3><p className="preserve">{study.privateStatement}</p></> :
       summary?.summary ? <>

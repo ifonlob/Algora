@@ -74,19 +74,20 @@ export function App() {
     <aside className="sidebar">
       <a className="brand" href="#/" aria-label="Algora, inicio">
         <span className="brand-mark" aria-hidden="true" />
-        <span>Algora<small>CUADERNO DE PRÁCTICA</small></span>
+        <span>Algora</span>
       </a>
       <nav className="main-nav" aria-label="Navegación principal">
         {navigation.map(({ path, name, icon: Icon }) => <a key={path}
-          href={problem && path === '/catalogo' ? catalogHref : `#${path}`} aria-current={section === path ? 'page' : undefined}>
-          <Icon size={19} strokeWidth={1.8} /><span>{name}</span>
+          href={problem && path === '/catalogo' ? catalogHref : `#${path}`} aria-label={name}
+          aria-current={section === path ? 'page' : undefined}>
+          <Icon size={19} strokeWidth={1.8} /><span>{path === '/plan' ? <>Plan<span className="nav-long"> de práctica</span></> : name}</span>
         </a>)}
       </nav>
       <div className="private"><LockKeyhole size={17} /><div><strong>Espacio privado</strong><small>Solo en este equipo</small></div></div>
     </aside>
     <div className="app-content">
       <div className="topbar">
-        <span>{sectionName}</span>
+        <span>{problem ? sectionName : 'Cuaderno de práctica'}</span>
         <div className="top-actions">
           <button className="environment" onClick={services.reload} title="Volver a consultar el estado del ejecutor">
             <span className={`dot ${services.value?.runner.available ? 'online' : ''}`} />

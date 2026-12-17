@@ -84,7 +84,7 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
     <button className="button" disabled={busy || disabled || !code.trim()} onClick={() => void prepare()}>
       <ExternalLink size={16}/> Enviar al juez</button>
     <button className="button" disabled={busy || disabled || (!last && !code.trim())}
-      onClick={() => void choose(last)}>Confirmar aceptación del juez</button>
+      title="Registrar manualmente la aceptación del juez" onClick={() => void choose(last)}>Confirmar AC</button>
     {status && <Notice>{status} <a href={url} target="_blank" rel="noreferrer">Abrir juez</a></Notice>}
     {error && !dialog.current?.open && <Notice error>{error}</Notice>}
     <dialog ref={dialog} className="practice-dialog" aria-label="Declarar aceptación manual"

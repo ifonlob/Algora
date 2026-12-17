@@ -44,7 +44,7 @@ export function Notice({ children, error = false }: PropsWithChildren<{ error?: 
 
 export function LoadState({ error, retry, text = 'Cargando…' }: { error?: string; retry?: () => void; text?: string }) {
   if (error) return <Notice error>{error} {retry && <button className="button text-button" onClick={retry}><RotateCw size={15} /> Reintentar</button>}</Notice>;
-  return <div className="loading" role="status"><span className="pulse" />{text}</div>;
+  return <div className="loading" role="status">{text}</div>;
 }
 
 export function Chip({ children, tone = 'neutral' }: PropsWithChildren<{ tone?: 'neutral' | 'ok' | 'warn' | 'danger' | 'blue' }>) {

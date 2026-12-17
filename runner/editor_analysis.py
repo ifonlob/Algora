@@ -15,7 +15,7 @@ import uuid
 OPERATIONS = frozenset({"completion", "diagnostics", "hover", "signature", "definition", "references"})
 NATIVE = {"C": ("solution.c", "c", "c17"), "CPP": ("solution.cpp", "cpp", "c++11")}
 MAX_OUTPUT = 512 * 1024
-MAX_RESULTS = 80
+MAX_RESULTS = 200
 TIMEOUT = 6
 JAVA_SOURCE = Path(__file__).with_name("JavaAnalysis.java").resolve()
 TRIPLET = "x86_64-linux-gnu"
@@ -292,7 +292,7 @@ class EditorAnalysis:
                 "--ro-bind", f"/usr/lib/gcc/{TRIPLET}", f"/usr/lib/gcc/{TRIPLET}",
                 "--remount-ro", "/", "--", "/tool/bin/clangd", "-j=1",
                 "--resource-dir=/tool/resource", "--enable-config=false", "--background-index=false",
-                "--clang-tidy=false", "--completion-parse=always", "--limit-results=80",
+                "--clang-tidy=false", "--completion-parse=always", "--limit-results=200",
             ]
         return command
 
@@ -466,6 +466,17 @@ class EditorAnalysis:
                 retry = pipe.until(lambda message: message.get("id") == 2).get("result") or {}
                 kept = [i for i in retry.get("items", [])
                         if fuzzy_match(i.get("filterText", i["label"].strip()), typed)]
+                def fuzzy_key(item):
+                    label = item.get("filterText", item["label"].strip()).lower()
+                    positions = []
+                    start = 0
+                    for char in typed.lower():
+                        pos = label.find(char, start)
+                        positions.append(pos)
+                        start = pos + 1
+                    span = positions[-1] - positions[0] if positions else 99
+                    return span, len(label), label
+                kept.sort(key=fuzzy_key)
                 if kept:
                     response = {"items": kept}
                     widen = (start, end)

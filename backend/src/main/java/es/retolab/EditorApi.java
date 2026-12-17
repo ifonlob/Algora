@@ -35,7 +35,7 @@ class EditorApi {
         }
         try {
             JsonNode result = json.readTree(runner.analyzeEditor(json.writeValueAsString(query)));
-            if (result != null && result.isArray() && result.size() <= 80) return result;
+            if (result != null && result.isArray() && result.size() <= 200) return result;
         } catch (IOException ignored) {
             // Un análisis indisponible no interrumpe el editor ni registra una ejecución.
         } catch (InterruptedException interrupted) {

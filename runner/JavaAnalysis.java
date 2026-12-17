@@ -29,9 +29,10 @@ public class JavaAnalysis {
     private static final Set<String> OPERATIONS =
             Set.of("completion", "diagnostics", "hover", "signature", "definition", "references");
     // A small Java standard library search surface; actual names/accessibility come from javac.
+    // Solo paquetes presentes en la API pública de Java 7 (ct.sym --release 7 los acota).
     private static final List<String> IMPORT_PACKAGES = List.of(
             "java.util", "java.io", "java.math", "java.text", "java.util.regex",
-            "java.util.concurrent");
+            "java.util.concurrent", "java.nio", "java.nio.charset", "java.nio.file", "java.net");
 
     public static void main(String[] args) throws Exception {
         try (var out = new OutputStreamWriter(System.out, StandardCharsets.UTF_8)) {
@@ -533,6 +534,18 @@ public class JavaAnalysis {
                 TypeElement object = analysis.elements.getTypeElement("java.lang.Object");
                 candidates.members(object.asType(), false, false, true, Set.of());
                 candidates.names.remove("call:clone");
+            } else if (qualifier == null || type == null || type.getKind() == TypeKind.ERROR) {
+                // `java.nio.file.Fi` — javac atribuye el paquete como clase de error.
+                String receiverText = source.text.substring(analysis.start(select.getExpression()),
+                        analysis.end(select.getExpression()));
+                PackageElement pack = analysis.elements.getPackageElement(receiverText);
+                if (pack != null) {
+                    for (Element element : pack.getEnclosedElements()) {
+                        if (element instanceof TypeElement named && analysis.trees.isAccessible(scope, named)) {
+                            candidates.add(named, named.asType(), Set.of());
+                        }
+                    }
+                }
             } else {
                 candidates.members(type, staticOnly, staticOnly, !staticOnly, Set.of());
             }
@@ -558,6 +571,21 @@ public class JavaAnalysis {
         if (!member && !insideImport(path) && prefix.length() >= 2 && Character.isUpperCase(prefix.codePointAt(0))) {
             addImports(candidates, source, from, to, results);
         }
+        // Relevancia: coincidencia exacta en mayúsculas primero y nombres cortos
+        // antes que largos (nextInt antes que nextBoolean); las sobrecargas de un
+        // mismo nombre conservan su orden relativo. Los imports añadidos al final
+        // tampoco deben adelantar a los miembros del receptor.
+        int semantic = results.size();
+        var ranked = new ArrayList<>(results.subList(0, semantic));
+        ranked.sort(Comparator.comparingInt(result -> ((String) result.get("label")).length()));
+        var ordered = new ArrayList<Map<String, Object>>();
+        if (array != null) ordered.addAll(results.subList(0, Math.min(2, semantic)));
+        boolean isArray = array != null;
+        ordered.addAll(ranked.stream().filter(result -> !(isArray
+                && (result.get("label").equals("length") || result.get("label").equals("clone")))).toList());
+        ordered.addAll(results.subList(semantic, results.size()));
+        results.clear();
+        results.addAll(ordered);
         return results;
     }
 

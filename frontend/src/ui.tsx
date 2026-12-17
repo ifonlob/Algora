@@ -4,6 +4,18 @@ import { diffLines } from 'diff';
 import type { Origin, Outcome, RunState, Scheme, Work } from './types';
 
 export const levels = ['Sin clasificar', 'Iniciación', 'Básico', 'Intermedio', 'Intermedio alto', 'Avanzado'];
+
+export function Difficulty({ level = 0 }: { level?: number }) {
+  if (!level || !levels[level]) return <span className="muted">{levels[0]}</span>;
+  return <span className="difficulty" data-level={level}>
+    <svg aria-hidden="true" width="18" height="14" viewBox="0 0 18 14" fill="currentColor">
+      {[1, 2, 3, 4, 5].map(step => <rect key={step} x={(step - 1) * 4} y={12 - step * 2}
+        width="2" height={step * 2 + 1} rx=".6" opacity={step <= level ? 1 : .2}/>)}
+    </svg>
+    {levels[level]}
+  </span>;
+}
+
 export const workName: Record<Work, string> = {
   NEW: 'Sin empezar', ACTIVE: 'En curso', PARKED: 'Aparcado', REVIEW: 'Pendiente de repaso',
 };

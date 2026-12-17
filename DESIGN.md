@@ -178,6 +178,8 @@ No introducir gráficos sin una decisión que faciliten. Si no existen datos, mo
 
 Priorizar búsqueda por ID o título, navegación por volúmenes y filtros pertinentes. Diferenciar volumen, dificultad estimada, categorías y estado personal. Mantener resultados sin clasificar identificados como tales.
 
+La dificultad combina el nombre y una escala de una a cinco barras: Iniciación (verde), Básico (azul), Intermedio (ámbar), Intermedio alto (naranja) y Avanzado (violeta). «Sin clasificar» va en gris sin barras. El catálogo y la ficha comparten la escala; los selectores conservan los nombres y los colores cuando el sistema los admite. La escala describe dificultad, no dominio ni resultado. «Provisional» se indica aparte.
+
 En listas densas, mostrar ID, título, estado y metadatos esenciales; el detalle adicional puede aparecer en la ficha. Permitir limpiar filtros y explicar resultados vacíos. Conservar selección y navegación al volver del cuaderno.
 
 Los conceptos y niveles se pueden ocultar. Las rutas temáticas informan de que el tema orienta el enfoque. No revelar involuntariamente la técnica necesaria mediante etiquetas, recomendaciones, tooltips o mensajes del tutor cuando se haya elegido un modo sin pistas.

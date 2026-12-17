@@ -13,7 +13,7 @@ import { useSessionSwitch } from './SessionSwitch';
 import { AddTest, History, isActive, Notebook, Results, TestText, TutorPanel } from './PracticePanels';
 import type { Dashboard, Draft, ImportJob, Language, Official, ProblemDetail, Revision, Run, RunDetail, Scheme, Services,
   Session, Study, TestCase, Workspace } from './types';
-import { Chip, CodeDiff, External, LoadState, Notice, levels, originName, schemeName, timestamp, workName } from './ui';
+import { Chip, CodeDiff, Difficulty, External, LoadState, Notice, originName, schemeName, timestamp, workName } from './ui';
 
 type MobilePane = 'read' | 'code' | 'results';
 const CodeEditor = lazy(() => import('./CodeEditor'));
@@ -509,7 +509,7 @@ function Statement({ detail, study, selected, blind, importing, onImport }: {
     </Notice>}
     {!blind && <details className="statement-details"><summary>Dificultad y conceptos</summary>
       {classification ? <>
-        <p><strong>{levels[classification.level]}</strong>{problem.provisional && ' · Provisional'} · Confianza {classification.confidence.toLowerCase()} · {problem.classificationSource}</p>
+        <p><Difficulty level={classification.level}/>{problem.provisional && ' · Provisional'} · Confianza {classification.confidence.toLowerCase()} · {problem.classificationSource}</p>
         <p>{classification.reason}</p>
         <p><strong>Prerrequisitos:</strong> {classification.prerequisites.join(', ') || 'Sin especificar'}</p>
       </> : <p>Sin clasificar. Puedes revisar la estimación en Notas.</p>}

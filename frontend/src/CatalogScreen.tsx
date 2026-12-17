@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { sessionHref, useSessionSwitch } from './SessionSwitch';
 import { ArrowDownToLine, ArrowRight, BookOpen, CalendarClock, ChevronRight, CircleCheck, RotateCw, Search, Star } from 'lucide-react';
 import { api, message, stored, useRemote, writeStored } from './api';
-import { Chip, Empty, LoadState, Notice, Pagination, ProblemLink, Title, levels, workName } from './ui';
+import { Chip, Difficulty, Empty, LoadState, Notice, Pagination, ProblemLink, Title, levels, workName } from './ui';
 import type { CatalogPage, Coverage, Dashboard, ImportJob, ProblemDetail, Session, Suggestion, Workspace } from './types';
 
 const fallbackFamilyNames: Record<string, string> = {
@@ -252,7 +252,7 @@ export function CatalogScreen({ blind, initialConcept }: { blind: boolean; initi
             {concept && !concepts.includes(concept) && <option value={concept}>{concept}{coverage.value?.concepts && ' · sin retos con esta etiqueta'}</option>}
             {concepts.map(label => <option key={label}>{label}</option>)}
           </select>
-          <select aria-label="Dificultad" value={filters.level} onChange={e => filter({ level: e.target.value })}>
+          <select aria-label="Dificultad" data-level={level} value={filters.level} onChange={e => filter({ level: e.target.value })}>
             <option value="">Cualquier nivel</option>
             {levels.map((name, index) => {
               const missing = availableLevels && (index === 0
@@ -292,7 +292,7 @@ export function CatalogScreen({ blind, initialConcept }: { blind: boolean; initi
                  {!blind && (p.concepts ?? p.classification?.concepts)?.length ?
                    <small>{concept || (p.concepts ?? p.classification?.concepts ?? []).slice(0, 2).join(' · ')}</small> : null}</th>
               <td><span className="volume-prefix">Vol. </span>{p.volume}</td>{!blind && <td>
-                {levels[p.classification?.level ?? 0]}{p.provisional && <small className="muted">Provisional</small>}
+                <Difficulty level={p.classification?.level}/>{p.provisional && <small className="muted">Provisional</small>}
               </td>}
               <td>{p.hasSample ? <Chip tone="ok">Muestra comprobada</Chip> :
                 <Chip>{p.state === 'IMPORTED' ? 'Ficha importada' : 'Descubierto'}</Chip>}</td>

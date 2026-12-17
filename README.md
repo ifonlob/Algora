@@ -13,16 +13,16 @@
   <a href="https://github.com/ifonlob/Algora/releases/tag/v1.0.0"><img src="https://img.shields.io/github/v/release/ifonlob/Algora?style=flat-square&label=release&color=2f6fed" alt="Última release"></a>
   <a href="https://github.com/ifonlob/Algora/actions/workflows/ci.yml?query=branch%3Adevelop"><img src="https://img.shields.io/github/actions/workflow/status/ifonlob/Algora/ci.yml?branch=develop&style=flat-square&label=CI&color=2ea043" alt="CI"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-6b7280?style=flat-square" alt="Licencia MIT"></a>
-  <img src="https://img.shields.io/badge/Java-21%20%7C%20JDK%207%20real%20opcional-b07219?style=flat-square" alt="Java 21 y JDK 7 opcional">
+  <img src="https://img.shields.io/badge/Java-21%20%7C%20JDK%207%20opcional-b07219?style=flat-square" alt="Java 21 y JDK 7 opcional">
   <img src="https://img.shields.io/badge/PostgreSQL-17-316192?style=flat-square" alt="PostgreSQL 17">
 </p>
 
 <p align="center">
   <a href="https://github.com/ifonlob/Algora/releases/tag/v1.0.0">Descargar v1.0.0</a> ·
-  <a href="#instalación">Instalación</a> ·
-  <a href="#funcionalidades">Funcionalidades</a> ·
+  <a href="#6-arranque-local">Arranque local</a> ·
+  <a href="#2-funcionalidades-principales">Funcionalidades</a> ·
   <a href="#motor-adaptativo">Motor adaptativo</a> ·
-  <a href="#arquitectura">Arquitectura</a> ·
+  <a href="#4-arquitectura">Arquitectura</a> ·
   <a href="docs/verificacion.md">Verificación</a> ·
   <a href="ROADMAP.md">Roadmap</a> ·
   <a href="CHANGELOG.md">Cambios</a>
@@ -30,23 +30,33 @@
 
 ---
 
-Algora es una aplicación local y privada para practicar problemas reales de
-**[¡Acepta el reto!](https://aceptaelreto.com)** en Java, C y C++. Abres un reto
-con una muestra cuando esté disponible, escribes en un borrador por lenguaje,
-ejecutas con perfiles locales de compatibilidad y cierras la sesión con una
-reflexión. Cada resultado queda ligado a la revisión exacta de código que lo
-produjo. El motor adaptativo combina señales de práctica y repaso para sugerir
-el siguiente paso.
+## Índice
 
-> Capturas de v1.0.0 en una instancia desechable. Los títulos, el ejercicio, la
-> prueba y el código son de demostración; los contadores provienen de la sesión
-> real de Playwright. No se descargaron muestras del juez para las capturas.
+- [1. Resumen](#1-resumen)
+- [2. Funcionalidades principales](#2-funcionalidades-principales)
+- [3. Documentación académica](#3-documentación-académica)
+- [4. Arquitectura](#4-arquitectura)
+- [5. Requisitos previos](#5-requisitos-previos)
+- [6. Arranque local](#6-arranque-local)
+- [7. Calidad y pruebas](#7-calidad-y-pruebas)
+- [8. CI/CD y despliegue](#8-cicd-y-despliegue)
+- [9. Variables de entorno](#9-variables-de-entorno)
+- [10. Verificación post-instalación](#10-verificación-post-instalación)
+- [11. Enlaces útiles](#11-enlaces-útiles)
+- [12. Licencia](#12-licencia)
+- [13. Autor](#13-autor)
+
+## 1. Resumen
+
+Algora es una aplicación local y privada para practicar problemas reales de **[¡Acepta el reto!](https://aceptaelreto.com)** en Java, C y C++. Abres un reto con una muestra cuando está disponible, escribes en un borrador por lenguaje, ejecutas con perfiles locales de compatibilidad y cierras la sesión con una reflexión. Cada resultado queda ligado a la revisión exacta de código que lo produjo. El motor adaptativo combina señales de práctica y repaso para sugerir el siguiente paso.
+
+> Capturas de v1.0.0 en una instancia desechable. Los títulos, el ejercicio, la prueba y el código son de demostración; los contadores provienen de la sesión real de Playwright. No se descargaron muestras del juez para las capturas.
 
 <p align="center">
   <img src="docs/img/inicio.webp" alt="Inicio de Algora con el acceso a la práctica, los repasos pendientes y la actividad semanal" width="900">
 </p>
 
-## Funcionalidades
+## 2. Funcionalidades principales
 
 ### Práctica diaria, sin fricción
 
@@ -63,12 +73,7 @@ el siguiente paso.
 | C | GCC `-std=c17` | Aproximada: el juez no publica estándar ni versión |
 | C++ | G++ `-std=c++11` | Mismo estándar publicado; entorno y compilador no necesariamente idénticos |
 
-La compilación y la ejecución corren en un servicio separado con
-**Bubblewrap y cgroups v2**: sin red, con límites de CPU, memoria, procesos y
-salida. Cada muestra se ejecuta por separado y la comparación es exacta
-(normaliza CRLF a LF y conserva el resto, incluidos invisibles). El distintivo
-«Ejemplos superados» nunca se presenta como aceptación oficial: el **AC se
-declara manualmente** sobre la revisión exacta que enviaste al juez.
+La compilación y la ejecución corren en un servicio separado con **Bubblewrap y cgroups v2**: sin red, con límites de CPU, memoria, procesos y salida. Cada muestra se ejecuta por separado y la comparación es exacta (normaliza CRLF a LF y conserva el resto, incluidos invisibles). El distintivo «Ejemplos superados» nunca se presenta como aceptación oficial: el **AC se declara manualmente** sobre la revisión exacta que enviaste al juez.
 
 ### Sesiones que respetan tu trabajo
 
@@ -79,18 +84,11 @@ declara manualmente** sobre la revisión exacta que enviaste al juez.
 
 ### Seguimiento basado en evidencias
 
-El progreso es determinista y auditable, sin IA de por medio: ventanas de 60/30
-días, observaciones recurrentes que exigen dos revisiones distintas, y niveles
-por habilidad que distinguen *practicado*, *autónomo* y *repasado*. Pedir
-pistas, tardar más o fallar un intento **no penaliza**; un fallo aislado no crea
-un diagnóstico permanente.
+El progreso es determinista y auditable, sin IA de por medio: ventanas de 60/30 días, observaciones recurrentes que exigen dos revisiones distintas, y niveles por habilidad que distinguen *practicado*, *autónomo* y *repasado*. Pedir pistas, tardar más o fallar un intento **no penaliza**; un fallo aislado no crea un diagnóstico permanente.
 
 ## Motor adaptativo
 
-Cinco componentes que hoy trabajan sobre tu evidencia real. Todos son
-estimadores experimentales **sin calibrar empíricamente** (tarea R-607 del
-roadmap): Algora los muestra como hipótesis explicables, nunca como dominio
-certificado.
+Cinco componentes que hoy trabajan sobre tu evidencia real. Todos son estimadores experimentales **sin calibrar empíricamente** (tarea R-607 del roadmap): Algora los muestra como hipótesis explicables, nunca como dominio certificado.
 
 | Componente | Qué estima | Cómo lo consume Algora |
 |---|---|---|
@@ -100,40 +98,24 @@ certificado.
 | **Grafo de prerrequisitos** | Qué conceptos sostienen a otros | Evidencia transferida de prerrequisitos ya trabajados |
 | **Híbrido v2** (por defecto) | Ordena candidatos combinando necesidad, adecuación, urgencia, novedad, objetivo y grafo | Recomendador principal en Inicio y Plan, con el motor convencional v2 como **referencia y fallback visible** por familia |
 
-Cuando queda registrada una recomendación híbrida, la elección puede vincular
-la sesión a una decisión inmutable. La comparación en sombra y la evaluación
-temporal permiten auditar las señales y los resultados sin confundir los datos
-disponibles al recomendar con los obtenidos después.
+## 3. Documentación académica
 
-Las pausas se descuentan al deduplicar evidencias: un repaso hecho *dentro* de
-la pausa de una práctica no oculta una práctica independiente posterior.
+La documentación técnica completa, equivalente a una memoria de proyecto final, está en la carpeta `docs/`:
 
-### Tutor opcional, con consentimiento
+1. [01-introduccion.md](docs/01-introduccion.md) — Motivación, problemática, justificación, objetivos, público, alcance y metodología.
+2. [02-descripcion.md](docs/02-descripcion.md) — Funcionalidades, requisitos, historias de usuario, reglas de negocio, casos de uso y criterios de aceptación.
+3. [03-instalacion.md](docs/03-instalacion.md) — Requisitos, instalación desde release y código fuente, dependencias, configuración, primer arranque y resolución de problemas.
+4. [04-guia-estilos.md](docs/04-guia-estilos.md) — Identidad, logo, colores reales, tipografía, componentes, tokens, responsive, temas y accesibilidad.
+5. [05-diseno.md](docs/05-diseno.md) — Arquitectura, modelo de datos, relaciones, clases, navegación, componentes, secuencias y decisiones justificadas.
+6. [06-desarrollo.md](docs/06-desarrollo.md) — Stack tecnológico, estructura, implementación frontend/backend/runner, algoritmos, integración y dificultades resueltas.
+7. [07-pruebas.md](docs/07-pruebas.md) — Estrategia, matriz de trazabilidad, unitarias, integración, E2E, concurrencia, seguridad y resultados reproducibles.
+8. [08-despliegue.md](docs/08-despliegue.md) — Docker, servicios, Flyway, CI/CD, distribución, releases, actualización, recuperación y verificaciones.
+9. [09-manual-usuario.md](docs/09-manual-usuario.md) — Guía paso a paso de todas las funcionalidades disponibles con capturas reales.
+10. [10-conclusiones.md](docs/10-conclusiones.md) — Objetivos alcanzados, resultados, limitaciones y mejoras futuras.
 
-El tutor gradúa la ayuda (pregunta → caso pequeño → concepto → pseudocódigo →
-solución, esta última con confirmación extra) y propone cambios **revisables**:
-nunca sustituye tu código en silencio. Los niveles básicos y las
-recomendaciones funcionan sin IA. Toda consulta remota muestra destino y exige
-confirmación por consulta; tus notas y tu enunciado privado nunca salen del
-cuaderno, y la clave —si la introduces en pantalla— vive solo en la memoria del
-backend. Puedes desactivar el proveedor cuando quieras.
+Anexos en [`docs/anexos/`](docs/anexos/): arquitectura, modelo entidad-relación, API REST, seguridad del sandbox, copias, CI/CD, bibliografía y el anexo exhaustivo del motor adaptativo (BKT, Elo, FSRS-7, grafo e híbrido).
 
-## Recorrido de práctica
-
-1. **Elige** un reto en Inicio o en el catálogo, con o sin recomendación.
-2. **Programa y comprueba** una revisión en el editor. La prueba local compara la salida con la esperada.
-
-   ![Editor Java con una prueba personal para sumar dos enteros](docs/img/editor.webp)
-
-3. **Organiza** el objetivo, el tiempo y los repasos en Plan. Una sesión abierta se puede retomar desde allí.
-
-   ![Plan de práctica con el selector de recomendador y una sesión abierta](docs/img/plan.webp)
-
-4. **Cierra y reflexiona**. En Progreso puedes distinguir lo que has hecho de lo que ya tiene evidencia de aprendizaje.
-
-   ![Progreso con el resumen semanal y las habilidades sin evidencia suficiente](docs/img/progreso.webp)
-
-## Arquitectura
+## 4. Arquitectura
 
 ```mermaid
 flowchart LR
@@ -145,29 +127,32 @@ flowchart LR
   API -->|"AIProvider · con consentimiento"| IA["Proveedor IA opcional"]
 ```
 
-Backend modular (catálogo, práctica, tutor y aprendizaje separados por contratos
-pequeños), persistencia PostgreSQL con **migraciones Flyway versionadas** y
-copias privadas restaurables. En la release, Spring sirve también la web
-compilada; desde fuentes, Vite sirve la web y reenvía `/api` al backend local.
+Stack principal:
 
-## Stack tecnológico
+1. Backend: Spring Boot 3.5 + Java 21 + JDBC (sin JPA) + Flyway.
+2. Frontend: React 19 + TypeScript + Vite 8 + CodeMirror 6.
+3. Datos: PostgreSQL 17 (Docker Compose).
+4. Ejecución: Python 3, Bubblewrap, cgroups v2, systemd de usuario.
 
-| Capa | Tecnología |
-|---|---|
-| Frontend | React 19, TypeScript, Vite 8, CodeMirror 6 |
-| Backend | Spring Boot 3.5, Java 21, JDBC (sin JPA), Flyway |
-| Datos | PostgreSQL 17 (Docker Compose) |
-| Ejecución | Python 3, Bubblewrap, cgroups v2, systemd de usuario |
-| Perfiles | JDK 7 real opcional · OpenJDK 17 (`--release 7`) · GCC C17 · G++ C++11 |
-| E2E | Playwright y Chromium con backend y PostgreSQL reales; CI sin runner |
+Backend modular (catálogo, práctica, tutor y aprendizaje separados por contratos pequeños), persistencia PostgreSQL con **migraciones Flyway versionadas** y copias privadas restaurables. En la release, Spring sirve también la web compilada; desde fuentes, Vite sirve la web y reenvía `/api` al backend local.
 
-## Instalación
+## 5. Requisitos previos
 
-- **Comunes:** Linux x86-64, Java 21+, Python 3.10+, Bash y Docker con Compose (acceso a la imagen de PostgreSQL 17). Los ejemplos de instalación usan GNU tar y coreutils.
-- **Desde fuentes:** JDK 21+ (no solo el runtime), Git, `curl`, `unzip`, Node.js 22.12 o posterior de la serie 22 (o 24+) y npm. No necesitas instalar Maven: el wrapper descarga y verifica el ZIP fijado.
-- **Para ejecutar soluciones:** usuario sin privilegios con sesión de systemd y cgroups v2, Bubblewrap, `/usr/bin/dash` y la disposición de bibliotecas de Debian/Ubuntu x86-64. Para Java, OpenJDK 17 o un JDK 7 completo configurado; para C/C++, GCC, G++, binutils y cabeceras (`build-essential` en Debian/Ubuntu).
+### Desarrollo local
 
-### Instalación desde la release v1.0.0
+1. JDK 21+ (para compilar desde fuentes; no necesario para la release).
+2. Git, `curl`, `unzip`.
+3. Node.js 22.12 o posterior de la serie 22 (o 24+) y npm.
+4. Python 3.10+ para el runner.
+5. Docker con Compose y acceso a la imagen de PostgreSQL 17.
+
+### Para ejecutar soluciones
+
+Usuario sin privilegios con sesión de systemd y cgroups v2, Bubblewrap, `/usr/bin/dash` y las bibliotecas de Debian/Ubuntu x86-64. Para Java, OpenJDK 17 o un JDK 7 completo configurado; para C/C++, GCC, G++, binutils y cabeceras (`build-essential` en Debian/Ubuntu).
+
+## 6. Arranque local
+
+### Desde la release v1.0.0
 
 Descarga `algora-1.0.0.tar.gz` y `SHA256SUMS` de la
 [release oficial](https://github.com/ifonlob/Algora/releases/tag/v1.0.0).
@@ -190,37 +175,47 @@ libres** antes de iniciar: por defecto Compose puede reutilizar la base `retolab
 ./scripts/start-release.sh
 ```
 
-Abre **http://127.0.0.1:8741** (puerto por defecto). Si quieres el perfil Java 7 real, descomenta
-`RETOLAB_SANDBOX_JDK7` en tu `.env` apuntando a un JDK 7 completo: el arranque
-lo transmitirá al runner y **Ajustes → Compiladores locales** mostrará el
-perfil verificado. Antes de actualizar, exporta la copia privada del cuaderno
-desde Ajustes y conserva tu `.env` aparte. Detalle completo en
-[`docs/distribucion.md`](docs/distribucion.md).
+Abre **http://127.0.0.1:8741** (puerto por defecto).
 
-### Instalación desde el código fuente
+### Desde el código fuente
 
 ```bash
 git clone --branch v1.0.0 https://github.com/ifonlob/Algora.git
 cd Algora
 install -m 600 .env.example .env
-```
-
-Configura `.env` igual que para la release. Si hay otra instancia web, cambia
-también `RETOLAB_WEB_PORT`. Luego ejecuta:
-
-```bash
 ./scripts/dev
 ```
 
-Abre **http://127.0.0.1:5173** (puerto por defecto). La primera vez se descargan las dependencias y,
-si están disponibles, las muestras de las fichas iniciales. `Ctrl+C` detiene la aplicación;
-`docker compose stop db` pausa PostgreSQL conservando el volumen.
+Abre **http://127.0.0.1:5173** (puerto por defecto de Vite). La primera vez se
+descargan las dependencias y, si están disponibles, las muestras de las fichas
+iniciales. Usa `develop` en lugar de la etiqueta si quieres contribuir.
 
-Diagnóstico opcional: `python3 runner/server.py --check` prueba los perfiles
-del ejecutor. Lee las variables exportadas de la sesión, no `.env` directamente.
-Usa `develop` en lugar de la etiqueta si quieres contribuir.
+## 7. Calidad y pruebas
 
-### Configuración esencial (`.env`)
+«Hecho» significa verificado, no escrito:
+
+```bash
+scripts/task check   # Maven verify + build web + revisión del diff
+```
+
+Algora CI ejecuta pruebas del backend, compila el frontend, comprueba los
+documentos y revisa la sintaxis del runner e inventaría sus capacidades. El
+recorrido de navegador usa Chromium y PostgreSQL 17 reales, pero se ejecuta sin
+runner en CI. El registro de evidencias —qué se ejecutó, contra qué servicios y
+con qué límites— vive en [`docs/verificacion.md`](docs/verificacion.md).
+
+## 8. CI/CD y despliegue
+
+- **Algora CI** (`.github/workflows/ci.yml`): cinco jobs (backend, frontend,
+  documentación y seguridad, runner estático, integración PostgreSQL+Playwright)
+  más un CI Gate que exige el éxito de todos.
+- **Preparar distribución** (`.github/workflows/release.yml`): empaquetado con
+  SemVer, checksums SHA-256, artefacto conservado siete días. No crea etiquetas
+  ni publicaciones ni despliega automáticamente.
+- **Capacidad del runner** (`.github/workflows/runner.yml`): manual, exige el
+  sandbox efectivo.
+
+## 9. Variables de entorno
 
 | Variable | Para qué |
 |---|---|
@@ -236,58 +231,33 @@ Si el ejecutor no arranca, el editor sigue funcionando. Consulta
 `.retolab/runner-rotativo.log` y `.retolab/backend-rotativo.log` en la release;
 en desarrollo los nombres incluyen el puerto antes de `-rotativo.log`.
 
-## Seguridad y privacidad
+## 10. Verificación post-instalación
 
-- **Aislamiento o nada**: si Bubblewrap/cgroups no están disponibles, la ejecución se rechaza con diagnóstico de infraestructura. Nunca hay ejecución directa insegura.
-- **Loopback por diseño**: base, web y ejecutor ligados a `127.0.0.1`, sin socket de Docker dentro de la caja de ejecución.
-- **Copias privadas**: exporta el JSON desde Ajustes y guárdalo fuera del volumen. Excluye secretos, pero contiene tu trabajo. La restauración requiere un destino sin datos personales, valida las relaciones, desactiva el permiso remoto del tutor y protege frente a pestañas antiguas. Prueba la restauración en una instalación desechable antes de actualizar.
-- **Consentimiento por consulta** antes de enviar código o contexto a un proveedor IA; claves solo en el servidor o en memoria temporal, jamás en copias ni en el navegador.
+- [ ] `http://127.0.0.1:8741` responde (release) o `5173` (desarrollo).
+- [ ] El catálogo lista fichas y los filtros se aplican.
+- [ ] Ajustes → Compiladores locales muestra los perfiles disponibles.
+- [ ] Se puede crear un borrador, ejecutar una muestra y ver el resultado.
+- [ ] Los registros rotativos se escriben en `.retolab/`.
 
-## Testing
+## 11. Enlaces útiles
 
-«Hecho» significa verificado, no escrito:
+- [Release v1.0.0](https://github.com/ifonlob/Algora/releases/tag/v1.0.0)
+- [¡Acepta el reto! (fuente de problemas)](https://aceptaelreto.com)
+- [Documentación académica](docs/README.md)
+- [Roadmap](ROADMAP.md)
+- [Registro de cambios](CHANGELOG.md)
 
-```bash
-scripts/task check   # Maven verify + build web + revisión del diff
-```
-
-Algora CI ejecuta pruebas del backend, compila el frontend, comprueba los
-documentos y revisa la sintaxis del runner e inventaría sus capacidades. El
-recorrido de navegador usa Chromium y PostgreSQL 17 reales, pero se ejecuta sin
-runner en CI. El flujo independiente **Preparar distribución** comprueba el
-empaquetado en cambios pertinentes; no publica releases automáticamente.
-El registro de evidencias —qué se ejecutó, contra qué servicios y con qué
-límites— vive en [`docs/verificacion.md`](docs/verificacion.md).
-
-## Limitaciones honestas
-
-- Pasar las muestras locales **no** es una aceptación del juez; el AC es manual y declarado.
-- Sin JDK 7 real, el perfil Java es aproximado; C/C++ son aproximaciones documentadas, y el juez (32 bits) no es tu máquina (x86-64).
-- El híbrido está activo por defecto como experimento reversible. Sus señales no están calibradas empíricamente: orientan, no certifican.
-- El catálogo se amplía por importación acotada desde el sitio oficial; ningún contenido se presenta como descargado si no lo está.
-- Alcance local, privado y monousuario. Un despliegue remoto exigiría autenticación, autorización y aislamiento adicionales (hito M8 del roadmap).
-
-## Documentación
-
-- [Registro de cambios](CHANGELOG.md) · [Distribución](docs/distribucion.md) ·
-  [Avisos de terceros](docs/THIRD-PARTY-NOTICES.md)
-- [Arquitectura general](ARCHITECTURE.md) · [Contratos técnicos](docs/arquitectura.md) · [Motor adaptativo](docs/learning-engine.md) ·
-  [Verificación y evidencias](docs/verificacion.md)
-- [Especificación](SPEC.md) · [Diseño](DESIGN.md) · [Roadmap](ROADMAP.md) ·
-  [Flujo de desarrollo](docs/development-workflow.md)
-
-## Contribuir
-
-Algora es un proyecto personal abierto a lectura y propuestas. Para desarrollar
-necesitas Git y las [herramientas para compilar desde fuentes](#instalación-desde-el-código-fuente). El flujo de trabajo (ramas desde `develop`, PRs con
-CI verde, Conventional Commits) está en
-[`docs/development-workflow.md`](docs/development-workflow.md); usa
-`scripts/task --help` para los comandos habituales.
-
-## Licencia
+## 12. Licencia
 
 MIT — véase [`LICENSE`](LICENSE). Las fuentes Manrope y JetBrains Mono se
 redistribuyen bajo SIL Open Font License 1.1 (sus textos viajan en el paquete,
 en `frontend/licenses/`), y los contenidos de problemas pertenecen a
 [Acepta el Reto](https://aceptaelreto.com) y sus autores. Detalle en
 [`docs/THIRD-PARTY-NOTICES.md`](docs/THIRD-PARTY-NOTICES.md).
+
+## 13. Autor
+
+Algora es un proyecto personal abierto a lectura y propuestas. El flujo de
+trabajo (ramas desde `develop`, PRs con CI verde, Conventional Commits) está en
+[`docs/development-workflow.md`](docs/development-workflow.md); usa
+`scripts/task --help` para los comandos habituales.

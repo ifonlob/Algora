@@ -183,7 +183,10 @@ test('conserva los fragmentos ante 503 y permite desactivar y recuperar la asist
 
 test('no sugiere dentro de comentarios ni de cadenas', { tag: '@sin-runner' }, async ({ page }) => {
   let requests = 0;
-  await setup(page, async route => { requests++; await route.fulfill({ json: [completion] }); });
+  await setup(page, async route => {
+    if (route.request().postDataJSON().operation === 'completion') requests++;
+    await route.fulfill({ json: [completion] });
+  });
   const editor = await open(page, 'standard', true);
   await editor.fill('class solution { /* s.su */ String t = "s.su"; }');
   await editor.press('Control+Home');

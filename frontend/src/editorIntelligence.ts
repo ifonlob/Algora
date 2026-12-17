@@ -111,6 +111,24 @@ function exceedsSourceLimit(code: string) {
   return code.length > sourceLimit || encoder.encode(code).length > sourceLimit;
 }
 
+/** Dentro de un comentario o una cadena no deben ofrecerse ni fragmentos. */
+export function insideTextLiteral(code: string, offset: number): boolean {
+  let state: 'code' | 'line' | 'block' | 'string' | 'char' = 'code';
+  for (let i = 0; i < offset; i++) {
+    const ch = code.charAt(i), next = code.charAt(i + 1);
+    if (state === 'code') {
+      if (ch === '/' && next === '/') { state = 'line'; i++; }
+      else if (ch === '/' && next === '*') { state = 'block'; i++; }
+      else if (ch === '"') state = 'string';
+      else if (ch === "'") state = 'char';
+    } else if (state === 'line') { if (ch === '\n') state = 'code'; }
+    else if (state === 'block') { if (ch === '*' && next === '/') { state = 'code'; i++; } }
+    else if (ch === '\\') i++;
+    else if ((state === 'string' && ch === '"') || (state === 'char' && ch === "'") || ch === '\n') state = 'code';
+  }
+  return state !== 'code';
+}
+
 function matches(view: EditorView, { doc, offset }: Snapshot) {
   const { state } = view;
   return state.doc === doc && state.selection.main.head === offset;
@@ -237,6 +255,7 @@ export function editorIntelligence(language: Language, mode: EditorMode, automat
   async function complete(context: CompletionContext): Promise<CompletionResult | null> {
     const { state, pos, explicit, view } = context;
     if (!view || state.readOnly || state.selection.ranges.length !== 1 || !state.selection.main.empty) return null;
+    if (insideTextLiteral(state.doc.toString(), pos)) return null;
     const token = context.matchBefore(/[\p{L}\p{N}_$]+/u);
     const word = state.wordAt(pos);
     const from = token?.from ?? pos;

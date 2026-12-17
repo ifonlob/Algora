@@ -181,6 +181,22 @@ test('conserva los fragmentos ante 503 y permite desactivar y recuperar la asist
   expect(requests).toBe(1);
 });
 
+test('no sugiere dentro de comentarios ni de cadenas', { tag: '@sin-runner' }, async ({ page }) => {
+  let requests = 0;
+  await setup(page, async route => {
+    if (route.request().postDataJSON().operation === 'completion') requests++;
+    await route.fulfill({ json: [completion] });
+  });
+  const editor = await open(page, 'standard', true);
+  await editor.fill('class solution { /* s.su */ String t = "s.su"; }');
+  await editor.press('Control+Home');
+  for (let i = 0; i < 25; i++) await editor.press('ArrowRight');
+  await editor.press('Control+Space');
+  await page.waitForTimeout(400);
+  await expect(page.getByRole('option', { name: /printfSintetico/ })).toHaveCount(0);
+  expect(requests).toBe(0);
+});
+
 test('mantiene el editor accesible en móvil y usa el analizador del lenguaje seleccionado', { tag: '@sin-runner' }, async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 800 });
   await page.emulateMedia({ colorScheme: 'dark' });

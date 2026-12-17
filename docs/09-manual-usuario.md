@@ -43,7 +43,7 @@ El Inicio permite continuar un reto ya abierto o empezar uno nuevo, muestra suge
 3. Si no hay sesión, explorar las sugerencias (con motivo breve) o ir al Catálogo para elegir un reto.
 4. Consultar los repasos pendientes, si los hay.
 
-![Pantalla de Inicio de Algora con el acceso a la práctica, los repasos pendientes y la actividad semanal](docs/img/inicio.webp)
+![Pantalla de Inicio de Algora con el acceso a la práctica, los repasos pendientes y la actividad semanal](img/inicio.webp)
 
 ---
 
@@ -69,7 +69,7 @@ Al seleccionar un reto se abre su ficha con ID, título, procedencia, enlace ofi
 2. Revisar el enunciado, las restricciones y los ejemplos de entrada/salida.
 3. Si hay un enlace oficial, abrirlo para consultar el problema original en ¡Acepta el reto!.
 
-![Ficha de un reto con enunciado, entrada, salida y ejemplos de muestra](docs/img/ficha.webp)
+![Ficha de un reto con enunciado, entrada, salida y ejemplos de muestra](img/ficha.webp)
 
 ---
 
@@ -85,7 +85,7 @@ El editor integrado es CodeMirror 6 con resaltado de sintaxis para Java, C y C++
 3. Escribir el código. El borrador se guarda automáticamente por lenguaje.
 4. Usar una plantilla automática por esquema de entrada (contador, centinela, EOF, caso único…) o una plantilla manual con previsualización.
 
-![Editor Java con una prueba personal para sumar dos enteros](docs/img/editor.webp)
+![Editor Java con una prueba personal para sumar dos enteros](img/editor.webp)
 
 ### 3.2 Ejecutar muestras
 
@@ -161,7 +161,7 @@ Al cerrar, se puede añadir una reflexión (opcional, al menos 25 caracteres par
 3. En repasos, declarar el código y el lenguaje del editor de repaso, y opcionalmente una valoración (`AGAIN`, `HARD`, `GOOD`, `EASY`).
 4. La sesión queda cerrada con su revisión, lenguaje, fechas y motivo de inclusión/exclusión.
 
-![Plan de práctica con el selector de recomendador y una sesión abierta](docs/img/plan.webp)
+![Plan de práctica con el selector de recomendador y una sesión abierta](img/plan.webp)
 
 ---
 
@@ -175,7 +175,7 @@ El progreso es determinista y auditable, sin IA: ventanas de 60/30 días, nivele
 3. Consultar el resumen semanal y las habilidades sin evidencia suficiente.
 4. Revisar la procedencia de los indicadores de cada reto (`GET /dashboard/evidence/{problemId}`).
 
-![Progreso con el resumen semanal y las habilidades sin evidencia suficiente](docs/img/progreso.webp)
+![Progreso con el resumen semanal y las habilidades sin evidencia suficiente](img/progreso.webp)
 
 ---
 

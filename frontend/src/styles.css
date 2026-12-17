@@ -103,8 +103,16 @@ input:not([type='checkbox']), textarea, select {
   width: 100%; min-width: 0; border: 1px solid var(--control-line); border-radius: var(--control-radius);
   padding: .55rem .65rem; background: var(--surface); color: var(--ink);
 }
-/* Borde de select con contraste >=3:1 sobre --surface en ambos temas (p. ej. la valoración FSRS). */
-select { border-color: var(--control-line); }
+/* La flecha nativa ignora el padding. En alto contraste la dibuja el sistema. */
+@media (forced-colors: none) {
+  select:not([multiple], [size]) {
+    appearance: none;
+    padding-inline-end: 1.75rem;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16'%3E%3Cpath d='m4 6 4 4 4-4' fill='none' stroke='%23758399' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-position: right var(--space-2) center;
+  }
+}
 textarea { resize: vertical; }
 input::placeholder, textarea::placeholder { color: var(--muted); opacity: 1; }
 input[type='checkbox'] { accent-color: var(--primary); width: 1rem; height: 1rem; flex-shrink: 0; margin: 0; }
@@ -456,7 +464,7 @@ tbody td { color: var(--muted); }
   .page-title p { font-size: .88rem; }
   .coverage-strip, .filter-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2); }
   .coverage-strip div { justify-content: space-between; padding-inline-end: var(--space-2); }
-  .filter-row select { width: 100%; padding-inline: .25rem; }
+  .filter-row select { width: 100%; padding-inline-start: var(--space-1); }
   .filter-row > :last-child:nth-child(odd) { grid-column: 1/-1; }
   .catalog-table thead, .action-detail { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; white-space: nowrap; }
   .catalog-table, .catalog-table tbody { display: block; }

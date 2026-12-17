@@ -1,9 +1,19 @@
 import { useEffect, useState } from 'react';
 import { sessionHref, useSessionSwitch } from './SessionSwitch';
-import { ArrowDownToLine, ArrowRight, BookOpen, CalendarClock, ChevronRight, CircleCheck, RotateCw, Search, Star } from 'lucide-react';
+import { ArrowDownToLine, ArrowRight, BookOpen, CalendarClock, ChevronRight, Circle, CircleCheck, ClockAlert, Pause, Pencil, RotateCw, Search, Star } from 'lucide-react';
 import { api, message, stored, useRemote, writeStored } from './api';
 import { Chip, Difficulty, Empty, LoadState, Notice, Pagination, ProblemLink, Title, levels, workName } from './ui';
-import type { CatalogPage, Coverage, Dashboard, ImportJob, ProblemDetail, Session, Suggestion, Workspace } from './types';
+import type { CatalogPage, Coverage, Dashboard, ImportJob, ProblemDetail, Session, Suggestion, Work, Workspace } from './types';
+
+const workIcons = { NEW: Circle, ACTIVE: Pencil, PARKED: Pause, REVIEW: CalendarClock };
+
+function WorkStatus({ work, reviewDue }: { work: Work; reviewDue: boolean }) {
+  const Icon = reviewDue ? ClockAlert : workIcons[work];
+  return <span className="catalog-work" data-work={reviewDue ? 'DUE' : work}>
+    <Icon size={14} aria-hidden="true"/>
+    {reviewDue ? 'Repaso vencido' : workName[work]}
+  </span>;
+}
 
 const fallbackFamilyNames: Record<string, string> = {
   REVIEW: 'Repaso', REINFORCE: 'Refuerzo', NEXT: 'Reto siguiente',
@@ -244,7 +254,7 @@ export function CatalogScreen({ blind, initialConcept }: { blind: boolean; initi
         <label className="search"><Search size={18}/><input aria-label="Buscar por ID o título" name="q" autoComplete="off" placeholder="Buscar por ID o título…" maxLength={150}
           value={filters.q} onChange={event => filter({ q: event.target.value })}/></label>
         <div className="filter-row">
-          <select aria-label="Volumen" value={filters.volume} onChange={e => filter({ volume: e.target.value })}>
+          <select aria-label="Volumen" data-volume={filters.volume} value={filters.volume} onChange={e => filter({ volume: e.target.value })}>
             <option value="">Todos los volúmenes</option>{coverage.value?.volumes.map(v => <option value={v} key={v}>Volumen {v}</option>)}
           </select>
           {!blind && <><select aria-label="Concepto" value={filters.concept} onChange={e => filter({ concept: e.target.value })}>
@@ -291,12 +301,12 @@ export function CatalogScreen({ blind, initialConcept }: { blind: boolean; initi
               <th scope="row"><a className="problem-title" href={`#/reto/${p.id}${returnTopic}`}><span className="mono">#{p.id}</span>{p.title}{p.favorite && <Star size={15} aria-label="Favorito"/>}</a>
                  {!blind && (p.concepts ?? p.classification?.concepts)?.length ?
                    <small>{concept || (p.concepts ?? p.classification?.concepts ?? []).slice(0, 2).join(' · ')}</small> : null}</th>
-              <td><span className="volume-prefix">Vol. </span>{p.volume}</td>{!blind && <td>
+              <td><span className="catalog-volume" data-volume={p.volume}>Vol. {p.volume}</span></td>{!blind && <td>
                 <Difficulty level={p.classification?.level}/>{p.provisional && <small className="muted">Provisional</small>}
               </td>}
               <td>{p.hasSample ? <Chip tone="ok">Muestra comprobada</Chip> :
                 <Chip>{p.state === 'IMPORTED' ? 'Ficha importada' : 'Descubierto'}</Chip>}</td>
-              <td>{p.reviewDue ? 'Repaso vencido' : workName[p.work]}</td>
+              <td><WorkStatus work={p.work} reviewDue={p.reviewDue}/></td>
             </tr>)}</tbody>
           </table>
         </div>}

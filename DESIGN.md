@@ -180,6 +180,8 @@ Priorizar búsqueda por ID o título, navegación por volúmenes y filtros perti
 
 La dificultad combina el nombre y una escala de una a cinco barras: Iniciación (verde), Básico (azul), Intermedio (ámbar), Intermedio alto (naranja) y Avanzado (violeta). «Sin clasificar» va en gris sin barras. El catálogo y la ficha comparten la escala; los selectores conservan los nombres y los colores cuando el sistema los admite. La escala describe dificultad, no dominio ni resultado. «Provisional» se indica aparte.
 
+La columna Trabajo combina texto e icono: círculo gris para Sin empezar, lápiz azul para En curso, pausa gris para Aparcado, calendario ámbar para Pendiente de repaso y reloj rojizo para Repaso vencido. El volumen conserva su número junto a un color fijo: azul, turquesa, violeta, naranja, rosa, oliva, índigo y ocre para los volúmenes del 1 al 8. El filtro muestra el color del volumen seleccionado.
+
 En listas densas, mostrar ID, título, estado y metadatos esenciales; el detalle adicional puede aparecer en la ficha. Permitir limpiar filtros y explicar resultados vacíos. Conservar selección y navegación al volver del cuaderno.
 
 Los conceptos y niveles se pueden ocultar. Las rutas temáticas informan de que el tema orienta el enfoque. No revelar involuntariamente la técnica necesaria mediante etiquetas, recomendaciones, tooltips o mensajes del tutor cuando se haya elegido un modo sin pistas.

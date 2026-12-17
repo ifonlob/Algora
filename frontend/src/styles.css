@@ -284,7 +284,27 @@ select[data-level] option:disabled { color: var(--muted); }
 .filter-row select { width: auto; max-width: 100%; min-height: 38px; font-size: var(--small); }
 .filter-help { font-size: .79rem; }
 .catalog-results { padding: .65rem 0; font-size: var(--small); }
-.volume-prefix { display: none; }
+.catalog-volume { font-weight: var(--weight-label); white-space: nowrap; color: var(--volume-ink, var(--muted)); }
+.filter-row select[data-volume] { color: var(--volume-ink, var(--ink)); }
+.filter-row select[data-volume] option { color: var(--ink); }
+[data-volume="1"] { --volume-ink: light-dark(#205abd, #89baff); }
+[data-volume="2"] { --volume-ink: light-dark(#0d7069, #67d9c8); }
+[data-volume="3"] { --volume-ink: light-dark(#793db9, #cea0ff); }
+[data-volume="4"] { --volume-ink: light-dark(#9a4c13, #ffae79); }
+[data-volume="5"] { --volume-ink: light-dark(#9c2c64, #f8a4d1); }
+[data-volume="6"] { --volume-ink: light-dark(#476515, #bed77d); }
+[data-volume="7"] { --volume-ink: light-dark(#414aab, #b6baff); }
+[data-volume="8"] { --volume-ink: light-dark(#815c00, #f1ca64); }
+
+.catalog-work {
+  display: inline-flex; align-items: center; gap: var(--space-1);
+  padding: .1rem .4rem; border-radius: var(--control-radius);
+  color: var(--muted); font-weight: var(--weight-label);
+}
+.catalog-work[data-work="ACTIVE"] { color: var(--link); background: var(--tint); }
+.catalog-work[data-work="PARKED"] { background: var(--inset); }
+.catalog-work[data-work="REVIEW"] { color: var(--warn); background: var(--warn-bg); }
+.catalog-work[data-work="DUE"] { color: var(--danger); background: var(--danger-bg); }
 .catalog-table tr:is(:hover, :focus-within) { background: var(--inset); }
 .catalog-table :is(td, th) { padding: .52rem .75rem; }
 .catalog-table .chip { background: transparent; padding: 0; font-size: var(--small); }
@@ -491,7 +511,6 @@ tbody td { color: var(--muted); }
   .catalog-table :is(th,td) { padding: 0; border: 0; }
   .catalog-table th:first-child { width: 100%; }
   .catalog-table td, .catalog-table .chip { font-size: .75rem; }
-  .volume-prefix { display: inline; }
   .workbench { padding-inline: var(--space-2); }
   .workbench-title h1 { font-size: 1.18rem; }
   .practice-actions { gap: .25rem; width: 100%; }

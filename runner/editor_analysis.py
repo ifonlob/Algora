@@ -149,7 +149,32 @@ class NativeDocument:
             raise ValueError("Edición LSP fuera de los límites")
         return {**self.range(edit["range"]), "insert": text}
 
-    def completion(self, response, headers):
+    def word_span(self, offset):
+        """(inicio, fin, prefijo tecleado) de la palabra junto al cursor, en unidades UTF-16."""
+        position = self.position(offset)
+        line = self.lines[position["line"]]
+        column = position["character"]
+        # Columnas UTF-16 por carácter dentro de la línea.
+        columns = [0]
+        for char in line:
+            columns.append(columns[-1] + utf16(char))
+        def char_at(units):
+            index = bisect_right(columns, units) - 1
+            return line[index] if 0 <= index < len(line) else ""
+        def is_word(char):
+            return char == "_" or char.isalnum()
+        start = column
+        while start > 0 and is_word(char_at(start - 1)):
+            start -= 1
+        end = column
+        while end < utf16(line) and is_word(char_at(end)):
+            end += 1
+        base = self.starts[position["line"]]
+        start_char = columns.index(start) if start in columns else 0
+        cursor_char = columns.index(column) if column in columns else start_char
+        return base + start, base + end, line[start_char:cursor_char]
+
+    def completion(self, response, headers, widen=None):
         kinds = {2: "method", 3: "function", 4: "function", 5: "property", 6: "variable",
                  7: "class", 8: "interface", 9: "namespace", 13: "enum",
                  14: "keyword", 20: "constant", 21: "constant", 22: "type"}
@@ -170,6 +195,8 @@ class NativeDocument:
                 continue
             if any(not self.is_header_insertion(extra, headers) for extra in additional):
                 continue
+            if widen is not None and edit["from"] < widen[1] and edit["to"] > widen[0]:
+                edit = {**edit, "from": widen[0], "to": widen[1]}
             found.append({**edit, "label": item.get("filterText", item["label"].strip())[:120],
                           "type": kinds.get(item.get("kind"), "text"), "detail": item["label"].strip()[:220],
                           "info": documentation(item.get("documentation")), "additional": additional})
@@ -203,6 +230,15 @@ class NativeDocument:
                 except (ValueError, KeyError):
                     continue
         return found
+
+
+def fuzzy_match(label, prefix):
+    """Subsecuencia insensible a mayúsculas: `pf` casa con `printf`, `pB` con `push_back`."""
+    matched = 0
+    for char in label.lower():
+        if matched < len(prefix) and char == prefix[matched].lower():
+            matched += 1
+    return matched == len(prefix)
 
 
 def documentation(value):
@@ -409,6 +445,8 @@ class EditorAnalysis:
             params["context"] = {"includeDeclaration": True}
         # En frío, el índice de la biblioteca estándar puede no estar listo en la
         # primera respuesta; una segunda consulta sobre el mismo documento ya lo usa.
+        headers = C17_HEADERS if language == "C" else CPP11_HEADERS
+        widen = None
         for attempt in (1, 2):
             pipe.send("textDocument/" + method, params, 2)
             response = pipe.until(lambda message: message.get("id") == 2).get("result")
@@ -416,9 +454,24 @@ class EditorAnalysis:
             if operation != "completion" or items:
                 break
             time.sleep(.3)
+        if operation == "completion":
+            # Fuzzy de rescate: clangd filtra por prefijo; si nada casa con lo
+            # tecleado, se repite en la primera letra y se filtra por subsecuencia.
+            start, end, typed = document.word_span(offset)
+            labels = [i.get("filterText", i["label"].strip()) for i in (response or {}).get("items", [])] \
+                if isinstance(response, dict) else []
+            if len(typed) >= 2 and not any(label.lower().startswith(typed.lower()) for label in labels):
+                pipe.send("textDocument/completion",
+                          {"textDocument": target, "position": document.position(start + 1)}, 2)
+                retry = pipe.until(lambda message: message.get("id") == 2).get("result") or {}
+                kept = [i for i in retry.get("items", [])
+                        if fuzzy_match(i.get("filterText", i["label"].strip()), typed)]
+                if kept:
+                    response = {"items": kept}
+                    widen = (start, end)
         pipe.send("textDocument/didClose", {"textDocument": target})
         if operation == "completion":
-            return document.completion(response, C17_HEADERS if language == "C" else CPP11_HEADERS)
+            return document.completion(response, headers, widen)
         if operation == "signature":
             return [{"label": entry["label"][:600], "info": documentation(entry.get("documentation")),
                      "activeParameter": entry.get("activeParameter", response.get("activeParameter", 0))}

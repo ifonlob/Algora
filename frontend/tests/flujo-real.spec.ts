@@ -79,7 +79,7 @@ public class solution {
   expect((await get(`/problems/116/revisions/${sent.id}`)).code).toBe(code);
   await change(code + '\n// edición posterior');
   await page.reload();
-  await button('Confirmar aceptación del juez').click();
+  await button('Confirmar AC').click();
   await expect(page.getByText(/Revisión anterior ·/)).toBeVisible();
   const response = page.waitForResponse(r => r.url().endsWith('/official') && r.request().method() === 'POST');
   await button('Sí, registrar AC de hoy').click();
@@ -117,7 +117,7 @@ public class solution {
   expect((await get('/learning/fsrs/shadow')).totalProblems).toBe(0);
   expect((await get('/problems/116')).study.reviewAt).toBeNull();
   await go('Inicio');
-  await expect(page.getByRole('heading', { name: 'Tres formas de avanzar' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Qué practicar ahora' })).toBeVisible();
   expect((await get('/learning/experiment/dashboard/main')).recommenderPolicy).toBe('hibrido-v2');
   console.log({ session: a.id, revision: sent.id, operation: payload.clientOperationId, observation: observations[0].id });
 });
@@ -190,7 +190,7 @@ test('AC sin ejecución local: un único testigo, sin inferir autonomía ni recu
   await editor.press('Control+a');
   await page.keyboard.insertText('public class solution { /* declaración de prueba */ }');
   await page.getByRole('button', { name: 'Historial', exact: true }).click();
-  const quick = page.locator('header.workbench-header').getByRole('button', { name: 'Confirmar aceptación del juez' });
+  const quick = page.locator('header.workbench-header').getByRole('button', { name: 'Confirmar AC', exact: true });
   await quick.click();
   await page.getByRole('dialog').getByRole('button', { name: 'Cancelar' }).click();
   expect(await get('/problems/635/revisions')).toEqual([]);

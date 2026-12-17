@@ -1,22 +1,18 @@
 import { useEffect, useState } from 'react';
 import { sessionHref, useSessionSwitch } from './SessionSwitch';
-import { ArrowDownToLine, ArrowRight, BookOpen, CalendarClock, ChevronRight, CircleCheck, FolderOpen, RotateCw, Search, Star } from 'lucide-react';
+import { ArrowDownToLine, ArrowRight, BookOpen, CalendarClock, ChevronRight, Circle, CircleCheck, ClockAlert, Pause, Pencil, RotateCw, Search, Star } from 'lucide-react';
 import { api, message, stored, useRemote, writeStored } from './api';
-import { Chip, Empty, LoadState, Notice, Pagination, ProblemLink, Title, levels, workName } from './ui';
-import type { CatalogPage, Coverage, Dashboard, ImportJob, ProblemDetail, Session, Suggestion, Workspace } from './types';
+import { Chip, Difficulty, Empty, LoadState, Notice, Pagination, ProblemLink, Title, levels, workName } from './ui';
+import type { CatalogPage, Coverage, Dashboard, ImportJob, ProblemDetail, Session, Suggestion, Work, Workspace } from './types';
 
-function StudyIllustration() {
-  return <svg className="study-art" viewBox="0 0 310 242" fill="none" aria-hidden="true">
-    <defs><pattern id="grid" width="18" height="18" patternUnits="userSpaceOnUse"><path d="M18 0H0V18" stroke="#91b4ff" strokeOpacity=".22" /></pattern></defs>
-    <path d="M0 0h310v242H0z" fill="url(#grid)" />
-    <rect x="38" y="52" width="238" height="140" rx="8" fill="#2851b5" stroke="#a9c5ff" strokeWidth="1.5" />
-    <path d="M38 81h238" stroke="#a9c5ff" strokeWidth="1.5" />
-    <circle cx="55" cy="67" r="3" fill="#dbe7ff" /><circle cx="66" cy="67" r="3" fill="#91b4ff" /><circle cx="77" cy="67" r="3" fill="#91b4ff" />
-    <path d="m105 109-19 18 19 18m37-36 19 18-19 18m-9-42-20 48" stroke="#e1ff9f" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" />
-    <path d="M192 116h54m-54 15h40m-40 15h50m-156 23h106" stroke="#9ebdff" strokeWidth="2" strokeLinecap="round" />
-    <rect x="222" y="164" width="49" height="49" rx="24.5" fill="#e1ff9f" />
-    <path d="m237 188 6 6 12-13" stroke="#244296" strokeWidth="2.8" strokeLinecap="round" strokeLinejoin="round" />
-  </svg>;
+const workIcons = { NEW: Circle, ACTIVE: Pencil, PARKED: Pause, REVIEW: CalendarClock };
+
+function WorkStatus({ work, reviewDue }: { work: Work; reviewDue: boolean }) {
+  const Icon = reviewDue ? ClockAlert : workIcons[work];
+  return <span className="catalog-work" data-work={reviewDue ? 'DUE' : work}>
+    <Icon size={14} aria-hidden="true"/>
+    {reviewDue ? 'Repaso vencido' : workName[work]}
+  </span>;
 }
 
 const fallbackFamilyNames: Record<string, string> = {
@@ -68,6 +64,7 @@ export function Home({ blind = false }: { blind?: boolean }) {
   const dashboard = data.value;
   const sessions = useSessionSwitch(workspace.value, dashboard?.active, data.reload);
   const resume = dashboard?.resume;
+  const active = dashboard?.active;
   const [linkError, setLinkError] = useState('');
   const [failedSuggestion, setFailedSuggestion] = useState<Suggestion | null>(null);
   const [openingProblemId, setOpeningProblemId] = useState<number | null>(null);
@@ -109,25 +106,25 @@ export function Home({ blind = false }: { blind?: boolean }) {
   }
 
   return <>
-    <Title title="Tu espacio de práctica" action={<a className="button" href="#/catalogo"><BookOpen size={17}/> Explorar catálogo</a>}>
-      Resuelve retos en Java, C o C++, comprueba tus ejemplos y retoma cada intento donde lo dejaste.
-    </Title>
+    <Title title="Tu espacio de práctica" action={<a className="inline-link" href="#/catalogo"><BookOpen size={17}/> Explorar catálogo</a>}/>
     {sessions.controls}
-    {dashboard?.active && <div className="session-bar"><a className="inline-link" href={sessionHref(dashboard.active)}>
-      Continuar o finalizar #{dashboard.active.problemId}</a></div>}
-    {sessions.suspendedList}
     <div className="home-top">
       <section className="continue">
-        <div className="continue-copy">
-          <div className="continue-icon"><FolderOpen size={22}/></div>
+        {active ? <div className="continue-copy">
+          <h2>{active.review ? 'Repaso abierto' : 'Sesión abierta'} · {active.minutes} min previstos</h2>
+          <p><span className="mono">#{active.problemId}</span> {resume?.id === active.problemId && resume.title}</p>
+          <div className="actions wrap">
+            <a className="button primary" href={sessionHref(active)}>Continuar o finalizar <ArrowRight size={17}/></a>
+            {resume && (active.review || resume.id !== active.problemId) &&
+              <a className="inline-link" href={`#/reto/${resume.id}`}>Último borrador: #{resume.id}</a>}
+          </div>
+        </div> : dashboard ? <div className="continue-copy">
           <h2>{resume ? 'Continúa practicando' : 'Empieza por un reto'}</h2>
-          {resume ? <p><span className="mono">#{resume.id}</span> · {resume.title}</p> :
-            <p>Abre el reto <span className="mono">#595</span>, lee la muestra y prueba tu primera solución.</p>}
-          <a className="button continue-button" href={`#/reto/${resume?.id ?? 595}`}>
-            {resume ? 'Abrir mi borrador' : 'Abrir ¿En qué volumen?'} <ArrowRight size={17}/>
+          <p><span className="mono">#{resume?.id ?? 595}</span> {resume?.title ?? '¿En qué volumen?'}</p>
+          <a className="button primary continue-button" href={`#/reto/${resume?.id ?? 595}`}>
+            {resume ? 'Abrir mi borrador' : 'Abrir reto'} <ArrowRight size={17}/>
           </a>
-        </div>
-        <StudyIllustration />
+        </div> : <LoadState error={data.error} retry={data.reload} text="Buscando tu último borrador…"/>}
       </section>
       <section className="panel review-card">
         <div className="section-heading"><span className="section-icon"><CalendarClock size={20}/></span><h2>Repasos pendientes</h2></div>
@@ -137,12 +134,13 @@ export function Home({ blind = false }: { blind?: boolean }) {
             <span><span className="mono muted">#{item.id}</span> {item.title}</span><ChevronRight size={16}/>
           </button></li>)}
         </ul> : <div className="review-empty"><CircleCheck size={18}/><div><strong>Estás al día</strong><p>Programa un repaso después de una sesión y aparecerá aquí cuando toque.</p></div></div>}
-        <a className="inline-link" href="#/plan">Ver plan de práctica <ArrowRight size={16}/></a>
+        <a className="inline-link" href="#/plan">Ver plan de práctica</a>
       </section>
     </div>
+    {sessions.suspendedList}
     <div className="home-bottom">
       <section className="panel recommendations">
-        <div className="panel-head"><div><h2>Tres formas de avanzar</h2><p>Elige según lo que quieras trabajar hoy.</p>
+        <div className="panel-head"><div><h2>Qué practicar ahora</h2><p>Repaso, refuerzo o un reto nuevo, según tu práctica.</p>
           {linkError && <Notice error>{linkError}
             {failedSuggestion && <button className="button" disabled={openingProblemId !== null}
               onClick={() => {
@@ -158,19 +156,19 @@ export function Home({ blind = false }: { blind?: boolean }) {
               <RotateCw size={15}/> Recargar inicio</button></Notice>}
         </div></div>
         {fallbackNoticeText(dashboard?.fallbackFamilies) && <p className="muted">{fallbackNoticeText(dashboard?.fallbackFamilies)}</p>}
-        {!dashboard ? <LoadState error={data.error} retry={data.reload}/> :
+        {!dashboard ? null :
           dashboard.suggestions.length === 0 ? <Empty title="Aún sin recomendaciones"
             action={<a className="button" href="#/catalogo"><BookOpen size={16}/> Explorar catálogo</a>}>
             Todavía no hay evidencia suficiente para recomendar un reto. Explora el catálogo y practica
             cualquier reto: tus próximas recomendaciones se construirán a partir de esa práctica.
           </Empty> :
-          <ul className="recommendation-list">{dashboard.suggestions.map((suggestion, index) => <li key={suggestion.kind}>
-            <span className="recommendation-number">0{index + 1}</span>
+          <ul className="recommendation-list">{dashboard.suggestions.map(suggestion => <li key={suggestion.kind}>
+            <span className="recommendation-number">{suggestion.problemId && `#${suggestion.problemId}`}</span>
             <div className="recommendation-copy">
               <p className="recommendation-kind">{suggestion.kind}</p>
               <h3>{suggestion.title ?? 'Datos insuficientes'}</h3>
               <p>{blind ? blindReasonText(suggestion) : suggestion.reason}</p>
-              {!blind && suggestion.policyVersion && <p className="mono muted">{suggestion.policyVersion}</p>}
+              {!blind && suggestion.policyVersion && <p className="policy">Motor: <span className="mono">{suggestion.policyVersion}</span></p>}
               {suggestion.evidence.length > 0 && <p className="mono evidence">Evidencia: {suggestion.evidence.length} intento(s) reciente(s)</p>}
             </div>
             {suggestion.problemId && <button className="icon-button" disabled={sessions.busy || data.loading || !workspace.value || openingProblemId !== null} aria-label={`Practicar ${suggestion.title}`} onClick={() => void openSuggestion(suggestion)}><ArrowRight size={19}/></button>}
@@ -185,8 +183,7 @@ export function Home({ blind = false }: { blind?: boolean }) {
           <div><dt>Repasos</dt><dd>{dashboard.week.reviews}</dd></div>
         </dl>}
         <div className="week-footer">
-          <p>La actividad ayuda a orientar tu práctica. El progreso se apoya en evidencias de varios intentos.</p>
-          <a className="inline-link" href="#/progreso">Ver mi progreso <ArrowRight size={16}/></a>
+          <a className="inline-link" href="#/progreso">Ver mi progreso</a>
         </div>
       </section>
     </div>
@@ -240,9 +237,7 @@ export function CatalogScreen({ blind, initialConcept }: { blind: boolean; initi
   }, [imports.value?.id, imports.value?.state, page.reload, coverage.reload]);
 
   return <>
-    <Title title="Catálogo de retos" action={<a className="button" href="#/ajustes"><ArrowDownToLine size={17}/> Importar contenido</a>}>
-      Busca en todo el catálogo por identificador, título, volumen, concepto o nivel.
-    </Title>
+    <Title title="Catálogo de retos" action={<a className="inline-link" href="#/ajustes"><ArrowDownToLine size={17}/> Importar contenido</a>}/>
     {switching.controls}
     {workspace.value && dash.value && switching.suspendedList}
     {initialConcept && concept && <Notice>Ruta por tema: <strong>{concept}</strong>. Esta selección ya da una orientación conceptual.</Notice>}
@@ -256,10 +251,10 @@ export function CatalogScreen({ blind, initialConcept }: { blind: boolean; initi
     </dl>}
     <section className="panel catalog-panel" aria-label="Lista de retos">
       <div className="catalog-filters">
-        <label className="search"><Search size={20}/><input aria-label="Buscar por ID o título" placeholder="Buscar ID o título…" maxLength={150}
+        <label className="search"><Search size={18}/><input aria-label="Buscar por ID o título" name="q" autoComplete="off" placeholder="Buscar por ID o título…" maxLength={150}
           value={filters.q} onChange={event => filter({ q: event.target.value })}/></label>
         <div className="filter-row">
-          <select aria-label="Volumen" value={filters.volume} onChange={e => filter({ volume: e.target.value })}>
+          <select aria-label="Volumen" data-volume={filters.volume} value={filters.volume} onChange={e => filter({ volume: e.target.value })}>
             <option value="">Todos los volúmenes</option>{coverage.value?.volumes.map(v => <option value={v} key={v}>Volumen {v}</option>)}
           </select>
           {!blind && <><select aria-label="Concepto" value={filters.concept} onChange={e => filter({ concept: e.target.value })}>
@@ -267,7 +262,7 @@ export function CatalogScreen({ blind, initialConcept }: { blind: boolean; initi
             {concept && !concepts.includes(concept) && <option value={concept}>{concept}{coverage.value?.concepts && ' · sin retos con esta etiqueta'}</option>}
             {concepts.map(label => <option key={label}>{label}</option>)}
           </select>
-          <select aria-label="Dificultad" value={filters.level} onChange={e => filter({ level: e.target.value })}>
+          <select aria-label="Dificultad" data-level={level} value={filters.level} onChange={e => filter({ level: e.target.value })}>
             <option value="">Cualquier nivel</option>
             {levels.map((name, index) => {
               const missing = availableLevels && (index === 0
@@ -306,12 +301,12 @@ export function CatalogScreen({ blind, initialConcept }: { blind: boolean; initi
               <th scope="row"><a className="problem-title" href={`#/reto/${p.id}${returnTopic}`}><span className="mono">#{p.id}</span>{p.title}{p.favorite && <Star size={15} aria-label="Favorito"/>}</a>
                  {!blind && (p.concepts ?? p.classification?.concepts)?.length ?
                    <small>{concept || (p.concepts ?? p.classification?.concepts ?? []).slice(0, 2).join(' · ')}</small> : null}</th>
-              <td>{p.volume}</td>{!blind && <td>
-                {levels[p.classification?.level ?? 0]}{p.provisional && <small className="muted">Provisional</small>}
+              <td><span className="catalog-volume" data-volume={p.volume}>Vol. {p.volume}</span></td>{!blind && <td>
+                <Difficulty level={p.classification?.level}/>{p.provisional && <small className="muted">Provisional</small>}
               </td>}
               <td>{p.hasSample ? <Chip tone="ok">Muestra comprobada</Chip> :
                 <Chip>{p.state === 'IMPORTED' ? 'Ficha importada' : 'Descubierto'}</Chip>}</td>
-              <td>{p.reviewDue ? 'Repaso vencido' : workName[p.work]}</td>
+              <td><WorkStatus work={p.work} reviewDue={p.reviewDue}/></td>
             </tr>)}</tbody>
           </table>
         </div>}

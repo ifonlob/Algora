@@ -42,7 +42,7 @@ export function Notebook({ study, onSave, detail, blind, savingStudy }: {
     </div>
     <label>Notas, razonamiento y errores<textarea rows={5} maxLength={12000} value={values.notes}
       placeholder="Anota lo que comprobaste y qué probarías después." onChange={e => edit({ notes: e.target.value })}/></label>
-    <label>Dificultad para mí<select value={values.personalLevel ?? ''} onChange={e => edit({
+    <label>Dificultad para mí<select data-level={values.personalLevel ?? ''} value={values.personalLevel ?? ''} onChange={e => edit({
       personalLevel: e.target.value ? Number(e.target.value) : null,
     })}><option value="">Sin valoración personal</option>{levels.slice(1).map((level, index) => <option value={index + 1} key={level}>{level}</option>)}</select></label>
     <label>Esquema de entrada personal<select value={values.inputScheme ?? ''} onChange={e => edit({
@@ -58,7 +58,7 @@ export function Notebook({ study, onSave, detail, blind, savingStudy }: {
     {!blind && <details><summary>Revisar clasificación didáctica</summary>
       <p className="muted">Los cambios se registran como revisión personal. El nivel general se conserva separado de tu valoración.</p>
       {classification ? <>
-        <label>Nivel general<select value={classification.level} onChange={e => setClassification({ ...classification, level: Number(e.target.value) })}>
+        <label>Nivel general<select data-level={classification.level} value={classification.level} onChange={e => setClassification({ ...classification, level: Number(e.target.value) })}>
           {levels.slice(1).map((level, index) => <option value={index + 1} key={level}>{level}</option>)}</select></label>
         <label>Conceptos (separados por comas)<input defaultValue={classification.concepts.join(', ')} maxLength={400}
           onChange={e => setClassification({ ...classification, concepts: tags(e.target.value) })}/></label>

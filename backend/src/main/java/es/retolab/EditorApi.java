@@ -35,7 +35,14 @@ class EditorApi {
         }
         try {
             JsonNode result = json.readTree(runner.analyzeEditor(json.writeValueAsString(query)));
-            if (result != null && result.isArray() && result.size() <= 80) return result;
+            if (result != null) {
+                if (query.operation().equals("signature")) {
+                    JsonNode signatures = result.path("signatures");
+                    if (result.isObject() && signatures.isArray() && signatures.size() <= 12) return result;
+                } else if (result.isArray() && result.size() <= 80) {
+                    return result;
+                }
+            }
         } catch (IOException ignored) {
             // Un análisis indisponible no interrumpe el editor ni registra una ejecución.
         } catch (InterruptedException interrupted) {

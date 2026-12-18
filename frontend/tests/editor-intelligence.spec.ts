@@ -101,15 +101,15 @@ test('rechaza rangos superpuestos y exige revisar las ediciones adicionales ante
   await expect(editor).toHaveText(code, { useInnerText: true });
 });
 
-test('consulta diagnósticos, documentación, firmas y ubicaciones sin cambiar el código', { tag: '@sin-runner' }, async ({ page }) => {
+test('consulta diagnósticos, documentación y ubicaciones sin cambiar el código', { tag: '@sin-runner' }, async ({ page }) => {
   await setup(page, route => {
     const { operation } = route.request().postDataJSON();
     if (operation === 'diagnostics') return route.fulfill({ json: [
       { from: completion.from, to: completion.to, severity: 'warning', message: 'Advertencia de prueba' },
       { from: -1, to: 0, severity: 'error', message: 'Rango inválido' },
     ] });
-    if (operation === 'hover' || operation === 'signature') return route.fulfill({ json: [
-      { label: 'función(int, int)', info: documentation, activeParameter: 1 },
+    if (operation === 'hover') return route.fulfill({ json: [
+      { label: 'función(int, int)', info: documentation },
     ] });
     return route.fulfill({ json: [{ from: 0, to: 2 }] });
   });
@@ -121,8 +121,6 @@ test('consulta diagnósticos, documentación, firmas y ubicaciones sin cambiar e
   await expect(editor.locator('.cm-lintRange-warning')).toHaveCount(1);
   await query(page, 'hover');
   await expect(result.getByText(documentation, { exact: true })).toBeVisible();
-  await query(page, 'signature');
-  await expect(result.getByText('Parámetro activo: 2')).toBeVisible();
   for (const [operation, label] of [['definition', 'Definición'], ['references', 'Referencias']]) {
     await query(page, operation!);
     await expect(result.getByRole('heading', { name: label })).toBeVisible();
@@ -130,6 +128,117 @@ test('consulta diagnósticos, documentación, firmas y ubicaciones sin cambiar e
     await expect(editor).toBeFocused();
   }
   await expect(editor).toHaveText(code, { useInnerText: true });
+});
+
+function signatureReply(name: string, activeParameter = 0) {
+  const from = name.length + 1;
+  return {
+    activeSignature: 0, activeParameter,
+    signatures: [{
+      label: `${name}(int a, int b) : void`, documentation, activeParameter,
+      parameters: [{ from, to: from + 5 }, { from: from + 7, to: from + 12 }],
+    }, {
+      label: `${name}(long a) : void`, activeParameter: 0, parameters: [{ from, to: from + 6 }],
+    }],
+  };
+}
+
+test('descarta firmas de snapshots anteriores y mantiene Escape durante la edición', { tag: '@sin-runner' }, async ({ page }) => {
+  let release!: () => void;
+  let releaseCurrent!: () => void;
+  let releaseCompletion!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  const heldCurrent = new Promise<void>(resolve => { releaseCurrent = resolve; });
+  const heldCompletion = new Promise<void>(resolve => { releaseCompletion = resolve; });
+  await setup(page, async route => {
+    const input = route.request().postDataJSON();
+    if (input.operation === 'completion') {
+      await heldCompletion;
+      return route.fulfill({ json: [] }).catch(() => undefined);
+    }
+    if (input.operation !== 'signature') return route.fulfill({ json: [] });
+    const before = input.code.slice(0, input.offset).trimEnd();
+    if (before.endsWith('outer(')) {
+      await held;
+      return route.fulfill({ json: signatureReply('obsoleta') });
+    }
+    if (before.endsWith('inner(1,')) await heldCurrent;
+    return route.fulfill({ json: signatureReply(before.includes('inner(') && !before.endsWith(')') ? 'inner' : 'outer',
+      Number(before.endsWith(','))) });
+  });
+  const editor = await open(page, 'full', true);
+  const help = page.getByRole('group', { name: 'Ayuda de firma' });
+  try {
+    const first = page.waitForRequest(request => request.url().endsWith('/editor/analyze')
+      && request.postDataJSON().operation === 'signature' && request.postDataJSON().code.trimEnd().endsWith('outer('));
+    await editor.fill('class A { void f(){ outer(');
+    await first;
+    const next = page.waitForRequest(request => request.url().endsWith('/editor/analyze')
+      && request.postDataJSON().operation === 'signature' && request.postDataJSON().code.includes('inner(1,'));
+    await page.keyboard.insertText('inner(1,');
+    release();
+    await next;
+    await expect(help).toHaveCount(0);
+    releaseCurrent();
+    await expect(help).toContainText('inner(');
+    await expect(help.locator('mark')).toHaveText('int b');
+    await expect(page.getByText('obsoleta', { exact: false })).toHaveCount(0);
+    await expect(help.getByText(documentation, { exact: true })).toBeVisible();
+    await editor.press('Alt+PageDown');
+    await expect(help.locator('mark')).toHaveText('long a');
+    await help.getByRole('button', { name: 'Sobrecarga anterior' }).click();
+    await expect(help.locator('mark')).toHaveText('int b');
+    const completionRequest = page.waitForRequest(request => request.url().endsWith('/editor/analyze')
+      && request.postDataJSON().operation === 'completion');
+    await editor.press('Control+Space');
+    await completionRequest;
+    await editor.press('Escape');
+    await expect(help).toHaveCount(0);
+    releaseCompletion();
+    await page.keyboard.insertText('2');
+    await expect(help).toHaveCount(0);
+    await query(page, 'signature');
+    await expect(help).toContainText('inner(');
+    await page.keyboard.insertText(')');
+    await expect(help).toContainText('outer(');
+    await page.keyboard.insertText(')');
+    await expect(help).toHaveCount(0);
+  } finally {
+    release();
+    releaseCurrent();
+    releaseCompletion();
+  }
+});
+
+test('una respuesta de un lenguaje anterior no reemplaza la firma visible', { tag: '@sin-runner' }, async ({ page }) => {
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  await setup(page, async route => {
+    const input = route.request().postDataJSON();
+    if (input.operation !== 'signature') return route.fulfill({ json: [] });
+    if (input.language === 'JAVA') {
+      await held;
+      return route.fulfill({ json: signatureReply('javaObsoleta') }).catch(() => undefined);
+    }
+    return route.fulfill({ json: signatureReply('nativa') });
+  });
+  try {
+    const editor = await open(page, 'full');
+    const first = page.waitForRequest(request => request.url().endsWith('/editor/analyze')
+      && request.postDataJSON().operation === 'signature');
+    await editor.fill('class A { void f(){ old(1,');
+    await editor.press('Control+Shift+Space');
+    await first;
+    await page.getByLabel('Lenguaje').selectOption('C');
+    const native = page.getByRole('textbox', { name: 'Código C', exact: true });
+    await native.fill('void f(){ more(1,');
+    await native.press('Control+Shift+Space');
+    const help = page.getByRole('group', { name: 'Ayuda de firma' });
+    await expect(help).toContainText('nativa(');
+    release();
+    await expect(help).toContainText('nativa(');
+    await expect(page.getByText('javaObsoleta', { exact: false })).toHaveCount(0);
+  } finally { release(); }
 });
 
 test('ignora resultados obsoletos al editar y vuelve a analizar con la opción automática', { tag: '@sin-runner' }, async ({ page }) => {

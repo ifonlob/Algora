@@ -49,7 +49,8 @@ export default function CodeEditor({ language, code, theme, font, disabled, mode
     spanish,
     EditorView.contentAttributes.of({
       'aria-label': `Código ${languages[language].label}`, spellcheck: 'false',
-      ...(effectiveMode !== 'off' ? { 'aria-keyshortcuts': 'Control+Space' } : {}),
+      ...(effectiveMode !== 'off' ? { 'aria-keyshortcuts': effectiveMode === 'full'
+        ? 'Control+Space Control+Shift+Space Alt+PageUp Alt+PageDown' : 'Control+Space' } : {}),
     }),
     EditorView.lineWrapping,
     EditorView.theme({ '&': { fontSize: `${font}px` } }),
@@ -63,6 +64,7 @@ export default function CodeEditor({ language, code, theme, font, disabled, mode
   function invoke() {
     const view = editor.current;
     if (!view) return;
+    if (action === 'signature') view.focus();
     if (action === 'completion' || effectiveMode === 'basic') {
       view.focus();
       startCompletion(view);
@@ -140,10 +142,9 @@ export default function CodeEditor({ language, code, theme, font, disabled, mode
             <li key={index}><p><strong>{severityNames[severity]}:</strong> {message}</p>{locationButton(from, to)}</li>)}</ul> :
           <p>No se encontraron diagnósticos.</p>)}
         {assistance.kind === 'documentation' && (assistance.entries.length ?
-          <ul>{assistance.entries.map(({ label, detail, info, activeParameter }, index) => <li key={index}>
+          <ul>{assistance.entries.map(({ label, detail, info }, index) => <li key={index}>
             <strong><code>{label}</code></strong>
             {detail && <p>{detail}</p>}{info && <p>{info}</p>}
-            {assistance.operation === 'signature' && activeParameter !== undefined && <p>Parámetro activo: {activeParameter + 1}</p>}
           </li>)}</ul> : <p>No hay información en la posición actual.</p>)}
         {assistance.kind === 'locations' && (assistance.locations.length ?
           <ul>{assistance.locations.map(({ from, to }, index) => <li key={index}>{locationButton(from, to)}</li>)}</ul> :

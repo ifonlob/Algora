@@ -6,18 +6,19 @@ import { EditorSelection, EditorState, EditorView, keymap, Prec, StateEffect, St
 import type { Text, ViewUpdate } from '@uiw/react-codemirror';
 import { api, ApiError } from './api';
 import type { EditorMode, EditorOperation } from './editorAssistance';
+import { dismissSignature, moveSignature, readSignatureHelp, setSignature, signatureAnchor, signatureState } from './editorSignatures';
 import type { Language } from './types';
 
 type Range = { from: number; to: number };
 type Edit = Range & { insert: string; fields?: Range[] };
-type SymbolInfo = { label: string; detail?: string; info?: string; activeParameter?: number };
+type SymbolInfo = { label: string; detail?: string; info?: string };
 type Snapshot = { doc: Text; offset: number };
 type Proposal = Snapshot & { label: string; main: Edit; changes: Edit[] };
 
 export type Assistance =
   | { kind: 'status'; message: string; pending?: true }
   | { kind: 'diagnostics'; diagnostics: Diagnostic[] }
-  | { kind: 'documentation'; operation: 'hover' | 'signature'; entries: SymbolInfo[] }
+  | { kind: 'documentation'; operation: 'hover'; entries: SymbolInfo[] }
   | { kind: 'locations'; operation: 'definition' | 'references'; locations: Range[] }
   | { kind: 'review'; proposal: Proposal };
 
@@ -158,8 +159,6 @@ function symbolInfo(item: Record<string, unknown>): SymbolInfo | undefined {
     label: item.label,
     detail: typeof item.detail === 'string' ? item.detail : undefined,
     info: typeof item.info === 'string' ? item.info : undefined,
-    activeParameter: typeof item.activeParameter === 'number' && Number.isSafeInteger(item.activeParameter) &&
-      item.activeParameter >= 0 ? item.activeParameter : undefined,
   };
 }
 
@@ -170,8 +169,12 @@ function diagnosticOf(item: Record<string, unknown>, code: string): Diagnostic |
     severity === 'info' || severity === 'hint')) return { ...range, message, severity };
 }
 
+function analyzePayload(language: Language, code: string, offset: number, operation: EditorOperation, signal: AbortSignal) {
+  return api<unknown>('/editor/analyze', { method: 'POST', data: { language, code, offset, operation }, signal });
+}
+
 async function analyze(language: Language, code: string, offset: number, operation: EditorOperation, signal: AbortSignal) {
-  const payload = await api<unknown>('/editor/analyze', { method: 'POST', data: { language, code, offset, operation }, signal });
+  const payload = await analyzePayload(language, code, offset, operation, signal);
   if (!Array.isArray(payload)) throw new Error('Respuesta de análisis inválida');
   return payload.slice(0, 200).flatMap(value => {
     const item = record(value);
@@ -246,6 +249,12 @@ export function editorIntelligence(language: Language, mode: EditorMode, automat
     private interactive?: AbortController;
     private diagnostics?: AbortController;
     private timer?: number;
+    private signatureTimer?: number;
+    private signatureController?: AbortController;
+    signatureRunning?: Promise<void>;
+    private signatureVersion = 0;
+    private dismissedOpen?: number;
+    private manualOpen?: number;
 
     constructor(readonly view: EditorView) {}
 
@@ -253,6 +262,27 @@ export function editorIntelligence(language: Language, mode: EditorMode, automat
       if (update.docChanged || !update.startState.selection.eq(update.state.selection)) {
         this.interactive?.abort();
         if (update.docChanged || !update.transactions.some(transaction => transaction.isUserEvent(navigationEvent))) show();
+        if (mode === 'full') {
+          this.signatureVersion++;
+          window.clearTimeout(this.signatureTimer);
+          this.signatureTimer = undefined;
+          const open = signatureAnchor(update.state);
+          this.manualOpen = this.manualOpen !== undefined && update.changes.mapPos(this.manualOpen, 1) === open
+            ? open : undefined;
+          if (this.dismissedOpen !== undefined && update.changes.mapPos(this.dismissedOpen, 1) === open) {
+            this.dismissedOpen = open;
+          } else {
+            this.dismissedOpen = undefined;
+            if (open !== undefined && (automatic || this.manualOpen === open)) this.scheduleSignature(open, false);
+          }
+        }
+      }
+      if (update.transactions.some(transaction => transaction.effects.some(effect => effect.is(dismissSignature)))) {
+        this.dismissedOpen = signatureAnchor(update.state);
+        this.signatureVersion++;
+        window.clearTimeout(this.signatureTimer);
+        this.signatureTimer = undefined;
+        show();
       }
       if (update.docChanged) {
         this.diagnostics?.abort();
@@ -264,13 +294,15 @@ export function editorIntelligence(language: Language, mode: EditorMode, automat
       this.interactive?.abort();
       this.diagnostics?.abort();
       window.clearTimeout(this.timer);
+      this.signatureController?.abort();
+      window.clearTimeout(this.signatureTimer);
     }
 
     private scheduleDiagnostics() {
       window.clearTimeout(this.timer);
       if (!semantic || !automatic) return;
       this.timer = window.setTimeout(() => {
-        if (pendingCompletions || (this.interactive && !this.interactive.signal.aborted)) {
+        if (pendingCompletions || this.signatureRunning || (this.interactive && !this.interactive.signal.aborted)) {
           this.scheduleDiagnostics();
           return;
         }
@@ -280,6 +312,21 @@ export function editorIntelligence(language: Language, mode: EditorMode, automat
 
     async query(operation: Exclude<EditorOperation, 'completion'>, explicit = true) {
       if (this.view.state.readOnly || !semantic || (mode !== 'full' && operation !== 'diagnostics')) return;
+      if (operation === 'signature') {
+        closeCompletion(this.view);
+        this.interactive?.abort();
+        this.signatureVersion++;
+        this.dismissedOpen = undefined;
+        const open = signatureAnchor(this.view.state);
+        this.manualOpen = open;
+        if (open === undefined) {
+          show({ kind: 'status', message: 'Coloca el cursor dentro de una llamada.' });
+        } else {
+          show({ kind: 'status', message: 'Consultando el análisis del editor…', pending: true });
+          this.scheduleSignature(open, true, 0);
+        }
+        return;
+      }
       const { doc, selection } = this.view.state;
       const snapshot = { doc, offset: selection.main.head };
       const code = doc.toString();
@@ -307,7 +354,7 @@ export function editorIntelligence(language: Language, mode: EditorMode, automat
           const diagnostics = items.map(item => diagnosticOf(item, code)).filter(value => value !== undefined);
           this.view.dispatch(setDiagnostics(this.view.state, diagnostics));
           if (explicit) show({ kind: 'diagnostics', diagnostics });
-        } else if (operation === 'hover' || operation === 'signature') {
+        } else if (operation === 'hover') {
           const entries = items.map(symbolInfo).filter(value => value !== undefined);
           show({ kind: 'documentation', operation, entries });
         } else {
@@ -320,7 +367,71 @@ export function editorIntelligence(language: Language, mode: EditorMode, automat
         if (explicit) show({ kind: 'status', message: error instanceof ApiError && error.status === 429 ? busy : unavailable });
       } finally {
         if (this.interactive === controller) this.interactive = undefined;
+        if (this.diagnostics === controller) this.diagnostics = undefined;
       }
+    }
+
+    private scheduleSignature(open: number, explicit: boolean, delay = 180, retries = 0) {
+      window.clearTimeout(this.signatureTimer);
+      this.signatureTimer = window.setTimeout(() => {
+        this.signatureTimer = undefined;
+        if ((!explicit && (!this.view.hasFocus || Date.now() < suspendedUntil)) ||
+            signatureAnchor(this.view.state) !== open || this.dismissedOpen === open) return;
+        if (this.signatureRunning || pendingCompletions || this.interactive || this.diagnostics) {
+          this.scheduleSignature(open, explicit, 120, retries);
+          return;
+        }
+        this.signatureRunning = this.requestSignature(open, explicit, retries).finally(() => {
+          this.signatureRunning = undefined;
+        });
+      }, delay);
+    }
+
+    private async requestSignature(open: number, explicit: boolean, retries: number) {
+      const { doc, selection } = this.view.state;
+      const snapshot = { doc, offset: selection.main.head };
+      const code = doc.toString();
+      if (exceedsSourceLimit(code)) {
+        if (explicit) show({ kind: 'status', message: sourceTooLarge });
+        return;
+      }
+      const version = this.signatureVersion;
+      const controller = new AbortController();
+      this.signatureController = controller;
+      const current = () => !controller.signal.aborted && version === this.signatureVersion && matches(this.view, snapshot);
+      try {
+        const payload = await analyzePayload(language, code, snapshot.offset, 'signature', controller.signal);
+        if (!current()) return;
+        const help = readSignatureHelp(payload);
+        const previous = this.view.state.field(signatureState);
+        const previousLabel = previous?.help.signatures[previous.selected].label;
+        const chosen = previous && previous.selected !== previous.help.activeSignature
+          ? help.signatures.findIndex(signature => signature.label === previousLabel) : -1;
+        this.view.dispatch({ effects: setSignature.of(help.activeSignature === undefined ? undefined : {
+          open, help, selected: chosen === -1 ? help.activeSignature : chosen,
+        }) });
+        if (explicit) show(help.signatures.length ? undefined :
+          { kind: 'status', message: 'No hay firmas disponibles en esta llamada.' });
+      } catch (error) {
+        if (!current()) return;
+        if (error instanceof ApiError && error.status === 429 && retries < 5) {
+          this.scheduleSignature(open, explicit, 200 * (retries + 1), retries + 1);
+        } else {
+          if (!(error instanceof ApiError && error.status === 429)) deferAutomatic(error);
+          if (explicit) show({ kind: 'status', message: error instanceof ApiError && error.status === 429 ? busy : unavailable });
+        }
+      } finally {
+        this.signatureController = undefined;
+      }
+    }
+
+    closeSignature() {
+      const visible = this.view.state.field(signatureState, false);
+      const open = visible?.open ?? signatureAnchor(this.view.state);
+      if (open === undefined || this.dismissedOpen === open ||
+          (!visible && !this.signatureRunning && this.signatureTimer === undefined)) return false;
+      this.view.dispatch({ effects: dismissSignature.of(undefined) });
+      return true;
     }
 
     dismiss() {
@@ -351,6 +462,8 @@ export function editorIntelligence(language: Language, mode: EditorMode, automat
     }
     pendingCompletions++;
     try {
+      await view.plugin(requests)?.signatureRunning;
+      if (context.aborted || controller.signal.aborted || !matches(view, snapshot)) return null;
       const items = await analyze(language, code, pos, 'completion', controller.signal);
       if (context.aborted || controller.signal.aborted || !matches(view, snapshot)) return null;
       suspendedUntil = 0;
@@ -395,6 +508,16 @@ export function editorIntelligence(language: Language, mode: EditorMode, automat
     extensions: enabled ? [
       placeholderState,
       requests,
+      ...(mode === 'full' ? [
+        signatureState,
+        // Autocomplete also binds Escape at the highest precedence, even
+        // while a request is pending and no dropdown has appeared yet.
+        Prec.highest(keymap.of([{ key: 'Escape', run(view) {
+          if (!view.plugin(requests)?.closeSignature()) return false;
+          closeCompletion(view);
+          return true;
+        } }])),
+      ] : []),
       autocompletion({
         override: [complete], activateOnTyping: automatic, activateOnTypingDelay: 300,
         interactionDelay: automatic ? 75 : 0, maxRenderedOptions: 20,
@@ -402,6 +525,8 @@ export function editorIntelligence(language: Language, mode: EditorMode, automat
       Prec.high(keymap.of([
         { key: 'Tab', run: view => movePlaceholder(view, 1) || acceptCompletion(view) },
         { key: 'Shift-Tab', run: view => movePlaceholder(view, -1) },
+        { key: 'Alt-PageUp', run: view => moveSignature(view, -1) },
+        { key: 'Alt-PageDown', run: view => moveSignature(view, 1) },
         { key: 'Ctrl-Shift-Space', run(view) {
           if (mode !== 'full' || view.state.readOnly) return false;
           void view.plugin(requests)?.query('signature');
@@ -415,6 +540,9 @@ export function editorIntelligence(language: Language, mode: EditorMode, automat
       ] : []),
     ] : [],
     query: (view: EditorView, operation: Exclude<EditorOperation, 'completion'>) => view.plugin(requests)?.query(operation),
-    dismiss: (view: EditorView) => view.plugin(requests)?.dismiss(),
+    dismiss: (view: EditorView) => {
+      view.plugin(requests)?.closeSignature();
+      view.plugin(requests)?.dismiss();
+    },
   };
 }

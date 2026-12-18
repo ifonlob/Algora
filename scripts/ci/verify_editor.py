@@ -68,6 +68,9 @@ def main():
         completion("CPP", f"#include <{header}>\nvoid f(){{ std::{prefix}|; }}", excluded=excluded)
 
     function = "int suma(int a, int b) { return a+b; }"
+    array = analyze("JAVA", "signature",
+                    "class A { void use(int[] values, int n){} void f(){use(new int[]{1,|2}, 3);} }")
+    assert array.get("activeParameter") == 0, array
     for language in ("JAVA", "C", "CPP"):
         if language == "JAVA":
             body = "class solution { " + function + " int main() { return %s; } }"
@@ -76,8 +79,11 @@ def main():
         assert analyze(language, "definition", body % "su|ma(1,2)"), language
         assert len(analyze(language, "references", body % "su|ma(1,2)")) >= 2, language
         assert analyze(language, "hover", body % "su|ma(1,2)"), language
-        assert any(item.get("activeParameter") == 1
-                   for item in analyze(language, "signature", body % "suma(1,|2)")), language
+        signature = analyze(language, "signature", body % "suma(1,|2)")
+        assert signature.get("activeParameter") == 1, (language, signature)
+        selected = signature["signatures"][signature["activeSignature"]]
+        parameter = selected["parameters"][1]
+        assert selected["label"][parameter["from"]:parameter["to"]] == "int b", selected
         assert any(item["severity"] == "error"
                    for item in analyze(language, "diagnostics", body % "inexistente|")), language
     for language, values in timings.items():

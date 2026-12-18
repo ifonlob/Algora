@@ -211,6 +211,60 @@ def documentation(value):
     return value[:1200] if isinstance(value, str) else ""
 
 
+def signature_help(response, implicit_names=()):
+    response = response or {}
+    entries = response.get("signatures", [])
+    selected = response.get("activeSignature", 0)
+    if type(selected) is not int or not 0 <= selected < len(entries):
+        selected = 0
+    result = {"signatures": []}
+    # Keep clangd's active overload even when the response has to be capped.
+    indices = list(range(min(12, len(entries))))
+    if indices and selected > indices[-1]:
+        indices[-1] = selected
+    for index in indices:
+        entry = entries[index]
+        label = entry.get("label")
+        if not isinstance(label, str) or not 0 < utf16(label) <= 900:
+            continue
+        prefix = re.match(r"^(operator\(\)|operator\[\]|[~\w]+)\(", label)
+        name = prefix[1] if prefix else None
+        if name in implicit_names and not entry.get("parameters"):
+            continue
+        encoded = label.encode("utf-16-le")
+        parameters = []
+        end = 0
+        for item in entry.get("parameters", []):
+            span = item.get("label")
+            if not (isinstance(span, list) and len(span) == 2 and
+                    all(type(pos) is int for pos in span) and end <= span[0] < span[1] <= len(encoded) // 2):
+                break
+            start, end = span
+            try:
+                declaration = encoded[2 * start:2 * end].decode("utf-16-le")
+            except UnicodeDecodeError:
+                break
+            parameters.append({"from": start, "to": end, "variadic": declaration == "...",
+                               "documentation": documentation(item.get("documentation"))})
+        else:
+            signature = {"label": label, "documentation": documentation(entry.get("documentation")),
+                         "parameters": parameters}
+            if name:
+                signature["name"] = name
+            _, delimiter, returns = label.rpartition(") -> ")
+            if delimiter and returns:
+                signature["returnType"] = returns
+            active = entry.get("activeParameter", response.get("activeParameter"))
+            if type(active) is int and active >= 0 and parameters:
+                if active < len(parameters) or parameters[-1]["variadic"]:
+                    signature["activeParameter"] = min(active, len(parameters) - 1)
+            if index == selected or "activeSignature" not in result:
+                result["activeSignature"] = len(result["signatures"])
+                result["activeParameter"] = signature.get("activeParameter")
+            result["signatures"].append(signature)
+    return result
+
+
 class EditorAnalysis:
     def __init__(self, sandbox):
         self.sandbox = sandbox
@@ -349,7 +403,14 @@ class EditorAnalysis:
     def initialize_native(pipe, language):
         _, _, standard = NATIVE[language]
         pipe.send("initialize", {
-            "rootUri": "file:///work", "capabilities": {"general": {"positionEncodings": ["utf-16"]}},
+            "rootUri": "file:///work", "capabilities": {
+                "general": {"positionEncodings": ["utf-16"]},
+                "textDocument": {"signatureHelp": {"signatureInformation": {
+                    "documentationFormat": ["plaintext"],
+                    "parameterInformation": {"labelOffsetSupport": True},
+                    "activeParameterSupport": True,
+                }}},
+            },
             "initializationOptions": {"fallbackFlags": [f"-std={standard}", "-xc++" if language == "CPP" else "-xc"]},
         }, 1)
         if "result" not in pipe.until(lambda message: message.get("id") == 1):
@@ -409,9 +470,18 @@ class EditorAnalysis:
         if operation == "completion":
             return document.completion(response, C17_HEADERS if language == "C" else CPP11_HEADERS)
         if operation == "signature":
-            return [{"label": entry["label"][:600], "info": documentation(entry.get("documentation")),
-                     "activeParameter": entry.get("activeParameter", response.get("activeParameter", 0))}
-                    for entry in (response or {}).get("signatures", [])[:8]]
+            implicit_names = set()
+            if language == "C":
+                for item in diagnostic["params"]["diagnostics"]:
+                    if item.get("code") != "-Wimplicit-function-declaration":
+                        continue
+                    span = item["range"]
+                    line = span["start"]["line"]
+                    start, end = span["start"]["character"], span["end"]["character"]
+                    if line == span["end"]["line"] and document.starts[line] + end <= offset:
+                        text = document.lines[line].encode("utf-16-le")
+                        implicit_names.add(text[2 * start:2 * end].decode("utf-16-le"))
+            return signature_help(response, implicit_names)
         if operation == "hover":
             text = documentation((response or {}).get("contents"))
             return [{"label": text}] if text else []

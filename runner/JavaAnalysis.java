@@ -74,7 +74,7 @@ public class JavaAnalysis {
         }
     }
 
-    private static List<?> request(String operation, String offsetText, byte[] bytes) throws Exception {
+    private static Object request(String operation, String offsetText, byte[] bytes) throws Exception {
         if (bytes.length > SOURCE_BYTES || !OPERATIONS.contains(operation)) return List.of();
         String source = new String(bytes, StandardCharsets.UTF_8);
         int offset = integer(offsetText);
@@ -84,18 +84,18 @@ public class JavaAnalysis {
             return run(operation, new Source(source), offset);
         } catch (IllegalArgumentException | IllegalStateException ex) {
             // javac can reject a recovered tree while it is being queried.
-            return List.of();
+            return operation.equals("signature") ? signatureHelp(List.of()) : List.of();
         }
     }
 
-    private static List<?> run(String operation, Source source, int offset) throws Exception {
+    private static Object run(String operation, Source source, int offset) throws Exception {
         var compiler = ToolProvider.getSystemJavaCompiler();
         try (var manager = compiler.getStandardFileManager(null, Locale.ROOT, StandardCharsets.UTF_8)) {
             if (operation.equals("completion")) {
                 if (source.inLiteralOrComment(offset)) return List.of();
                 return complete(compiler, manager, source, offset);
             }
-            if (operation.equals("signature")) return signatures(compiler, manager, source, offset);
+            if (operation.equals("signature")) return signatureHelp(signatures(compiler, manager, source, offset));
             var analysis = new Analysis(compiler, manager, source.text);
             if (operation.equals("diagnostics")) return analysis.diagnostics();
             if (analysis.unit == null) return List.of();
@@ -840,21 +840,32 @@ public class JavaAnalysis {
 
     private record Call(int open, int name, int active, boolean closed, boolean emptyArgument) {}
 
-    private static List<?> signatures(JavaCompiler compiler, StandardJavaFileManager manager,
+    private static Map<String, Object> signatureHelp(List<Map<String, Object>> signatures) {
+        return signatures.isEmpty() ? row("signatures", signatures)
+                : row("signatures", signatures, "activeSignature", 0,
+                      "activeParameter", signatures.get(0).get("activeParameter"));
+    }
+
+    private static List<Map<String, Object>> signatures(JavaCompiler compiler, StandardJavaFileManager manager,
                                       Source source, int offset) throws Exception {
         Call call = source.callAt(offset);
         if (call == null) return List.of();
         Analysis analysis = new Analysis(compiler, manager, source.text);
         TreePath path = invocationAt(analysis, call);
-        if (path == null || !call.closed || call.emptyArgument && call.active > 0) {
+        if ((path == null || !call.closed || call.emptyArgument && call.active > 0)
+                && !source.inLiteralOrComment(offset)) {
             String repair = call.emptyArgument ? "null" : "";
             if (!call.closed) {
                 repair += ")";
                 Token next = source.after(offset);
                 if (next == null || next.is("}")) repair += ";";
             }
-            analysis = new Analysis(compiler, manager, source.replace(offset, offset, repair));
-            path = invocationAt(analysis, call);
+            Analysis repaired = new Analysis(compiler, manager, source.replace(offset, offset, repair));
+            TreePath recovered = invocationAt(repaired, call);
+            if (recovered != null) {
+                analysis = repaired;
+                path = recovered;
+            }
         }
         if (path == null) return List.of();
         return signatureResults(analysis, path, call, source.tokens.get(call.name).text, offset);
@@ -884,7 +895,8 @@ public class JavaAnalysis {
         return paths.isEmpty() ? null : paths.get(0);
     }
 
-    private static List<?> signatureResults(Analysis analysis, TreePath path, Call call, String name, int offset) {
+    private static List<Map<String, Object>> signatureResults(Analysis analysis, TreePath path, Call call,
+                                                               String name, int offset) {
         Scope scope = analysis.scope(path);
         if (scope == null) return List.of();
         var candidates = new Candidates(analysis, scope, name);
@@ -905,7 +917,8 @@ public class JavaAnalysis {
                 TreePath receiver = new TreePath(selectPath, select.getExpression());
                 TypeMirror receiverType = analysis.trees.getTypeMirror(receiver);
                 if (receiverType instanceof ArrayType && name.equals("clone") && call.active == 0) {
-                    return List.of(row("label", "clone() : " + receiverType, "detail", receiverType.toString()));
+                    return List.of(row("label", "clone() : " + receiverType, "name", "clone",
+                                       "returnType", receiverType.toString(), "parameters", List.of()));
                 }
                 if (receiverType instanceof ArrayType) {
                     receiverType = analysis.elements.getTypeElement("java.lang.Object").asType();
@@ -940,7 +953,8 @@ public class JavaAnalysis {
             if (comma == null || !comma.is(",") || comma.from >= offset) break;
             activeArgument = i;
         }
-        if (arguments.size() <= activeArgument) activeArgument = call.active;
+        if (arguments.isEmpty() || analysis.end(arguments.get(activeArgument)) < 0
+                || call.emptyArgument && activeArgument == arguments.size() - 1) activeArgument = call.active;
         var ranked = new ArrayList<Ranked>();
         for (Candidate candidate : overloads) {
             var method = (ExecutableElement) candidate.element;
@@ -956,17 +970,46 @@ public class JavaAnalysis {
             int score = score(analysis, path, signature, method.isVarArgs(), arguments, activeArgument);
             if (score < 0) continue;
             if (call.closed && method.equals(resolved) && !call.emptyArgument) score += 1_000;
-            var result = row("label", label(method, signature, symbolName(method)), "detail", owner(method));
-            if (size > 0) result.put("activeParameter", active);
-            String doc = documentation(analysis, method);
-            if (doc != null) result.put("info", doc);
-            ranked.add(new Ranked(score, result));
+            var result = signatureEntry(analysis, method, signature, active);
+            if (result != null) ranked.add(new Ranked(score, result));
         }
         ranked.sort(Comparator.comparingInt(Ranked::score).reversed());
         return ranked.stream().limit(SIGNATURES).map(Ranked::result).toList();
     }
 
     private record Ranked(int score, Map<String, Object> result) {}
+
+    private static Map<String, Object> signatureEntry(Analysis analysis, ExecutableElement method,
+                                                       ExecutableType signature, int active) {
+        String name = symbolName(method);
+        var text = new StringBuilder(name).append('(');
+        var parameters = new ArrayList<Map<String, Object>>();
+        for (int i = 0; i < method.getParameters().size(); i++) {
+            if (i > 0) text.append(", ");
+            String type = signature.getParameterTypes().get(i).toString();
+            boolean variadic = method.isVarArgs() && i == method.getParameters().size() - 1;
+            if (variadic && type.endsWith("[]")) type = type.substring(0, type.length() - 2) + "...";
+            String parameterName = method.getParameters().get(i).getSimpleName().toString();
+            int from = text.length();
+            text.append(type).append(' ').append(parameterName);
+            parameters.add(row("name", parameterName, "type", type, "from", from, "to", text.length(),
+                               "variadic", variadic));
+            if (text.length() > 900) return null;
+        }
+        text.append(')');
+        var result = row("name", name, "detail", owner(method), "parameters", parameters);
+        if (method.getKind() != ElementKind.CONSTRUCTOR) {
+            String returns = signature.getReturnType().toString();
+            text.append(" : ").append(returns);
+            result.put("returnType", returns);
+        }
+        if (text.length() > 900) return null;
+        result.put("label", text.toString());
+        if (!parameters.isEmpty()) result.put("activeParameter", active);
+        String doc = documentation(analysis, method);
+        if (doc != null) result.put("documentation", doc);
+        return result;
+    }
 
     private static int score(Analysis analysis, TreePath path, ExecutableType signature, boolean varargs,
                              List<? extends ExpressionTree> arguments, int active) {
@@ -1118,10 +1161,14 @@ public class JavaAnalysis {
                     if (nested > 0) {
                         nested--;
                     } else {
-                        if (token.is("{")) return null;
+                        if (token.is("{") && (i == 0 || !Set.of("]", "{", ",").contains(tokens.get(i - 1).text))) {
+                            return null;
+                        }
                         if (token.is("(") && i > 0 && couldBeCall(i - 1)) {
-                            boolean empty = active == 0 ? atOrAfter(offset) == i + 1
-                                    : atOrAfter(offset) == afterSeparator;
+                            int nextIndex = atOrAfter(offset);
+                            boolean empty = nextIndex == (active == 0 ? i + 1 : afterSeparator)
+                                    && (nextIndex == tokens.size()
+                                    || Set.of(")", ",", ";", "}").contains(tokens.get(nextIndex).text));
                             return new Call(token.from, i - 1, active, isClosed(i), empty);
                         }
                         active = 0;
@@ -1147,11 +1194,11 @@ public class JavaAnalysis {
             int level = 0;
             for (int i = open + 1; i < tokens.size(); i++) {
                 Token token = tokens.get(i);
-                if (token.is("(")) level++;
-                else if (token.is(")")) {
-                    if (level == 0) return true;
+                if (token.is("(") || token.is("[") || token.is("{")) level++;
+                else if (token.is(")") || token.is("]") || token.is("}")) {
+                    if (level == 0) return token.is(")");
                     level--;
-                } else if (level == 0 && (token.is(";") || token.is("}"))) return false;
+                } else if (level == 0 && token.is(";")) return false;
             }
             return false;
         }
@@ -1169,7 +1216,13 @@ public class JavaAnalysis {
         return result;
     }
 
-    private static String response(List<?> rows) {
+    private static String response(Object payload) {
+        if (!(payload instanceof List<?> rows)) {
+            var result = new StringBuilder();
+            json(result, payload);
+            return (result.toString().getBytes(StandardCharsets.UTF_8).length <= OUTPUT_BYTES
+                    ? result.toString() : "{\"signatures\":[]}") + "\n";
+        }
         var result = new StringBuilder("[");
         int bytes = 2;
         for (Object row : rows) {

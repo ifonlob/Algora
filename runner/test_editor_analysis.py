@@ -1,6 +1,6 @@
 import unittest
 
-from editor_analysis import CPP11_HEADERS, NativeDocument
+from editor_analysis import CPP11_HEADERS, NativeDocument, signature_help
 
 
 class NativeDocumentTest(unittest.TestCase):
@@ -42,6 +42,39 @@ class NativeDocumentTest(unittest.TestCase):
             {"label": "many", "textEdit": {"range": span, "newText": "word"},
              "additionalTextEdits": [{"range": insertion, "newText": "#include <vector>\n"}] * 5},
         ], CPP11_HEADERS), [])
+
+
+class SignatureHelpTest(unittest.TestCase):
+    def test_selects_lsp_overload_and_preserves_utf16_spans(self):
+        result = signature_help({"activeSignature": 1, "activeParameter": 0, "signatures": [
+            {"label": "f() -> int", "parameters": []},
+            {"label": "f(int 😀) -> void", "activeParameter": 0, "parameters": [
+                {"label": [2, 8], "documentation": {"kind": "plaintext", "value": "Parámetro"}},
+            ]},
+        ]})
+        self.assertEqual(result["activeSignature"], 1)
+        self.assertEqual(result["activeParameter"], 0)
+        self.assertIsNone(result["signatures"][0].get("activeParameter"))
+        self.assertEqual(result["signatures"][1]["returnType"], "void")
+        self.assertEqual(result["signatures"][1]["parameters"],
+                         [{"from": 2, "to": 8, "variadic": False, "documentation": "Parámetro"}])
+
+    def test_ignores_invalid_spans_and_implicit_c_declarations(self):
+        result = signature_help({"signatures": [
+            {"label": "missing() -> int", "parameters": []},
+            {"label": "f(int 😀) -> void", "parameters": [{"label": [2, 7]}]},
+            {"label": "f(int a) -> void", "activeParameter": 4, "parameters": [{"label": [2, 7]}]},
+        ]}, {"missing"})
+        self.assertEqual([entry["label"] for entry in result["signatures"]], ["f(int a) -> void"])
+        self.assertEqual(result["activeSignature"], 0)
+        self.assertIsNone(result["activeParameter"])
+
+    def test_variadic_parameter_remains_active_for_additional_arguments(self):
+        result = signature_help({"activeParameter": 4, "signatures": [
+            {"label": "log(int level, ...) -> void", "parameters": [{"label": [4, 13]}, {"label": [15, 18]}]},
+        ]})
+        self.assertEqual(result["activeParameter"], 1)
+        self.assertTrue(result["signatures"][0]["parameters"][1]["variadic"])
 
 
 if __name__ == "__main__":

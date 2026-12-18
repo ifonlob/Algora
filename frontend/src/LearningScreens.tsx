@@ -550,6 +550,9 @@ export function Settings({ workspace, services, display, onDisplay, onWorkspace,
           Usa Ctrl+Espacio en el editor para pedir sugerencias.</p>
         <label className="check"><input type="checkbox" checked={display.editorAutomatic} disabled={display.editorMode === 'off'}
           onChange={e => onDisplay({ ...display, editorAutomatic: e.target.checked })}/> Sugerencias y diagnósticos automáticos al escribir (según el modo)</label>
+        <label className="check"><input type="checkbox" checked={display.editorParameters}
+          disabled={display.editorMode !== 'full'}
+          onChange={e => onDisplay({ ...display, editorParameters: e.target.checked })}/> Insertar argumentos editables en llamadas Java (Completo)</label>
         <label className="check"><input type="checkbox" checked={display.blind} onChange={e => onDisplay({ ...display, blind: e.target.checked })}/> Modo sin pistas: ocultar conceptos y niveles</label>
       </section>
       <section>

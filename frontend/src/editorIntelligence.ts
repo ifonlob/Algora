@@ -2,14 +2,14 @@ import { acceptCompletion, autocompletion, closeCompletion, pickedCompletion, sn
 import type { Completion, CompletionContext, CompletionResult } from '@codemirror/autocomplete';
 import { linter, setDiagnostics } from '@codemirror/lint';
 import type { Diagnostic } from '@codemirror/lint';
-import { EditorState, EditorView, keymap, Prec, ViewPlugin } from '@uiw/react-codemirror';
+import { EditorSelection, EditorState, EditorView, keymap, Prec, StateEffect, StateField, ViewPlugin } from '@uiw/react-codemirror';
 import type { Text, ViewUpdate } from '@uiw/react-codemirror';
 import { api, ApiError } from './api';
 import type { EditorMode, EditorOperation } from './editorAssistance';
 import type { Language } from './types';
 
 type Range = { from: number; to: number };
-type Edit = Range & { insert: string };
+type Edit = Range & { insert: string; fields?: Range[] };
 type SymbolInfo = { label: string; detail?: string; info?: string; activeParameter?: number };
 type Snapshot = { doc: Text; offset: number };
 type Proposal = Snapshot & { label: string; main: Edit; changes: Edit[] };
@@ -57,6 +57,78 @@ function editOf(item: Record<string, unknown>, code: string): Edit | undefined {
   if (range && typeof item.insert === 'string' && item.insert.length <= 20_000) {
     return { ...range, insert: item.insert.replace(/\r\n?/g, '\n') };
   }
+}
+
+type Placeholders = { ranges: Range[]; active: number };
+const setPlaceholders = StateEffect.define<Placeholders | null>();
+const placeholderState = StateField.define<Placeholders | null>({
+  create: () => null,
+  update(value, transaction) {
+    for (const effect of transaction.effects) {
+      if (effect.is(setPlaceholders)) return effect.value;
+    }
+    if (!value) return value;
+    const ranges = value.ranges.map(range => ({
+      from: transaction.changes.mapPos(range.from, -1),
+      to: transaction.changes.mapPos(range.to, 1),
+    }));
+    const current = ranges[value.active];
+    const selection = transaction.selection;
+    if (!current) return null;
+    if (selection) {
+      const main = selection.ranges[selection.mainIndex];
+      if (main.from <= current.to && main.to >= current.from) {
+        ranges[value.active] = { from: Math.min(current.from, main.from), to: Math.max(current.to, main.to) };
+      } else if (selection.ranges.some(range => range.from < current.from || range.to > current.to)) return null;
+    }
+    return { ranges, active: value.active };
+  },
+});
+function movePlaceholder(view: EditorView, direction: 1 | -1): boolean {
+  const active = view.state.field(placeholderState, false);
+  if (!active) return false;
+  const next = active.active + direction;
+  if (next < 0 || next >= active.ranges.length) {
+    view.dispatch({ effects: setPlaceholders.of(null) });
+    return false;
+  }
+  const range = active.ranges[next];
+  view.dispatch({
+    selection: EditorSelection.range(range.from, range.to),
+    effects: setPlaceholders.of({ ranges: active.ranges, active: next }),
+    scrollIntoView: true,
+  });
+  view.focus();
+  return true;
+}
+
+function callTemplate(main: Edit, code: string, value: unknown) {
+  if (!Array.isArray(value) || value.length > 12 || !/^[\p{L}\p{N}_$]+$/u.test(main.insert)
+      || !value.every(name => typeof name === 'string' && /^[a-zA-Z_$][a-zA-Z_0-9$]{0,63}$/.test(name))) return;
+  let following = main.to;
+  for (;;) {
+    while (following < code.length && /\s/.test(code.charAt(following))) following++;
+    if (code.startsWith('/*', following)) {
+      const end = code.indexOf('*/', following + 2);
+      if (end < 0) return;
+      following = end + 2;
+    } else if (code.startsWith('//', following)) {
+      const end = code.indexOf('\n', following);
+      if (end < 0) return;
+      following = end + 1;
+    } else break;
+  }
+  if ('(<['.includes(code.charAt(following)) && following < code.length) return;
+  const fields: Range[] = [];
+  let offset = main.insert.length + 1;
+  const parts = value.map(name => {
+    const text = name as string;
+    fields.push({ from: offset, to: offset + text.length });
+    offset += text.length + 2;
+    return text;
+  });
+  main.insert = `${main.insert}(${parts.join(', ')})`;
+  main.fields = fields;
 }
 
 function completionEdits(item: Record<string, unknown>, code: string) {
@@ -138,10 +210,15 @@ export function applyProposal(view: EditorView, proposal: Proposal, completion?:
   const { state } = view;
   if (state.readOnly || !matches(view, proposal) || !state.selection.main.empty || state.selection.ranges.length !== 1) return false;
   const changes = state.changes(proposal.changes);
+  const base = changes.mapPos(proposal.main.from, -1);
+  const fields = proposal.main.fields?.map(field => ({ from: base + field.from, to: base + field.to }));
   view.dispatch({
     changes,
-    selection: { anchor: changes.mapPos(proposal.main.from, -1) + proposal.main.insert.length },
+    selection: fields?.length
+      ? EditorSelection.range(fields[0].from, fields[0].to)
+      : { anchor: base + proposal.main.insert.length },
     annotations: completion && pickedCompletion.of(completion),
+    effects: fields?.length ? setPlaceholders.of({ ranges: fields, active: 0 }) : undefined,
     scrollIntoView: true,
     userEvent: 'input.complete',
   });
@@ -154,7 +231,7 @@ export function jumpToRange(view: EditorView, range: Range) {
   view.focus();
 }
 
-export function editorIntelligence(language: Language, mode: EditorMode, automatic: boolean,
+export function editorIntelligence(language: Language, mode: EditorMode, automatic: boolean, parameters: boolean,
   show: (result?: Assistance) => void) {
   const enabled = mode !== 'off';
   const semantic = mode === 'standard' || mode === 'full';
@@ -284,8 +361,13 @@ export function editorIntelligence(language: Language, mode: EditorMode, automat
         const proposal = { ...snapshot, ...edits, label: entry.label };
         const simple = edits.changes.length === 1 && edits.main.from >= (word?.from ?? from) &&
           edits.main.to <= to && edits.main.from <= pos && edits.main.to >= pos && !edits.main.insert.includes('\n');
+        if (simple && mode === 'full' && parameters && language === 'JAVA') {
+          callTemplate(edits.main, code, item.parameters);
+        }
+        const detail = typeof item.origin === 'string' && item.origin
+          ? [entry.detail, item.origin].filter(Boolean).join(' · ') : entry.detail;
         return [{
-          label: entry.label, detail: entry.detail, type: typeof item.type === 'string' ? item.type : undefined,
+          label: entry.label, detail, type: typeof item.type === 'string' ? item.type : undefined,
           info: entry.info,
           apply(editor, completion) {
             if (!matches(editor, proposal) || editor.state.readOnly || !editor.state.selection.main.empty) return;
@@ -311,13 +393,15 @@ export function editorIntelligence(language: Language, mode: EditorMode, automat
 
   return {
     extensions: enabled ? [
+      placeholderState,
       requests,
       autocompletion({
         override: [complete], activateOnTyping: automatic, activateOnTypingDelay: 300,
         interactionDelay: automatic ? 75 : 0, maxRenderedOptions: 20,
       }),
       Prec.high(keymap.of([
-        { key: 'Tab', run: acceptCompletion },
+        { key: 'Tab', run: view => movePlaceholder(view, 1) || acceptCompletion(view) },
+        { key: 'Shift-Tab', run: view => movePlaceholder(view, -1) },
         { key: 'Ctrl-Shift-Space', run(view) {
           if (mode !== 'full' || view.state.readOnly) return false;
           void view.plugin(requests)?.query('signature');

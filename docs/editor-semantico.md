@@ -57,11 +57,48 @@ arrancar el worker: sin ese paso, las primeras consultas en frío perdían
 símbolos (`std::` vacío, `printf` sin include). Las respuestas vacías se
 reintentan una vez dentro del mismo plazo. En el editor no se ofrecen
 sugerencias dentro de comentarios ni de cadenas, ni siquiera los fragmentos
-básicos. Referencia de corpus (42 casos, instancia desechable): recall
-42/42, MRR 0,930, 0 sugerencias prohibidas; latencia por lenguaje en la
-misma sesión: mediana Java 73 ms, C 12 ms, C++ 21 ms (el primer arranque
-de la JVM de análisis tarda ~1,9 s). Cambiar de lenguaje reinicia el
-worker: la primera sugerencia tras el cambio puede tardar ~0,5 s.
+básicos.
+
+## Ranking contextual e inserción
+
+- **Java**: tres niveles de coincidencia — prefijo exacto, prefijo sin
+  distinción de caso y fuzzy por subsecuencia (p. ej. `nI` encuentra
+  `nextInt`, `sI` encuentra `substring`) — y, dentro de cada nivel, el
+  impulso por tipo esperado: se infiere el tipo requerido (retorno,
+  inicializador, asignación o parámetro) y se adelantan los candidatos cuyo
+  tipo producido es asignable. Las referencias a método (`this::go`) y los
+  receptores condicionales se recuperan de árboles con errores.
+- **Imports Java**: índice nombre→cualificado construido una sola vez desde
+  el classpath de plataforma del file manager; `--release 7` sigue acotando
+  qué tipos existen, y se descartan ambiguos o ya importados.
+- **C/C++**: se conserva el orden de clangd, reordenado por nivel de
+  prefijo y tipo de símbolo (funciones antes que constantes: sin esto, las
+  macros `PRI*` tapaban a `printf`). Si ninguna propuesta casa por prefijo
+  con lo tecleado, se repite la petición en la primera letra de la palabra,
+  se filtra por subsecuencia y se ensancha el rango a la palabra completa.
+- **Workers por lenguaje**: se mantiene un worker preparado por lenguaje
+  (con expiración por inactividad); las consultas siguen serializadas por
+  un único cupo. Volver a un lenguaje cuesta ~25 ms frente a ~0,6–1,9 s de
+  reinicio.
+- **Inserción**: aceptar un método o función añade `()` con el cursor
+  dentro, salvo que ya siga un `(`; los cambios múltiples se revisan antes.
+
+Evaluación con `scripts/ci/eval_editor.py` (212 casos deterministas;
+el subconjunto *holdout* usa identificadores propios y no se emplea para
+ajustar): antes/después sobre el mismo corpus congelado — Hit@5
+185→192 de 200, Recall@10 187→192, MRR 0,867→0,885, 0 prohibidas, latencia
+p50 33→22 ms (p95 280→204 ms). El holdout independiente no regresa
+(27/27, MRR 0,963). Limitaciones verificadas: el fuzzy de dos letras
+`pf→printf` en C no lo resuelve clangd (solo devuelve macros) y queda
+fuera; `println` sigue tras las ocho sobrecargas cortas de `print*`;
+con prefijo vacío, `std::` devuelve las 80 propuestas de mayor relevancia.
+
+En modo Completo, con la preferencia de argumentos editables, aceptar un
+método Java inserta sus parámetros como placeholders navegables con Tab y
+Mayús+Tab (sin duplicar una llamada ya abierta). Se evaluó mantener un
+worker por lenguaje, pero la revisión de seguridad lo desaconsejó: tres
+workers vivos triplican el presupuesto agregado y complican el cierre;
+se conserva un único worker reutilizable por lenguaje.
 
 ## Frontera y contrato
 

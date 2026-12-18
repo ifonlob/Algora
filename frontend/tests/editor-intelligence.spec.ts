@@ -197,6 +197,71 @@ test('no sugiere dentro de comentarios ni de cadenas', { tag: '@sin-runner' }, a
   expect(requests).toBe(0);
 });
 
+test('navega por argumentos editables y respeta una llamada existente', { tag: '@sin-runner' }, async ({ page }) => {
+  await setup(page, async route => {
+    const body = route.request().postDataJSON();
+    const from = body.code.lastIndexOf('pri');
+    await route.fulfill({ json: [{ ...completion, from, to: from + 3, parameters: ['primero', 'segundo'] }] });
+  });
+  await page.goto('/#/ajustes');
+  await page.getByLabel('Asistencia del editor').selectOption('full');
+  await page.getByRole('checkbox', { name: /Insertar argumentos editables/ }).check();
+  await page.goto('/#/reto/991');
+  const editor = page.getByRole('textbox', { name: 'Código Java' });
+  await editor.press('Control+End');
+  await editor.press('Control+Space');
+  await expect(page.getByRole('option', { name: /printfSintetico/ })).toBeVisible();
+  await editor.press('Enter');
+  await expect(editor).toContainText('printfSintetico(primero, segundo)');
+  await page.keyboard.press('Tab');
+  await expect.poll(() => page.evaluate(() => getSelection()?.toString())).toBe('segundo');
+  await editor.press('Shift+Tab');
+  await expect.poll(() => page.evaluate(() => getSelection()?.toString())).toBe('primero');
+  await editor.pressSequentially('uno');
+  await expect(editor).toContainText('printfSintetico(uno, segundo)');
+  await page.keyboard.press('Tab');
+  await expect.poll(() => page.evaluate(() => getSelection()?.toString())).toBe('segundo');
+  await editor.press('Control+z');
+  await editor.press('Control+z');
+  await expect(editor).not.toContainText('printfSintetico');
+  await editor.press('Control+y');
+  await editor.press('Control+y');
+  await expect(editor).toContainText('printfSintetico(uno, segundo)');
+  await page.keyboard.press('Tab');
+  await expect.poll(() => editor.innerText()).toContain('\n  printfSintetico(uno, segundo)');
+
+  await editor.fill('pri /* comentario */ (1, 2)');
+  await editor.press('Control+Home');
+  await editor.press('ArrowRight');
+  await editor.press('ArrowRight');
+  await editor.press('ArrowRight');
+  await editor.press('Control+Space');
+  await expect(page.getByRole('option', { name: /printfSintetico/ })).toBeVisible();
+  await editor.press('Enter');
+  await expect(editor).toHaveText('printfSintetico /* comentario */ (1, 2)');
+});
+
+test('Escape cancela los placeholders y Tab vuelve a indentar', { tag: '@sin-runner' }, async ({ page }) => {
+  await setup(page, async route => {
+    await route.fulfill({ json: [{ ...completion, parameters: ['primero', 'segundo'] }] });
+  });
+  await page.goto('/#/ajustes');
+  await page.getByLabel('Asistencia del editor').selectOption('full');
+  await page.getByRole('checkbox', { name: /Insertar argumentos editables/ }).check();
+  await page.goto('/#/reto/991');
+  const editor = page.getByRole('textbox', { name: 'Código Java' });
+  await editor.press('Control+End');
+  await editor.press('Control+Space');
+  await expect(page.getByRole('option', { name: /printfSintetico/ })).toBeVisible();
+  await editor.press('Enter');
+  await expect.poll(() => page.evaluate(() => getSelection()?.toString())).toBe('primero');
+  await editor.press('Escape');
+  await expect.poll(() => page.evaluate(() => getSelection()?.toString())).toBe('');
+  await editor.press('Control+Home');
+  await editor.press('Tab');
+  await expect.poll(() => editor.evaluate(element => /^\s+\/\//.test(element.textContent ?? ''))).toBe(true);
+});
+
 test('mantiene el editor accesible en móvil y usa el analizador del lenguaje seleccionado', { tag: '@sin-runner' }, async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 800 });
   await page.emulateMedia({ colorScheme: 'dark' });

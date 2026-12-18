@@ -408,7 +408,8 @@ function WorkbenchInner({ detail, refresh, importJob, pollImport, id, workspace,
           </details>}
           <div className="editor-area"><Suspense fallback={<LoadState text="Cargando editor…"/>}>
              <CodeEditor key={language} language={language} code={draft.code} theme={display.theme} font={display.font}
-               mode={display.editorMode} automatic={display.editorAutomatic} active={!compact || mobile === 'code'}
+               mode={display.editorMode} automatic={display.editorAutomatic} parameters={display.editorParameters}
+               active={!compact || mobile === 'code'}
                disabled={restoring || applying || previewReview} onChange={draft.edit}/>
           </Suspense></div>
           <div className="editor-foot actions wrap">

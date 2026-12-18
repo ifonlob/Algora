@@ -26,6 +26,7 @@ export interface Display {
   blind: boolean;
   editorMode: EditorMode;
   editorAutomatic: boolean;
+  editorParameters: boolean;
 }
 
 function subscribe(change: () => void) {
@@ -52,7 +53,8 @@ export function App() {
       font: 14, blind: false,
     } as const;
     const saved = stored<Partial<Display> | null>('retolab:display:v1', null);
-    return { ...defaults, ...saved, editorMode: editorMode(saved?.editorMode), editorAutomatic: saved?.editorAutomatic === true };
+    return { ...defaults, ...saved, editorMode: editorMode(saved?.editorMode),
+      editorAutomatic: saved?.editorAutomatic === true, editorParameters: saved?.editorParameters === true };
   });
   const workspaceRequest = useRemote<Workspace>('/workspace');
   const services = useRemote<Services>('/services');

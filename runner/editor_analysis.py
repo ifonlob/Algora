@@ -15,7 +15,7 @@ import uuid
 OPERATIONS = frozenset({"completion", "diagnostics", "hover", "signature", "definition", "references"})
 NATIVE = {"C": ("solution.c", "c", "c17"), "CPP": ("solution.cpp", "cpp", "c++11")}
 MAX_OUTPUT = 512 * 1024
-MAX_RESULTS = 200
+MAX_RESULTS = 80
 TIMEOUT = 6
 JAVA_SOURCE = Path(__file__).with_name("JavaAnalysis.java").resolve()
 TRIPLET = "x86_64-linux-gnu"
@@ -149,32 +149,7 @@ class NativeDocument:
             raise ValueError("Edición LSP fuera de los límites")
         return {**self.range(edit["range"]), "insert": text}
 
-    def word_span(self, offset):
-        """(inicio, fin, prefijo tecleado) de la palabra junto al cursor, en unidades UTF-16."""
-        position = self.position(offset)
-        line = self.lines[position["line"]]
-        column = position["character"]
-        # Columnas UTF-16 por carácter dentro de la línea.
-        columns = [0]
-        for char in line:
-            columns.append(columns[-1] + utf16(char))
-        def char_at(units):
-            index = bisect_right(columns, units) - 1
-            return line[index] if 0 <= index < len(line) else ""
-        def is_word(char):
-            return char == "_" or char.isalnum()
-        start = column
-        while start > 0 and is_word(char_at(start - 1)):
-            start -= 1
-        end = column
-        while end < utf16(line) and is_word(char_at(end)):
-            end += 1
-        base = self.starts[position["line"]]
-        start_char = columns.index(start) if start in columns else 0
-        cursor_char = columns.index(column) if column in columns else start_char
-        return base + start, base + end, line[start_char:cursor_char]
-
-    def completion(self, response, headers, widen=None, typed=""):
+    def completion(self, response, headers):
         kinds = {2: "method", 3: "function", 4: "function", 5: "property", 6: "variable",
                  7: "class", 8: "interface", 9: "namespace", 13: "enum",
                  14: "keyword", 20: "constant", 21: "constant", 22: "type"}
@@ -195,24 +170,11 @@ class NativeDocument:
                 continue
             if any(not self.is_header_insertion(extra, headers) for extra in additional):
                 continue
-            if widen is not None and edit["from"] < widen[1] and edit["to"] > widen[0]:
-                edit = {**edit, "from": widen[0], "to": widen[1]}
             found.append({**edit, "label": item.get("filterText", item["label"].strip())[:120],
                           "type": kinds.get(item.get("kind"), "text"), "detail": item["label"].strip()[:220],
                           "info": documentation(item.get("documentation")), "additional": additional})
             if len(found) == MAX_RESULTS:
                 break
-        if typed:
-            # Reordenar: prefijo antes que fuzzy, y funciones/métodos antes que
-            # constantes (las macros PRI* de <inttypes.h> tapaban a printf).
-            kind_rank = {"method": 0, "function": 0, "class": 1, "interface": 1,
-                         "variable": 2, "property": 2, "enum": 3, "namespace": 4,
-                         "constant": 5, "keyword": 6, "type": 1, "text": 7}
-            def rank(item):
-                label = item["label"]
-                tier = 0 if label.lower().startswith(typed.lower()) else (1 if fuzzy_match(label, typed) else 2)
-                return tier, kind_rank.get(item["type"], 7)
-            found.sort(key=rank)  # estable: conserva el orden de clangd dentro de cada grupo
         return found
 
     @staticmethod
@@ -243,15 +205,6 @@ class NativeDocument:
         return found
 
 
-def fuzzy_match(label, prefix):
-    """Subsecuencia insensible a mayúsculas: `pf` casa con `printf`, `pB` con `push_back`."""
-    matched = 0
-    for char in label.lower():
-        if matched < len(prefix) and char == prefix[matched].lower():
-            matched += 1
-    return matched == len(prefix)
-
-
 def documentation(value):
     if isinstance(value, dict):
         value = value.get("value")
@@ -262,7 +215,8 @@ class EditorAnalysis:
     def __init__(self, sandbox):
         self.sandbox = sandbox
         self.slot = threading.BoundedSemaphore(1)
-        self.workers = {}  # language -> [pipe, started_at, idle_timer, unit]
+        self.worker = None
+        self.idle = None
         clangd = os.environ.get("RETOLAB_CLANGD_HOME")
         self.clangd = Path(clangd).resolve() if clangd else None
 
@@ -303,58 +257,48 @@ class EditorAnalysis:
                 "--ro-bind", f"/usr/lib/gcc/{TRIPLET}", f"/usr/lib/gcc/{TRIPLET}",
                 "--remount-ro", "/", "--", "/tool/bin/clangd", "-j=1",
                 "--resource-dir=/tool/resource", "--enable-config=false", "--background-index=false",
-                "--clang-tidy=false", "--completion-parse=always", "--limit-results=200",
+                "--clang-tidy=false", "--completion-parse=always", "--limit-results=80",
             ]
         return command
 
     def run(self, language, operation, code, offset):
-        # Pool por lenguaje: cambiar de lenguaje ya no destruye el otro worker;
-        # el semáforo del servidor serializa las consultas y cada worker expira
-        # a los 60 s sin uso (30 s tras la última consulta, ver `arm_idle`).
         deadline = time.monotonic() + TIMEOUT
-        entry = self.workers.get(language)
-        if entry is not None and entry[2] is not None:
-            entry[2].cancel()
-            entry[2] = None
+        if self.idle is not None:
+            self.idle.cancel()
         try:
-            if (entry is None or entry[0].process.poll() is not None
-                    or time.monotonic() - entry[1] > 60):
-                if entry is not None:
-                    self.close(language, deadline)
-                entry = self.start(language, deadline)
+            if (self.worker is None or self.worker[0] != language or self.worker[2].process.poll() is not None
+                    or time.monotonic() - self.worker[3] > 60):
+                self.close(deadline)
+                self.start(language, deadline)
             else:
-                entry[0].reset(deadline)
-                entry[1] = time.monotonic()
-            pipe = entry[0]
+                self.worker[2].reset(deadline)
+            pipe = self.worker[2]
             if language == "JAVA":
                 data = code.encode()
                 pipe.write(f"{operation} {offset} {len(data)}\n".encode() + data)
                 return pipe.line()
             return self.native(pipe, language, operation, code, offset)
         except (OSError, ValueError, subprocess.SubprocessError):
-            self.close(language, deadline + 1)
+            self.close(deadline + 1)
             raise
         finally:
-            current = self.workers.get(language)
-            if current is not None:
-                timer = threading.Timer(30, self.expire, args=(language,))
-                timer.daemon = True
-                current[2] = timer
-                timer.start()
+            if self.worker is not None:
+                self.idle = threading.Timer(10, self.expire)
+                self.idle.daemon = True
+                self.idle.start()
 
-    def expire(self, language):
+    def expire(self):
         with self.slot:
-            self.close(language)
+            if self.idle is threading.current_thread():
+                self.close()
 
-    def close(self, language=None, deadline=None):
-        languages = [language] if language else list(self.workers)
-        for lang in languages:
-            entry = self.workers.pop(lang, None)
-            if entry is None:
-                continue
-            pipe, _, timer, unit = entry
-            if timer is not None:
-                timer.cancel()
+    def close(self, deadline=None):
+        if self.idle is not None:
+            self.idle.cancel()
+            self.idle = None
+        if self.worker is not None:
+            _, unit, pipe, _ = self.worker
+            self.worker = None
             try:
                 if pipe.process.poll() is None:
                     if deadline is None:
@@ -379,12 +323,10 @@ class EditorAnalysis:
         process = subprocess.Popen(self.command(unit, language), stdin=subprocess.PIPE,
                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         pipe = AnalysisPipe(process, deadline)
-        entry = [pipe, time.monotonic(), None, unit]
-        self.workers[language] = entry
+        self.worker = language, unit, pipe, time.monotonic()
         self.verify_limits(unit, process, pipe.deadline)
         if language != "JAVA":
             self.initialize_native(pipe, language)
-        return entry
 
     def verify_limits(self, unit, process, deadline):
         while process.poll() is None and time.monotonic() < deadline:
@@ -456,8 +398,6 @@ class EditorAnalysis:
             params["context"] = {"includeDeclaration": True}
         # En frío, el índice de la biblioteca estándar puede no estar listo en la
         # primera respuesta; una segunda consulta sobre el mismo documento ya lo usa.
-        headers = C17_HEADERS if language == "C" else CPP11_HEADERS
-        widen = None
         for attempt in (1, 2):
             pipe.send("textDocument/" + method, params, 2)
             response = pipe.until(lambda message: message.get("id") == 2).get("result")
@@ -465,35 +405,9 @@ class EditorAnalysis:
             if operation != "completion" or items:
                 break
             time.sleep(.3)
-        if operation == "completion":
-            # Fuzzy de rescate: clangd filtra por prefijo; si nada casa con lo
-            # tecleado, se repite en la primera letra y se filtra por subsecuencia.
-            start, end, typed = document.word_span(offset)
-            labels = [i.get("filterText", i["label"].strip()) for i in (response or {}).get("items", [])] \
-                if isinstance(response, dict) else []
-            if len(typed) >= 2 and not any(label.lower().startswith(typed.lower()) for label in labels):
-                pipe.send("textDocument/completion",
-                          {"textDocument": target, "position": document.position(start + 1)}, 2)
-                retry = pipe.until(lambda message: message.get("id") == 2).get("result") or {}
-                kept = [i for i in retry.get("items", [])
-                        if fuzzy_match(i.get("filterText", i["label"].strip()), typed)]
-                def fuzzy_key(item):
-                    label = item.get("filterText", item["label"].strip()).lower()
-                    positions = []
-                    start = 0
-                    for char in typed.lower():
-                        pos = label.find(char, start)
-                        positions.append(pos)
-                        start = pos + 1
-                    span = positions[-1] - positions[0] if positions else 99
-                    return span, len(label), label
-                kept.sort(key=fuzzy_key)
-                if kept:
-                    response = {"items": kept}
-                    widen = (start, end)
         pipe.send("textDocument/didClose", {"textDocument": target})
         if operation == "completion":
-            return document.completion(response, headers, widen, typed)
+            return document.completion(response, C17_HEADERS if language == "C" else CPP11_HEADERS)
         if operation == "signature":
             return [{"label": entry["label"][:600], "info": documentation(entry.get("documentation")),
                      "activeParameter": entry.get("activeParameter", response.get("activeParameter", 0))}

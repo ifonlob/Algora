@@ -1,4 +1,4 @@
-import { acceptCompletion, autocompletion, closeCompletion, pickedCompletion, snippetCompletion } from '@codemirror/autocomplete';
+import { acceptCompletion, autocompletion, closeCompletion, nextSnippetField, pickedCompletion, snippet, snippetCompletion } from '@codemirror/autocomplete';
 import type { Completion, CompletionContext, CompletionResult } from '@codemirror/autocomplete';
 import { linter, setDiagnostics } from '@codemirror/lint';
 import type { Diagnostic } from '@codemirror/lint';
@@ -9,7 +9,7 @@ import type { EditorMode, EditorOperation } from './editorAssistance';
 import type { Language } from './types';
 
 type Range = { from: number; to: number };
-type Edit = Range & { insert: string; cursor?: number };
+type Edit = Range & { insert: string };
 type SymbolInfo = { label: string; detail?: string; info?: string; activeParameter?: number };
 type Snapshot = { doc: Text; offset: number };
 type Proposal = Snapshot & { label: string; main: Edit; changes: Edit[] };
@@ -59,16 +59,30 @@ function editOf(item: Record<string, unknown>, code: string): Edit | undefined {
   }
 }
 
+function callTemplate(main: Edit, code: string, value: unknown) {
+  if (!Array.isArray(value) || value.length > 12 || !/^[\p{L}\p{N}_$]+$/u.test(main.insert)
+      || !value.every(name => typeof name === 'string' && /^[a-zA-Z_$][a-zA-Z_0-9$]{0,63}$/.test(name))) return;
+  let following = main.to;
+  for (;;) {
+    while (following < code.length && /\s/.test(code.charAt(following))) following++;
+    if (code.startsWith('/*', following)) {
+      const end = code.indexOf('*/', following + 2);
+      if (end < 0) return;
+      following = end + 2;
+    } else if (code.startsWith('//', following)) {
+      const end = code.indexOf('\n', following);
+      if (end < 0) return;
+      following = end + 1;
+    } else break;
+  }
+  if ('(<['.includes(code.charAt(following)) && following < code.length) return;
+  const argumentsTemplate = value.map((name, index) => `\${${index + 1}:${name}}`).join(', ');
+  return `${main.insert}(${argumentsTemplate})\${0}`;
+}
+
 function completionEdits(item: Record<string, unknown>, code: string) {
   const main = editOf(item, code);
   if (!main) return;
-  // Inserción inteligente: métodos y funciones reciben `()` con el cursor dentro,
-  // salvo que el texto siguiente ya abra paréntesis (nada de duplicados).
-  if ((item.type === 'method' || item.type === 'function') && /^[\p{L}\p{N}_$]+$/u.test(main.insert)
-      && code.charAt(main.to) !== '(') {
-    main.insert += '()';
-    main.cursor = main.insert.length - 1;
-  }
   const changes = [main];
   if (item.additional != null) {
     if (!Array.isArray(item.additional) || item.additional.length > 30) return;
@@ -147,7 +161,7 @@ export function applyProposal(view: EditorView, proposal: Proposal, completion?:
   const changes = state.changes(proposal.changes);
   view.dispatch({
     changes,
-    selection: { anchor: changes.mapPos(proposal.main.from, -1) + (proposal.main.cursor ?? proposal.main.insert.length) },
+    selection: { anchor: changes.mapPos(proposal.main.from, -1) + proposal.main.insert.length },
     annotations: completion && pickedCompletion.of(completion),
     scrollIntoView: true,
     userEvent: 'input.complete',
@@ -161,7 +175,7 @@ export function jumpToRange(view: EditorView, range: Range) {
   view.focus();
 }
 
-export function editorIntelligence(language: Language, mode: EditorMode, automatic: boolean,
+export function editorIntelligence(language: Language, mode: EditorMode, automatic: boolean, parameters: boolean,
   show: (result?: Assistance) => void) {
   const enabled = mode !== 'off';
   const semantic = mode === 'standard' || mode === 'full';
@@ -291,12 +305,17 @@ export function editorIntelligence(language: Language, mode: EditorMode, automat
         const proposal = { ...snapshot, ...edits, label: entry.label };
         const simple = edits.changes.length === 1 && edits.main.from >= (word?.from ?? from) &&
           edits.main.to <= to && edits.main.from <= pos && edits.main.to >= pos && !edits.main.insert.includes('\n');
+        const template = simple && mode === 'full' && parameters && language === 'JAVA'
+          ? callTemplate(edits.main, code, item.parameters) : undefined;
+        const detail = typeof item.origin === 'string' && item.origin
+          ? [entry.detail, item.origin].filter(Boolean).join(' · ') : entry.detail;
         return [{
-          label: entry.label, detail: entry.detail, type: typeof item.type === 'string' ? item.type : undefined,
+          label: entry.label, detail, type: typeof item.type === 'string' ? item.type : undefined,
           info: entry.info,
           apply(editor, completion) {
             if (!matches(editor, proposal) || editor.state.readOnly || !editor.state.selection.main.empty) return;
-            if (simple) applyProposal(editor, proposal, completion);
+            if (template) snippet(template)(editor, completion, edits.main.from, edits.main.to);
+            else if (simple) applyProposal(editor, proposal, completion);
             else {
               closeCompletion(editor);
               show({ kind: 'review', proposal });
@@ -324,7 +343,7 @@ export function editorIntelligence(language: Language, mode: EditorMode, automat
         interactionDelay: automatic ? 75 : 0, maxRenderedOptions: 20,
       }),
       Prec.high(keymap.of([
-        { key: 'Tab', run: acceptCompletion },
+        { key: 'Tab', run: view => nextSnippetField(view) || acceptCompletion(view) },
         { key: 'Ctrl-Shift-Space', run(view) {
           if (mode !== 'full' || view.state.readOnly) return false;
           void view.plugin(requests)?.query('signature');

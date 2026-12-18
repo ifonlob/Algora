@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """Corpus reproducible de evaluación del autocompletado (sin ajuste en el holdout).
 
-Genera escenarios deterministas por lenguaje. Cada caso: (lang, tag, fuente con |,
-esperado, prohibidos). `holdout` usa identificadores propios distintos de los de
-desarrollo y no debe usarse para ajustar el ranking.
+Cada caso: (lang, tag, fuente con |, esperado, prohibidos).
+El conjunto independiente se lee de editor_holdout.json.
 """
 import argparse
 import json
-import statistics
+import hashlib
+import math
+from pathlib import Path
 import time
 import urllib.error
 import urllib.request
@@ -65,7 +66,7 @@ def java_cases(holdout=False):
         ('fuzzy-nextint', 'class solution { Object f(java.util.Scanner s){ return s.nI|; } }', 'nextInt', []),
         ('expected-int', 'class solution { int f(String s){ return s.le|(); } }', 'length', []),
         ('expected-string', 'class solution { String f(String s){ return s.toS|(); } }', 'toString', []),
-        ('method-ref-context', 'class solution { void f(){ Runnable r = this::go|; } void go(){} }', 'go', []),
+        ('method-ref-incompatible', 'class solution { void f(){ Runnable r = this::go|; } void go(){} }', None, ['go']),
     ]
     return [('JAVA', tag, src, exp, bad) for tag, src, exp, bad in cases]
 
@@ -141,24 +142,28 @@ def cpp_cases(holdout=False):
 
 
 def all_cases():
-    return java_cases(False) + c_cases(False) + cpp_cases(False) + \
-        java_cases(True) + c_cases(True) + cpp_cases(True)
+    original = java_cases() + c_cases() + cpp_cases()
+    perturbed = java_cases(True) + c_cases(True) + cpp_cases(True)
+    return original + [(language, f"{tag}-comentario", "// borrador\n" + source, expected, forbidden)
+                       for language, tag, source, expected, forbidden in perturbed]
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--port', type=int, default=8741)
     parser.add_argument('--holdout-only', action='store_true')
+    parser.add_argument('--json', type=Path, help='Guardar observaciones sin código fuente.')
     args = parser.parse_args()
     cases = all_cases()
     if args.holdout_only:
-        cases = java_cases(True) + c_cases(True) + cpp_cases(True)
+        cases = json.loads(Path(__file__).with_name('editor_holdout.json').read_text())
     lat = {}
     hits5 = hits10 = 0
-    mrr = []
+    reciprocal = 0
     forbidden = 0
     lat_all = []
     per_lang = {}
+    observations = []
     for lang, tag, src, expected, bad in cases:
         pre, post = src.split('|', 1)
         code = pre + post
@@ -169,24 +174,29 @@ def main():
         start = time.monotonic()
         try:
             with urllib.request.urlopen(req, timeout=12) as resp:
-                labels = [i['label'] for i in json.load(resp)]
-        except urllib.error.HTTPError:
-            labels = []
+                proposals = json.load(resp)
+                status = resp.status
+        except urllib.error.HTTPError as error:
+            proposals = []
+            status = error.code
+        labels = [item['label'] for item in proposals]
         ms = (time.monotonic() - start) * 1000
         lat.setdefault(lang, []).append(ms)
         lat_all.append(ms)
         per_lang.setdefault(lang, [0, 0])
         per_lang[lang][1] += 1
+        rank = labels.index(expected) + 1 if expected in labels else 0
+        observations.append({"language": lang, "tag": tag, "rank": rank, "status": status, "ms": round(ms),
+                             "forbidden": [label for label in bad if label in labels]})
         if expected is None:
-            ok = not any(b in labels for b in bad)
+            ok = status == 200 and not any(b in labels for b in bad)
             forbidden += sum(1 for b in bad if b in labels)
             per_lang[lang][0] += ok
             if not ok:
                 print(f'FALLO {lang} {tag}: prohibida presente {labels[:5]}')
             continue
         if expected in labels:
-            rank = labels.index(expected) + 1
-            mrr.append(1 / rank)
+            reciprocal += 1 / rank
             hits5 += rank <= 5
             hits10 += rank <= 10
             per_lang[lang][0] += 1
@@ -198,10 +208,15 @@ def main():
         print(f'{lang}: {got}/{tot}')
     lat_all.sort()
     def pct(p):
-        return lat_all[min(len(lat_all) - 1, int(p * len(lat_all)))]
+        return lat_all[math.ceil(p * len(lat_all)) - 1]
+    checksum = hashlib.sha256(json.dumps(cases, ensure_ascii=False).encode()).hexdigest()
+    print(f'corpus sha256={checksum} HTTP no-200={sum(row["status"] != 200 for row in observations)}')
     print(f'casos={len(cases)} positivos={total_pos} Hit@5={hits5}/{total_pos} Recall@10={hits10}/{total_pos} '
-          f'MRR={statistics.mean(mrr) if mrr else 0:.3f} prohibidas={forbidden}')
+          f'Precision@5 (un objetivo etiquetado)={hits5 / (5 * total_pos):.3f} '
+          f'MRR={reciprocal / total_pos:.3f} prohibidas={forbidden}')
     print(f'latencia ms p50={pct(.5):.0f} p95={pct(.95):.0f} p99={pct(.99):.0f} max={lat_all[-1]:.0f}')
+    if args.json:
+        args.json.write_text(json.dumps({"sha256": checksum, "observations": observations}, indent=2) + "\n")
 
 
 if __name__ == '__main__':

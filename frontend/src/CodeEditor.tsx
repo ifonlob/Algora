@@ -30,9 +30,9 @@ const spanish = EditorState.phrases.of({
 const standardOperations = ['completion', 'diagnostics'] as const;
 const severityNames = { error: 'Error', warning: 'Advertencia', info: 'Información', hint: 'Indicación' };
 
-export default function CodeEditor({ language, code, theme, font, disabled, mode, automatic, active, onChange }: {
+export default function CodeEditor({ language, code, theme, font, disabled, mode, automatic, parameters, active, onChange }: {
   language: Language; code: string; theme: 'light' | 'dark'; font: number; disabled: boolean; onChange: (code: string) => void;
-  mode: EditorMode; automatic: boolean; active: boolean;
+  mode: EditorMode; automatic: boolean; parameters: boolean; active: boolean;
 }) {
   const syntax = use(syntaxFor(language));
   const [operation, setOperation] = useState<EditorOperation>('completion');
@@ -42,8 +42,8 @@ export default function CodeEditor({ language, code, theme, font, disabled, mode
   const effectiveMode = active && !disabled ? mode : 'off';
   const availableOperations = effectiveMode === 'full' ? Object.keys(editorOperations) as EditorOperation[] : standardOperations;
   const action = availableOperations.some(key => key === operation) ? operation : 'completion';
-  const intelligence = useMemo(() => editorIntelligence(language, effectiveMode, automatic, showAssistance),
-    [language, effectiveMode, automatic]);
+  const intelligence = useMemo(() => editorIntelligence(language, effectiveMode, automatic, parameters, showAssistance),
+    [language, effectiveMode, automatic, parameters]);
   const extensions = useMemo(() => [
     syntax,
     spanish,

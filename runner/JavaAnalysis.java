@@ -17,7 +17,9 @@ import java.io.OutputStreamWriter;
 import java.io.Writer;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.util.*;
+import java.util.zip.ZipFile;
 
 /** Analyze submitted source in memory with the Java 7 API. */
 public class JavaAnalysis {
@@ -29,8 +31,7 @@ public class JavaAnalysis {
     private static final int REFERENCES = 80;
     private static final Set<String> OPERATIONS =
             Set.of("completion", "diagnostics", "hover", "signature", "definition", "references");
-    // Índice simple -> cualificados construido una sola vez desde el classpath de
-    // plataforma del file manager; `--release 7` sigue acotando qué tipos existen.
+    // Índice de nombres de las firmas de Java 7 del JDK aislado.
     private static volatile Map<String, List<String>> CLASS_INDEX;
 
     public static void main(String[] args) throws Exception {
@@ -116,11 +117,9 @@ public class JavaAnalysis {
         final Types types;
         final Elements elements;
         final SourcePositions positions;
-        final StandardJavaFileManager manager;
         final List<Diagnostic<? extends JavaFileObject>> messages = new ArrayList<>();
 
         Analysis(JavaCompiler compiler, StandardJavaFileManager manager, String text) throws Exception {
-            this.manager = manager;
             source = new Source(text);
             var file = new SimpleJavaFileObject(URI.create("mem:///solution.java"), JavaFileObject.Kind.SOURCE) {
                 @Override public CharSequence getCharContent(boolean ignoreEncodingErrors) {
@@ -375,15 +374,23 @@ public class JavaAnalysis {
 
     private record Candidate(Element element, TypeMirror type, int tier) {}
 
-    /** 0 prefijo exacto, 1 prefijo sin distinción de caso, 2 fuzzy (subsecuencia), -1 sin coincidencia. */
+    /** Prefijo literal, prefijo sin distinción de caso, iniciales CamelCase, subsecuencia. */
     private static int matchTier(String name, String prefix) {
         if (prefix.isEmpty() || name.startsWith(prefix)) return 0;
         if (name.regionMatches(true, 0, prefix, 0, prefix.length())) return 1;
+        if (prefix.length() < 2) return -1;
+        int initials = 0;
+        for (int i = 0; i < name.length() && initials < prefix.length(); i++) {
+            char current = name.charAt(i);
+            if ((i == 0 || current == '_' || name.charAt(i - 1) == '_' || Character.isUpperCase(current))
+                    && Character.toLowerCase(current) == Character.toLowerCase(prefix.charAt(initials))) initials++;
+        }
+        if (initials == prefix.length()) return 2;
         int matched = 0;
         for (int i = 0; i < name.length() && matched < prefix.length(); i++) {
             if (Character.toLowerCase(name.charAt(i)) == Character.toLowerCase(prefix.charAt(matched))) matched++;
         }
-        return matched == prefix.length() ? 2 : -1;
+        return matched == prefix.length() ? 3 : -1;
     }
 
     private static final class Candidates {
@@ -512,6 +519,7 @@ public class JavaAnalysis {
         Token current = source.identifierAt(offset);
         int from = current == null ? offset : current.from;
         int to = current == null ? offset : current.to;
+        if (source.text.substring(0, from).stripTrailing().endsWith("::")) return List.of();
         String prefix = source.text.substring(from, offset);
         String marker = "__algoraCursor";
         while (source.text.contains(marker)) marker += "_";
@@ -574,40 +582,65 @@ public class JavaAnalysis {
         // (retorno/asignación/argumento) y longitud del nombre. Las sobrecargas
         // de un mismo nombre conservan su orden relativo (sort estable).
         TypeMirror expected = expectedType(analysis, path);
-        var scored = new ArrayList<int[]>();
-        for (var overloads : candidates.names.values()) {
-            for (Candidate candidate : overloads) {
-                Element element = candidate.element;
-                String name = symbolName(element);
-                var result = completion(name, label(element, candidate.type, name), completionKind(element), from, to);
-                String doc = documentation(analysis, element);
-                if (doc != null) result.put("info", doc);
-                int boost = compatible(analysis, candidate, expected) ? 0 : 1;
-                scored.add(new int[]{candidate.tier(), boost, name.length(), overloads.size()});
-                results.add(result);
-                if (results.size() >= COMPLETIONS) break;
-            }
+        Analysis resolved = analysis;
+        boolean constructing = constructorName(path);
+        var ranked = candidates.names.values().stream().flatMap(Collection::stream)
+                .sorted(Comparator.comparingInt(Candidate::tier)
+                        .thenComparing(candidate -> !compatible(resolved, candidate, expected))
+                        .thenComparingInt(candidate -> symbolName(candidate.element()).length())
+                        .thenComparing(candidate -> symbolName(candidate.element())))
+                .limit(COMPLETIONS - results.size()).toList();
+        for (Candidate candidate : ranked) {
             if (results.size() >= COMPLETIONS) break;
+            Element element = candidate.element;
+            String name = symbolName(element);
+            if (constructing && element instanceof TypeElement named && named.asType() instanceof DeclaredType declared
+                    && named.getKind() == ElementKind.CLASS && !named.getModifiers().contains(Modifier.ABSTRACT)) {
+                int previousSize = results.size();
+                for (Element enclosed : named.getEnclosedElements()) {
+                    if (enclosed.getKind() != ElementKind.CONSTRUCTOR
+                            || !analysis.trees.isAccessible(scope, enclosed, declared)) continue;
+                    results.add(describeCompletion(analysis, enclosed, analysis.types.asMemberOf(declared, enclosed),
+                            name, from, to));
+                    if (results.size() >= COMPLETIONS) break;
+                }
+                if (results.size() != previousSize) continue;
+            }
+            results.add(describeCompletion(analysis, element, candidate.type, name, from, to));
         }
-        int header = array != null ? Math.min(2, scored.size() + (results.size() - scored.size())) : 0;
-        int manual = results.size() - scored.size();
-        var order = new ArrayList<Integer>();
-        for (int i = 0; i < scored.size(); i++) order.add(i);
-        order.sort(Comparator.comparingInt((Integer i) -> scored.get(i)[0])
-                .thenComparingInt(i -> scored.get(i)[1])
-                .thenComparingInt(i -> scored.get(i)[2])
-                .thenComparingInt(i -> scored.get(i)[3])
-                .thenComparing(i -> (String) results.get(manual + i).get("label")));
-        var ordered = new ArrayList<Map<String, Object>>();
-        ordered.addAll(results.subList(0, manual));
-        for (int i : order) ordered.add(results.get(manual + i));
-        results.clear();
-        results.addAll(ordered);
         if (!member && !insideImport(path) && prefix.length() >= 2 && Character.isUpperCase(prefix.codePointAt(0))) {
-            addImports(candidates, source, from, to, results);
+            var imports = new ArrayList<Map<String, Object>>();
+            addImports(candidates, source, from, to, imports);
+            results.addAll(imports);
+            results.sort(Comparator.comparingInt(result -> matchTier((String) result.get("label"), prefix)));
         }
         if (results.size() > COMPLETIONS) results.subList(COMPLETIONS, results.size()).clear();
         return results;
+    }
+
+    private static boolean constructorName(TreePath path) {
+        Tree node = path.getLeaf();
+        for (TreePath cursor = path.getParentPath(); cursor != null; cursor = cursor.getParentPath()) {
+            Tree parent = cursor.getLeaf();
+            if (parent instanceof NewClassTree creation) return creation.getIdentifier() == node;
+            if (!(parent instanceof ParameterizedTypeTree generic) || generic.getType() != node) return false;
+            node = parent;
+        }
+        return false;
+    }
+
+    private static Map<String, Object> describeCompletion(Analysis analysis, Element element, TypeMirror type,
+                                                          String name, int from, int to) {
+        var result = completion(name, label(element, type, name), completionKind(element), from, to);
+        String origin = owner(element);
+        if (!origin.isBlank()) result.put("origin", origin);
+        if (element instanceof ExecutableElement method && !method.isVarArgs()) {
+            result.put("parameters", method.getParameters().stream()
+                    .map(parameter -> parameter.getSimpleName().toString()).toList());
+        }
+        String doc = documentation(analysis, element);
+        if (doc != null) result.put("info", doc);
+        return result;
     }
 
     private static boolean compatible(Analysis analysis, Candidate candidate, TypeMirror expected) {
@@ -616,8 +649,7 @@ public class JavaAnalysis {
             TypeMirror produced = candidate.type();
             if (produced instanceof ExecutableType executable) produced = executable.getReturnType();
             if (produced == null || produced.getKind() == TypeKind.ERROR) return false;
-            return analysis.types.isAssignable(produced, expected)
-                    || analysis.types.isAssignable(analysis.types.erasure(produced), analysis.types.erasure(expected));
+            return analysis.types.isAssignable(produced, expected);
         } catch (IllegalArgumentException ignored) {
             return false;
         }
@@ -645,7 +677,9 @@ public class JavaAnalysis {
                         }
                     }
                 } else if (leaf instanceof MethodInvocationTree invocation) {
+                    // Contexto inmediato no resuelto: no ascender a un retorno/asignación exterior.
                     Tree child = childOnPath(path, cursor);
+                    if (invocation.getMethodSelect() == child) continue;
                     int index = invocation.getArguments().indexOf(child);
                     Element element = analysis.trees.getElement(cursor);
                     if (index >= 0 && element instanceof ExecutableElement executable
@@ -653,6 +687,7 @@ public class JavaAnalysis {
                             && index < type.getParameterTypes().size()) {
                         return type.getParameterTypes().get(index);
                     }
+                    return null;
                 } else if (leaf instanceof NewClassTree creation) {
                     Tree child = childOnPath(path, cursor);
                     int index = creation.getArguments().indexOf(child);
@@ -662,6 +697,13 @@ public class JavaAnalysis {
                             && index < type.getParameterTypes().size()) {
                         return type.getParameterTypes().get(index);
                     }
+                    return null;
+                } else if (leaf instanceof IfTree branch && branch.getCondition() == childOnPath(path, cursor)
+                        || leaf instanceof WhileLoopTree loop && loop.getCondition() == childOnPath(path, cursor)
+                        || leaf instanceof ConditionalExpressionTree ternary && ternary.getCondition() == childOnPath(path, cursor)) {
+                    return analysis.types.getPrimitiveType(TypeKind.BOOLEAN);
+                } else if (!(leaf instanceof ParenthesizedTree || leaf instanceof ConditionalExpressionTree)) {
+                    return null;
                 }
             }
         } catch (IllegalArgumentException ignored) {
@@ -694,17 +736,6 @@ public class JavaAnalysis {
                 return super.visitMemberSelect(node, ignored);
             }
 
-            @Override public Void visitMemberReference(MemberReferenceTree node, Void ignored) {
-                // El nombre no es un IdentifierTree: se localiza por posición del marcador.
-                if (!member && node.getName().contentEquals(marker)) {
-                    int start = Math.max(0, analysis.start(node));
-                    int end = Math.min(analysis.source.text.length(), analysis.end(node));
-                    if (analysis.source.text.indexOf(marker, start) == from && from < end) {
-                        matches.add(getCurrentPath());
-                    }
-                }
-                return super.visitMemberReference(node, ignored);
-            }
         }.scan(analysis.unit, null);
         return matches.isEmpty() ? null : matches.get(0);
     }
@@ -729,13 +760,14 @@ public class JavaAnalysis {
         }
         if (insertAt < 0 || insertAt >= from || insertAt > original.text.length()) return;
         var typesByName = new TreeMap<String, List<TypeElement>>();
-        for (var entry : classIndex(analysis.manager).entrySet()) {
+        if (results.size() >= COMPLETIONS) return;
+        for (var entry : classIndex().entrySet()) {
             String name = entry.getKey();
             if (!name.startsWith(candidates.prefix) || candidates.names.containsKey("type:" + name)) continue;
             for (String qualified : entry.getValue()) {
                 TypeElement type = analysis.elements.getTypeElement(qualified);
                 if (type == null || !isSymbol(type)) continue;  // Fuera del perfil --release 7.
-                if (type.getEnclosingElement() instanceof PackageElement
+                if (type.getModifiers().contains(Modifier.PUBLIC) && type.getEnclosingElement() instanceof PackageElement
                         && analysis.trees.isAccessible(candidates.scope, type)) {
                     typesByName.computeIfAbsent(name, ignored -> new ArrayList<>()).add(type);
                 }
@@ -766,28 +798,26 @@ public class JavaAnalysis {
         }
     }
 
-    /** Índice nombre-simple -> cualificados desde el classpath de plataforma (una vez por JVM). */
-    private static Map<String, List<String>> classIndex(StandardJavaFileManager manager) {
+    /** Lee solo nombres; javac confirma los tipos usando --release 7 antes de sugerirlos. */
+    private static Map<String, List<String>> classIndex() {
         var index = CLASS_INDEX;
         if (index != null) return index;
         synchronized (JavaAnalysis.class) {
             if (CLASS_INDEX != null) return CLASS_INDEX;
             var built = new TreeMap<String, List<String>>();
-            try {
-                var location = StandardLocation.PLATFORM_CLASS_PATH;
-                for (JavaFileObject file : manager.list(location, "", Set.of(JavaFileObject.Kind.CLASS), true)) {
-                    String binary;
-                    try {
-                        binary = manager.inferBinaryName(location, file);
-                    } catch (IllegalArgumentException ignored) {
-                        continue;
-                    }
-                    if (binary.contains("$")) continue;
+            try (var symbols = new ZipFile(Path.of(System.getProperty("java.home"), "lib", "ct.sym").toFile())) {
+                var entries = symbols.entries();
+                while (entries.hasMoreElements()) {
+                    String[] path = entries.nextElement().getName().split("/", 3);
+                    if (path.length != 3 || !path[0].contains("7") || !path[2].endsWith(".sig")
+                            || !path[2].contains("/") || path[2].contains("$") || path[2].endsWith("-info.sig")) continue;
+                    String binary = path[2].substring(0, path[2].length() - 4).replace('/', '.');
                     String simple = binary.substring(binary.lastIndexOf('.') + 1);
-                    built.computeIfAbsent(simple, ignored -> new ArrayList<>()).add(binary);
+                    var names = built.computeIfAbsent(simple, ignored -> new ArrayList<>());
+                    if (!names.contains(binary)) names.add(binary);
                 }
             } catch (IOException ignored) {
-                // Sin índice: no se ofrecen imports automáticos.
+                return Map.of();
             }
             built.values().forEach(java.util.Collections::sort);
             CLASS_INDEX = built;

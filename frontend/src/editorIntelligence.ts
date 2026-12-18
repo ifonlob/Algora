@@ -68,17 +68,22 @@ const placeholderState = StateField.define<Placeholders | null>({
       if (effect.is(setPlaceholders)) return effect.value;
     }
     if (!value) return value;
-    const ranges = value.ranges.map(range => rangeFrom(EditorSelection.range(range.from, range.to).map(transaction.changes)));
+    const ranges = value.ranges.map(range => ({
+      from: transaction.changes.mapPos(range.from, -1),
+      to: transaction.changes.mapPos(range.to, 1),
+    }));
     const current = ranges[value.active];
     const selection = transaction.selection;
-    if (!current || (selection && selection.ranges.some(range =>
-      range.from < current.from || range.to > current.to))) return null;
+    if (!current) return null;
+    if (selection) {
+      const main = selection.ranges[selection.mainIndex];
+      if (main.from <= current.to && main.to >= current.from) {
+        ranges[value.active] = { from: Math.min(current.from, main.from), to: Math.max(current.to, main.to) };
+      } else if (selection.ranges.some(range => range.from < current.from || range.to > current.to)) return null;
+    }
     return { ranges, active: value.active };
   },
 });
-function rangeFrom(range: { from: number; to: number }): Range {
-  return { from: range.from, to: range.to };
-}
 function movePlaceholder(view: EditorView, direction: 1 | -1): boolean {
   const active = view.state.field(placeholderState, false);
   if (!active) return false;

@@ -145,15 +145,24 @@ function signatureReply(name: string, activeParameter = 0) {
 
 test('descarta firmas de snapshots anteriores y mantiene Escape durante la edición', { tag: '@sin-runner' }, async ({ page }) => {
   let release!: () => void;
+  let releaseCurrent!: () => void;
+  let releaseCompletion!: () => void;
   const held = new Promise<void>(resolve => { release = resolve; });
+  const heldCurrent = new Promise<void>(resolve => { releaseCurrent = resolve; });
+  const heldCompletion = new Promise<void>(resolve => { releaseCompletion = resolve; });
   await setup(page, async route => {
     const input = route.request().postDataJSON();
+    if (input.operation === 'completion') {
+      await heldCompletion;
+      return route.fulfill({ json: [] }).catch(() => undefined);
+    }
     if (input.operation !== 'signature') return route.fulfill({ json: [] });
     const before = input.code.slice(0, input.offset).trimEnd();
     if (before.endsWith('outer(')) {
       await held;
       return route.fulfill({ json: signatureReply('obsoleta') });
     }
+    if (before.endsWith('inner(1,')) await heldCurrent;
     return route.fulfill({ json: signatureReply(before.includes('inner(') && !before.endsWith(')') ? 'inner' : 'outer',
       Number(before.endsWith(','))) });
   });
@@ -164,8 +173,13 @@ test('descarta firmas de snapshots anteriores y mantiene Escape durante la edici
       && request.postDataJSON().operation === 'signature' && request.postDataJSON().code.trimEnd().endsWith('outer('));
     await editor.fill('class A { void f(){ outer(');
     await first;
+    const next = page.waitForRequest(request => request.url().endsWith('/editor/analyze')
+      && request.postDataJSON().operation === 'signature' && request.postDataJSON().code.includes('inner(1,'));
     await page.keyboard.insertText('inner(1,');
     release();
+    await next;
+    await expect(help).toHaveCount(0);
+    releaseCurrent();
     await expect(help).toContainText('inner(');
     await expect(help.locator('mark')).toHaveText('int b');
     await expect(page.getByText('obsoleta', { exact: false })).toHaveCount(0);
@@ -174,8 +188,13 @@ test('descarta firmas de snapshots anteriores y mantiene Escape durante la edici
     await expect(help.locator('mark')).toHaveText('long a');
     await help.getByRole('button', { name: 'Sobrecarga anterior' }).click();
     await expect(help.locator('mark')).toHaveText('int b');
+    const completionRequest = page.waitForRequest(request => request.url().endsWith('/editor/analyze')
+      && request.postDataJSON().operation === 'completion');
+    await editor.press('Control+Space');
+    await completionRequest;
     await editor.press('Escape');
     await expect(help).toHaveCount(0);
+    releaseCompletion();
     await page.keyboard.insertText('2');
     await expect(help).toHaveCount(0);
     await query(page, 'signature');
@@ -184,7 +203,11 @@ test('descarta firmas de snapshots anteriores y mantiene Escape durante la edici
     await expect(help).toContainText('outer(');
     await page.keyboard.insertText(')');
     await expect(help).toHaveCount(0);
-  } finally { release(); }
+  } finally {
+    release();
+    releaseCurrent();
+    releaseCompletion();
+  }
 });
 
 test('una respuesta de un lenguaje anterior no reemplaza la firma visible', { tag: '@sin-runner' }, async ({ page }) => {

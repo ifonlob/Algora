@@ -414,7 +414,7 @@ export function editorIntelligence(language: Language, mode: EditorMode, automat
           { kind: 'status', message: 'No hay firmas disponibles en esta llamada.' });
       } catch (error) {
         if (!current()) return;
-        if (error instanceof ApiError && error.status === 429 && retries < 3) {
+        if (error instanceof ApiError && error.status === 429 && retries < 5) {
           this.scheduleSignature(open, explicit, 200 * (retries + 1), retries + 1);
         } else {
           if (!(error instanceof ApiError && error.status === 429)) deferAutomatic(error);
@@ -508,7 +508,16 @@ export function editorIntelligence(language: Language, mode: EditorMode, automat
     extensions: enabled ? [
       placeholderState,
       requests,
-      ...(mode === 'full' ? [signatureState] : []),
+      ...(mode === 'full' ? [
+        signatureState,
+        // Autocomplete also binds Escape at the highest precedence, even
+        // while a request is pending and no dropdown has appeared yet.
+        Prec.highest(keymap.of([{ key: 'Escape', run(view) {
+          if (!view.plugin(requests)?.closeSignature()) return false;
+          closeCompletion(view);
+          return true;
+        } }])),
+      ] : []),
       autocompletion({
         override: [complete], activateOnTyping: automatic, activateOnTypingDelay: 300,
         interactionDelay: automatic ? 75 : 0, maxRenderedOptions: 20,
@@ -518,11 +527,6 @@ export function editorIntelligence(language: Language, mode: EditorMode, automat
         { key: 'Shift-Tab', run: view => movePlaceholder(view, -1) },
         { key: 'Alt-PageUp', run: view => moveSignature(view, -1) },
         { key: 'Alt-PageDown', run: view => moveSignature(view, 1) },
-        { key: 'Escape', run(view) {
-          if (mode !== 'full' || !view.plugin(requests)?.closeSignature()) return false;
-          closeCompletion(view);
-          return true;
-        } },
         { key: 'Ctrl-Shift-Space', run(view) {
           if (mode !== 'full' || view.state.readOnly) return false;
           void view.plugin(requests)?.query('signature');

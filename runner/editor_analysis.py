@@ -211,6 +211,29 @@ def documentation(value):
     return value[:1200] if isinstance(value, str) else ""
 
 
+def signature_spans(label, items):
+    spans = [item.get("label") for item in items]
+    if not spans or not all(isinstance(span, str) for span in spans):
+        return spans
+    # Keep the existing LSP negotiation used for completion. In that mode
+    # clangd supplies each exact parameter label instead of its offsets.
+    # Verify the whole argument list, rather than searching for loose
+    # substrings (which can also occur in names, return types or defaults).
+    joined = ", ".join(spans)
+    declaration, delimiter, _ = label.rpartition(") -> ")
+    declaration = declaration + ")" if delimiter else label
+    if not declaration.endswith((f"({joined})", "{" + joined + "}")):
+        return spans  # Unverifiable labels fail the span validation below.
+    argument_start = len(declaration) - len(joined) - 1
+    offset = utf16(declaration[:argument_start])
+    ranges = []
+    for text in spans:
+        end = offset + utf16(text)
+        ranges.append([offset, end])
+        offset = end + 2
+    return ranges
+
+
 def signature_help(response, implicit_names=()):
     response = response or {}
     entries = response.get("signatures", [])
@@ -234,8 +257,8 @@ def signature_help(response, implicit_names=()):
         encoded = label.encode("utf-16-le")
         parameters = []
         end = 0
-        for item in entry.get("parameters", []):
-            span = item.get("label")
+        items = entry.get("parameters", [])
+        for item, span in zip(items, signature_spans(label, items), strict=True):
             if not (isinstance(span, list) and len(span) == 2 and
                     all(type(pos) is int for pos in span) and end <= span[0] < span[1] <= len(encoded) // 2):
                 break
@@ -403,14 +426,7 @@ class EditorAnalysis:
     def initialize_native(pipe, language):
         _, _, standard = NATIVE[language]
         pipe.send("initialize", {
-            "rootUri": "file:///work", "capabilities": {
-                "general": {"positionEncodings": ["utf-16"]},
-                "textDocument": {"signatureHelp": {"signatureInformation": {
-                    "documentationFormat": ["plaintext"],
-                    "parameterInformation": {"labelOffsetSupport": True},
-                    "activeParameterSupport": True,
-                }}},
-            },
+            "rootUri": "file:///work", "capabilities": {"general": {"positionEncodings": ["utf-16"]}},
             "initializationOptions": {"fallbackFlags": [f"-std={standard}", "-xc++" if language == "CPP" else "-xc"]},
         }, 1)
         if "result" not in pipe.until(lambda message: message.get("id") == 1):

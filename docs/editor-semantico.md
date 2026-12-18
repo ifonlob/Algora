@@ -177,8 +177,10 @@ puede suministrarlos. La documentación se muestra como texto.
   para especializar los métodos genéricos. En código incompleto puede
   mostrar la declaración genérica; la recuperación local de javac no
   siempre conserva la llamada ante errores sintácticos múltiples.
-- **C y C++:** clangd 20.1.8 aporta la firma, la selección, los rangos y
-  los comentarios que puede extraer. Expone declaradores completos en la
+- **C y C++:** clangd 20.1.8 aporta la firma, la selección, las etiquetas
+  de los parámetros y los comentarios que puede extraer. Se conserva la
+  negociación LSP del autocompletado; solo se calculan rangos cuando las
+  etiquetas encajan exactamente en la lista de parámetros. Expone declaradores completos en la
   etiqueta, sin separar nombre y tipo de cada parámetro. La ayuda cubre
   prototipos, punteros y variádicas en C, y métodos, constructores,
   namespaces, templates y STL en C++. Un tipo dependiente puede aparecer

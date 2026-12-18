@@ -76,6 +76,18 @@ class SignatureHelpTest(unittest.TestCase):
         self.assertEqual(result["activeParameter"], 1)
         self.assertTrue(result["signatures"][0]["parameters"][1]["variadic"])
 
+    def test_derives_offsets_from_exact_string_labels_in_order(self):
+        result = signature_help({"activeParameter": 1, "signatures": [
+            {"label": "f(int, int) -> void", "parameters": [{"label": "int"}, {"label": "int"}]},
+            {"label": "wrong(int prefix) -> void", "parameters": [{"label": "int"}]},
+            {"label": "operator()(void (*cb)(int), int 😀) -> int",
+             "parameters": [{"label": "void (*cb)(int)"}, {"label": "int 😀"}]},
+        ]})
+        self.assertEqual(len(result["signatures"]), 2)
+        self.assertEqual(result["activeParameter"], 1)
+        self.assertEqual([(p["from"], p["to"]) for p in result["signatures"][0]["parameters"]], [(2, 5), (7, 10)])
+        self.assertEqual(result["signatures"][1]["parameters"][1]["to"], 34)
+
 
 if __name__ == "__main__":
     unittest.main()

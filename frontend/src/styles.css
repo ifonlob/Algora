@@ -384,6 +384,40 @@ tbody td { color: var(--muted); }
 .editor-assistance-result ul { margin-block: var(--space-2); padding-inline-start: var(--space-5); }
 .editor-assistance-result li + li { margin-block-start: var(--space-2); }
 .editor-assistance-result pre { margin: 0; white-space: pre-wrap; background: var(--surface); padding: var(--space-1); }
+
+.editor .cm-tooltip.cm-signature-help {
+  max-inline-size: min(34rem, calc(100vw - 2rem));
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--ink);
+  font: var(--small)/1.4 var(--sans);
+  box-shadow: 0 4px 14px rgb(15 29 51 / 15%);
+  overflow-wrap: anywhere;
+}
+.cm-signature-help code { white-space: pre-wrap; }
+.cm-signature-help p { margin: var(--space-1) 0 0; }
+.cm-signature-detail { color: var(--muted); }
+.cm-signature-doc { max-block-size: 4.5em; overflow: auto; white-space: pre-wrap; }
+.cm-signature-active {
+  background: var(--tint);
+  color: var(--ink);
+  font-weight: var(--weight-title);
+  text-decoration: underline;
+  text-decoration-color: var(--primary);
+}
+.cm-signature-controls:not([hidden]) { display: flex; align-items: center; gap: var(--space-2); margin-block-end: var(--space-1); }
+.cm-signature-controls button {
+  min-inline-size: 1.5rem;
+  min-block-size: 1.5rem;
+  padding: 0;
+  border: 1px solid var(--control-line);
+  border-radius: var(--control-radius);
+  background: var(--inset);
+  color: var(--ink);
+  cursor: pointer;
+}
 .editor .cm-tooltip { background: var(--inset); color: var(--ink); border-color: var(--line-strong); }
 .editor .cm-tooltip-autocomplete > ul > li[aria-selected='true'] { background: var(--tint); color: var(--ink); }
 .editor .cm-completionInfo { white-space: pre-wrap; overflow-wrap: anywhere; }

@@ -105,7 +105,7 @@ se conserva un único worker reutilizable por lenguaje.
 `POST /api/v1/editor/analyze` admite solo `language`, `code`, `operation` y
 `offset` (UTF-16, fin de línea LF). El máximo es 64 KiB de fuente UTF-8.
 Las operaciones son `completion`, `diagnostics`, `hover`, `signature`,
-`definition` y `references`. La respuesta es un array acotado: propuesta
+`definition` y `references`. Salvo `signature`, la respuesta es un array acotado: propuesta
 con rango y texto, diagnóstico con rango/severidad, ayuda textual o rango
 del documento actual. El navegador no envía URIs, flags, rutas ni comandos.
 Un resultado no disponible devuelve un error local; no se guarda el texto
@@ -121,3 +121,119 @@ están montados. clangd no admite configuración del usuario, indexación en
 segundo plano ni ejecución de drivers externos. Java solo analiza: no carga
 procesadores ni genera clases del estudiante. Un fallo reinicia el worker;
 el tiempo máximo de la unidad también cubre una muerte del supervisor.
+
+## Ayuda de firma
+
+En modo **Completo**, la opción de asistencia automática abre la ayuda
+sobre una llamada resoluble. El cursor permanece en el editor. Se puede
+invocar con **Ctrl+Mayús+Espacio** o **Firma → Consultar**; **Alt+RePág**
+y **Alt+AvPág** (o los dos botones de la tarjeta) recorren las sobrecargas.
+El argumento activo se subraya y se identifica para los lectores de pantalla.
+**Escape** cierra la ayuda de firma y cualquier lista de completado abierta.
+La ayuda no vuelve a abrirse en esa llamada hasta volver a entrar o
+invocarla manualmente. Tab y Mayús+Tab conservan la navegación de
+argumentos editables. La tarjeta usa el posicionamiento adaptable de
+CodeMirror y puede mostrarse debajo del cursor si no hay espacio arriba.
+
+La respuesta de `signature` es un `SignatureHelp`:
+
+```ts
+type SignatureHelp = {
+  signatures: {
+    label: string;
+    name?: string;
+    detail?: string;
+    returnType?: string;
+    documentation?: string;
+    parameters: {
+      from: number; to: number;
+      name?: string; type?: string;
+      documentation?: string; variadic?: boolean;
+    }[];
+    activeParameter?: number;
+  }[];
+  activeSignature?: number;
+  activeParameter?: number | null;
+};
+```
+
+Los índices empiezan en cero. Cada intervalo `[from, to)` mide unidades
+UTF‑16 en **la etiqueta de su propia firma**, no en el documento. El
+`activeParameter` superior corresponde a `activeSignature`; el de cada
+firma permite navegar sin volver a consultar. En una firma sin argumento
+activo se omite el índice o se devuelve `null`. Sin resultado:
+`{"signatures":[]}`. Se devuelven hasta 12 firmas, con etiquetas de hasta
+900 unidades UTF‑16. Los campos opcionales se omiten cuando el motor no
+puede suministrarlos. La documentación se muestra como texto.
+
+**Resolución y límites:**
+
+- **Java:** JavacTask usa las declaraciones, el alcance y los tipos del
+  perfil Java 7. Lee Javadoc presente en la fuente; `ct.sym` no incluye
+  Javadoc y javac puede exponer nombres posicionales (`arg0`, etc.) para
+  parámetros de biblioteca. Incluye métodos estáticos, de instancia,
+  heredados, constructores, métodos genéricos y variádicas. Usa el árbol
+  atribuido para contar argumentos y, en llamadas completas resolubles,
+  para especializar los métodos genéricos. En código incompleto puede
+  mostrar la declaración genérica; la recuperación local de javac no
+  siempre conserva la llamada ante errores sintácticos múltiples.
+- **C y C++:** clangd 20.1.8 aporta la firma, la selección, los rangos y
+  los comentarios que puede extraer. Expone declaradores completos en la
+  etiqueta, sin separar nombre y tipo de cada parámetro. La ayuda cubre
+  prototipos, punteros y variádicas en C, y métodos, constructores,
+  namespaces, templates y STL en C++. Un tipo dependiente puede aparecer
+  tal como se declara (`T`, `value_type`). Los punteros C pueden tener
+  etiquetas sin nombre; los constructores no tienen tipo de retorno.
+  Cuando clangd señala una declaración implícita de C, se descarta la
+  firma de recuperación del mismo nombre y sin parámetros. Las macros,
+  la inicialización de C++ con llaves y las APIs que el perfil no puede
+  resolver quedan fuera de la garantía. La disponibilidad de documentación
+  de biblioteca depende de las cabeceras instaladas. C17 y la biblioteca
+  C++11 local siguen siendo aproximaciones del juez.
+- **Instantáneas:** el árbol incremental de CodeMirror identifica el
+  paréntesis y delimita llamadas anidadas, literales y comentarios; el
+  motor resuelve la firma y el argumento. Las solicitudes automáticas
+  tienen una espera de 180 ms. No se pinta una respuesta de otra posición,
+  edición, lenguaje o sesión. En una sesión se espera que termine la
+  consulta de firma anterior antes de enviar otra, para no competir por
+  el cupo con una consulta que el servidor ya está ejecutando. El
+  autocompletado pendiente tiene prioridad sobre una firma automática
+  nueva y los diagnósticos automáticos ceden el turno. El worker sigue
+  siendo único y conserva los límites de la sección anterior.
+
+### Evaluación reproducible
+
+Con una instancia desechable y clangd configurado, ejecutar en serie (sin
+otros editores consultando la instancia):
+
+```sh
+python3 scripts/ci/verify_editor.py --port 25362
+python3 scripts/ci/eval_signatures.py --port 25362 --rounds 2 --json firmas.json
+python3 scripts/ci/eval_editor.py --port 25362 --json completado.json
+python3 scripts/ci/eval_editor.py --port 25362 --holdout-only --json completado-holdout.json
+```
+
+Cuando caduque el último worker, ejecutar
+`python3 scripts/ci/check_signature_worker.py --port 25362`. Comprueba los
+límites efectivos del cgroup, la reutilización en 60 consultas por
+lenguaje, 18 arrancadas alternando perfiles y el cierre por inactividad.
+
+`scripts/ci/editor_signatures.json` versiona 36 casos de desarrollo;
+`scripts/ci/editor_signatures_holdout.json` contiene 21 casos distintos.
+Se miden la firma seleccionada, el parámetro activo condicionado a la
+firma correcta, las sobrecargas etiquetadas, negativos, código incompleto
+y firmas inesperadas. Las etiquetas ambiguas admiten más de una selección
+semánticamente válida. Cada caso alterna de lenguaje para arrancar un
+worker frío y se repite tres veces en el mismo worker para medir el
+camino caliente. Las latencias son del endpoint local; no incluyen la
+espera de 180 ms del editor. La prueba Playwright `editor-real.spec.ts`
+verifica ambos temas con `RETOLAB_E2E_URL` y
+`ALGORA_EDITOR_E2E_GENERATION` apuntando al cuaderno desechable.
+
+Objetivos para este corpus: ≥95 % de firmas y argumentos correctos por
+lenguaje en ambos conjuntos, todas las sobrecargas requeridas, ≥90 % de
+incompletas y cero firmas incorrectas. Presupuesto p95 local caliente:
+200 ms Java, 100 ms C, 350 ms C++; frío: 3.000, 500 y 1.200 ms,
+respectivamente, en la máquina de referencia (sin carga concurrente).
+Los corpus congelados de autocompletado de la PR #89 se reejecutan sin
+cambiar casos ni etiquetas.

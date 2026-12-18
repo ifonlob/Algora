@@ -85,14 +85,20 @@ básicos.
 
 Evaluación con `scripts/ci/eval_editor.py` (212 casos deterministas;
 el subconjunto *holdout* usa identificadores propios y no se emplea para
-ajustar): antes/después — Hit@5 185→198 de 202, recall de presencia
-202/202, 0 prohibidas, latencia p50 30→18 ms. El MRR baja de 0,907 a 0,898
-por los nuevos aciertos fuzzy, que entran en posiciones bajas: es el coste
-de recuperarlos, no una regresión de los casos ya cubiertos. Limitaciones
-verificadas: `println` tras `print*` (8 sobrecargas cortas) y el fuzzy de
-dos letras `pf→printf` en C quedan fuera del top-5 (presentes en la lista);
-con prefijo vacío, `std::` devuelve las 200 propuestas de mayor relevancia
-de clangd.
+ajustar): antes/después sobre el mismo corpus congelado — Hit@5
+185→192 de 200, Recall@10 187→192, MRR 0,867→0,885, 0 prohibidas, latencia
+p50 33→22 ms (p95 280→204 ms). El holdout independiente no regresa
+(27/27, MRR 0,963). Limitaciones verificadas: el fuzzy de dos letras
+`pf→printf` en C no lo resuelve clangd (solo devuelve macros) y queda
+fuera; `println` sigue tras las ocho sobrecargas cortas de `print*`;
+con prefijo vacío, `std::` devuelve las 80 propuestas de mayor relevancia.
+
+En modo Completo, con la preferencia de argumentos editables, aceptar un
+método Java inserta sus parámetros como placeholders navegables con Tab y
+Mayús+Tab (sin duplicar una llamada ya abierta). Se evaluó mantener un
+worker por lenguaje, pero la revisión de seguridad lo desaconsejó: tres
+workers vivos triplican el presupuesto agregado y complican el cierre;
+se conserva un único worker reutilizable por lenguaje.
 
 ## Frontera y contrato
 

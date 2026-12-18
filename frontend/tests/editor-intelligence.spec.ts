@@ -213,7 +213,7 @@ test('navega por argumentos editables y respeta una llamada existente', { tag: '
   await expect(page.getByRole('option', { name: /printfSintetico/ })).toBeVisible();
   await editor.press('Enter');
   await expect(editor).toContainText('printfSintetico(primero, segundo)');
-  await editor.press('Tab');
+  await page.keyboard.press('Tab');
   await expect.poll(() => page.evaluate(() => getSelection()?.toString())).toBe('segundo');
   await editor.press('Shift+Tab');
   await expect.poll(() => page.evaluate(() => getSelection()?.toString())).toBe('primero');

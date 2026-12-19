@@ -7,6 +7,9 @@ import { applyProposal, editorIntelligence, jumpToRange } from './editorIntellig
 import type { Assistance } from './editorIntelligence';
 import type { DiagnosticReport } from './editorDiagnostics';
 import EditorProblems from './EditorProblems';
+import EditorQuickFixes from './EditorQuickFixes';
+import { applyCodeAction } from './editorQuickFix';
+import type { QuickFixReport } from './editorQuickFix';
 import { languages } from './languages';
 import type { Language } from './types';
 
@@ -40,6 +43,8 @@ export default function CodeEditor({ language, code, theme, font, disabled, mode
   const [assistance, showAssistance] = useState<Assistance>();
   const [problemsOpen, setProblemsOpen] = useState(false);
   const [diagnostics, setDiagnostics] = useState<DiagnosticReport>({ kind: 'idle' });
+  const [quickFixesOpen, setQuickFixesOpen] = useState(false);
+  const [quickFixReport, setQuickFixReport] = useState<QuickFixReport>({ kind: 'idle' });
   const editor = useRef<EditorView>(null);
   const review = useRef<HTMLHeadingElement>(null);
   const effectiveMode = active && !disabled ? mode : 'off';
@@ -47,7 +52,7 @@ export default function CodeEditor({ language, code, theme, font, disabled, mode
   const availableOperations = effectiveMode === 'full' ? Object.keys(editorOperations) as EditorOperation[] : standardOperations;
   const action = availableOperations.some(key => key === operation) ? operation : 'completion';
   const intelligence = useMemo(() => editorIntelligence(language, effectiveMode, automatic, parameters, showAssistance,
-    setDiagnostics, () => setProblemsOpen(true)),
+    setDiagnostics, () => setProblemsOpen(true), setQuickFixReport, () => setQuickFixesOpen(true)),
     [language, effectiveMode, automatic, parameters]);
   const extensions = useMemo(() => [
     syntax,
@@ -55,8 +60,8 @@ export default function CodeEditor({ language, code, theme, font, disabled, mode
     EditorView.contentAttributes.of({
       'aria-label': `Código ${languages[language].label}`, spellcheck: 'false',
       ...(effectiveMode !== 'off' ? { 'aria-keyshortcuts': effectiveMode === 'full'
-        ? 'Control+Space Control+Shift+Space Alt+PageUp Alt+PageDown Alt+Shift+H Alt+Shift+D F8'
-        : semantic ? 'Control+Space Alt+Shift+D F8' : 'Control+Space' } : {}),
+        ? 'Control+Space Control+Shift+Space Alt+PageUp Alt+PageDown Alt+Shift+H Alt+Shift+D Control+. F8'
+        : semantic ? 'Control+Space Alt+Shift+D Control+. F8' : 'Control+Space' } : {}),
     }),
     EditorView.lineWrapping,
     EditorView.theme({ '&': { fontSize: `${font}px` } }),
@@ -65,6 +70,8 @@ export default function CodeEditor({ language, code, theme, font, disabled, mode
   useEffect(() => {
     showAssistance(undefined);
     setDiagnostics({ kind: 'idle' });
+    setQuickFixReport({ kind: 'idle' });
+    setQuickFixesOpen(false);
   }, [intelligence]);
   useEffect(() => {
     if (assistance?.kind === 'review') review.current?.focus();
@@ -108,6 +115,16 @@ export default function CodeEditor({ language, code, theme, font, disabled, mode
     editor.current?.focus();
   }
 
+  function consultQuickFixes() {
+    const view = editor.current;
+    if (view) void intelligence.query(view, 'codeaction');
+  }
+
+  function closeQuickFixes() {
+    setQuickFixesOpen(false);
+    editor.current?.focus();
+  }
+
   return <div className="editor-with-assistance">
     {effectiveMode !== 'off' && <>
       <div className="editor-assistance-bar actions wrap">
@@ -125,6 +142,12 @@ export default function CodeEditor({ language, code, theme, font, disabled, mode
             else if (diagnostics.kind === 'ready' || diagnostics.kind === 'pending') setProblemsOpen(true);
             else consultProblems();
           }}>Problemas{diagnostics.kind === 'ready' ? ` (${diagnostics.findings.length})` : ''}</button>}
+        {semantic && <button type="button" className="button compact" aria-expanded={quickFixesOpen}
+          title="Ctrl+." onClick={() => {
+            if (quickFixesOpen) closeQuickFixes();
+            else if (quickFixReport.kind === 'ready' || quickFixReport.kind === 'pending') setQuickFixesOpen(true);
+            else consultQuickFixes();
+          }}>Correcciones{quickFixReport.kind === 'ready' ? ` (${quickFixReport.actions.length})` : ''}</button>}
         <span className="muted" role="status">{assistance?.kind === 'status' ? assistance.message : (
           assistance?.kind === 'locations' ? `${assistance.locations.length} ubicaciones` : ''
         )}</span>
@@ -132,6 +155,7 @@ export default function CodeEditor({ language, code, theme, font, disabled, mode
           <button type="button" className="button compact" onClick={dismiss}>Cancelar consulta</button>}
       </div>
       {semantic && problemsOpen && <EditorProblems report={diagnostics} refresh={consultProblems} close={closeProblems}
+        quickFix={() => consultQuickFixes()}
         cancel={() => { if (editor.current) intelligence.cancelDiagnostics(editor.current); }}
         locate={({ from }) => {
           if (diagnostics.kind !== 'ready') return 'Ir al problema';
@@ -143,6 +167,21 @@ export default function CodeEditor({ language, code, theme, font, disabled, mode
           if (view && diagnostics.kind === 'ready' && view.state.doc === diagnostics.doc) {
             jumpToRange(view, range);
           }
+        }} />}
+      {semantic && quickFixesOpen && <EditorQuickFixes report={quickFixReport} refresh={consultQuickFixes}
+        close={closeQuickFixes}
+        cancel={() => { if (editor.current) intelligence.cancelQuickFixes(editor.current); }}
+        locate={({ from }) => {
+          if (quickFixReport.kind !== 'ready') return 'Ir al cambio';
+          const line = quickFixReport.doc.lineAt(from);
+          return `Línea ${line.number}, columna ${from - line.from + 1}`;
+        }}
+        apply={action => {
+          const view = editor.current;
+          if (!view || quickFixReport.kind !== 'ready') return false;
+          const applied = applyCodeAction(view, quickFixReport.doc, action);
+          if (applied) setQuickFixesOpen(false);
+          return applied;
         }} />}
       {assistance && assistance.kind !== 'status' && <section className="editor-assistance-result" aria-label="Resultado de asistencia" tabIndex={0}
         onKeyDown={event => {

@@ -251,6 +251,31 @@ oficial](https://aceptaelreto.com/doc/firstproblem.php) requiere una cuenta
 validada y compila y ejecuta soluciones de un problema. No se enviaron
 los fragmentos del corpus al juez.
 
+El criterio aceptado para esta entrega es la **compatibilidad local con el
+perfil publicado**: que los 63 casos se acepten o rechacen igual con
+compiladores locales ajustados a lo que la FAQ anuncia. La equivalencia
+exacta con el servidor no se ha verificado y no bloquea esta entrega.
+
+#### Restricciones del juez: categoría independiente (no implementada)
+
+La FAQ distingue dos clases de rechazo que no deben confundirse con un
+error del compilador:
+
+1. **Error de compilación**: el código no compila con el perfil publicado
+   (sintaxis, tipos, símbolos, argumentos, ámbito o acceso). Es lo único
+   que miden los diagnósticos del editor.
+2. **Restricción del juez**: el código puede compilar, pero el juez lo
+   detiene o rechaza al ejecutarlo —por ejemplo, por usar funciones
+   restringidas (`system`, `fflush(stdin)`, `cin.sync()`), acceder a
+   ficheros o red, manipular los flujos de `System.in`/`System.out`,
+   usar AWT/Swing o `java.lang.Thread`, o superar los límites de tiempo
+   y memoria del problema— con veredictos como **RF**.
+
+Algora no implementa todavía un módulo de restricciones y el editor no
+presenta estos casos como errores de compilación. Quedan registrados
+como trabajo futuro, con su propia detección y sus propias pruebas.
+Mantener la distinción evita inventar diagnósticos del motor.
+
 ## Documentación al señalar un símbolo
 
 En modo **Completo**, con la asistencia automática activada, mantener el

@@ -50,11 +50,14 @@ for (const colorScheme of ['light', 'dark'] as const) {
         await filter.selectOption('warning');
         await expect(problems).toContainText('-Wdivision-by-zero');
         await expect(problems).not.toContainText(item.code);
+        await expect(problems.getByRole('button', { name: /^Línea / })).toHaveAccessibleDescription(
+          /Advertencia.*division by zero.*clangd/i);
         await filter.selectOption('all');
       }
       if (item.language === 'CPP') {
         await expect(problems).toContainText('declared private here');
-        await expect(problems.locator('.editor-problem-related').getByRole('button', { name: /^Línea 1/ })).toBeVisible();
+        await expect(problems.locator('.editor-problem-related').getByRole('button', { name: /^Línea 1/ }))
+          .toHaveAccessibleDescription(/declared private here/);
       }
       await page.screenshot({ path: info.outputPath(`diagnosticos-${item.language}-${colorScheme}.png`) });
       await problems.getByRole('button', { name: /^Línea / }).first().click();

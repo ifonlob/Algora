@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { diagnosticNames, diagnosticSource } from './editorDiagnostics';
 import type { DiagnosticReport, EditorDiagnostic } from './editorDiagnostics';
 
@@ -12,6 +12,7 @@ export default function EditorProblems({ report, locate, go, close, refresh, can
   close: () => void; refresh: () => void; cancel: () => void;
 }) {
   const [filter, setFilter] = useState<Severity | 'all'>('all');
+  const panelId = useId();
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => { heading.current?.focus(); }, []);
   const findings = report.kind === 'ready' ? report.findings : [];
@@ -49,16 +50,21 @@ export default function EditorProblems({ report, locate, go, close, refresh, can
     {visible.length > 0 && <ul className="editor-problem-list">
       {visible.map((entry, index) => <li key={`${entry.from}-${entry.to}-${entry.code}-${index}`}>
         <div className="actions wrap">
-          <strong data-severity={entry.severity}>{diagnosticNames[entry.severity]}</strong>
+          <strong id={`${panelId}-severity-${index}`} data-severity={entry.severity}>
+            {diagnosticNames[entry.severity]}
+          </strong>
           {entry.context && <span className="muted">Código incompleto</span>}
-          <span className="muted">{diagnosticSource(entry)}</span>
-          <button type="button" className="button compact" onClick={() => go(entry)}>{locate(entry)}</button>
+          <span className="muted" id={`${panelId}-source-${index}`}>{diagnosticSource(entry)}</span>
+          <button type="button" className="button compact"
+            aria-describedby={`${panelId}-severity-${index} ${panelId}-message-${index} ${panelId}-source-${index}`}
+            onClick={() => go(entry)}>{locate(entry)}</button>
         </div>
-        <p>{entry.message}</p>
+        <p id={`${panelId}-message-${index}`}>{entry.message}</p>
         {entry.related.length > 0 && <ul className="editor-problem-related">
           {entry.related.map(({ message, range }, noteIndex) => <li key={noteIndex}>
-            <p>{message}</p>
-            {range && <button type="button" className="button compact" onClick={() => go(range)}>
+            <p id={`${panelId}-note-${index}-${noteIndex}`}>{message}</p>
+            {range && <button type="button" className="button compact"
+              aria-describedby={`${panelId}-note-${index}-${noteIndex}`} onClick={() => go(range)}>
               {locate(range)}
             </button>}
           </li>)}

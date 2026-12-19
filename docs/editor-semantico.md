@@ -132,7 +132,10 @@ las notas del documento cuando tienen rango. Escape cierra el panel y
 devuelve el foco al editor. Los subrayados usan patrones distintos y el
 gutter indica la severidad de los problemas de cada línea; al señalar un
 marcador o subrayado se muestra el mensaje y el motor. Los mensajes y las
-notas se presentan como texto, nunca como HTML.
+notas se presentan como texto, nunca como HTML. Al recorrer el panel con
+Tab, el botón de un diagnóstico expone su severidad, mensaje y motor al
+lector de pantalla; los botones de notas exponen su texto. El estado del
+panel anuncia cambios de contadores y cuándo se corrigen todos los problemas.
 
 `diagnostics` devuelve un array de hasta 80 entradas:
 

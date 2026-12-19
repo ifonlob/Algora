@@ -323,6 +323,9 @@ class NativeDocument:
 
     def code_actions(self, raw_items, responses, allowed_headers):
         converted = self.diagnostics(raw_items)
+        eof = len("\n".join(self.lines).encode("utf-16-le")) // 2
+        unclosed = any(item["code"] == "expected" and item["from"] == item["to"] == eof
+                       and "Expected '}'" in item["message"] for item in converted)
         actions, seen = [], set()
         for raw, offered in responses:
             try:
@@ -342,6 +345,10 @@ class NativeDocument:
             for position, action in enumerate(offered or []):
                 parsed = self.parse_action(action, allowed_headers)
                 if parsed is None:
+                    continue
+                # Inserting ';' at the EOF of an unclosed block cannot close it;
+                # the derived '}' fix below is the one that resolves it.
+                if unclosed and all(edit["insert"] == ";" and edit["from"] == eof for edit in parsed[1]):
                     continue
                 offered_any = True
                 title, edits = parsed
@@ -369,6 +376,12 @@ class NativeDocument:
         when clangd offers no action for that diagnostic."""
         code = diagnostic["code"] or ""
         if diagnostic["severity"] == "error" and code.startswith("expected_semi"):
+            eof = len("\n".join(self.lines).encode("utf-16-le")) // 2
+            if diagnostic["from"] == eof and code == "expected_semi_after_stmt":
+                text = "\n".join(self.lines)
+                # At the EOF of an unclosed block a ';' cannot close it.
+                if "{" in text and text.count("{") > text.count("}"):
+                    return None
             return "Insertar ';'", [{"from": diagnostic["from"], "to": diagnostic["from"], "insert": ";"}]
         if code == "unused-includes":
             text = "\n".join(self.lines)

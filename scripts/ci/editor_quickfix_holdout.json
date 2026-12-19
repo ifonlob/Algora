@@ -1,0 +1,19 @@
+[
+  ["JAVA","import-arraylist","class A { ArrayList<String> a; }",{"actions":[{"match":"Importar java.util.ArrayList","apply":true,"resolves":"compiler.err.cant.resolve.location"}],"absent":[]}],
+  ["JAVA","var-typo-counter","class A { int f(){ int counter=0; return counte; } }",{"actions":[{"match":"Cambiar 'counte' por 'counter'","apply":true,"resolves":"compiler.err.cant.resolve.location"}],"absent":[]}],
+  ["JAVA","missing-bracket","class A { int f(){ int[] a = new int[3; return a[0]; } }",{"actions":[{"match":"Insertar ']'","apply":true,"resolves":"compiler.err.expected"}],"absent":[]}],
+  ["JAVA","method-typo-append","class A { void f(){ StringBuilder b=new StringBuilder(); b.appendd(\"x\"); } }",{"actions":[{"match":"Cambiar 'appendd' por 'append'","apply":true,"resolves":"compiler.err.cant.resolve.location.args"}],"absent":[]}],
+  ["JAVA","static-context","class A { int n; static int f(){return n;} }",{"actions":[],"absent":[]}],
+  ["JAVA","open-string","class A { String s = \"unfinished",{"actions":[],"absent":[]}],
+  ["JAVA","valid-generic","class Box<T>{ T value; T get(){return value;} }",{"actions":[],"absent":[]}],
+  ["C","puts-include","int f(){ return puts(\"ok\"); }",{"actions":[{"match":"Include <stdio.h>","apply":true,"resolves":"-Wimplicit-function-declaration"}],"absent":[]}],
+  ["C","missing-semicolon-decl","int f(){ int x = 1 return x; }",{"actions":[{"match":"';'","apply":true}],"absent":[]}],
+  ["C","scope-error","int f(void){ {int x=1;} return x; }",{"actions":[],"absent":[]}],
+  ["C","valid-macro","#define DOUBLE(n) ((n)+(n))\nint f(void){return DOUBLE(3);}",{"actions":[],"absent":[]}],
+  ["CPP","string-include","int f(){ std::string s = \"x\"; return (int)s.size(); }",{"actions":[{"match":"Include <string>","apply":true,"resolves":"undeclared_var_use"}],"absent":[]}],
+  ["CPP","map-include","int f(){ std::map<int,int> m; m[1]=2; return m[1]; }",{"actions":[{"match":"Include <map>","apply":true,"resolves":"undeclared_var_use"}],"absent":[]}],
+  ["CPP","ambiguity","void pick(long); void pick(unsigned long); void f(){pick(1);}",{"actions":[],"absent":[]}],
+  ["CPP","no-namespace-member","namespace Lib { int n; } int f(){return Lib::missing;}",{"actions":[],"absent":[]}],
+  ["CPP","valid-shadow","int n=1; int f(){int n=2; return n;}",{"actions":[],"absent":[]}],
+  ["CPP","unicode-private","struct P{private: /*😀*/ int n;}; int f(P p){return p.n;}",{"actions":[],"absent":[]}]
+]

@@ -112,5 +112,34 @@ class HoverTest(unittest.TestCase):
         self.assertEqual(hover_symbol("string-literal\n\nType: char[2]"), None)
 
 
+class DiagnosticTest(unittest.TestCase):
+    def test_related_notes_are_grouped_without_changing_primary_range(self):
+        document = NativeDocument("int α;\nint α;", "solution.c")
+        prior = {"start": document.position(4), "end": document.position(5)}
+        current = {"start": document.position(11), "end": document.position(12)}
+        error = {"range": current, "severity": 1, "code": "redefinition",
+                 "message": "Duplicate α\n\nsolution.c:1:5: note: Previous declaration\n\n"
+                            "some-header.h:1:5: note: From a header"}
+        note = {"range": prior, "severity": 3, "message": "Previous declaration\n\nsolution.c:2:5: error: Duplicate α"}
+        self.assertEqual(document.diagnostics([error, error, note]), [{
+            "from": 11, "to": 12, "severity": "error", "code": "redefinition", "source": "clangd",
+            "message": "Duplicate α", "related": [
+                {"from": 4, "to": 5, "message": "Previous declaration"}, {"message": "From a header"},
+            ],
+        }])
+
+    def test_preserves_severity_eof_and_utf16_boundary(self):
+        document = NativeDocument("/*😀*/", "solution.cpp")
+        eof = document.position(6)
+        invalid = document.position(3)
+        findings = document.diagnostics([
+            {"range": {"start": invalid, "end": eof}, "severity": 2, "message": "invalid range"},
+            {"range": {"start": eof, "end": eof}, "severity": 1, "code": "expected", "message": "Expected '}'"},
+            {"range": {"start": eof, "end": eof}, "severity": 4, "code": "hint", "message": "Hint"},
+        ])
+        self.assertEqual([(item["severity"], item["from"], item["to"], item.get("context")) for item in findings],
+                         [("error", 6, 6, "incomplete"), ("hint", 6, 6, None)])
+
+
 if __name__ == "__main__":
     unittest.main()

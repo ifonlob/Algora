@@ -96,7 +96,7 @@ public class JavaAnalysis {
                 return complete(compiler, manager, source, offset);
             }
             if (operation.equals("signature")) return signatureHelp(signatures(compiler, manager, source, offset));
-            var analysis = new Analysis(compiler, manager, source.text);
+            var analysis = new Analysis(compiler, manager, source.text, operation.equals("diagnostics"));
             if (operation.equals("diagnostics")) return analysis.diagnostics();
             if (analysis.unit == null) return List.of();
             Site selected = analysis.siteAt(offset);
@@ -121,6 +121,10 @@ public class JavaAnalysis {
         final List<Diagnostic<? extends JavaFileObject>> messages = new ArrayList<>();
 
         Analysis(JavaCompiler compiler, StandardJavaFileManager manager, String text) throws Exception {
+            this(compiler, manager, text, false);
+        }
+
+        Analysis(JavaCompiler compiler, StandardJavaFileManager manager, String text, boolean diagnostics) throws Exception {
             source = new Source(text);
             var file = new SimpleJavaFileObject(URI.create("mem:///solution.java"), JavaFileObject.Kind.SOURCE) {
                 @Override public CharSequence getCharContent(boolean ignoreEncodingErrors) {
@@ -132,7 +136,8 @@ public class JavaAnalysis {
                         && diagnostic.getKind() != Diagnostic.Kind.NOTE
                         && diagnostic.getKind() != Diagnostic.Kind.OTHER) messages.add(diagnostic);
             }, List.of("--release", "7", "-proc:none", "-classpath", "/empty",
-                    "-sourcepath", "/empty", "-Xlint:-options", "-Xmaxerrs", Integer.toString(DIAGNOSTICS)),
+                    "-sourcepath", "/empty", diagnostics ? "-Xlint:unchecked,deprecation,-options" : "-Xlint:-options",
+                    "-Xmaxerrs", Integer.toString(DIAGNOSTICS)),
                     null, List.of(file));
             var parsed = task.parse().iterator();
             unit = parsed.hasNext() ? parsed.next() : null;
@@ -161,11 +166,15 @@ public class JavaAnalysis {
                 int from = position(message.getStartPosition());
                 if (from < 0) from = Math.max(0, position(message.getPosition()));
                 int to = Math.max(from, position(message.getEndPosition()));
-                if (to == from && from < source.text.length()) {
-                    to += Character.charCount(source.text.codePointAt(from));
-                }
-                result.add(row("from", from, "to", to, "message", limitText(message.getMessage(Locale.ROOT), 900),
-                        "severity", message.getKind() == Diagnostic.Kind.ERROR ? "error" : "warning"));
+                // Some lexer errors report only one code unit of an astral character.
+                if (from > 0 && from < source.text.length() && Character.isLowSurrogate(source.text.charAt(from))) from--;
+                if (to > 0 && to < source.text.length() && Character.isLowSurrogate(source.text.charAt(to))) to++;
+                String code = message.getCode();
+                var diagnostic = row("from", from, "to", to, "code", code, "source", "javac",
+                        "message", limitText(message.getMessage(Locale.ROOT), 900),
+                        "severity", message.getKind() == Diagnostic.Kind.ERROR ? "error" : "warning");
+                if ("compiler.err.premature.eof".equals(code)) diagnostic.put("context", "incomplete");
+                result.add(diagnostic);
             }
             return new ArrayList<>(result);
         }

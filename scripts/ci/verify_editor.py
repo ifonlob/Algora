@@ -88,8 +88,12 @@ def main():
         selected = signature["signatures"][signature["activeSignature"]]
         parameter = selected["parameters"][1]
         assert selected["label"][parameter["from"]:parameter["to"]] == "int b", selected
-        assert any(item["severity"] == "error"
-                   for item in analyze(language, "diagnostics", body % "inexistente|")), language
+        problems = analyze(language, "diagnostics", body % "inexistente|")
+        code = "compiler.err.cant.resolve.location" if language == "JAVA" else "undeclared_var_use"
+        issue = next(item for item in problems if item["code"] == code)
+        assert issue["source"] == ("javac" if language == "JAVA" else "clangd"), (language, issue)
+        assert issue["severity"] == "error", (language, issue)
+        assert (body % "inexistente")[issue["from"]:issue["to"]] == "inexistente", (language, issue)
     for language, values in timings.items():
         print(f"{language}: {len(values)} consultas correctas; "
               f"mediana {statistics.median(values):.0f} ms; máximo {max(values):.0f} ms")

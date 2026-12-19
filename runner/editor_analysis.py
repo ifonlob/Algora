@@ -37,6 +37,8 @@ tuple type_traits typeindex typeinfo unordered_map unordered_set utility valarra
 """.split())
 INCLUDE_EDIT = re.compile(r"[ \t\n]*#[ \t]*include[ \t]*<([^>\n]+)>[ \t]*\n[ \t\n]*")
 DIAGNOSTIC_NOTE = re.compile(r"(.+):([1-9]\d{0,8}):([1-9]\d{0,8}): note: (.+)")
+SIMPLE_TEMPLATE_CALL = re.compile(r"[ \t]*<[ \t]*(?:bool|char|short|int|long|float|double)[ \t]*(>)[ \t]*\(")
+MISSING_NAMESPACE_MEMBER = re.compile(r"No member named '[^']+' in namespace '[^']+'")
 DIAGNOSTIC_LEVELS = {1: "error", 2: "warning", 3: "info", 4: "hint"}
 
 
@@ -238,6 +240,22 @@ class NativeDocument:
                 indexed_notes.setdefault((pos["line"] + 1, pos["character"] + 1, label), []).append(result)
             findings.append((item, result))
 
+        recovery_positions = set()
+        if self.filename.endswith(".cpp"):
+            for item, result in findings:
+                if (result["severity"] != "error" or result["code"] != "no_member"
+                        or not MISSING_NAMESPACE_MEMBER.fullmatch(result["message"])):
+                    continue
+                start, end = item["range"]["start"], item["range"]["end"]
+                if start["line"] != end["line"]:
+                    continue
+                line = self.lines[end["line"]].encode("utf-16-le")
+                tail = line[2 * end["character"]:].decode("utf-16-le")
+                # Without the template name, Clang can recover <int> as a
+                # comparison and mistake the closing > for a cast error.
+                if call := SIMPLE_TEMPLATE_CALL.match(tail):
+                    recovery_positions.add(result["to"] + call.start(1))
+
         hidden = set()
         for item, result in findings:
             if result["severity"] == "info" and result["code"] is None:
@@ -278,6 +296,9 @@ class NativeDocument:
         found, seen, size = [], set(), 2
         for _, result in findings:
             key = (result["from"], result["to"], result["severity"], result["code"], result["message"])
+            if (result["severity"] == "error" and result["code"] == "expected_lparen_after_type"
+                    and result["from"] in recovery_positions and result["to"] == result["from"] + 1):
+                continue
             if id(result) not in hidden and key not in seen:
                 # The backend bounds the JSON body as well as clangd's pipe.
                 size += len(json.dumps(result).encode()) + 2

@@ -37,5 +37,7 @@
   ["CPP","bad-pointer-comparison","int f(){ int *p = nullptr; return p > 0; }",[{"code":"typecheck_ordered_comparison_of_pointer_and_zero","text":">"}]],
   ["CPP","no-stl-member","#include <vector>\nint f(){std::vector<int> v; return v.nomember();}",[{"code":"no_member","text":"nomember"}]],
   ["CPP","scope","int f(){ int value = 0; {int value; return val;} }",[{"code":"undeclared_var_use","text":"val","last":true}]],
-  ["CPP","division","int f(){return 7 % 0;}",[{"code":"-Wdivision-by-zero","severity":"warning","text":"%"}]]
+  ["CPP","division","int f(){return 7 % 0;}",[{"code":"-Wdivision-by-zero","severity":"warning","text":"%"}]],
+  ["CPP","recovery-with-independent-cast-error","namespace lib {}\nvoid f(){ /*😀*/ auto p=lib::absent<int>(1); auto q = int > 2; }",[{"code":"no_member","text":"absent"},{"code":"expected_lparen_after_type","text":">","last":true}]],
+  ["CPP","recovery-without-call","namespace lib {}\nvoid f(){ auto p=lib::absent<int> + 1; }",[{"code":"no_member","text":"absent"},{"code":"expected_lparen_after_type","text":">"}]]
 ]

@@ -19,5 +19,5 @@
   ["CPP","template-type","template<class T> struct A{ }; A<2> a;",[{"code":"template_arg_must_be_type","text":"2","related":[{"text":"T"}]}]],
   ["CPP","namespace","namespace Lib { int n; } int f(){return Lib::missing;}",[{"code":"no_member","text":"missing"}]],
   ["CPP","return-warning","int f(){ }",[{"code":"-Wreturn-type","severity":"warning","text":"}"}]],
-  ["CPP","not-supported-cxx14","#include <memory>\nvoid f(){ auto p=std::make_unique<int>(1); }",[{"code":"no_member","text":"make_unique"},{"code":"expected_lparen_after_type","text":">","last":true},{"code":"unused-includes","severity":"warning","text":"#include <memory>"}]]
+  ["CPP","not-supported-cxx14","#include <memory>\nvoid f(){ auto p=std::make_unique<int>(1); }",[{"code":"no_member","text":"make_unique"},{"code":"unused-includes","severity":"warning","text":"#include <memory>"}]]
 ]

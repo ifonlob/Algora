@@ -166,9 +166,14 @@ analizador disponible.
   habilitar clang-tidy. Conserva las severidades LSP y agrupa las notas
   que clangd repite en texto y como entradas independientes si su
   localización y texto coinciden. Elimina duplicados exactos y los
-  sufijos que anuncian arreglos que Algora no ofrece. Conserva los demás
-  hallazgos del motor, incluidos los que puedan aparecer en cascada
-  durante la recuperación de código roto.
+  sufijos que anuncian arreglos que Algora no ofrece. En C++, omite el
+  error de conversión `expected_lparen_after_type` solo en el `>` de una
+  llamada explícita `<tipo fundamental>(` en la misma línea cuando clangd
+  ya ha diagnosticado que el nombre de la llamada no existe en el
+  namespace (por ejemplo, `std::make_unique<int>(1)` en C++11).
+  Se mantienen el error original, las advertencias y los errores en otras
+  posiciones. Otras recuperaciones sintácticas pueden seguir produciendo
+  varios diagnósticos; no se suprimen sin una relación demostrada.
 - **Diferencias con el juez:** los diagnósticos son orientativos.
   JavacTask usa la API pública de Java 7 sobre un JDK moderno; el runner
   puede usar un JDK 7 real. clangd emplea Clang, no GCC/G++, y puede

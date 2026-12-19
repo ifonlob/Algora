@@ -113,6 +113,31 @@ class HoverTest(unittest.TestCase):
 
 
 class DiagnosticTest(unittest.TestCase):
+    def test_suppresses_only_the_cast_recovery_at_the_end_of_a_missing_template_call(self):
+        source = "/*😀*/ lib::missing<int>(1); int > 2; lib::other<int> + 1;"
+        document = NativeDocument(source, "solution.cpp")
+
+        def error(text, code, message, start=0):
+            index = source.index(text, start)
+            offset = len(source[:index].encode("utf-16-le")) // 2
+            return {"range": {"start": document.position(offset), "end": document.position(offset + len(text))},
+                    "severity": 1, "code": code, "message": message}
+
+        missing = error("missing", "no_member", "No member named 'missing' in namespace 'lib'")
+        other = error("other", "no_member", "No member named 'other' in namespace 'lib'")
+        code = "expected_lparen_after_type"
+        message = "Expected '(' for function-style cast or type construction"
+        cascade = error(">", code, message)
+        independent = error(">", code, message, source.index(";"))
+        non_call = error(">", code, message, source.index("other"))
+        result = document.diagnostics([cascade, missing, independent, other, non_call])
+        self.assertEqual([(item["code"], item["from"]) for item in result], [
+            ("no_member", document.offset(missing["range"]["start"])),
+            (code, document.offset(independent["range"]["start"])),
+            ("no_member", document.offset(other["range"]["start"])),
+            (code, document.offset(non_call["range"]["start"])),
+        ])
+
     def test_related_notes_are_grouped_without_changing_primary_range(self):
         document = NativeDocument("int α;\nint α;", "solution.c")
         prior = {"start": document.position(4), "end": document.position(5)}

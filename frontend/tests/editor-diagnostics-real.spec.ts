@@ -67,6 +67,14 @@ for (const colorScheme of ['light', 'dark'] as const) {
       await expect(problems).toHaveCount(0);
     }
 
+    const cpp = page.getByRole('textbox', { name: 'Código C++', exact: true });
+    await cpp.fill('#include <memory>\nvoid f(){ auto p=std::make_unique<int>(1); auto q = int > 2; }');
+    await expect(cpp.locator('.cm-lintRange-error')).toHaveText(['make_unique', '>']);
+    await cpp.press('Alt+Shift+d');
+    await expect(problems.getByText('clangd · expected_lparen_after_type', { exact: true })).toHaveCount(1);
+    await expect(problems).toContainText('clangd · no_member');
+    await problems.getByRole('button', { name: 'Cerrar problemas' }).press('Escape');
+
     await page.getByLabel('Lenguaje').selectOption('JAVA');
     const java = page.getByRole('textbox', { name: 'Código Java', exact: true });
     await java.fill('class A {\n/** Suma de dos valores. */ int sum(int a,int b){return a+b;}\n'

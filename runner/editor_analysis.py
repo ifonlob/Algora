@@ -12,7 +12,7 @@ import time
 import uuid
 
 
-OPERATIONS = frozenset({"completion", "diagnostics", "hover", "signature", "definition", "references"})
+OPERATIONS = frozenset({"completion", "diagnostics", "hover", "signature", "definition", "references", "codeaction"})
 NATIVE = {"C": ("solution.c", "c", "c17"), "CPP": ("solution.cpp", "cpp", "c++11")}
 MAX_OUTPUT = 512 * 1024
 MAX_RESULTS = 80
@@ -40,6 +40,17 @@ DIAGNOSTIC_NOTE = re.compile(r"(.+):([1-9]\d{0,8}):([1-9]\d{0,8}): note: (.+)")
 SIMPLE_TEMPLATE_CALL = re.compile(r"[ \t]*<[ \t]*(?:bool|char|short|int|long|float|double)[ \t]*(>)[ \t]*\(")
 MISSING_NAMESPACE_MEMBER = re.compile(r"No member named '[^']+' in namespace '[^']+'")
 DIAGNOSTIC_LEVELS = {1: "error", 2: "warning", 3: "info", 4: "hint"}
+STD_HEADERS = {
+    "vector": "vector", "string": "string", "map": "map", "set": "set",
+    "unordered_map": "unordered_map", "unordered_set": "unordered_set", "list": "list",
+    "deque": "deque", "algorithm": "algorithm", "sort": "algorithm", "numeric": "numeric",
+    "utility": "utility", "pair": "utility", "move": "utility", "swap": "utility",
+    "cout": "iostream", "cin": "iostream", "cerr": "iostream", "endl": "iostream",
+    "stringstream": "sstream", "fstream": "fstream", "ifstream": "fstream", "ofstream": "fstream",
+    "shared_ptr": "memory", "unique_ptr": "memory", "weak_ptr": "memory", "make_shared": "memory",
+    "exception": "exception", "runtime_error": "stdexcept", "out_of_range": "stdexcept",
+    "pair": "utility",
+}
 
 
 def utf16(text):
@@ -309,6 +320,121 @@ class NativeDocument:
                 if len(found) == MAX_RESULTS:
                     break
         return found
+
+    def code_actions(self, raw_items, responses, allowed_headers):
+        converted = self.diagnostics(raw_items)
+        actions, seen = [], set()
+        for raw, offered in responses:
+            try:
+                span = self.range(raw["range"])
+            except (ValueError, KeyError, TypeError):
+                continue
+            code = raw.get("code")
+            code = str(code)[:160] if isinstance(code, (str, int)) else None
+            primary = str(raw.get("message", "")).partition("\n\n")[0]
+            primary = primary.removesuffix(" (fix available)").removesuffix(" (fixes available)")
+            diagnostic = next((item for item in converted if item["from"] == span["from"]
+                               and item["to"] == span["to"] and item["code"] == code
+                               and item["message"].startswith(primary[:80])), None)
+            if diagnostic is None:
+                continue
+            offered_any = False
+            for position, action in enumerate(offered or []):
+                parsed = self.parse_action(action, allowed_headers)
+                if parsed is None:
+                    continue
+                offered_any = True
+                title, edits = parsed
+                key = (title, tuple((edit["from"], edit["to"], edit["insert"]) for edit in edits))
+                if key in seen:
+                    continue
+                seen.add(key)
+                actions.append({"title": title, "preferred": bool(action.get("isPreferred")) or position == 0,
+                                "diagnostic": diagnostic, "edits": edits})
+                if len(actions) >= MAX_RESULTS:
+                    return actions
+            if not offered_any:
+                derived = self.derived_action(diagnostic, allowed_headers)
+                if derived is not None:
+                    title, edits = derived
+                    key = (title, tuple((edit["from"], edit["to"], edit["insert"]) for edit in edits))
+                    if key not in seen:
+                        seen.add(key)
+                        actions.append({"title": title, "preferred": True,
+                                        "diagnostic": diagnostic, "edits": edits})
+        return actions
+
+    def derived_action(self, diagnostic, allowed_headers):
+        """Conservative fixes derived from the diagnostic itself, used only
+        when clangd offers no action for that diagnostic."""
+        code = diagnostic["code"] or ""
+        if diagnostic["severity"] == "error" and code.startswith("expected_semi"):
+            return "Insertar ';'", [{"from": diagnostic["from"], "to": diagnostic["from"], "insert": ";"}]
+        if code == "unused-includes":
+            text = "\n".join(self.lines)
+            end = diagnostic["to"] + (1 if text[diagnostic["to"]:diagnostic["to"] + 1] == "\n" else 0)
+            return "Eliminar la cabecera sin usar", [{"from": diagnostic["from"], "to": end, "insert": ""}]
+        if code == "expected" and diagnostic["from"] == diagnostic["to"]:
+            text = "\n".join(self.lines)
+            if diagnostic["from"] == len(text.encode("utf-16-le")) // 2:
+                for token in ("}", ")", "]"):
+                    if f"Expected '{token}'" in diagnostic["message"]:
+                        return f"Insertar '{token}' al final", [
+                            {"from": diagnostic["from"], "to": diagnostic["to"], "insert": token}]
+        if code == "undeclared_var_use" and self.filename.endswith(".cpp"):
+            text = "\n".join(self.lines)
+            if text[diagnostic["from"]:diagnostic["to"]] == "std":
+                match = re.match(r"::([A-Za-z_]\w*)", text[diagnostic["to"]:diagnostic["to"] + 64])
+                if match and (header := STD_HEADERS.get(match.group(1))) and header in allowed_headers:
+                    if f"#include <{header}>" not in text:
+                        return (f"Include <{header}> for std::{match.group(1)}",
+                                [{"from": 0, "to": 0, "insert": f"#include <{header}>\n"}])
+        return None
+
+    def parse_action(self, action, allowed_headers):
+        if not isinstance(action, dict):
+            return None
+        title = action.get("title")
+        if not isinstance(title, str) or not title.strip():
+            return None
+        edit = action.get("edit")
+        if not isinstance(edit, dict):
+            arguments = action.get("arguments")
+            if isinstance(arguments, list) and arguments and isinstance(arguments[0], dict):
+                edit = arguments[0]
+            else:
+                return None
+        grouped = []
+        if isinstance(edit.get("changes"), dict):
+            grouped = list(edit["changes"].items())
+        elif isinstance(edit.get("documentChanges"), list):
+            grouped = [((entry.get("textDocument") or {}).get("uri"), entry.get("edits") or [])
+                       for entry in edit["documentChanges"] if isinstance(entry, dict)]
+        edits = []
+        for uri, items in grouped:
+            if uri != self.uri or not isinstance(items, list):
+                return None
+            for item in items:
+                text = item.get("newText") if isinstance(item, dict) else None
+                if not isinstance(text, str) or len(text) > 512:
+                    return None
+                if any(name not in allowed_headers for name in re.findall(r"#include\s*<([^>\n]+)>", text)):
+                    return None
+                try:
+                    span = self.range(item["range"])
+                    for point in (item["range"]["start"], item["range"]["end"]):
+                        line = self.lines[point["line"]].encode("utf-16-le")
+                        line[:2 * point["character"]].decode("utf-16-le")
+                except (ValueError, KeyError, TypeError, UnicodeDecodeError):
+                    return None
+                edits.append({**span, "insert": text})
+        if not edits or len(edits) > 8:
+            return None
+        edits.sort(key=lambda item: item["from"])
+        for previous, current in zip(edits, edits[1:]):
+            if current["from"] < previous["to"] or current["from"] == previous["from"]:
+                return None
+        return title.strip()[:200], edits
 
     def locations(self, response):
         locations = [response] if isinstance(response, dict) else response or []
@@ -643,6 +769,21 @@ class EditorAnalysis:
         if operation == "diagnostics":
             pipe.send("textDocument/didClose", {"textDocument": target})
             return document.diagnostics(diagnostic["params"]["diagnostics"])
+        if operation == "codeaction":
+            raw_items = diagnostic["params"]["diagnostics"]
+            responses = []
+            for index, raw in enumerate(raw_items[:12]):
+                if raw.get("severity") in (3, 4) and not isinstance(raw.get("code"), (str, int)):
+                    continue
+                pipe.send("textDocument/codeAction", {
+                    "textDocument": target, "range": raw["range"],
+                    "context": {"diagnostics": [raw], "only": ["quickfix"]},
+                }, 2)
+                offered = pipe.until(lambda message: message.get("id") == 2).get("result")
+                responses.append((raw, offered if isinstance(offered, list) else []))
+            pipe.send("textDocument/didClose", {"textDocument": target})
+            allowed = C17_HEADERS if language == "C" else CPP11_HEADERS
+            return document.code_actions(raw_items, responses, allowed)
         method = {"signature": "signatureHelp"}.get(operation, operation)
         params = {"textDocument": target, "position": document.position(offset)}
         if operation == "references":

@@ -12,7 +12,7 @@ import org.springframework.web.bind.annotation.RestController;
 @RestController
 class EditorApi {
     private static final Set<String> OPERATIONS = Set.of(
-            "completion", "diagnostics", "hover", "signature", "definition", "references");
+            "completion", "diagnostics", "hover", "signature", "definition", "references", "codeaction");
     private static final int SOURCE_LIMIT = 65536;
     private final SandboxRunner runner;
     private final ObjectMapper json;

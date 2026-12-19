@@ -106,7 +106,7 @@ se conserva un único worker reutilizable por lenguaje.
 `offset` (UTF-16, fin de línea LF). El máximo es 64 KiB de fuente UTF-8.
 Las operaciones son `completion`, `diagnostics`, `hover`, `signature`,
 `definition` y `references`. Salvo `signature`, la respuesta es un array acotado: propuesta
-con rango y texto, diagnóstico con rango/severidad, símbolo de hover o rango
+con rango y texto, diagnóstico tipado, símbolo de hover o rango
 del documento actual. El navegador no envía URIs, flags, rutas ni comandos.
 Un resultado no disponible devuelve un error local; no se guarda el texto
 de la petición ni se envía al tutor o a ningún servicio remoto.
@@ -121,6 +121,160 @@ están montados. clangd no admite configuración del usuario, indexación en
 segundo plano ni ejecución de drivers externos. Java solo analiza: no carga
 procesadores ni genera clases del estudiante. Un fallo reinicia el worker;
 el tiempo máximo de la unidad también cubre una muerte del supervisor.
+
+## Diagnósticos en tiempo real
+
+En modos **Estándar** y **Completo**, la opción automática actualiza los
+diagnósticos al detener la escritura. **Problemas**, **Diagnósticos →
+Consultar** y **Alt+Mayús+D** abren el panel; **F8** recorre los problemas desde el editor.
+Se puede filtrar por severidad y saltar tanto al rango principal como a
+las notas del documento cuando tienen rango. Escape cierra el panel y
+devuelve el foco al editor. Los subrayados usan patrones distintos y el
+gutter indica la severidad de los problemas de cada línea; al señalar un
+marcador o subrayado se muestra el mensaje y el motor. Los mensajes y las
+notas se presentan como texto, nunca como HTML. Al recorrer el panel con
+Tab, el botón de un diagnóstico expone su severidad, mensaje y motor al
+lector de pantalla; los botones de notas exponen su texto. El estado del
+panel anuncia cambios de contadores y cuándo se corrigen todos los problemas.
+
+`diagnostics` devuelve un array de hasta 80 entradas:
+
+```ts
+type EditorDiagnostic = {
+  code: string | null;
+  severity: 'error' | 'warning' | 'info' | 'hint';
+  source: 'javac' | 'clangd';
+  message: string;
+  from: number; to: number;
+  context?: 'incomplete';
+  related?: { message: string; from?: number; to?: number }[];
+};
+```
+
+Los rangos `[from, to)` se miden en UTF‑16 sobre la instantánea enviada.
+Un intervalo vacío significa que el motor señaló una posición, por ejemplo
+el fin del archivo. `code` es el identificador original, o `null` si el
+motor no lo aporta. Las notas relacionadas solo enlazan al documento si
+se dispone de un rango verificable. `incomplete` identifica recuperaciones
+reconocibles por fin de entrada, sin rebajar la severidad del motor. El
+panel distingue un documento sin diagnósticos de uno pendiente o sin
+analizador disponible.
+
+- **JavacTask:** `parse()` y `analyze()` bajo OpenJDK 17 con `--release 7`
+  y `-proc:none`, sin generar clases ni ejecutar el programa. Solo al
+  diagnosticar se habilitan advertencias de operaciones sin comprobar y
+  APIs obsoletas. Los motivos secundarios de javac se conservan dentro del
+  mensaje que expone la API pública.
+- **clangd:** C17 y C++11 locales, sin cambiar la negociación LSP ni
+  habilitar clang-tidy. Conserva las severidades LSP y agrupa las notas
+  que clangd repite en texto y como entradas independientes si su
+  localización y texto coinciden. Elimina duplicados exactos y los
+  sufijos que anuncian arreglos que Algora no ofrece. En C++, omite el
+  error de conversión `expected_lparen_after_type` solo en el `>` de una
+  llamada explícita `<tipo fundamental>(` en la misma línea cuando clangd
+  ya ha diagnosticado que el nombre de la llamada no existe en el
+  namespace (por ejemplo, `std::make_unique<int>(1)` en C++11).
+  Se mantienen el error original, las advertencias y los errores en otras
+  posiciones. Otras recuperaciones sintácticas pueden seguir produciendo
+  varios diagnósticos; no se suprimen sin una relación demostrada.
+- **Diferencias con el juez:** los diagnósticos son orientativos. clangd
+  puede emitir avisos que no emite GCC/G++, por ejemplo, una asignación
+  en una condición o una cabecera sin usar. Véase el contraste de perfiles
+  más abajo. El análisis del editor no enlaza ni ejecuta el programa.
+- **Ciclo de vida:** una edición elimina las marcas y oculta los detalles
+  obsoletos. La espera es de 500 ms tras una edición aislada y 850 ms
+  durante ráfagas. Solo se conserva la solicitud más reciente pendiente
+  y se descarta la respuesta de otra versión o configuración. No se
+  vuelve a enviar mientras corre una consulta propia; las funciones
+  interactivas comparten el mismo cupo y tienen prioridad para iniciarse.
+  Cambiar de editor o cancelar interrumpe la espera del cliente, sin
+  suponer que el servidor detenga un análisis ya en curso.
+
+En una instancia desechable y sin otros editores consultando:
+
+```sh
+python3 scripts/ci/eval_diagnostics.py --port 25392 --compilers --json diagnosticos.json
+python3 scripts/ci/verify_editor.py --port 25392
+# Tras caducar el worker anterior:
+python3 scripts/ci/eval_diagnostics.py --port 25392 --resources
+```
+
+`scripts/ci/editor_diagnostics.json` y `editor_diagnostics_holdout.json`
+incluyen código válido, errores, advertencias, borradores incompletos
+y entradas adversariales. Se mide precisión y recall por código,
+severidad, rango exacto, notas enlazadas, falsos positivos y latencia.
+`--compilers` contrasta las fuentes de ambos conjuntos con javac y con
+GCC/G++ en los perfiles locales, sin ejecutar los resultados. El objetivo
+es ≥95 % de precisión, recall, severidad y rangos por lenguaje y cero
+falsos positivos en el código etiquetado como válido. Presupuestos p95
+del endpoint frío/caliente (ms): Java 3.000/200, C 500/100, C++
+1.200/350. No incluyen el debounce ni el renderizado. Java en frío
+vuelve a iniciar la JVM y JavacTask. La suite
+`editor-diagnostics-real.spec.ts` usa `RETOLAB_E2E_URL` y
+`ALGORA_EDITOR_E2E_GENERATION` de la instancia desechable.
+
+### Qué publica ¡Acepta el reto! y qué reproduce Algora
+
+Documentación oficial consultada el 19 de diciembre de 2026:
+[plataforma](https://aceptaelreto.com/doc/faq.php#plataforma),
+[compiladores](https://aceptaelreto.com/doc/faq.php#compiladores)
+y [bibliotecas](https://aceptaelreto.com/doc/faq.php#bibliotecas).
+La FAQ indica GNU/Linux Intel 80x86 de 32 bits. Para C/C++ permite la
+biblioteca matemática y las bibliotecas estándar que no requieran enlaces
+adicionales; cita `stdio.h`, `stdlib.h`, `string.h`, `math.h`, `iostream`
+y `vector` como ejemplos. No se hallaron las revisiones de los
+compiladores y bibliotecas ni el comando de compilación completo del servidor.
+
+| Lenguaje | Perfil publicado | Diagnósticos de Algora y contraste adicional |
+|---|---|---|
+| Java | OpenJDK 1.7; paquetes estándar salvo los gráficos y `java.lang.Thread`. No se especifica el *update* del JDK. | JavacTask con `--release 7` usa las firmas públicas de Java 7 (`ct.sym`) en OpenJDK 17. El contraste con Zulu OpenJDK 1.7.0_285 x86-64 y su `rt.jar` coincidió al aceptar o rechazar **20/20** casos. |
+| C | GCC; la FAQ no indica la versión ni el estándar de C. | clangd usa C17 con las cabeceras locales del sandbox. GCC 15.2.0 a 32 bits con cabeceras glibc 2.42 coincidió en **20/20** casos; C99 y C17 dieron el mismo resultado de aceptación en esos casos. Eso no identifica el dialecto del juez. |
+| C++ | GCC con `-std=c++11`. La FAQ no indica la versión de GCC ni la de su biblioteca estándar. | clangd usa C++11 con las cabeceras locales. G++ 15.2.0 con `-std=c++11 -m32` y cabeceras libstdc++ 15.2.0/glibc 2.42 coincidió en **23/23** casos. |
+
+El contraste adicional usó los mismos 63 ejemplos sintéticos, sin modificar
+los corpus. Java se compiló con el `javac` de Zulu 7, `-encoding UTF-8`,
+`-proc:none` y un classpath vacío de dependencias externas. En C/C++ se
+usaron `-m32 -O2 -fsyntax-only` y las cabeceras de desarrollo de 32 bits
+de `libc6-dev-i386` y `lib32stdc++-15-dev` junto a las cabeceras del host.
+Sondas aparte confirmaron el tamaño de puntero de 4 bytes, las cabeceras
+citadas arriba y `java.util.Scanner`. `-m32` solo se aplicó al contraste:
+no cambia el análisis de clangd ni su negociación LSP.
+
+En una sonda Java, `AWT`, `Swing` y `Thread` resolvieron al compilar: la
+FAQ advierte que una API puede compilar y estar prohibida en ejecución.
+El editor no infiere un veredicto ni convierte esa política en errores
+de compilación inventados. Tampoco se verificaron el enlazado, el ABI del
+servidor, otros flags ni el conjunto exacto de APIs y extensiones
+disponibles allí. Los **63/63** miden coincidencia local de aceptación
+sintáctica y semántica; no son veredictos oficiales. El [flujo de envío
+oficial](https://aceptaelreto.com/doc/firstproblem.php) requiere una cuenta
+validada y compila y ejecuta soluciones de un problema. No se enviaron
+los fragmentos del corpus al juez.
+
+El criterio aceptado para esta entrega es la **compatibilidad local con el
+perfil publicado**: que los 63 casos se acepten o rechacen igual con
+compiladores locales ajustados a lo que la FAQ anuncia. La equivalencia
+exacta con el servidor no se ha verificado y no bloquea esta entrega.
+
+#### Restricciones del juez: categoría independiente (no implementada)
+
+La FAQ distingue dos clases de rechazo que no deben confundirse con un
+error del compilador:
+
+1. **Error de compilación**: el código no compila con el perfil publicado
+   (sintaxis, tipos, símbolos, argumentos, ámbito o acceso). Es lo único
+   que miden los diagnósticos del editor.
+2. **Restricción del juez**: el código puede compilar, pero el juez lo
+   detiene o rechaza al ejecutarlo —por ejemplo, por usar funciones
+   restringidas (`system`, `fflush(stdin)`, `cin.sync()`), acceder a
+   ficheros o red, manipular los flujos de `System.in`/`System.out`,
+   usar AWT/Swing o `java.lang.Thread`, o superar los límites de tiempo
+   y memoria del problema— con veredictos como **RF**.
+
+Algora no implementa todavía un módulo de restricciones y el editor no
+presenta estos casos como errores de compilación. Quedan registrados
+como trabajo futuro, con su propia detección y sus propias pruebas.
+Mantener la distinción evita inventar diagnósticos del motor.
 
 ## Documentación al señalar un símbolo
 

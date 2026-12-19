@@ -36,6 +36,10 @@ scoped_allocator set sstream stack stdexcept streambuf string strstream system_e
 tuple type_traits typeindex typeinfo unordered_map unordered_set utility valarray vector
 """.split())
 INCLUDE_EDIT = re.compile(r"[ \t\n]*#[ \t]*include[ \t]*<([^>\n]+)>[ \t]*\n[ \t\n]*")
+DIAGNOSTIC_NOTE = re.compile(r"(.+):([1-9]\d{0,8}):([1-9]\d{0,8}): note: (.+)")
+SIMPLE_TEMPLATE_CALL = re.compile(r"[ \t]*<[ \t]*(?:bool|char|short|int|long|float|double)[ \t]*(>)[ \t]*\(")
+MISSING_NAMESPACE_MEMBER = re.compile(r"No member named '[^']+' in namespace '[^']+'")
+DIAGNOSTIC_LEVELS = {1: "error", 2: "warning", 3: "info", 4: "hint"}
 
 
 def utf16(text):
@@ -126,6 +130,7 @@ class NativeDocument:
         for line in self.lines[:-1]:
             self.starts.append(self.starts[-1] + utf16(line) + 1)
         self.uri = f"file:///work/{uuid.uuid4()}/{file}"
+        self.filename = file
 
     def position(self, offset):
         line = bisect_right(self.starts, offset) - 1
@@ -209,14 +214,100 @@ class NativeDocument:
         return edit["from"] == edit["to"] and include is not None and include[1] in headers
 
     def diagnostics(self, items):
-        found = []
-        for item in items[:MAX_RESULTS]:
+        findings, indexed_notes = [], {}
+        eof = self.starts[-1] + utf16(self.lines[-1])
+        for item in items[:2 * MAX_RESULTS]:
+            message, severity = item.get("message"), DIAGNOSTIC_LEVELS.get(item.get("severity"))
+            if not isinstance(message, str) or not message.strip() or severity is None:
+                continue
             try:
                 span = self.range(item["range"])
-            except (ValueError, KeyError):
+                # Reject an engine span that splits a surrogate pair.
+                for point in (item["range"]["start"], item["range"]["end"]):
+                    left = self.lines[point["line"]].encode("utf-16-le")[:2 * point["character"]]
+                    left.decode("utf-16-le")
+            except (ValueError, KeyError, TypeError):
                 continue
-            found.append({**span, "message": item["message"][:600],
-                          "severity": "error" if item.get("severity") == 1 else "warning"})
+            code = item.get("code")
+            code = str(code)[:160] if isinstance(code, (str, int)) else None
+            result = {**span, "message": message[:1200], "severity": severity, "source": "clangd", "code": code}
+            if (severity == "error" and span["from"] == span["to"] == eof and code
+                    and (code.startswith("expected") or code == "invalid_token_after_toplevel_declarator")):
+                result["context"] = "incomplete"
+            if severity == "info" and code is None:
+                pos = item["range"]["start"]
+                label = message.partition("\n\n")[0].strip().casefold()
+                indexed_notes.setdefault((pos["line"] + 1, pos["character"] + 1, label), []).append(result)
+            findings.append((item, result))
+
+        recovery_positions = set()
+        if self.filename.endswith(".cpp"):
+            for item, result in findings:
+                if (result["severity"] != "error" or result["code"] != "no_member"
+                        or not MISSING_NAMESPACE_MEMBER.fullmatch(result["message"])):
+                    continue
+                start, end = item["range"]["start"], item["range"]["end"]
+                if start["line"] != end["line"]:
+                    continue
+                line = self.lines[end["line"]].encode("utf-16-le")
+                tail = line[2 * end["character"]:].decode("utf-16-le")
+                # Without the template name, Clang can recover <int> as a
+                # comparison and mistake the closing > for a cast error.
+                if call := SIMPLE_TEMPLATE_CALL.match(tail):
+                    recovery_positions.add(result["to"] + call.start(1))
+
+        hidden = set()
+        for item, result in findings:
+            if result["severity"] == "info" and result["code"] is None:
+                continue
+            message = item["message"]
+            primary, _, tail = message.partition("\n\n")
+            legacy = [DIAGNOSTIC_NOTE.fullmatch(line) for line in tail.splitlines() if line.strip()]
+            related = []
+            if legacy and all(legacy):
+                # clangd's default client format also emits these notes as info rows.
+                # Only reuse a range when the note's coordinates and text agree.
+                for note in legacy[:8]:
+                    file, line, column, label = note.groups()
+                    matches = indexed_notes.get((int(line), int(column), label.strip().casefold()), [])
+                    entry = {"message": label[:600]}
+                    if file == self.filename and matches:
+                        matched = matches[0]
+                        entry.update({key: matched[key] for key in ("from", "to")})
+                        hidden.update(id(match) for match in matches)
+                    related.append(entry)
+                message = primary
+            for note in (item.get("relatedInformation") or [])[:8]:
+                if not isinstance(label := note.get("message"), str) or not label.strip():
+                    continue
+                entry = {"message": label[:600]}
+                location = note.get("location", {})
+                if location.get("uri") == self.uri:
+                    try:
+                        entry.update(self.range(location["range"]))
+                    except (ValueError, KeyError, TypeError):
+                        pass
+                if entry not in related:
+                    related.append(entry)
+            result["message"] = message.removesuffix(" (fix available)").removesuffix(" (fixes available)")[:1200]
+            if related:
+                result["related"] = related[:8]
+
+        found, seen, size = [], set(), 2
+        for _, result in findings:
+            key = (result["from"], result["to"], result["severity"], result["code"], result["message"])
+            if (result["severity"] == "error" and result["code"] == "expected_lparen_after_type"
+                    and result["from"] in recovery_positions and result["to"] == result["from"] + 1):
+                continue
+            if id(result) not in hidden and key not in seen:
+                # The backend bounds the JSON body as well as clangd's pipe.
+                size += len(json.dumps(result).encode()) + 2
+                if size > MAX_OUTPUT:
+                    break
+                seen.add(key)
+                found.append(result)
+                if len(found) == MAX_RESULTS:
+                    break
         return found
 
     def locations(self, response):

@@ -418,6 +418,41 @@ tbody td { color: var(--muted); }
   color: var(--ink);
   cursor: pointer;
 }
+.editor .cm-tooltip:has(.cm-symbol-hover) {
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--surface);
+  box-shadow: 0 4px 14px rgb(15 29 51 / 15%);
+}
+.cm-symbol-hover {
+  max-inline-size: min(36rem, calc(100vw - 2rem));
+  max-block-size: min(19rem, 42vh);
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: var(--space-2) var(--space-3);
+  color: var(--ink);
+  font: var(--small)/1.45 var(--sans);
+  user-select: text;
+  overflow-wrap: anywhere;
+}
+.cm-symbol-heading { display: flex; justify-content: space-between; align-items: baseline; gap: var(--space-2); }
+.cm-symbol-heading button {
+  border: 1px solid var(--control-line);
+  border-radius: var(--control-radius);
+  background: var(--inset);
+  color: var(--ink);
+  cursor: pointer;
+  font: inherit;
+}
+.cm-symbol-hover pre {
+  padding: var(--space-2);
+  border-radius: var(--control-radius);
+  background: var(--inset);
+  font: inherit;
+  font-family: var(--mono);
+}
+.cm-symbol-hover p, .cm-symbol-hover pre { margin: var(--space-1) 0 0; white-space: pre-wrap; }
+.cm-symbol-meta { color: var(--muted); }
 .editor .cm-tooltip { background: var(--inset); color: var(--ink); border-color: var(--line-strong); }
 .editor .cm-tooltip-autocomplete > ul > li[aria-selected='true'] { background: var(--tint); color: var(--ink); }
 .editor .cm-completionInfo { white-space: pre-wrap; overflow-wrap: anywhere; }

@@ -50,7 +50,7 @@ export default function CodeEditor({ language, code, theme, font, disabled, mode
     EditorView.contentAttributes.of({
       'aria-label': `Código ${languages[language].label}`, spellcheck: 'false',
       ...(effectiveMode !== 'off' ? { 'aria-keyshortcuts': effectiveMode === 'full'
-        ? 'Control+Space Control+Shift+Space Alt+PageUp Alt+PageDown' : 'Control+Space' } : {}),
+        ? 'Control+Space Control+Shift+Space Alt+PageUp Alt+PageDown Alt+Shift+H' : 'Control+Space' } : {}),
     }),
     EditorView.lineWrapping,
     EditorView.theme({ '&': { fontSize: `${font}px` } }),
@@ -64,7 +64,7 @@ export default function CodeEditor({ language, code, theme, font, disabled, mode
   function invoke() {
     const view = editor.current;
     if (!view) return;
-    if (action === 'signature') view.focus();
+    if (action === 'signature' || action === 'hover') view.focus();
     if (action === 'completion' || effectiveMode === 'basic') {
       view.focus();
       startCompletion(view);
@@ -102,8 +102,7 @@ export default function CodeEditor({ language, code, theme, font, disabled, mode
           </>}
         <span className="muted" role="status">{assistance?.kind === 'status' ? assistance.message : (
           assistance?.kind === 'diagnostics' ? `${assistance.diagnostics.length} diagnósticos` :
-          assistance?.kind === 'locations' ? `${assistance.locations.length} ubicaciones` :
-          assistance?.kind === 'documentation' ? `${assistance.entries.length} resultados` : ''
+          assistance?.kind === 'locations' ? `${assistance.locations.length} ubicaciones` : ''
         )}</span>
         {assistance?.kind === 'status' && assistance.pending &&
           <button type="button" className="button compact" onClick={dismiss}>Cancelar consulta</button>}
@@ -141,11 +140,6 @@ export default function CodeEditor({ language, code, theme, font, disabled, mode
           <ul>{assistance.diagnostics.map(({ from, to, severity, message }, index) =>
             <li key={index}><p><strong>{severityNames[severity]}:</strong> {message}</p>{locationButton(from, to)}</li>)}</ul> :
           <p>No se encontraron diagnósticos.</p>)}
-        {assistance.kind === 'documentation' && (assistance.entries.length ?
-          <ul>{assistance.entries.map(({ label, detail, info }, index) => <li key={index}>
-            <strong><code>{label}</code></strong>
-            {detail && <p>{detail}</p>}{info && <p>{info}</p>}
-          </li>)}</ul> : <p>No hay información en la posición actual.</p>)}
         {assistance.kind === 'locations' && (assistance.locations.length ?
           <ul>{assistance.locations.map(({ from, to }, index) => <li key={index}>{locationButton(from, to)}</li>)}</ul> :
           <p>No se encontraron ubicaciones en este archivo.</p>)}

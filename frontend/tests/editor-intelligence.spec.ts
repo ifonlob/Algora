@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
 import type { Page, Route } from '@playwright/test';
+import { pointAtSymbol } from './editor-pointer';
 
 const code = '// 🧪\npri';
 const documentation = '<strong>Documentación sintética</strong>';
@@ -101,15 +102,12 @@ test('rechaza rangos superpuestos y exige revisar las ediciones adicionales ante
   await expect(editor).toHaveText(code, { useInnerText: true });
 });
 
-test('consulta diagnósticos, documentación y ubicaciones sin cambiar el código', { tag: '@sin-runner' }, async ({ page }) => {
+test('consulta diagnósticos y ubicaciones sin cambiar el código', { tag: '@sin-runner' }, async ({ page }) => {
   await setup(page, route => {
     const { operation } = route.request().postDataJSON();
     if (operation === 'diagnostics') return route.fulfill({ json: [
       { from: completion.from, to: completion.to, severity: 'warning', message: 'Advertencia de prueba' },
       { from: -1, to: 0, severity: 'error', message: 'Rango inválido' },
-    ] });
-    if (operation === 'hover') return route.fulfill({ json: [
-      { label: 'función(int, int)', info: documentation },
     ] });
     return route.fulfill({ json: [{ from: 0, to: 2 }] });
   });
@@ -119,8 +117,6 @@ test('consulta diagnósticos, documentación y ubicaciones sin cambiar el códig
   await expect(result.getByText('Advertencia de prueba', { exact: false })).toBeVisible();
   await expect(result.getByText('Rango inválido')).toHaveCount(0);
   await expect(editor.locator('.cm-lintRange-warning')).toHaveCount(1);
-  await query(page, 'hover');
-  await expect(result.getByText(documentation, { exact: true })).toBeVisible();
   for (const [operation, label] of [['definition', 'Definición'], ['references', 'Referencias']]) {
     await query(page, operation!);
     await expect(result.getByRole('heading', { name: label })).toBeVisible();
@@ -129,6 +125,70 @@ test('consulta diagnósticos, documentación y ubicaciones sin cambiar el códig
   }
   await expect(editor).toHaveText(code, { useInnerText: true });
 });
+
+test('hover reutiliza la respuesta por token, descarta una respuesta anterior y muestra texto literal', { tag: '@sin-runner' },
+  async ({ page }) => {
+    let release!: () => void;
+    let releaseBeta!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    const heldBeta = new Promise<void>(resolve => { releaseBeta = resolve; });
+    const longDocumentation = [documentation, ...Array(24).fill('Comentario sin formato.')].join('\n');
+    let betaCalls = 0;
+    await setup(page, async route => {
+      const query = route.request().postDataJSON();
+      if (query.operation !== 'hover') return route.fulfill({ json: [] });
+      const name = /^[a-z]+/.exec(query.code.slice(query.offset))?.[0];
+      if (name === 'alpha') await held;
+      if (name === 'beta' && ++betaCalls === 1) await heldBeta;
+      const declaration = query.code.includes('long beta') ? 'long beta' : `int ${name}`;
+      await route.fulfill({ json: [{
+        name, kind: 'field', declaration, from: query.offset, to: query.offset + (name?.length ?? 0),
+        engine: 'javac', type: declaration.split(' ')[0], documentation: longDocumentation,
+      }] });
+    });
+    try {
+      const editor = await open(page, 'full', true);
+      await editor.fill('class A { int alpha; int beta; }');
+      const first = page.waitForRequest(request => request.url().endsWith('/editor/analyze') &&
+        request.postDataJSON().operation === 'hover');
+      await pointAtSymbol(page, editor, 'alpha');
+      await first;
+      const second = page.waitForRequest(request => request.url().endsWith('/editor/analyze') &&
+        request.postDataJSON().operation === 'hover' &&
+        request.postDataJSON().code.slice(request.postDataJSON().offset).startsWith('beta'));
+      await pointAtSymbol(page, editor, 'beta');
+      release();
+      await second;
+      await expect(page.getByRole('region', { name: 'Documentación de alpha' })).toHaveCount(0);
+      releaseBeta();
+      const card = page.getByRole('region', { name: 'Documentación de beta' });
+      await expect(card).toContainText('int beta');
+      await expect(card).toContainText(documentation);
+      expect(await card.evaluate(node => getComputedStyle(node).userSelect === 'text' &&
+        node.scrollHeight > node.clientHeight)).toBe(true);
+      await expect(card.locator('strong')).toHaveCount(1);
+      await expect(page.getByRole('region', { name: 'Documentación de alpha' })).toHaveCount(0);
+      await page.mouse.move(2, 2);
+      await expect(card).toHaveCount(0);
+      const point = await pointAtSymbol(page, editor, 'beta');
+      await expect(card).toBeVisible();
+      expect(betaCalls).toBe(1);
+      await page.mouse.click(point.x, point.y);
+      await editor.press('Alt+Shift+h');
+      await expect(card).toBeFocused();
+      await page.keyboard.press('Escape');
+      await expect(card).toHaveCount(0);
+      await expect(editor).toBeFocused();
+      await editor.fill('class A { int alpha; long beta; }');
+      await page.mouse.move(2, 2);
+      await pointAtSymbol(page, editor, 'beta');
+      await expect(card).toContainText('long beta');
+      expect(betaCalls).toBe(2);
+    } finally {
+      release();
+      releaseBeta();
+    }
+  });
 
 function signatureReply(name: string, activeParameter = 0) {
   const from = name.length + 1;
@@ -248,7 +308,10 @@ test('ignora resultados obsoletos al editar y vuelve a analizar con la opción a
     const input = route.request().postDataJSON();
     if (input.operation === 'hover') {
       await held;
-      await route.fulfill({ json: [{ label: 'Resultado obsoleto' }] }).catch(() => undefined);
+      await route.fulfill({ json: [{
+        name: 'pri', kind: 'field', declaration: 'Resultado obsoleto', engine: 'javac',
+        from: completion.from, to: completion.to,
+      }] }).catch(() => undefined);
       return;
     }
     await route.fulfill({ json: [] });

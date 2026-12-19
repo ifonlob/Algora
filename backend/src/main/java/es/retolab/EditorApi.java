@@ -39,7 +39,7 @@ class EditorApi {
                 if (query.operation().equals("signature")) {
                     JsonNode signatures = result.path("signatures");
                     if (result.isObject() && signatures.isArray() && signatures.size() <= 12) return result;
-                } else if (result.isArray() && result.size() <= 80) {
+                } else if (result.isArray() && result.size() <= (query.operation().equals("hover") ? 1 : 80)) {
                     return result;
                 }
             }

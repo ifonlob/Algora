@@ -78,7 +78,11 @@ def main():
             body = function + " int main() { return %s; }"
         assert analyze(language, "definition", body % "su|ma(1,2)"), language
         assert len(analyze(language, "references", body % "su|ma(1,2)")) >= 2, language
-        assert analyze(language, "hover", body % "su|ma(1,2)"), language
+        prefix, _ = (body % "su|ma(1,2)").split("|", 1)
+        hover = analyze(language, "hover", body % "su|ma(1,2)")
+        assert len(hover) == 1, (language, hover)
+        assert hover[0]["name"] == "suma" and hover[0]["returnType"] == "int", (language, hover)
+        assert (hover[0]["from"], hover[0]["to"]) == (len(prefix) - 2, len(prefix) + 2), (language, hover)
         signature = analyze(language, "signature", body % "suma(1,|2)")
         assert signature.get("activeParameter") == 1, (language, signature)
         selected = signature["signatures"][signature["activeSignature"]]

@@ -143,6 +143,32 @@ class NativeDocument:
             raise ValueError("Rango LSP invertido")
         return {"from": start, "to": end}
 
+    def hover(self, response, offset, diagnostics):
+        if not response or not response.get("range"):
+            return []
+        span = self.range(response["range"])
+        if not span["from"] <= offset < span["to"]:
+            return []
+        contents = response.get("contents", {})
+        if contents.get("kind") != "plaintext" or not isinstance(text := contents.get("value"), str):
+            return []
+        result = hover_symbol(text)
+        if result is None:
+            return []
+        line = response["range"]["start"]["line"]
+        if line != response["range"]["end"]["line"]:
+            return []
+        start, end = span["from"] - self.starts[line], span["to"] - self.starts[line]
+        token = self.lines[line].encode("utf-16-le")[2 * start:2 * end].decode("utf-16-le")
+        if token != result["name"]:
+            return []
+        for item in diagnostics:
+            if item.get("code") in {"-Wimplicit-function-declaration", "ovl_ambiguous_call", "ovl_ambiguous_oper"}:
+                invalid = self.range(item["range"])
+                if invalid["from"] < span["to"] and span["from"] < invalid["to"]:
+                    return []
+        return [{**result, **span}]
+
     def edit(self, edit):
         text = edit["newText"]
         if not isinstance(text, str) or len(text) > 512:
@@ -209,6 +235,63 @@ def documentation(value):
     if isinstance(value, dict):
         value = value.get("value")
     return value[:1200] if isinstance(value, str) else ""
+
+
+HOVER_KINDS = frozenset({
+    "namespace", "namespace-alias", "class", "struct", "union", "enum", "enumerator", "type-alias",
+    "type-parameter", "template-type-parameter", "template-template-parameter", "non-type-template-parameter",
+    "function", "constructor", "destructor", "instance-method", "static-method", "conversion-function",
+    "variable", "field", "parameter", "param", "macro",
+})
+
+
+def hover_symbol(text):
+    """Decode clangd 20's plaintext format without changing LSP negotiation."""
+    header, separator, body = text.partition("\n\n")
+    title, _, provided = header.partition("\n")
+    kind, _, name = title.partition(" ")
+    if not separator or kind not in HOVER_KINDS or not name:
+        return None
+    if kind == "macro":
+        body = body.partition("\n\n// Expands to\n")[0]
+    metadata, separator, declaration = body.rpartition("\n\n")
+    declaration = declaration.strip()
+    if not declaration:
+        return None
+    result = {"name": name, "kind": "parameter" if kind == "param" else kind, "engine": "clangd"}
+    if provided.startswith("provided by "):
+        result["origin"] = provided.removeprefix("provided by ")[:240]
+    owner, newline, remaining = declaration.partition("\n")
+    if newline and owner.startswith("// In "):
+        result["scope"] = owner.removeprefix("// In ")[:240]
+        declaration = remaining
+    result["declaration"] = declaration[:1600]
+    if not separator and kind == "type-alias" and name in {"auto", "decltype"}:
+        result["type"] = declaration[:600]
+    lines = iter(metadata.splitlines())
+    docs = []
+    for line in lines:
+        if line.startswith("→ "):
+            result["returnType"] = line[2:][:600]
+        elif line.startswith("Type: "):
+            result["type"] = line[6:][:600]
+        elif line.startswith("Value = "):
+            result["value"] = line[8:][:600]
+        elif line == "Parameters:":
+            line = next(lines, "")
+            while line.startswith("- "):
+                line = next(lines, "")
+            if line:
+                docs.append(line)
+                docs.extend(lines)
+            break
+        elif line and not line.startswith(("Size: ", "Alignment: ", "Offset: ")):
+            docs.append(line)
+            docs.extend(lines)
+            break
+    if docs:
+        result["documentation"] = "\n".join(docs).strip()[:2400]
+    return result
 
 
 def signature_spans(label, items):
@@ -499,6 +582,5 @@ class EditorAnalysis:
                         implicit_names.add(text[2 * start:2 * end].decode("utf-16-le"))
             return signature_help(response, implicit_names)
         if operation == "hover":
-            text = documentation((response or {}).get("contents"))
-            return [{"label": text}] if text else []
+            return document.hover(response, offset, diagnostic["params"]["diagnostics"])
         return document.locations(response)

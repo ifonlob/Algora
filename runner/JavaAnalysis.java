@@ -102,7 +102,8 @@ public class JavaAnalysis {
             Site selected = analysis.siteAt(offset);
             if (selected == null) return List.of();
             return switch (operation) {
-                case "hover" -> List.of(describe(analysis, selected.element, selected.path));
+                case "hover" -> offset < selected.name.to && !analysis.ambiguousAt(selected.name)
+                        ? List.of(describe(analysis, selected)) : List.of();
                 case "definition" -> analysis.definition(selected.element);
                 case "references" -> analysis.references(selected.element);
                 default -> List.of();
@@ -188,6 +189,11 @@ public class JavaAnalysis {
             });
             return matches.stream().filter(site -> site.element.getKind() == ElementKind.CONSTRUCTOR)
                     .findFirst().orElseGet(() -> matches.isEmpty() ? null : matches.get(0));
+        }
+
+        boolean ambiguousAt(Token token) {
+            return messages.stream().anyMatch(diagnostic -> diagnostic.getCode().equals("compiler.err.ref.ambiguous")
+                    && diagnostic.getStartPosition() < token.to && token.from < diagnostic.getEndPosition());
         }
 
         List<?> definition(Element element) {
@@ -330,11 +336,80 @@ public class JavaAnalysis {
         return element.getSimpleName().toString();
     }
 
-    private static Map<String, Object> describe(Analysis analysis, Element element, TreePath path) {
-        TypeMirror type = analysis.trees.getTypeMirror(path);
-        var result = row("label", label(element, type, symbolName(element)), "detail", owner(element));
-        String doc = documentation(analysis, element);
-        if (doc != null) result.put("info", doc);
+    private static Map<String, Object> describe(Analysis analysis, Site site) {
+        Element element = site.element;
+        String name = symbolName(element);
+        TypeMirror type = analysis.trees.getTypeMirror(site.path);
+        TreePath parent = site.path.getParentPath();
+        if (parent != null && parent.getLeaf() instanceof ParameterizedTypeTree parameterized
+                && parameterized.getType() == site.path.getLeaf()) {
+            type = analysis.trees.getTypeMirror(parent);
+        }
+        if (type == null || type.getKind() == TypeKind.ERROR) type = element.asType();
+        boolean local = analysis.trees.getPath(element) != null;
+        var result = row("name", name, "kind", element.getKind().name().toLowerCase(Locale.ROOT).replace('_', '-'),
+                         "engine", "javac", "origin", local ? "source" : "java-api",
+                         "from", site.name.from, "to", site.name.to);
+        String scope = owner(element);
+        if (scope.isEmpty() && element.getEnclosingElement() instanceof ExecutableElement method) {
+            scope = owner(method) + "#" + method;
+            scope = limitText(scope, 240);
+        }
+        if (!scope.isEmpty()) result.put("scope", scope);
+        var declaration = new StringBuilder();
+        for (Modifier modifier : element.getModifiers()) declaration.append(modifier).append(' ');
+        if (element instanceof TypeElement) {
+            declaration.append(switch (element.getKind()) {
+                case ANNOTATION_TYPE -> "@interface ";
+                case INTERFACE -> "interface ";
+                case ENUM -> "enum ";
+                default -> "class ";
+            }).append(element.asType());
+        } else if (element instanceof ExecutableElement method) {
+            var executable = type instanceof ExecutableType actual ? actual : (ExecutableType) method.asType();
+            if (method.getKind() == ElementKind.CONSTRUCTOR && type instanceof DeclaredType constructed) {
+                executable = (ExecutableType) analysis.types.asMemberOf(constructed, method);
+                result.put("type", limitText(type.toString(), 600));
+            }
+            if (!executable.getTypeVariables().isEmpty()) {
+                var variables = new StringJoiner(", ", "<", "> ");
+                for (TypeVariable variable : executable.getTypeVariables()) {
+                    String bound = variable.getUpperBound().toString();
+                    variables.add(variable + (bound.equals("java.lang.Object") ? "" : " extends " + bound));
+                }
+                declaration.append(variables);
+            }
+            if (method.getKind() != ElementKind.CONSTRUCTOR) {
+                String returns = executable.getReturnType().toString();
+                declaration.append(returns).append(' ');
+                result.put("returnType", limitText(returns, 600));
+            }
+            var parameters = new StringJoiner(", ", name + "(", ")");
+            for (int i = 0; i < method.getParameters().size(); i++) {
+                String parameterType = executable.getParameterTypes().get(i).toString();
+                if (method.isVarArgs() && i == method.getParameters().size() - 1 && parameterType.endsWith("[]")) {
+                    parameterType = parameterType.substring(0, parameterType.length() - 2) + "...";
+                }
+                parameters.add(local ? parameterType + " " + method.getParameters().get(i).getSimpleName() : parameterType);
+            }
+            declaration.append(parameters);
+        } else if (element instanceof TypeParameterElement parameter) {
+            declaration.append(name);
+            var bounds = parameter.getBounds().stream().map(Object::toString)
+                    .filter(bound -> !bound.equals("java.lang.Object")).toList();
+            if (!bounds.isEmpty()) declaration.append(" extends ").append(String.join(" & ", bounds));
+        } else {
+            declaration.append(type).append(' ').append(name);
+            if (element instanceof VariableElement variable && variable.getConstantValue() != null) {
+                String value = analysis.elements.getConstantExpression(variable.getConstantValue());
+                result.put("value", limitText(value, 600));
+                declaration.append(" = ").append(value);
+            }
+        }
+        if (!(element instanceof ExecutableElement)) result.put("type", limitText(type.toString(), 600));
+        result.put("declaration", limitText(declaration.toString(), 1599));
+        String doc = analysis.elements.getDocComment(element);
+        if (doc != null && !doc.isBlank()) result.put("documentation", limitText(doc.strip(), 2399));
         return result;
     }
 

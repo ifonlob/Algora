@@ -1,6 +1,6 @@
 import unittest
 
-from editor_analysis import CPP11_HEADERS, NativeDocument, signature_help
+from editor_analysis import CPP11_HEADERS, NativeDocument, hover_symbol, signature_help
 
 
 class NativeDocumentTest(unittest.TestCase):
@@ -87,6 +87,29 @@ class SignatureHelpTest(unittest.TestCase):
         self.assertEqual(result["activeParameter"], 1)
         self.assertEqual([(p["from"], p["to"]) for p in result["signatures"][0]["parameters"]], [(2, 5), (7, 10)])
         self.assertEqual(result["signatures"][1]["parameters"][1]["to"], 34)
+
+
+class HoverTest(unittest.TestCase):
+    def test_metadata_and_documentation_are_separate(self):
+        symbol = hover_symbol("function put\nprovided by <stdio.h>\n\n→ int\nParameters:\n- int a\n"
+                              "<b>Doc</b>\n\n// In scope\nint put(int a)")
+        self.assertEqual(symbol, {"engine": "clangd", "kind": "function", "name": "put", "origin": "<stdio.h>",
+                                  "returnType": "int", "documentation": "<b>Doc</b>", "scope": "scope",
+                                  "declaration": "int put(int a)"})
+
+    def test_macro_expansion_is_not_confused_with_declaration(self):
+        info = hover_symbol("macro TEST\n\nType: int\nValue = 2\n\n#define TEST 2\n\n// Expands to\n2")
+        self.assertEqual(info["declaration"], "#define TEST 2")
+        self.assertEqual(info["value"], "2")
+
+    def test_utf16_span_and_unresolved_native_symbols(self):
+        document = NativeDocument("/*😀*/ num", "solution.c")
+        span = {"start": document.position(7), "end": document.position(10)}
+        response = {"range": span, "contents": {"kind": "plaintext", "value": "variable num\n\nType: int\n\nint num"}}
+        self.assertEqual(document.hover(response, 8, [])[0]["from"], 7)
+        self.assertEqual(document.hover(response, 10, []), [])
+        self.assertEqual(document.hover(response, 8, [{"code": "ovl_ambiguous_call", "range": span}]), [])
+        self.assertEqual(hover_symbol("string-literal\n\nType: char[2]"), None)
 
 
 if __name__ == "__main__":

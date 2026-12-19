@@ -106,17 +106,20 @@ test('consulta diagnósticos y ubicaciones sin cambiar el código', { tag: '@sin
   await setup(page, route => {
     const { operation } = route.request().postDataJSON();
     if (operation === 'diagnostics') return route.fulfill({ json: [
-      { from: completion.from, to: completion.to, severity: 'warning', message: 'Advertencia de prueba' },
-      { from: -1, to: 0, severity: 'error', message: 'Rango inválido' },
+      { from: completion.from, to: completion.to, severity: 'warning', message: 'Advertencia de prueba',
+        source: 'javac', code: 'compiler.warn.test' },
+      { from: -1, to: 0, severity: 'error', message: 'Rango inválido', source: 'javac', code: 'compiler.err.test' },
     ] });
     return route.fulfill({ json: [{ from: 0, to: 2 }] });
   });
   const editor = await open(page, 'full');
   const result = page.getByRole('region', { name: 'Resultado de asistencia' });
+  const problems = page.getByRole('region', { name: 'Problemas', exact: true });
   await query(page, 'diagnostics');
-  await expect(result.getByText('Advertencia de prueba', { exact: false })).toBeVisible();
-  await expect(result.getByText('Rango inválido')).toHaveCount(0);
+  await expect(problems.getByText('Advertencia de prueba', { exact: false })).toBeVisible();
+  await expect(problems.getByText('Rango inválido')).toHaveCount(0);
   await expect(editor.locator('.cm-lintRange-warning')).toHaveCount(1);
+  await problems.getByRole('button', { name: 'Cerrar problemas' }).click();
   for (const [operation, label] of [['definition', 'Definición'], ['references', 'Referencias']]) {
     await query(page, operation!);
     await expect(result.getByRole('heading', { name: label })).toBeVisible();
@@ -124,6 +127,83 @@ test('consulta diagnósticos y ubicaciones sin cambiar el código', { tag: '@sin
     await expect(editor).toBeFocused();
   }
   await expect(editor).toHaveText(code, { useInnerText: true });
+});
+
+test('diagnósticos agrupa ediciones rápidas e ignora el resultado del documento anterior', { tag: '@sin-runner' },
+  async ({ page }) => {
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    const analyzed: string[] = [];
+    await setup(page, async route => {
+      const { operation, code } = route.request().postDataJSON();
+      if (operation !== 'diagnostics') return route.fulfill({ json: [] });
+      analyzed.push(code);
+      if (code.includes('viejo')) await held;
+      const name = ['viejo', 'último'].find(value => code.includes(value));
+      const from = name ? code.indexOf(name) : 0;
+      return route.fulfill({ json: name ? [{
+        from, to: from + name.length, code: 'compiler.err.cant.resolve.location', severity: 'error',
+        source: 'javac', message: name === 'viejo' ? 'Mensaje obsoleto' : '<img src=x> Error más reciente',
+      }] : [] });
+    });
+    try {
+      const editor = await open(page, 'full', true);
+      const first = page.waitForRequest(request => request.url().endsWith('/editor/analyze') &&
+        request.postDataJSON().operation === 'diagnostics' && request.postDataJSON().code.includes('viejo'));
+      await editor.fill('class A { int n = viejo; }');
+      await first;
+      await page.getByRole('button', { name: /^Problemas/ }).click();
+      const panel = page.getByRole('region', { name: 'Problemas', exact: true });
+      await editor.fill('class A { int n = intermedio; }');
+      await editor.fill('class A { /*😀*/ int n = último; }');
+      release();
+      await expect(panel.getByText('<img src=x> Error más reciente')).toBeVisible();
+      await expect(panel.locator('img')).toHaveCount(0);
+      await expect(panel.getByText('Mensaje obsoleto')).toHaveCount(0);
+      expect(analyzed.some(code => code.includes('intermedio'))).toBe(false);
+      await expect(editor.locator('.cm-lintRange-error')).toHaveText('último');
+      await editor.fill('class A { int n = 1; }');
+      await expect(editor.locator('.cm-lintRange-error')).toHaveCount(0);
+      await expect(panel.getByText('No se encontraron diagnósticos.')).toBeVisible();
+    } finally { release(); }
+  });
+
+test('al cambiar de lenguaje no aparecen diagnósticos tardíos y un 503 se muestra como fallo del servicio', {
+  tag: '@sin-runner',
+}, async ({ page }) => {
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  let unavailable = true;
+  await setup(page, async route => {
+    const body = route.request().postDataJSON();
+    if (body.operation !== 'diagnostics') return route.fulfill({ json: [] });
+    if (body.language === 'JAVA') {
+      await held;
+      return route.fulfill({ json: [{ from: 0, to: 2, source: 'javac', code: 'compiler.err.test',
+        severity: 'error', message: 'Java obsoleto' }] }).catch(() => undefined);
+    }
+    if (unavailable) return route.fulfill({ status: 503, json: {} });
+    return route.fulfill({ json: [{ from: 0, to: 3, source: 'clangd', code: 'test',
+      severity: 'warning', message: 'Resultado C' }] });
+  });
+  try {
+    await open(page, 'full');
+    const first = page.waitForRequest(request => request.url().endsWith('/editor/analyze') &&
+      request.postDataJSON().operation === 'diagnostics');
+    await query(page, 'diagnostics');
+    await first;
+    await page.getByLabel('Lenguaje').selectOption('C');
+    const editor = page.getByRole('textbox', { name: 'Código C', exact: true });
+    await editor.press('Alt+Shift+d');
+    const panel = page.getByRole('region', { name: 'Problemas', exact: true });
+    await expect(panel.getByText(/Los diagnósticos no están disponibles/)).toBeVisible();
+    await expect(editor.locator('.cm-lintRange')).toHaveCount(0);
+    unavailable = false;
+    await panel.getByRole('button', { name: 'Consultar diagnósticos' }).click();
+    await expect(panel.getByText('Resultado C')).toBeVisible();
+    release();
+    await expect(panel.getByText('Java obsoleto')).toHaveCount(0);
+  } finally { release(); }
 });
 
 test('hover reutiliza la respuesta por token, descarta una respuesta anterior y muestra texto literal', { tag: '@sin-runner' },
@@ -438,7 +518,7 @@ test('mantiene el editor accesible en móvil y usa el analizador del lenguaje se
   await page.setViewportSize({ width: 360, height: 800 });
   await page.emulateMedia({ colorScheme: 'dark' });
   await setup(page, async route => {
-    expect(route.request().postDataJSON()).toEqual({ code: 'int main() {}', language: 'CPP', operation: 'diagnostics', offset: 13 });
+    expect(route.request().postDataJSON()).toEqual({ code: 'int main() {}', language: 'CPP', operation: 'diagnostics', offset: 0 });
     await route.fulfill({ json: [] });
   });
   await open(page, 'standard');

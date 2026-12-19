@@ -5,6 +5,8 @@ import { editorOperations } from './editorAssistance';
 import type { EditorMode, EditorOperation } from './editorAssistance';
 import { applyProposal, editorIntelligence, jumpToRange } from './editorIntelligence';
 import type { Assistance } from './editorIntelligence';
+import type { DiagnosticReport } from './editorDiagnostics';
+import EditorProblems from './EditorProblems';
 import { languages } from './languages';
 import type { Language } from './types';
 
@@ -28,7 +30,6 @@ const spanish = EditorState.phrases.of({
 });
 
 const standardOperations = ['completion', 'diagnostics'] as const;
-const severityNames = { error: 'Error', warning: 'Advertencia', info: 'Información', hint: 'Indicación' };
 
 export default function CodeEditor({ language, code, theme, font, disabled, mode, automatic, parameters, active, onChange }: {
   language: Language; code: string; theme: 'light' | 'dark'; font: number; disabled: boolean; onChange: (code: string) => void;
@@ -37,12 +38,16 @@ export default function CodeEditor({ language, code, theme, font, disabled, mode
   const syntax = use(syntaxFor(language));
   const [operation, setOperation] = useState<EditorOperation>('completion');
   const [assistance, showAssistance] = useState<Assistance>();
+  const [problemsOpen, setProblemsOpen] = useState(false);
+  const [diagnostics, setDiagnostics] = useState<DiagnosticReport>({ kind: 'idle' });
   const editor = useRef<EditorView>(null);
   const review = useRef<HTMLHeadingElement>(null);
   const effectiveMode = active && !disabled ? mode : 'off';
+  const semantic = effectiveMode === 'standard' || effectiveMode === 'full';
   const availableOperations = effectiveMode === 'full' ? Object.keys(editorOperations) as EditorOperation[] : standardOperations;
   const action = availableOperations.some(key => key === operation) ? operation : 'completion';
-  const intelligence = useMemo(() => editorIntelligence(language, effectiveMode, automatic, parameters, showAssistance),
+  const intelligence = useMemo(() => editorIntelligence(language, effectiveMode, automatic, parameters, showAssistance,
+    setDiagnostics, () => setProblemsOpen(true)),
     [language, effectiveMode, automatic, parameters]);
   const extensions = useMemo(() => [
     syntax,
@@ -50,13 +55,17 @@ export default function CodeEditor({ language, code, theme, font, disabled, mode
     EditorView.contentAttributes.of({
       'aria-label': `Código ${languages[language].label}`, spellcheck: 'false',
       ...(effectiveMode !== 'off' ? { 'aria-keyshortcuts': effectiveMode === 'full'
-        ? 'Control+Space Control+Shift+Space Alt+PageUp Alt+PageDown Alt+Shift+H' : 'Control+Space' } : {}),
+        ? 'Control+Space Control+Shift+Space Alt+PageUp Alt+PageDown Alt+Shift+H Alt+Shift+D F8'
+        : semantic ? 'Control+Space Alt+Shift+D F8' : 'Control+Space' } : {}),
     }),
     EditorView.lineWrapping,
     EditorView.theme({ '&': { fontSize: `${font}px` } }),
     ...intelligence.extensions,
-  ], [font, language, syntax, effectiveMode, intelligence]);
-  useEffect(() => { showAssistance(undefined); }, [intelligence]);
+  ], [font, language, syntax, effectiveMode, semantic, intelligence]);
+  useEffect(() => {
+    showAssistance(undefined);
+    setDiagnostics({ kind: 'idle' });
+  }, [intelligence]);
   useEffect(() => {
     if (assistance?.kind === 'review') review.current?.focus();
   }, [assistance]);
@@ -89,6 +98,16 @@ export default function CodeEditor({ language, code, theme, font, disabled, mode
     }}>Línea {line?.number}, columna {line ? from - line.from + 1 : 1}</button>;
   }
 
+  function consultProblems() {
+    const view = editor.current;
+    if (view) void intelligence.query(view, 'diagnostics');
+  }
+
+  function closeProblems() {
+    setProblemsOpen(false);
+    editor.current?.focus();
+  }
+
   return <div className="editor-with-assistance">
     {effectiveMode !== 'off' && <>
       <div className="editor-assistance-bar actions wrap">
@@ -100,13 +119,31 @@ export default function CodeEditor({ language, code, theme, font, disabled, mode
             </select>
             <button type="button" className="button compact" onClick={invoke}>Consultar</button>
           </>}
+        {semantic && <button type="button" className="button compact" aria-expanded={problemsOpen}
+          title="Alt+Mayús+D" onClick={() => {
+            if (problemsOpen) closeProblems();
+            else if (diagnostics.kind === 'ready' || diagnostics.kind === 'pending') setProblemsOpen(true);
+            else consultProblems();
+          }}>Problemas{diagnostics.kind === 'ready' ? ` (${diagnostics.findings.length})` : ''}</button>}
         <span className="muted" role="status">{assistance?.kind === 'status' ? assistance.message : (
-          assistance?.kind === 'diagnostics' ? `${assistance.diagnostics.length} diagnósticos` :
           assistance?.kind === 'locations' ? `${assistance.locations.length} ubicaciones` : ''
         )}</span>
         {assistance?.kind === 'status' && assistance.pending &&
           <button type="button" className="button compact" onClick={dismiss}>Cancelar consulta</button>}
       </div>
+      {semantic && problemsOpen && <EditorProblems report={diagnostics} refresh={consultProblems} close={closeProblems}
+        cancel={() => { if (editor.current) intelligence.cancelDiagnostics(editor.current); }}
+        locate={({ from }) => {
+          if (diagnostics.kind !== 'ready') return 'Ir al problema';
+          const line = diagnostics.doc.lineAt(from);
+          return `Línea ${line.number}, columna ${from - line.from + 1}`;
+        }}
+        go={range => {
+          const view = editor.current;
+          if (view && diagnostics.kind === 'ready' && view.state.doc === diagnostics.doc) {
+            jumpToRange(view, range);
+          }
+        }} />}
       {assistance && assistance.kind !== 'status' && <section className="editor-assistance-result" aria-label="Resultado de asistencia" tabIndex={0}
         onKeyDown={event => {
           if (event.key === 'Escape') {
@@ -116,7 +153,7 @@ export default function CodeEditor({ language, code, theme, font, disabled, mode
         }}>
         <div className="actions wrap">
           <h3 ref={review} tabIndex={assistance.kind === 'review' ? -1 : undefined}>{assistance.kind === 'review'
-            ? 'Revisar sugerencia' : assistance.kind === 'diagnostics' ? 'Diagnósticos' : editorOperations[assistance.operation]}</h3>
+            ? 'Revisar sugerencia' : editorOperations[assistance.operation]}</h3>
           <button type="button" className="button compact" onClick={dismiss}>{assistance.kind === 'review' ? 'Descartar' : 'Cerrar'}</button>
         </div>
         {assistance.kind === 'review' && <>
@@ -136,10 +173,6 @@ export default function CodeEditor({ language, code, theme, font, disabled, mode
             else showAssistance({ kind: 'status', message: 'El código cambió. Solicita otra sugerencia.' });
           }}>Aplicar cambios</button>
         </>}
-        {assistance.kind === 'diagnostics' && (assistance.diagnostics.length ?
-          <ul>{assistance.diagnostics.map(({ from, to, severity, message }, index) =>
-            <li key={index}><p><strong>{severityNames[severity]}:</strong> {message}</p>{locationButton(from, to)}</li>)}</ul> :
-          <p>No se encontraron diagnósticos.</p>)}
         {assistance.kind === 'locations' && (assistance.locations.length ?
           <ul>{assistance.locations.map(({ from, to }, index) => <li key={index}>{locationButton(from, to)}</li>)}</ul> :
           <p>No se encontraron ubicaciones en este archivo.</p>)}
@@ -152,7 +185,7 @@ export default function CodeEditor({ language, code, theme, font, disabled, mode
       className="editor"
       readOnly={disabled}
       extensions={extensions}
-      basicSetup={{ foldGutter: false, highlightActiveLine: true, lineNumbers: true, autocompletion: false }}
+      basicSetup={{ foldGutter: false, highlightActiveLine: true, lineNumbers: true, autocompletion: false, lintKeymap: false }}
       onCreateEditor={view => { editor.current = view; }}
       onChange={onChange}
     />

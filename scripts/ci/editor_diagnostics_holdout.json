@@ -1,0 +1,23 @@
+[
+  ["JAVA","valid-generic","class Box<T>{ T value; T get(){return value;} }",[]],
+  ["JAVA","valid-escapes","class A { String s = \"x\\\"; missing\\n\"; }",[]],
+  ["JAVA","deprecated-call","class A { @Deprecated static void f(){} } class B { void g(){A.f();} }",[{"code":"compiler.warn.has.been.deprecated","severity":"warning","text":"A.f"}]],
+  ["JAVA","ambiguous-null","class A{ void put(String x){} void put(Integer y){} void f(){put(null);} }",[{"code":"compiler.err.ref.ambiguous","text":"put","last":true}]],
+  ["JAVA","open-string","class A { String s = \"unfinished",[{"code":"compiler.err.unclosed.str.lit","text":"\"unfinished","at":"before"},{"code":"compiler.err.premature.eof","at":"eof","context":"incomplete"}]],
+  ["JAVA","return","class A { int method(){ } }",[{"code":"compiler.err.missing.ret.stmt","text":"{ }"}]],
+  ["JAVA","static-context","class A { int n; static int f(){return n;} }",[{"code":"compiler.err.non-static.cant.be.ref","text":"return n","at":"final"}]],
+  ["C","valid-macro","#define DOUBLE(n) ((n)+(n))\nint f(void){return DOUBLE(3);}",[]],
+  ["C","valid-function-pointer","long call(long (*f)(int)){return f(0);}",[]],
+  ["C","unicode-redeclaration","int x; /*😀*/ double x;",[{"code":"redefinition_different_type","text":"x","last":true,"related":[{"text":"x"}]}]],
+  ["C","scope","int f(void){ {int x=1;} return x; }",[{"code":"undeclared_var_use","text":"x","last":true}]],
+  ["C","token-html","#error <b>literal</b>\nint n;",[{"code":"pp_hash_error","text":"error","message":"<b>literal</b>"}]],
+  ["C","struct-member","struct P{int x;};int f(struct P a){return a.y;}",[{"code":"no_member","text":"y"}]],
+  ["C","unfinished-declaration","int x",[{"code":"invalid_token_after_toplevel_declarator","at":"eof","context":"incomplete"}]],
+  ["CPP","valid-dependent","template<class T> T add(T a,T b){return a+b;} int f(){return add(1,2);}",[]],
+  ["CPP","valid-shadow","int n=1; int f(){int n=2; return n;}",[]],
+  ["CPP","private-utf16","struct P{private: /*😀*/ int n;}; int f(P p){return p.n;}",[{"code":"access","text":"p.n","at":"final","related":[{"text":"int n","at":"final"}]}]],
+  ["CPP","template-type","template<class T> struct A{ }; A<2> a;",[{"code":"template_arg_must_be_type","text":"2","related":[{"text":"T"}]}]],
+  ["CPP","namespace","namespace Lib { int n; } int f(){return Lib::missing;}",[{"code":"no_member","text":"missing"}]],
+  ["CPP","return-warning","int f(){ }",[{"code":"-Wreturn-type","severity":"warning","text":"}"}]],
+  ["CPP","not-supported-cxx14","#include <memory>\nvoid f(){ auto p=std::make_unique<int>(1); }",[{"code":"no_member","text":"make_unique"},{"code":"expected_lparen_after_type","text":">","last":true},{"code":"unused-includes","severity":"warning","text":"#include <memory>"}]]
+]

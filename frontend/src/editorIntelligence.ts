@@ -1,11 +1,12 @@
 import { acceptCompletion, autocompletion, closeCompletion, pickedCompletion, snippetCompletion } from '@codemirror/autocomplete';
 import type { Completion, CompletionContext, CompletionResult } from '@codemirror/autocomplete';
-import { linter, setDiagnostics } from '@codemirror/lint';
-import type { Diagnostic } from '@codemirror/lint';
-import { EditorSelection, EditorState, EditorView, keymap, Prec, StateEffect, StateField, ViewPlugin } from '@uiw/react-codemirror';
+import { nextDiagnostic } from '@codemirror/lint';
+import { EditorSelection, EditorView, keymap, Prec, StateEffect, StateField, ViewPlugin } from '@uiw/react-codemirror';
 import type { Text, ViewUpdate } from '@uiw/react-codemirror';
 import { api, ApiError } from './api';
 import type { EditorMode, EditorOperation } from './editorAssistance';
+import { editorDiagnostics, readDiagnostics } from './editorDiagnostics';
+import type { DiagnosticReport } from './editorDiagnostics';
 import { editorHover } from './editorHover';
 import { dismissSignature, moveSignature, readSignatureHelp, setSignature, signatureAnchor, signatureState } from './editorSignatures';
 import type { Language } from './types';
@@ -18,7 +19,6 @@ type Proposal = Snapshot & { label: string; main: Edit; changes: Edit[] };
 
 export type Assistance =
   | { kind: 'status'; message: string; pending?: true }
-  | { kind: 'diagnostics'; diagnostics: Diagnostic[] }
   | { kind: 'locations'; operation: 'definition' | 'references'; locations: Range[] }
   | { kind: 'review'; proposal: Proposal };
 
@@ -162,13 +162,6 @@ function symbolInfo(item: Record<string, unknown>): SymbolInfo | undefined {
   };
 }
 
-function diagnosticOf(item: Record<string, unknown>, code: string): Diagnostic | undefined {
-  const range = rangeOf(item, code);
-  const { message, severity } = item;
-  if (range && typeof message === 'string' && (severity === 'error' || severity === 'warning' ||
-    severity === 'info' || severity === 'hint')) return { ...range, message, severity };
-}
-
 function analyzePayload(language: Language, code: string, offset: number, operation: EditorOperation, signal: AbortSignal) {
   return api<unknown>('/editor/analyze', { method: 'POST', data: { language, code, offset, operation }, signal });
 }
@@ -235,7 +228,7 @@ export function jumpToRange(view: EditorView, range: Range) {
 }
 
 export function editorIntelligence(language: Language, mode: EditorMode, automatic: boolean, parameters: boolean,
-  show: (result?: Assistance) => void) {
+  show: (result?: Assistance) => void, report: (result: DiagnosticReport) => void, openProblems: () => void) {
   const enabled = mode !== 'off';
   const semantic = mode === 'standard' || mode === 'full';
   let suspendedUntil = 0;
@@ -247,8 +240,6 @@ export function editorIntelligence(language: Language, mode: EditorMode, automat
 
   const requests = ViewPlugin.fromClass(class {
     private interactive?: AbortController;
-    private diagnostics?: AbortController;
-    private timer?: number;
     private signatureTimer?: number;
     private signatureController?: AbortController;
     signatureRunning?: Promise<void>;
@@ -284,34 +275,25 @@ export function editorIntelligence(language: Language, mode: EditorMode, automat
         this.signatureTimer = undefined;
         show();
       }
-      if (update.docChanged) {
-        this.diagnostics?.abort();
-        this.scheduleDiagnostics();
-      }
     }
 
     destroy() {
       this.interactive?.abort();
-      this.diagnostics?.abort();
-      window.clearTimeout(this.timer);
       this.signatureController?.abort();
       window.clearTimeout(this.signatureTimer);
     }
 
-    private scheduleDiagnostics() {
-      window.clearTimeout(this.timer);
-      if (!semantic || !automatic) return;
-      this.timer = window.setTimeout(() => {
-        if (pendingCompletions || this.signatureRunning || hover.running(this.view) || (this.interactive && !this.interactive.signal.aborted)) {
-          this.scheduleDiagnostics();
-          return;
-        }
-        if (Date.now() >= suspendedUntil && this.view.state.doc.length) void this.query('diagnostics', false);
-      }, 750);
+    busyForDiagnostics(): boolean {
+      return !!(pendingCompletions || this.signatureRunning || this.signatureTimer || this.interactive || hover.running(this.view));
     }
 
-    async query(operation: Exclude<EditorOperation, 'completion'>, explicit = true) {
+    async query(operation: Exclude<EditorOperation, 'completion'>) {
       if (this.view.state.readOnly || !semantic || (mode !== 'full' && operation !== 'diagnostics')) return;
+      if (operation === 'diagnostics') {
+        openProblems();
+        diagnostics.start(this.view);
+        return;
+      }
       if (operation === 'hover') {
         closeCompletion(this.view);
         hover.activate(this.view);
@@ -337,42 +319,29 @@ export function editorIntelligence(language: Language, mode: EditorMode, automat
       const snapshot = { doc, offset: selection.main.head };
       const code = doc.toString();
       if (exceedsSourceLimit(code)) {
-        if (explicit) show({ kind: 'status', message: sourceTooLarge });
+        show({ kind: 'status', message: sourceTooLarge });
         return;
       }
       const controller = new AbortController();
-      if (explicit) {
-        closeCompletion(this.view);
-        this.interactive?.abort();
-        this.interactive = controller;
-        show({ kind: 'status', message: 'Consultando el análisis del editor…', pending: true });
-      }
-      if (operation === 'diagnostics') {
-        window.clearTimeout(this.timer);
-        this.diagnostics?.abort();
-        this.diagnostics = controller;
-      }
+      closeCompletion(this.view);
+      this.interactive?.abort();
+      this.interactive = controller;
+      show({ kind: 'status', message: 'Consultando el análisis del editor…', pending: true });
       try {
-        if (explicit) await hover.running(this.view);
+        await hover.running(this.view);
+        await diagnostics.running(this.view);
         if (controller.signal.aborted) return;
-        const items = await analyze(language, code, explicit ? snapshot.offset : 0, operation, controller.signal);
-        if (controller.signal.aborted || this.view.state.doc !== doc || (explicit && !matches(this.view, snapshot))) return;
+        const items = await analyze(language, code, snapshot.offset, operation, controller.signal);
+        if (controller.signal.aborted || !matches(this.view, snapshot)) return;
         suspendedUntil = 0;
-        if (operation === 'diagnostics') {
-          const diagnostics = items.map(item => diagnosticOf(item, code)).filter(value => value !== undefined);
-          this.view.dispatch(setDiagnostics(this.view.state, diagnostics));
-          if (explicit) show({ kind: 'diagnostics', diagnostics });
-        } else {
-          const locations = items.map(item => rangeOf(item, code)).filter(value => value !== undefined);
-          show({ kind: 'locations', operation, locations });
-        }
+        const locations = items.map(item => rangeOf(item, code)).filter(value => value !== undefined);
+        show({ kind: 'locations', operation, locations });
       } catch (error) {
         if (controller.signal.aborted) return;
         deferAutomatic(error);
-        if (explicit) show({ kind: 'status', message: error instanceof ApiError && error.status === 429 ? busy : unavailable });
+        show({ kind: 'status', message: error instanceof ApiError && error.status === 429 ? busy : unavailable });
       } finally {
         if (this.interactive === controller) this.interactive = undefined;
-        if (this.diagnostics === controller) this.diagnostics = undefined;
       }
     }
 
@@ -382,7 +351,7 @@ export function editorIntelligence(language: Language, mode: EditorMode, automat
         this.signatureTimer = undefined;
         if ((!explicit && (!this.view.hasFocus || Date.now() < suspendedUntil)) ||
             signatureAnchor(this.view.state) !== open || this.dismissedOpen === open) return;
-        if (this.signatureRunning || pendingCompletions || this.interactive || this.diagnostics || hover.running(this.view)) {
+        if (this.signatureRunning || pendingCompletions || this.interactive || diagnostics.running(this.view) || hover.running(this.view)) {
           this.scheduleSignature(open, explicit, 120, retries);
           return;
         }
@@ -440,7 +409,7 @@ export function editorIntelligence(language: Language, mode: EditorMode, automat
     }
 
     busyForHover(): boolean {
-      return !!(pendingCompletions || this.interactive || this.diagnostics || this.signatureRunning || this.signatureTimer);
+      return !!(pendingCompletions || this.interactive || diagnostics.running(this.view) || this.signatureRunning || this.signatureTimer);
     }
 
     dismiss() {
@@ -455,6 +424,12 @@ export function editorIntelligence(language: Language, mode: EditorMode, automat
       return analyzePayload(language, code, offset, 'hover', signal);
     },
     (message, pending) => show(message ? { kind: 'status', message, pending } : undefined));
+
+  const diagnostics = editorDiagnostics(automatic, view => view.plugin(requests)?.busyForDiagnostics() ?? false,
+    async (code, signal) => {
+      if (exceedsSourceLimit(code)) throw new RangeError(sourceTooLarge);
+      return readDiagnostics(await analyzePayload(language, code, 0, 'diagnostics', signal), code);
+    }, report);
 
   async function complete(context: CompletionContext): Promise<CompletionResult | null> {
     const { state, pos, explicit, view } = context;
@@ -480,6 +455,7 @@ export function editorIntelligence(language: Language, mode: EditorMode, automat
     try {
       await view.plugin(requests)?.signatureRunning;
       await hover.running(view);
+      await diagnostics.running(view);
       if (context.aborted || controller.signal.aborted || !matches(view, snapshot)) return null;
       const items = await analyze(language, code, pos, 'completion', controller.signal);
       if (context.aborted || controller.signal.aborted || !matches(view, snapshot)) return null;
@@ -557,12 +533,16 @@ export function editorIntelligence(language: Language, mode: EditorMode, automat
         } },
       ])),
       ...(semantic ? [
-        linter(null),
-        EditorState.transactionExtender.of(transaction => transaction.docChanged
-          ? { effects: setDiagnostics(transaction.startState, []).effects } : null),
+        ...diagnostics.extensions,
+        Prec.high(keymap.of([{ key: 'Alt-Shift-d', run(view) {
+          if (view.state.readOnly) return false;
+          void view.plugin(requests)?.query('diagnostics');
+          return true;
+        } }, { key: 'F8', run: nextDiagnostic }])),
       ] : []),
     ] : [],
     query: (view: EditorView, operation: Exclude<EditorOperation, 'completion'>) => view.plugin(requests)?.query(operation),
+    cancelDiagnostics: (view: EditorView) => diagnostics.cancel(view),
     dismiss: (view: EditorView) => {
       hover.close(view);
       view.plugin(requests)?.closeSignature();

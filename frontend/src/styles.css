@@ -453,6 +453,38 @@ tbody td { color: var(--muted); }
 }
 .cm-symbol-hover p, .cm-symbol-hover pre { margin: var(--space-1) 0 0; white-space: pre-wrap; }
 .cm-symbol-meta { color: var(--muted); }
+
+.editor-problems .editor-problem-list { list-style: none; padding-inline-start: 0; }
+.editor-problem-list > li { padding-block-start: var(--space-2); border-top: 1px solid var(--line); }
+.editor-problem-related { color: var(--muted); }
+.editor-problems strong[data-severity='error'] { color: var(--danger); }
+.editor-problems strong[data-severity='warning'] { color: var(--warn); }
+.editor-problems strong[data-severity='info'], .editor-problems strong[data-severity='hint'] { color: var(--link); }
+.editor .cm-lintRange {
+  background-image: none;
+  text-decoration: underline;
+  text-decoration-skip-ink: none;
+  text-underline-offset: .2em;
+}
+.editor .cm-lintRange-error { text-decoration-style: wavy; text-decoration-color: var(--danger); }
+.editor .cm-lintRange-warning { text-decoration-style: dashed; text-decoration-color: var(--warn); }
+.editor .cm-lintRange-info { text-decoration-style: dotted; text-decoration-color: var(--link); }
+.editor .cm-lintRange-hint { text-decoration-style: solid; text-decoration-color: var(--link); }
+.editor .cm-tooltip:has(.cm-diagnostic) {
+  max-inline-size: min(36rem, calc(100vw - 2rem));
+  max-block-size: min(19rem, 42vh);
+  overflow: auto;
+  border-color: var(--line-strong);
+  background: var(--surface);
+  color: var(--ink);
+  font: var(--small)/1.45 var(--sans);
+}
+.editor .cm-diagnostic-error { border-inline-start-color: var(--danger); }
+.editor .cm-diagnostic-warning { border-inline-start-color: var(--warn); }
+.editor .cm-diagnostic-info, .editor .cm-diagnostic-hint { border-inline-start-color: var(--link); }
+.cm-diagnostic-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.cm-diagnostic-text small { display: block; color: var(--muted); }
+.cm-diagnostic-text ul { margin-block: var(--space-1); padding-inline-start: var(--space-4); }
 .editor .cm-tooltip { background: var(--inset); color: var(--ink); border-color: var(--line-strong); }
 .editor .cm-tooltip-autocomplete > ul > li[aria-selected='true'] { background: var(--tint); color: var(--ink); }
 .editor .cm-completionInfo { white-space: pre-wrap; overflow-wrap: anywhere; }

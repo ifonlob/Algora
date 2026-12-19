@@ -15,6 +15,7 @@
   ["C","unfinished-declaration","int x",[{"code":"invalid_token_after_toplevel_declarator","at":"eof","context":"incomplete"}]],
   ["CPP","valid-dependent","template<class T> T add(T a,T b){return a+b;} int f(){return add(1,2);}",[]],
   ["CPP","valid-shadow","int n=1; int f(){int n=2; return n;}",[]],
+  ["CPP","unfinished-lambda-utf16","auto value = [] /*😀*/ {",[{"code":"expected","at":"eof","context":"incomplete","related":[{"text":"{"}]},{"code":"invalid_token_after_toplevel_declarator","at":"eof","context":"incomplete"}]],
   ["CPP","private-utf16","struct P{private: /*😀*/ int n;}; int f(P p){return p.n;}",[{"code":"access","text":"p.n","at":"final","related":[{"text":"int n","at":"final"}]}]],
   ["CPP","template-type","template<class T> struct A{ }; A<2> a;",[{"code":"template_arg_must_be_type","text":"2","related":[{"text":"T"}]}]],
   ["CPP","namespace","namespace Lib { int n; } int f(){return Lib::missing;}",[{"code":"no_member","text":"missing"}]],

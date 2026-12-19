@@ -177,14 +177,10 @@ analizador disponible.
   Se mantienen el error original, las advertencias y los errores en otras
   posiciones. Otras recuperaciones sintácticas pueden seguir produciendo
   varios diagnósticos; no se suprimen sin una relación demostrada.
-- **Diferencias con el juez:** los diagnósticos son orientativos.
-  JavacTask usa la API pública de Java 7 sobre un JDK moderno; el runner
-  puede usar un JDK 7 real. clangd emplea Clang, no GCC/G++, y puede
-  señalar avisos de editor que no emite el compilador del runner (por
-  ejemplo, asignación en una condición o cabeceras sin usar). Las
-  cabeceras son las disponibles en el sandbox. Aquí no se enlaza ni se
-  ejecuta el programa; la compilación, ejecución y comparación del juez
-  siguen siendo la referencia.
+- **Diferencias con el juez:** los diagnósticos son orientativos. clangd
+  puede emitir avisos que no emite GCC/G++, por ejemplo, una asignación
+  en una condición o una cabecera sin usar. Véase el contraste de perfiles
+  más abajo. El análisis del editor no enlaza ni ejecuta el programa.
 - **Ciclo de vida:** una edición elimina las marcas y oculta los detalles
   obsoletos. La espera es de 500 ms tras una edición aislada y 850 ms
   durante ráfagas. Solo se conserva la solicitud más reciente pendiente
@@ -216,6 +212,44 @@ del endpoint frío/caliente (ms): Java 3.000/200, C 500/100, C++
 vuelve a iniciar la JVM y JavacTask. La suite
 `editor-diagnostics-real.spec.ts` usa `RETOLAB_E2E_URL` y
 `ALGORA_EDITOR_E2E_GENERATION` de la instancia desechable.
+
+### Qué publica ¡Acepta el reto! y qué reproduce Algora
+
+Documentación oficial consultada el 19 de diciembre de 2026:
+[plataforma](https://aceptaelreto.com/doc/faq.php#plataforma),
+[compiladores](https://aceptaelreto.com/doc/faq.php#compiladores)
+y [bibliotecas](https://aceptaelreto.com/doc/faq.php#bibliotecas).
+La FAQ indica GNU/Linux Intel 80x86 de 32 bits. Para C/C++ permite la
+biblioteca matemática y las bibliotecas estándar que no requieran enlaces
+adicionales; cita `stdio.h`, `stdlib.h`, `string.h`, `math.h`, `iostream`
+y `vector` como ejemplos. No se hallaron las revisiones de los
+compiladores y bibliotecas ni el comando de compilación completo del servidor.
+
+| Lenguaje | Perfil publicado | Diagnósticos de Algora y contraste adicional |
+|---|---|---|
+| Java | OpenJDK 1.7; paquetes estándar salvo los gráficos y `java.lang.Thread`. No se especifica el *update* del JDK. | JavacTask con `--release 7` usa las firmas públicas de Java 7 (`ct.sym`) en OpenJDK 17. El contraste con Zulu OpenJDK 1.7.0_285 x86-64 y su `rt.jar` coincidió al aceptar o rechazar **20/20** casos. |
+| C | GCC; la FAQ no indica la versión ni el estándar de C. | clangd usa C17 con las cabeceras locales del sandbox. GCC 15.2.0 a 32 bits con cabeceras glibc 2.42 coincidió en **20/20** casos; C99 y C17 dieron el mismo resultado de aceptación en esos casos. Eso no identifica el dialecto del juez. |
+| C++ | GCC con `-std=c++11`. La FAQ no indica la versión de GCC ni la de su biblioteca estándar. | clangd usa C++11 con las cabeceras locales. G++ 15.2.0 con `-std=c++11 -m32` y cabeceras libstdc++ 15.2.0/glibc 2.42 coincidió en **23/23** casos. |
+
+El contraste adicional usó los mismos 63 ejemplos sintéticos, sin modificar
+los corpus. Java se compiló con el `javac` de Zulu 7, `-encoding UTF-8`,
+`-proc:none` y un classpath vacío de dependencias externas. En C/C++ se
+usaron `-m32 -O2 -fsyntax-only` y las cabeceras de desarrollo de 32 bits
+de `libc6-dev-i386` y `lib32stdc++-15-dev` junto a las cabeceras del host.
+Sondas aparte confirmaron el tamaño de puntero de 4 bytes, las cabeceras
+citadas arriba y `java.util.Scanner`. `-m32` solo se aplicó al contraste:
+no cambia el análisis de clangd ni su negociación LSP.
+
+En una sonda Java, `AWT`, `Swing` y `Thread` resolvieron al compilar: la
+FAQ advierte que una API puede compilar y estar prohibida en ejecución.
+El editor no infiere un veredicto ni convierte esa política en errores
+de compilación inventados. Tampoco se verificaron el enlazado, el ABI del
+servidor, otros flags ni el conjunto exacto de APIs y extensiones
+disponibles allí. Los **63/63** miden coincidencia local de aceptación
+sintáctica y semántica; no son veredictos oficiales. El [flujo de envío
+oficial](https://aceptaelreto.com/doc/firstproblem.php) requiere una cuenta
+validada y compila y ejecuta soluciones de un problema. No se enviaron
+los fragmentos del corpus al juez.
 
 ## Documentación al señalar un símbolo
 

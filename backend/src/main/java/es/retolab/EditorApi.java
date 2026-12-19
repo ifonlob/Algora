@@ -29,7 +29,7 @@ class EditorApi {
         if (query.language() == null || query.operation() == null || !OPERATIONS.contains(query.operation())
                 || code == null || offset == null || offset < 0 || offset > code.length()
                 || code.length() > SOURCE_LIMIT || code.getBytes(StandardCharsets.UTF_8).length > SOURCE_LIMIT
-                || code.indexOf('\0') >= 0 || code.indexOf('\r') >= 0
+                || code.indexOf('\0') >= 0 || loneCarriageReturn(code)
                 || (offset < code.length() && Character.isLowSurrogate(code.charAt(offset)))) {
             throw Api.invalid("La consulta del editor no tiene el formato permitido.");
         }
@@ -49,6 +49,14 @@ class EditorApi {
             Thread.currentThread().interrupt();
         }
         throw new Api(503, "editor_no_disponible", "El análisis semántico local no está disponible.");
+    }
+
+    /** CRLF is part of the analysed text (offsets include both units); a lone CR is not a line break. */
+    private static boolean loneCarriageReturn(String code) {
+        for (int i = 0; i < code.length(); i++) {
+            if (code.charAt(i) == '\r' && (i + 1 >= code.length() || code.charAt(i + 1) != '\n')) return true;
+        }
+        return false;
     }
 
     record Query(Language language, String operation, String code, Integer offset) {}

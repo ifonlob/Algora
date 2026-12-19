@@ -57,6 +57,12 @@ def utf16(text):
     return len(text.encode("utf-16-le")) // 2
 
 
+def lone_carriage_return(code):
+    """CRLF is part of the analysed text; a lone CR is not a line break."""
+    return any(char == "\r" and (index + 1 >= len(code) or code[index + 1] != "\n")
+               for index, char in enumerate(code))
+
+
 class AnalysisPipe:
     def __init__(self, process, deadline):
         self.process = process

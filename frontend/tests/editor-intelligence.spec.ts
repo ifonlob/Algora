@@ -108,6 +108,7 @@ test('consulta diagnósticos y ubicaciones sin cambiar el código', { tag: '@sin
     if (operation === 'diagnostics') return route.fulfill({ json: [
       { from: completion.from, to: completion.to, severity: 'warning', message: 'Advertencia de prueba',
         source: 'javac', code: 'compiler.warn.test' },
+      { from: 0, to: 0, severity: 'hint', message: 'Indicación de prueba', source: 'clangd', code: null },
       { from: -1, to: 0, severity: 'error', message: 'Rango inválido', source: 'javac', code: 'compiler.err.test' },
     ] });
     return route.fulfill({ json: [{ from: 0, to: 2 }] });
@@ -119,6 +120,9 @@ test('consulta diagnósticos y ubicaciones sin cambiar el código', { tag: '@sin
   await expect(problems.getByText('Advertencia de prueba', { exact: false })).toBeVisible();
   await expect(problems.getByText('Rango inválido')).toHaveCount(0);
   await expect(editor.locator('.cm-lintRange-warning')).toHaveCount(1);
+  const marker = page.locator('.cm-lint-marker-hint');
+  await expect(marker).toBeVisible();
+  expect(await marker.evaluate(node => getComputedStyle(node, '::before').borderTopWidth)).toBe('2px');
   await problems.getByRole('button', { name: 'Cerrar problemas' }).click();
   for (const [operation, label] of [['definition', 'Definición'], ['references', 'Referencias']]) {
     await query(page, operation!);

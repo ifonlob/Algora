@@ -470,6 +470,14 @@ tbody td { color: var(--muted); }
 .editor .cm-lintRange-warning { text-decoration-style: dashed; text-decoration-color: var(--warn); }
 .editor .cm-lintRange-info { text-decoration-style: dotted; text-decoration-color: var(--link); }
 .editor .cm-lintRange-hint { text-decoration-style: solid; text-decoration-color: var(--link); }
+.editor .cm-lint-marker-hint { display: grid; place-items: center; }
+.editor .cm-lint-marker-hint::before {
+  content: '';
+  inline-size: .45em;
+  block-size: .45em;
+  border: 2px solid var(--link);
+  border-radius: 50%;
+}
 .editor .cm-tooltip:has(.cm-diagnostic) {
   max-inline-size: min(36rem, calc(100vw - 2rem));
   max-block-size: min(19rem, 42vh);

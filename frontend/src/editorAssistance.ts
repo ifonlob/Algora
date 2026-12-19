@@ -18,6 +18,7 @@ export const editorOperations = {
   signature: 'Firma',
   definition: 'Definición',
   references: 'Referencias',
+  codeaction: 'Correcciones',
 } as const;
 
 export type EditorOperation = keyof typeof editorOperations;

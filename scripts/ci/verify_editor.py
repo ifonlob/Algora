@@ -94,6 +94,15 @@ def main():
         assert issue["source"] == ("javac" if language == "JAVA" else "clangd"), (language, issue)
         assert issue["severity"] == "error", (language, issue)
         assert (body % "inexistente")[issue["from"]:issue["to"]] == "inexistente", (language, issue)
+    crlf = "class A {\r\n int f(){ return missing; }\r\n}"
+    crlf_issues = analyze("JAVA", "diagnostics", crlf.replace("missing", "missing|"))
+    crlf_issue = next(item for item in crlf_issues if item["code"] == "compiler.err.cant.resolve.location")
+    assert crlf[crlf_issue["from"]:crlf_issue["to"]] == "missing", crlf_issue
+    crlf_actions = analyze("CPP", "codeaction", "#include <iostream>\r\nint f(){ cout<<| 1; return 0; }")
+    fix = next(item for item in crlf_actions if "std::cout" in item["title"])
+    edit = fix["edits"][0]
+    crlf_cpp = "#include <iostream>\r\nint f(){ cout << 1; return 0; }"
+    assert crlf_cpp[edit["from"]:edit["to"]] == "cout", fix
     for language, values in timings.items():
         print(f"{language}: {len(values)} consultas correctas; "
               f"mediana {statistics.median(values):.0f} ms; máximo {max(values):.0f} ms")

@@ -276,6 +276,74 @@ presenta estos casos como errores de compilación. Quedan registrados
 como trabajo futuro, con su propia detección y sus propias pruebas.
 Mantener la distinción evita inventar diagnósticos del motor.
 
+## Correcciones (Quick Fixes)
+
+**Ctrl+.**, el botón **Correcciones** o el botón homónimo de cada problema
+del panel abren la lista de correcciones para el documento actual. No se
+buscan automáticamente: se piden al pulsar y comparten el cupo único con
+el resto de operaciones. Cada acción muestra su diagnóstico, una vista
+previa del texto que se elimina y el que se inserta, y se marca como
+*Recomendada* la primera de cada diagnóstico. Aplicarla es una única
+transacción deshacible (`Ctrl+Z` la revierte); si el documento cambió
+desde la propuesta o un rango ya no contiene el texto esperado, se
+rechaza sin tocar el editor. Escape cierra el panel y devuelve el foco.
+
+La operación `codeaction` comparte `POST /api/v1/editor/analyze` y
+devuelve, como máximo, 80 acciones:
+
+```ts
+type CodeAction = {
+  title: string;
+  preferred: boolean;
+  diagnostic: EditorDiagnostic; // el mismo contrato de diagnósticos
+  edits: { from: number; to: number; insert: string }[]; // UTF-16, máx. 8
+};
+```
+
+| Capacidad | Java (JavacTask) | C (clangd, C17) | C++ (clangd, C++11) |
+|---|---|---|---|
+| Insertar delimitador esperado (`;`, `)`, `]`, `}`) | Sí, desde `compiler.err.expected` | Sí (`insert ';'` del motor o derivado) | Sí |
+| Añadir importación/cabecera faltante | Sí, si el tipo público es único entre los candidatos del índice Java 7 (sin `java.awt`/`javax.swing`) | Sí, del motor (p. ej. `<stdio.h>`) | Sí, del motor (p. ej. `<vector>`) |
+| Renombrar identificador/método no resuelto | Sí, por similitud de nombre acreditada en el ámbito o el receptor | No | No (salvo la sugerencia del motor) |
+| Calificar con namespace sugerido | N/A | N/A | Sí, `cout → std::cout` del motor |
+| Eliminar cabecera sin usar | N/A | No observado | Sí, del motor |
+| Declarar variable no resuelta | Sí, con el tipo inferido del lado derecho de la asignación y solo si no hay un nombre parecido | No | No |
+| Renombrar la clase pública al nombre del fichero | Sí (`Wrong → solution` en `solution.java`, si ese nombre no está ocupado) | N/A | N/A |
+| Eliminar argumentos sobrantes | Sí, solo con una única declaración del método y los primeros argumentos asignables a sus parámetros | Sin acción (clangd no la ofrece; añadir un valor sería inventarlo) | Sin acción (ídem) |
+| Cambiar el tipo de retorno | Sí, de `void` al tipo inferido solo si hay un único `return` con valor y sin `@Override` | No | No |
+| Conversiones de tipos, acceso privado, contexto estático, APIs posteriores al perfil | Sin corrección segura acreditada: el motor no ofrece acción y la alternativa cambiaría la semántica en silencio (p. ej. ensanchar un acceso o inventar un argumento) | Sin acción del motor | Sin acción del motor |
+
+Seguridad: las acciones de clangd llegan como comandos
+`clangd.applyFix` cuyo primer argumento es el `WorkspaceEdit`. Solo se
+aceptan ediciones sobre el propio documento, sin solapes, con textos de
+hasta 512 caracteres y rangos que no parten un carácter astral. Los
+`#include` ofrecidos deben estar en el conjunto del perfil (C17/C++11).
+Cuando clangd no ofrece nada para un diagnóstico, se derivan únicamente
+tres correcciones conservadoras del propio diagnóstico: insertar `;`,
+insertar la llave de cierre al final de un bloque sin cerrar y eliminar
+una cabecera sin usar; nunca se insertan `;` al final de un bloque sin
+cerrar. En Java, `premature.eof` (código incompleto) no recibe acción.
+CRLF se acepta de extremo a extremo: el backend y el runner solo
+rechazan un `\r` suelto (sin `\n` siguiente), los rangos UTF-16 incluyen
+ambas unidades y las ediciones se aplican sobre el texto original. Hay
+casos CRLF en el corpus y una comprobación de rangos en
+`scripts/ci/verify_editor.py`.
+
+Evaluación con `scripts/ci/eval_quickfix.py` sobre
+`editor_quickfix.json` (40 casos) y su holdout independiente
+`editor_quickfix_holdout.json` (22 casos): se exige que cada acción
+esperada exista, que las prohibidas no aparezcan y que, al aplicar la
+primera acción de cada caso marcado, desaparezca su diagnóstico sin
+introducir errores nuevos. Resultado: cobertura 35/35, 62/62 casos
+exactos y **0 acciones inseguras** en las dos rondas. Latencia p95 de la
+operación (frío/caliente): Java 2152/110 ms, C 178/42 ms, C++ 786/298 ms.
+Las regresiones de #89, #90, #91 y #92 se reejecutan sobre el mismo HEAD
+y coinciden con sus líneas base.
+
+```sh
+python3 scripts/ci/eval_quickfix.py --port 25392 --json correcciones.json
+```
+
 ## Documentación al señalar un símbolo
 
 En modo **Completo**, con la asistencia automática activada, mantener el

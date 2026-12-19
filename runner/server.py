@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
-from editor_analysis import EditorAnalysis, OPERATIONS, utf16
+from editor_analysis import EditorAnalysis, OPERATIONS, lone_carriage_return, utf16
 
 SOURCE_LIMIT = 65536
 OUTPUT_LIMIT = 65536
@@ -440,7 +440,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(400, {})
             language, operation, code, offset = (body[key] for key in ("language", "operation", "code", "offset"))
             if (language not in SOURCES or operation not in OPERATIONS or type(offset) is not int
-                    or not isinstance(code, str) or "\0" in code or "\r" in code or len(code.encode()) > SOURCE_LIMIT
+                    or not isinstance(code, str) or "\0" in code or lone_carriage_return(code)
+                    or len(code.encode()) > SOURCE_LIMIT
                     or not 0 <= offset <= utf16(code)):
                 return self.reply(400, {})
         except (ValueError, KeyError, TypeError):

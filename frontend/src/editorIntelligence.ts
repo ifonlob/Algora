@@ -8,6 +8,8 @@ import type { EditorMode, EditorOperation } from './editorAssistance';
 import { editorDiagnostics, readDiagnostics } from './editorDiagnostics';
 import type { DiagnosticReport } from './editorDiagnostics';
 import { editorHover } from './editorHover';
+import { readCodeActions } from './editorQuickFix';
+import type { QuickFixReport } from './editorQuickFix';
 import { dismissSignature, moveSignature, readSignatureHelp, setSignature, signatureAnchor, signatureState } from './editorSignatures';
 import type { Language } from './types';
 
@@ -228,7 +230,8 @@ export function jumpToRange(view: EditorView, range: Range) {
 }
 
 export function editorIntelligence(language: Language, mode: EditorMode, automatic: boolean, parameters: boolean,
-  show: (result?: Assistance) => void, report: (result: DiagnosticReport) => void, openProblems: () => void) {
+  show: (result?: Assistance) => void, report: (result: DiagnosticReport) => void, openProblems: () => void,
+  quickfixReport: (result: QuickFixReport) => void, openQuickFixes: () => void) {
   const enabled = mode !== 'off';
   const semantic = mode === 'standard' || mode === 'full';
   let suspendedUntil = 0;
@@ -246,6 +249,8 @@ export function editorIntelligence(language: Language, mode: EditorMode, automat
     private signatureVersion = 0;
     private dismissedOpen?: number;
     private manualOpen?: number;
+    private quickFixController?: AbortController;
+    quickFixRunning?: Promise<void>;
 
     constructor(readonly view: EditorView) {}
 
@@ -280,11 +285,62 @@ export function editorIntelligence(language: Language, mode: EditorMode, automat
     destroy() {
       this.interactive?.abort();
       this.signatureController?.abort();
+      this.quickFixController?.abort();
       window.clearTimeout(this.signatureTimer);
     }
 
     busyForDiagnostics(): boolean {
-      return !!(pendingCompletions || this.signatureRunning || this.signatureTimer || this.interactive || hover.running(this.view));
+      return !!(pendingCompletions || this.signatureRunning || this.signatureTimer || this.interactive
+        || this.quickFixRunning || hover.running(this.view));
+    }
+
+    async queryCodeActions() {
+      if (this.view.state.readOnly || !semantic) return;
+      openQuickFixes();
+      const { doc } = this.view.state;
+      const code = doc.toString();
+      if (exceedsSourceLimit(code)) {
+        quickfixReport({ kind: 'unavailable', message: sourceTooLarge });
+        return;
+      }
+      this.quickFixController?.abort();
+      const controller = new AbortController();
+      this.quickFixController = controller;
+      quickfixReport({ kind: 'pending' });
+      this.quickFixRunning = (async () => {
+        try {
+          await hover.running(this.view);
+          await diagnostics.running(this.view);
+          await this.signatureRunning;
+          if (controller.signal.aborted || this.view.state.doc !== doc) {
+            if (this.quickFixController === controller) quickfixReport({ kind: 'idle' });
+            return;
+          }
+          const payload = await analyzePayload(language, code, 0, 'codeaction', controller.signal);
+          const actions = readCodeActions(payload, code);
+          if (controller.signal.aborted || this.view.state.doc !== doc) {
+            if (this.quickFixController === controller) quickfixReport({ kind: 'idle' });
+            return;
+          }
+          quickfixReport({ kind: 'ready', doc, actions });
+        } catch (error) {
+          if (controller.signal.aborted || this.view.state.doc !== doc) return;
+          quickfixReport({ kind: 'unavailable', message: error instanceof ApiError && error.status === 429
+            ? 'El analizador está ocupado. Vuelve a consultar.'
+            : 'No se pudieron buscar correcciones para esta versión.' });
+        } finally {
+          if (this.quickFixController === controller) {
+            this.quickFixController = undefined;
+            this.quickFixRunning = undefined;
+          }
+        }
+      })();
+      await this.quickFixRunning;
+    }
+
+    cancelCodeActions() {
+      this.quickFixController?.abort();
+      quickfixReport({ kind: 'idle' });
     }
 
     async query(operation: Exclude<EditorOperation, 'completion'>) {
@@ -292,6 +348,10 @@ export function editorIntelligence(language: Language, mode: EditorMode, automat
       if (operation === 'diagnostics') {
         openProblems();
         diagnostics.start(this.view);
+        return;
+      }
+      if (operation === 'codeaction') {
+        await this.queryCodeActions();
         return;
       }
       if (operation === 'hover') {
@@ -409,7 +469,8 @@ export function editorIntelligence(language: Language, mode: EditorMode, automat
     }
 
     busyForHover(): boolean {
-      return !!(pendingCompletions || this.interactive || diagnostics.running(this.view) || this.signatureRunning || this.signatureTimer);
+      return !!(pendingCompletions || this.interactive || diagnostics.running(this.view) || this.signatureRunning
+        || this.signatureTimer || this.quickFixRunning);
     }
 
     dismiss() {
@@ -454,6 +515,7 @@ export function editorIntelligence(language: Language, mode: EditorMode, automat
     pendingCompletions++;
     try {
       await view.plugin(requests)?.signatureRunning;
+      await view.plugin(requests)?.quickFixRunning;
       await hover.running(view);
       await diagnostics.running(view);
       if (context.aborted || controller.signal.aborted || !matches(view, snapshot)) return null;
@@ -538,11 +600,16 @@ export function editorIntelligence(language: Language, mode: EditorMode, automat
           if (view.state.readOnly) return false;
           void view.plugin(requests)?.query('diagnostics');
           return true;
+        } }, { key: 'Mod-.', run(view) {
+          if (view.state.readOnly) return false;
+          void view.plugin(requests)?.query('codeaction');
+          return true;
         } }, { key: 'F8', run: nextDiagnostic }])),
       ] : []),
     ] : [],
     query: (view: EditorView, operation: Exclude<EditorOperation, 'completion'>) => view.plugin(requests)?.query(operation),
     cancelDiagnostics: (view: EditorView) => diagnostics.cancel(view),
+    cancelQuickFixes: (view: EditorView) => view.plugin(requests)?.cancelCodeActions(),
     dismiss: (view: EditorView) => {
       hover.close(view);
       view.plugin(requests)?.closeSignature();

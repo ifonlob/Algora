@@ -20,6 +20,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.*;
 import java.util.zip.ZipFile;
+import java.util.regex.Pattern;
 
 /** Analyze submitted source in memory with the Java 7 API. */
 public class JavaAnalysis {
@@ -30,7 +31,7 @@ public class JavaAnalysis {
     private static final int SIGNATURES = 12;
     private static final int REFERENCES = 80;
     private static final Set<String> OPERATIONS =
-            Set.of("completion", "diagnostics", "hover", "signature", "definition", "references");
+            Set.of("completion", "diagnostics", "hover", "signature", "definition", "references", "codeaction");
     // Índice de nombres de las firmas de Java 7 del JDK aislado.
     private static volatile Map<String, List<String>> CLASS_INDEX;
 
@@ -98,6 +99,7 @@ public class JavaAnalysis {
             if (operation.equals("signature")) return signatureHelp(signatures(compiler, manager, source, offset));
             var analysis = new Analysis(compiler, manager, source.text, operation.equals("diagnostics"));
             if (operation.equals("diagnostics")) return analysis.diagnostics();
+            if (operation.equals("codeaction")) return analysis.quickFixes();
             if (analysis.unit == null) return List.of();
             Site selected = analysis.siteAt(offset);
             if (selected == null) return List.of();
@@ -177,6 +179,367 @@ public class JavaAnalysis {
                 result.add(diagnostic);
             }
             return new ArrayList<>(result);
+        }
+
+        private int[] rangeOf(Diagnostic<? extends JavaFileObject> message) {
+            int from = position(message.getStartPosition());
+            if (from < 0) from = Math.max(0, position(message.getPosition()));
+            int to = Math.max(from, position(message.getEndPosition()));
+            if (from > 0 && from < source.text.length() && Character.isLowSurrogate(source.text.charAt(from))) from--;
+            if (to > 0 && to < source.text.length() && Character.isLowSurrogate(source.text.charAt(to))) to++;
+            return new int[]{from, to};
+        }
+
+        List<?> quickFixes() {
+            var result = new LinkedHashSet<Map<String, Object>>();
+            for (var message : messages) {
+                if (message.getKind() != Diagnostic.Kind.ERROR) continue;
+                try {
+                    String code = message.getCode();
+                    var range = rangeOf(message);
+                    var diagnostic = row("from", range[0], "to", range[1], "code", code, "source", "javac",
+                            "message", limitText(message.getMessage(Locale.ROOT), 900), "severity", "error");
+                    if ("compiler.err.expected".equals(code)) {
+                        expectedToken(message.getMessage(Locale.ROOT)).ifPresent(token -> {
+                            if (token.length() == 1 && ";,.)]}:".contains(token)) {
+                                result.add(action("Insertar '" + token + "'", true, diagnostic,
+                                        List.of(edit(range[0], range[0], token))));
+                            }
+                        });
+                    } else if (code != null && (code.equals("compiler.err.cant.resolve.location")
+                            || code.equals("compiler.err.cant.resolve.location.args"))) {
+                        unresolvedFixes(message, range, diagnostic, result);
+                    } else if ("compiler.err.class.public.should.be.in.file".equals(code)) {
+                        publicClassFixes(message, diagnostic, result);
+                    } else if ("compiler.err.prob.found.req".equals(code)
+                            && message.getMessage(Locale.ROOT).contains("unexpected return value")) {
+                        returnTypeFixes(range, diagnostic, result);
+                    } else if ("compiler.err.cant.apply.symbol".equals(code)
+                            && message.getMessage(Locale.ROOT).contains("differ in length")) {
+                        extraArgumentFixes(message, range, diagnostic, result);
+                    }
+                    if (result.size() >= 80) break;
+                } catch (RuntimeException ignored) {
+                    // Una recuperación de javac puede dejar árboles sin atribuir.
+                }
+            }
+            return new ArrayList<>(result);
+        }
+
+        private static Optional<String> expectedToken(String message) {
+            var matcher = Pattern.compile("^'([^']+)'").matcher(message);
+            return matcher.find() ? Optional.of(matcher.group(1)) : Optional.empty();
+        }
+
+        private Map<String, Object> action(String title, boolean preferred,
+                Map<String, Object> diagnostic, List<Map<String, Object>> edits) {
+            return row("title", title, "preferred", preferred, "diagnostic", diagnostic, "edits", edits);
+        }
+
+        private Map<String, Object> edit(int from, int to, String insert) {
+            return row("from", from, "to", to, "insert", insert);
+        }
+
+        private record FoundPath(TreePath path) {
+        }
+
+        private void unresolvedFixes(Diagnostic<? extends JavaFileObject> message, int[] range,
+                Map<String, Object> diagnostic, Set<Map<String, Object>> out) {
+            String symbol = null;
+            for (String line : message.getMessage(Locale.ROOT).split("\n")) {
+                String trimmed = line.strip();
+                if (trimmed.startsWith("symbol:")) symbol = trimmed.substring("symbol:".length()).strip();
+            }
+            if (symbol == null || range[1] > source.text.length()) return;
+            String written = source.text.substring(range[0], range[1]);
+            String simple = written.substring(written.lastIndexOf('.') + 1);
+            if (symbol.startsWith("class ")) importFixes(simple, diagnostic, out);
+            else if (symbol.startsWith("variable ")) renameFixes(simple, range, diagnostic, out, false);
+            else if (symbol.startsWith("method ")) renameFixes(simple, range, diagnostic, out, true);
+        }
+
+        private void importFixes(String simple, Map<String, Object> diagnostic, Set<Map<String, Object>> out) {
+            for (ImportTree statement : unit.getImports()) {
+                String qualified = statement.getQualifiedIdentifier().toString();
+                if (qualified.endsWith("." + simple) || qualified.endsWith(".*")) return;
+            }
+            int insertAt;
+            var newline = source.text.contains("\r\n") ? "\r\n" : "\n";
+            boolean afterPackage = false;
+            if (!unit.getImports().isEmpty()) {
+                insertAt = start(unit.getImports().get(0));
+            } else if (unit.getPackage() != null) {
+                insertAt = end(unit.getPackage());
+                afterPackage = true;
+            } else {
+                insertAt = 0;
+            }
+            if (insertAt < 0 || insertAt > source.text.length()) return;
+            String insertion = (afterPackage ? newline : "") ;
+            int added = 0;
+            for (String qualified : classIndex().getOrDefault(simple, List.of())) {
+                if (qualified.startsWith("java.awt.") || qualified.startsWith("javax.swing.")
+                        || qualified.startsWith("java.applet.")) continue;
+                TypeElement type = elements.getTypeElement(qualified);
+                if (type == null || !type.getModifiers().contains(Modifier.PUBLIC)
+                        || !(type.getEnclosingElement() instanceof PackageElement)) continue;
+                out.add(action("Importar " + qualified, added == 0, diagnostic,
+                        List.of(edit(insertAt, insertAt, insertion + "import " + qualified + ";" + newline))));
+                if (++added >= 4) return;
+            }
+        }
+
+        private void renameFixes(String simple, int[] range, Map<String, Object> diagnostic,
+                Set<Map<String, Object>> out, boolean method) {
+            var found = new TreePath[1];
+            new Scan() {
+                @Override public Void visitIdentifier(IdentifierTree node, Void ignored) {
+                    if (found[0] == null && !method && node.getName().contentEquals(simple)
+                            && (position(positions.getEndPosition(unit, node)) == range[1]
+                            || position(positions.getStartPosition(unit, node)) == range[0])) {
+                        found[0] = new TreePath(getCurrentPath(), node);
+                    }
+                    return super.visitIdentifier(node, ignored);
+                }
+
+                @Override public Void visitMemberSelect(MemberSelectTree node, Void ignored) {
+                    int nameStart = range[1] - simple.length();
+                    boolean atRange = end(node) == range[1]
+                            || (nameStart >= range[0] && source.text.substring(nameStart, range[1]).equals(simple));
+                    if (found[0] == null && method && node.getIdentifier().contentEquals(simple)
+                            && atRange) {
+                        found[0] = new TreePath(getCurrentPath(), node);
+                    }
+                    return super.visitMemberSelect(node, ignored);
+                }
+            }.scan(unit, null);
+            if (method && found[0] == null) return;
+            var candidates = new TreeMap<String, Integer>();
+            if (method) {
+                var select = (MemberSelectTree) found[0].getLeaf();
+                Element receiverElement = trees.getElement(new TreePath(found[0], select.getExpression()));
+                TypeMirror receiver = receiverElement instanceof ExecutableElement executable
+                        ? ((ExecutableType) executable.asType()).getReturnType()
+                        : receiverElement == null ? null : receiverElement.asType();
+                if (receiver == null || !(types.erasure(receiver) instanceof DeclaredType declared)
+                        || !(declared.asElement() instanceof TypeElement owner)) return;
+                for (Element member : elements.getAllMembers(owner)) {
+                    if (member instanceof ExecutableElement executable
+                            && executable.getKind() == ElementKind.METHOD) {
+                        distance(candidates, executable.getSimpleName().toString(), simple);
+                    }
+                }
+            } else {
+                for (Scope scope = found[0] == null ? null : scope(found[0]); scope != null; scope = scope.getEnclosingScope()) {
+                    for (Element element : scope.getLocalElements()) {
+                        if (element.getKind() == ElementKind.LOCAL_VARIABLE || element.getKind() == ElementKind.PARAMETER) {
+                            distance(candidates, element.getSimpleName().toString(), simple);
+                        }
+                    }
+                }
+                new Scan() {
+                    @Override public Void visitVariable(VariableTree node, Void ignored) {
+                        distance(candidates, node.getName().toString(), simple);
+                        return super.visitVariable(node, ignored);
+                    }
+                }.scan(unit, null);
+            }
+            if (!method && candidates.isEmpty()) {
+                declareFixes(simple, range, diagnostic, out);
+                return;
+            }
+            int editFrom = method ? range[1] - simple.length() : range[0];
+            if (editFrom < range[0]) return;
+            var ordered = candidates.entrySet().stream()
+                    .sorted(Map.Entry.comparingByValue()).limit(3).toList();
+            for (int i = 0; i < ordered.size(); i++) {
+                var entry = ordered.get(i);
+                out.add(action("Cambiar '" + simple + "' por '" + entry.getKey() + "'", i == 0, diagnostic,
+                        List.of(edit(editFrom, range[1], entry.getKey()))));
+            }
+        }
+
+        private void publicClassFixes(Diagnostic<? extends JavaFileObject> message,
+                Map<String, Object> diagnostic, Set<Map<String, Object>> out) {
+            var matcher = Pattern.compile("class (\\w+) is public").matcher(message.getMessage(Locale.ROOT));
+            if (!matcher.find()) return;
+            String name = matcher.group(1);
+            boolean taken = unit.getTypeDecls().stream()
+                    .anyMatch(decl -> decl.getKind() == Tree.Kind.CLASS
+                            && ((ClassTree) decl).getSimpleName().contentEquals("solution"));
+            if (taken) return;
+            new Scan() {
+                @Override public Void visitClass(ClassTree node, Void ignored) {
+                    if (node.getSimpleName().contentEquals(name)
+                            && node.getModifiers().getFlags().contains(Modifier.PUBLIC)) {
+                        int from = source.text.indexOf(name, Math.max(0, start(node)));
+                        if (from >= 0 && source.text.substring(from, from + name.length()).equals(name)) {
+                            out.add(action("Renombrar clase a 'solution'", true, diagnostic,
+                                    List.of(edit(from, from + name.length(), "solution"))));
+                        }
+                    }
+                    return super.visitClass(node, ignored);
+                }
+            }.scan(unit, null);
+        }
+
+        private void returnTypeFixes(int[] range, Map<String, Object> diagnostic, Set<Map<String, Object>> out) {
+            var found = new TreePath[1];
+            new Scan() {
+                @Override public Void visitReturn(ReturnTree node, Void ignored) {
+                    if (found[0] == null && node.getExpression() != null
+                            && range[0] >= start(node) && range[1] <= end(node)) {
+                        found[0] = getCurrentPath();
+                    }
+                    return super.visitReturn(node, ignored);
+                }
+            }.scan(unit, null);
+            if (found[0] == null) return;
+            TreePath methodPath = found[0];
+            while (methodPath != null && !(methodPath.getLeaf() instanceof MethodTree)) {
+                methodPath = methodPath.getParentPath();
+            }
+            if (methodPath == null) return;
+            var method = (MethodTree) methodPath.getLeaf();
+            if (method.getReturnType() == null || !method.getReturnType().toString().equals("void")
+                    || method.getModifiers().getAnnotations().stream()
+                            .anyMatch(a -> a.getAnnotationType().toString().endsWith("Override"))) return;
+            var returns = new int[1];
+            var typed = new boolean[1];
+            new Scan() {
+                @Override public Void visitReturn(ReturnTree node, Void ignored) {
+                    for (TreePath path = getCurrentPath(); path != null; path = path.getParentPath()) {
+                        if (path.getLeaf() == method) {
+                            returns[0]++;
+                            if (node.getExpression() != null) typed[0] = true;
+                            break;
+                        }
+                    }
+                    return super.visitReturn(node, ignored);
+                }
+            }.scan(unit, null);
+            var leaf = (ReturnTree) found[0].getLeaf();
+            if (returns[0] != 1 || !typed[0]) return;
+            String type = inferredType(new TreePath(found[0], leaf.getExpression()));
+            if (type == null) return;
+            int from = position(positions.getStartPosition(unit, method.getReturnType()));
+            if (from < 0) return;
+            out.add(action("Cambiar el tipo de retorno a " + type, true, diagnostic,
+                    List.of(edit(from, from + 4, type))));
+        }
+
+        private void extraArgumentFixes(Diagnostic<? extends JavaFileObject> message, int[] range,
+                Map<String, Object> diagnostic, Set<Map<String, Object>> out) {
+            String name = source.text.substring(range[0], range[1]);
+            var methods = new ArrayList<TreePath>();
+            var calls = new ArrayList<TreePath>();
+            new Scan() {
+                @Override public Void visitMethod(MethodTree node, Void ignored) {
+                    if (node.getName().contentEquals(name)) methods.add(new TreePath(getCurrentPath(), node));
+                    return super.visitMethod(node, ignored);
+                }
+
+                @Override public Void visitMethodInvocation(MethodInvocationTree node, Void ignored) {
+                    String called = node.getMethodSelect() instanceof IdentifierTree identifier
+                            ? identifier.getName().toString()
+                            : node.getMethodSelect() instanceof MemberSelectTree select
+                            ? select.getIdentifier().toString() : "";
+                    if (called.equals(name) && start(node) <= range[0] && end(node) >= range[1]) {
+                        calls.add(new TreePath(getCurrentPath(), node));
+                    }
+                    return super.visitMethodInvocation(node, ignored);
+                }
+            }.scan(unit, null);
+            if (methods.size() != 1 || calls.size() != 1) return;
+            var method = (MethodTree) methods.get(0).getLeaf();
+            var call = (MethodInvocationTree) calls.get(0).getLeaf();
+            var parameters = method.getParameters();
+            if (call.getArguments().size() <= parameters.size()) return;
+            for (int i = 0; i < parameters.size(); i++) {
+                var actual = trees.getTypeMirror(new TreePath(calls.get(0), call.getArguments().get(i)));
+                var formal = trees.getTypeMirror(new TreePath(methods.get(0), parameters.get(i).getType()));
+                if (actual == null || formal == null || actual.getKind() == TypeKind.ERROR
+                        || !types.isAssignable(actual, formal)) return;
+            }
+            var lastKept = call.getArguments().get(parameters.size() - 1);
+            var last = call.getArguments().get(call.getArguments().size() - 1);
+            int from = end(lastKept);
+            int to = end(last);
+            if (from < 0 || to > source.text.length()) return;
+            out.add(action("Eliminar argumentos sobrantes", true, diagnostic, List.of(edit(from, to, ""))));
+        }
+
+        private String inferredType(TreePath path) {
+            Tree leaf = path.getLeaf();
+            if (leaf instanceof LiteralTree literal) {
+                return switch (literal.getKind()) {
+                    case INT_LITERAL -> "int";
+                    case LONG_LITERAL -> "long";
+                    case FLOAT_LITERAL -> "float";
+                    case DOUBLE_LITERAL -> "double";
+                    case BOOLEAN_LITERAL -> "boolean";
+                    case CHAR_LITERAL -> "char";
+                    case STRING_LITERAL -> "java.lang.String";
+                    default -> null;
+                };
+            }
+            if (leaf instanceof ParenthesizedTree parenthesized) {
+                return inferredType(new TreePath(path, parenthesized.getExpression()));
+            }
+            Element element = trees.getElement(path);
+            if (element instanceof VariableElement) return element.asType().toString();
+            if (element instanceof ExecutableElement executable) {
+                return ((ExecutableType) executable.asType()).getReturnType().toString();
+            }
+            TypeMirror mirror = trees.getTypeMirror(path);
+            return mirror == null || mirror.getKind() == TypeKind.ERROR || mirror.getKind() == TypeKind.VOID
+                    ? null : mirror.toString();
+        }
+
+        private void declareFixes(String simple, int[] range, Map<String, Object> diagnostic,
+                Set<Map<String, Object>> out) {
+            var found = new TreePath[1];
+            new Scan() {
+                @Override public Void visitAssignment(AssignmentTree node, Void ignored) {
+                    if (found[0] == null && node.getVariable() instanceof IdentifierTree identifier
+                            && identifier.getName().contentEquals(simple)
+                            && range[0] >= start(node) && range[1] <= end(node)) {
+                        found[0] = new TreePath(getCurrentPath(), node);
+                    }
+                    return super.visitAssignment(node, ignored);
+                }
+            }.scan(unit, null);
+            if (found[0] == null) return;
+            var assignment = (AssignmentTree) found[0].getLeaf();
+            var type = trees.getTypeMirror(new TreePath(found[0], assignment.getExpression()));
+            if (type == null || type.getKind() == TypeKind.ERROR || type.getKind() == TypeKind.VOID
+                    || type.getKind() == TypeKind.NULL) return;
+            out.add(action("Declarar variable '" + simple + "' de tipo " + type, true, diagnostic,
+                    List.of(edit(range[0], range[0], type + " "))));
+        }
+
+        private static void distance(Map<String, Integer> candidates, String name, String written) {
+            if (name.equals(written)) return;
+            int value = levenshtein(name, written);
+            boolean similar = value <= 2 || (written.length() >= 3 && name.startsWith(written))
+                    || (name.length() >= 3 && written.startsWith(name));
+            if (similar) candidates.merge(name, value, Math::min);
+        }
+
+        private static int levenshtein(String a, String b) {
+            var previous = new int[b.length() + 1];
+            for (int j = 0; j <= b.length(); j++) previous[j] = j;
+            for (int i = 1; i <= a.length(); i++) {
+                int corner = previous[0];
+                previous[0] = i;
+                for (int j = 1; j <= b.length(); j++) {
+                    int replace = previous[j];
+                    previous[j] = Math.min(previous[j] + 1,
+                            Math.min(previous[j - 1] + 1, corner + (a.charAt(i - 1) == b.charAt(j - 1) ? 0 : 1)));
+                    corner = replace;
+                }
+            }
+            return previous[b.length()];
         }
 
         Scope scope(TreePath path) {

@@ -549,7 +549,7 @@ export function Settings({ workspace, services, display, onDisplay, onWorkspace,
           local de Algora para sugerencias y diagnósticos; Completo añade documentación, firmas, definiciones y referencias.
           Usa Ctrl+Espacio en el editor para pedir sugerencias.</p>
         <label className="check"><input type="checkbox" checked={display.editorAutomatic} disabled={display.editorMode === 'off'}
-          onChange={e => onDisplay({ ...display, editorAutomatic: e.target.checked })}/> Sugerencias y diagnósticos automáticos al escribir (según el modo)</label>
+          onChange={e => onDisplay({ ...display, editorAutomatic: e.target.checked })}/> Sugerencias y diagnósticos automáticos; firmas y documentación en modo Completo</label>
         <label className="check"><input type="checkbox" checked={display.editorParameters}
           disabled={display.editorMode !== 'full'}
           onChange={e => onDisplay({ ...display, editorParameters: e.target.checked })}/> Insertar argumentos editables en llamadas Java (Completo)</label>

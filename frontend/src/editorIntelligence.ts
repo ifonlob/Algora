@@ -6,6 +6,7 @@ import { EditorSelection, EditorState, EditorView, keymap, Prec, StateEffect, St
 import type { Text, ViewUpdate } from '@uiw/react-codemirror';
 import { api, ApiError } from './api';
 import type { EditorMode, EditorOperation } from './editorAssistance';
+import { editorHover } from './editorHover';
 import { dismissSignature, moveSignature, readSignatureHelp, setSignature, signatureAnchor, signatureState } from './editorSignatures';
 import type { Language } from './types';
 
@@ -18,7 +19,6 @@ type Proposal = Snapshot & { label: string; main: Edit; changes: Edit[] };
 export type Assistance =
   | { kind: 'status'; message: string; pending?: true }
   | { kind: 'diagnostics'; diagnostics: Diagnostic[] }
-  | { kind: 'documentation'; operation: 'hover'; entries: SymbolInfo[] }
   | { kind: 'locations'; operation: 'definition' | 'references'; locations: Range[] }
   | { kind: 'review'; proposal: Proposal };
 
@@ -302,7 +302,7 @@ export function editorIntelligence(language: Language, mode: EditorMode, automat
       window.clearTimeout(this.timer);
       if (!semantic || !automatic) return;
       this.timer = window.setTimeout(() => {
-        if (pendingCompletions || this.signatureRunning || (this.interactive && !this.interactive.signal.aborted)) {
+        if (pendingCompletions || this.signatureRunning || hover.running(this.view) || (this.interactive && !this.interactive.signal.aborted)) {
           this.scheduleDiagnostics();
           return;
         }
@@ -312,7 +312,13 @@ export function editorIntelligence(language: Language, mode: EditorMode, automat
 
     async query(operation: Exclude<EditorOperation, 'completion'>, explicit = true) {
       if (this.view.state.readOnly || !semantic || (mode !== 'full' && operation !== 'diagnostics')) return;
+      if (operation === 'hover') {
+        closeCompletion(this.view);
+        hover.activate(this.view);
+        return;
+      }
       if (operation === 'signature') {
+        hover.close(this.view);
         closeCompletion(this.view);
         this.interactive?.abort();
         this.signatureVersion++;
@@ -347,6 +353,8 @@ export function editorIntelligence(language: Language, mode: EditorMode, automat
         this.diagnostics = controller;
       }
       try {
+        if (explicit) await hover.running(this.view);
+        if (controller.signal.aborted) return;
         const items = await analyze(language, code, explicit ? snapshot.offset : 0, operation, controller.signal);
         if (controller.signal.aborted || this.view.state.doc !== doc || (explicit && !matches(this.view, snapshot))) return;
         suspendedUntil = 0;
@@ -354,9 +362,6 @@ export function editorIntelligence(language: Language, mode: EditorMode, automat
           const diagnostics = items.map(item => diagnosticOf(item, code)).filter(value => value !== undefined);
           this.view.dispatch(setDiagnostics(this.view.state, diagnostics));
           if (explicit) show({ kind: 'diagnostics', diagnostics });
-        } else if (operation === 'hover') {
-          const entries = items.map(symbolInfo).filter(value => value !== undefined);
-          show({ kind: 'documentation', operation, entries });
         } else {
           const locations = items.map(item => rangeOf(item, code)).filter(value => value !== undefined);
           show({ kind: 'locations', operation, locations });
@@ -377,7 +382,7 @@ export function editorIntelligence(language: Language, mode: EditorMode, automat
         this.signatureTimer = undefined;
         if ((!explicit && (!this.view.hasFocus || Date.now() < suspendedUntil)) ||
             signatureAnchor(this.view.state) !== open || this.dismissedOpen === open) return;
-        if (this.signatureRunning || pendingCompletions || this.interactive || this.diagnostics) {
+        if (this.signatureRunning || pendingCompletions || this.interactive || this.diagnostics || hover.running(this.view)) {
           this.scheduleSignature(open, explicit, 120, retries);
           return;
         }
@@ -434,11 +439,22 @@ export function editorIntelligence(language: Language, mode: EditorMode, automat
       return true;
     }
 
+    busyForHover(): boolean {
+      return !!(pendingCompletions || this.interactive || this.diagnostics || this.signatureRunning || this.signatureTimer);
+    }
+
     dismiss() {
       this.interactive?.abort();
       show();
     }
   });
+
+  const hover = editorHover(automatic, view => view.plugin(requests)?.busyForHover() ?? false,
+    (code, offset, signal) => {
+      if (exceedsSourceLimit(code)) return Promise.reject(new Error(sourceTooLarge));
+      return analyzePayload(language, code, offset, 'hover', signal);
+    },
+    (message, pending) => show(message ? { kind: 'status', message, pending } : undefined));
 
   async function complete(context: CompletionContext): Promise<CompletionResult | null> {
     const { state, pos, explicit, view } = context;
@@ -463,6 +479,7 @@ export function editorIntelligence(language: Language, mode: EditorMode, automat
     pendingCompletions++;
     try {
       await view.plugin(requests)?.signatureRunning;
+      await hover.running(view);
       if (context.aborted || controller.signal.aborted || !matches(view, snapshot)) return null;
       const items = await analyze(language, code, pos, 'completion', controller.signal);
       if (context.aborted || controller.signal.aborted || !matches(view, snapshot)) return null;
@@ -510,10 +527,11 @@ export function editorIntelligence(language: Language, mode: EditorMode, automat
       requests,
       ...(mode === 'full' ? [
         signatureState,
+        ...hover.extensions,
         // Autocomplete also binds Escape at the highest precedence, even
         // while a request is pending and no dropdown has appeared yet.
         Prec.highest(keymap.of([{ key: 'Escape', run(view) {
-          if (!view.plugin(requests)?.closeSignature()) return false;
+          if (!hover.close(view) && !view.plugin(requests)?.closeSignature()) return false;
           closeCompletion(view);
           return true;
         } }])),
@@ -527,6 +545,11 @@ export function editorIntelligence(language: Language, mode: EditorMode, automat
         { key: 'Shift-Tab', run: view => movePlaceholder(view, -1) },
         { key: 'Alt-PageUp', run: view => moveSignature(view, -1) },
         { key: 'Alt-PageDown', run: view => moveSignature(view, 1) },
+        { key: 'Alt-Shift-h', run(view) {
+          if (mode !== 'full' || view.state.readOnly) return false;
+          void view.plugin(requests)?.query('hover');
+          return true;
+        } },
         { key: 'Ctrl-Shift-Space', run(view) {
           if (mode !== 'full' || view.state.readOnly) return false;
           void view.plugin(requests)?.query('signature');
@@ -541,6 +564,7 @@ export function editorIntelligence(language: Language, mode: EditorMode, automat
     ] : [],
     query: (view: EditorView, operation: Exclude<EditorOperation, 'completion'>) => view.plugin(requests)?.query(operation),
     dismiss: (view: EditorView) => {
+      hover.close(view);
       view.plugin(requests)?.closeSignature();
       view.plugin(requests)?.dismiss();
     },

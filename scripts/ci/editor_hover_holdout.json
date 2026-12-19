@@ -1,0 +1,20 @@
+[
+  ["JAVA","class-doc","/** Keeps a balance. */ class Le¦dger { int balance; }",{"name":"Ledger","kind":"class","decl":"class Ledger","doc":"Keeps a balance."}],
+  ["JAVA","local-shadow","class A { String text; void f(){ int text=0; int total=te¦xt; } }",{"name":"text","kind":"local-variable","type":"int","decl":"int text"}],
+  ["JAVA","type-bound","class A<Num¦berType extends Number> { NumberType value; }",{"name":"NumberType","kind":"type-parameter","decl":"NumberType extends java.lang.Number","type":"NumberType"}],
+  ["JAVA","constant-string","class A { static final String KEY = \"line\\n\"; String f(){return KE¦Y;} }",{"name":"KEY","kind":"field","decl":"static final java.lang.String KEY = \"line\\n\"","type":"java.lang.String","value":"\"line\\n\""}],
+  ["JAVA","ambiguous-null","class A{ void put(String x){} void put(Integer y){} void f(){pu¦t(null);} }",null],
+  ["JAVA","comment-with-symbol","class A { int field; /* fi¦eld and 😀 */ }",null],
+  ["C","header-typedef","#include <stddef.h>\nsi¦ze_t n;",{"name":"size_t","kind":"type-alias","type":"unsigned long","declPrefix":"typedef ","origin":"<stddef.h>"}],
+  ["C","macro-function","#define TWICE(x) ((x)+(x))\nint v=TWI¦CE(2);",{"name":"TWICE","kind":"macro","decl":"#define TWICE(x) ((x) + (x))","value":"4"}],
+  ["C","function-pointer-shadow","int apply(int value); void f(long (*apply)(double)){ ap¦ply(1.0); }",{"name":"apply","kind":"parameter","type":"long (*)(double)","decl":"long (*apply)(double)"}],
+  ["C","adversarial-doc","/** Real text. <img src=x onerror=alert(1)> */ int value; int f(){return va¦lue;}",{"name":"value","kind":"variable","type":"int","decl":"int value","doc":"<img src=x onerror=alert(1)>"}],
+  ["C","unknown-symbol","int f(){return unknow¦n;}",null],
+  ["C","char-literal","int x; int f(){return '¦x';}",null],
+  ["CPP","stdlib-method","#include <string>\nvoid f(std::string s){s.si¦ze();}",{"name":"size","kind":"instance-method","declPrefix":"public: size_type size()","origin":"<string>","returnType":"size_type (aka unsigned long)","doc":"Returns the number of characters"}],
+  ["CPP","lambda-value","void f(){auto inc = [](int v){return v+1;}; i¦nc(2);}",{"name":"inc","kind":"variable","declPrefix":"auto inc = []","returnType":"int"}],
+  ["CPP","template-field","template<class V> struct Slot{V data;}; int f(Slot<int> p){return p.da¦ta;}",{"name":"data","kind":"field","type":"int","decl":"public: int data","scope":"Slot<int>"}],
+  ["CPP","enumerator","enum class Status{Done=12}; Status f(){return Status::Do¦ne;}",{"name":"Done","kind":"enumerator","type":"enum Status","value":"12","decl":"Done = 12"}],
+  ["CPP","ambiguous-overload","void pick(long); void pick(unsigned long); void f(){pi¦ck(1);}",null],
+  ["CPP","comment-unicode","int café; void f(){ /* ca¦fé 😀 */ }",null]
+]

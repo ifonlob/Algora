@@ -106,7 +106,7 @@ se conserva un único worker reutilizable por lenguaje.
 `offset` (UTF-16, fin de línea LF). El máximo es 64 KiB de fuente UTF-8.
 Las operaciones son `completion`, `diagnostics`, `hover`, `signature`,
 `definition` y `references`. Salvo `signature`, la respuesta es un array acotado: propuesta
-con rango y texto, diagnóstico con rango/severidad, ayuda textual o rango
+con rango y texto, diagnóstico con rango/severidad, símbolo de hover o rango
 del documento actual. El navegador no envía URIs, flags, rutas ni comandos.
 Un resultado no disponible devuelve un error local; no se guarda el texto
 de la petición ni se envía al tutor o a ningún servicio remoto.
@@ -121,6 +121,91 @@ están montados. clangd no admite configuración del usuario, indexación en
 segundo plano ni ejecución de drivers externos. Java solo analiza: no carga
 procesadores ni genera clases del estudiante. Un fallo reinicia el worker;
 el tiempo máximo de la unidad también cubre una muerte del supervisor.
+
+## Documentación al señalar un símbolo
+
+En modo **Completo**, con la asistencia automática activada, mantener el
+puntero sobre un símbolo abre su documentación. **Alt+Mayús+H** o
+**Documentación → Consultar** la abre para el cursor del editor, incluso
+con la opción automática apagada. La tarjeta tiene una declaración con
+resaltado sintáctico, texto seleccionable, scroll interno y un botón
+**Copiar**. La apertura por teclado enfoca la tarjeta; Escape devuelve el
+foco al código. Al señalar otro símbolo, abandonar el área o editar la
+fuente se invalida la consulta anterior. Pueden coexistir la documentación
+de un símbolo y la ayuda de firma de una llamada.
+
+`hover` devuelve `[]` o un array con un único `HoverSymbol`:
+
+```ts
+type HoverSymbol = {
+  name: string;
+  kind: string;
+  declaration: string;
+  engine: 'javac' | 'clangd';
+  from: number; to: number;
+  type?: string;
+  returnType?: string;
+  value?: string;
+  scope?: string;
+  origin?: string;
+  documentation?: string;
+};
+```
+
+`[from, to)` es el rango UTF‑16 del símbolo en la instantánea del documento
+enviada. `scope` y `origin` identifican, cuando se conocen, el ámbito y
+la procedencia (documento actual, API de Java 7 o cabecera que indica
+clangd). Los campos no verificables se omiten. El contenido del motor,
+incluidas las etiquetas HTML de comentarios externos, se inserta en el
+DOM como texto. El resaltado solo añade clases del lenguaje mediante el
+parser de CodeMirror a la declaración.
+
+- **Java:** JavacTask usa el árbol atribuido en el perfil `--release 7`.
+  Expone declaraciones, tipos genéricos, sobrecargas resueltas y
+  constantes del compilador, y lee el Javadoc de la fuente si existe.
+  `ct.sym` no contiene Javadoc ni garantiza nombres de parámetros de
+  biblioteca; el hover omite esos nombres. No se ofrece una sobrecarga
+  arbitraria cuando javac diagnostica una referencia ambigua.
+- **C y C++:** se consume el formato de texto de clangd 20.1.8 sin cambiar
+  la negociación LSP de la PR #90. Incluye símbolos de bibliotecas,
+  macros, alias, punteros y tipos deducidos que clangd exponga. La
+  declaración puede ser un resumen (p. ej. un `struct` sin miembros);
+  la documentación de cabeceras depende de la instalación. Se excluyen
+  literales, declaraciones implícitas sin resolver y sobrecargas
+  diagnosticadas como ambiguas. La ayuda automática apunta a
+  identificadores, no a expresiones completas ni a operadores de
+  puntuación, y no repara código que el motor no pueda atribuir.
+- **Concurrencia:** el editor espera 350 ms de permanencia sobre el
+  símbolo y conserva hasta 48 resultados, incluidos los vacíos,
+  asociados al documento y a la configuración del editor. Un cambio
+  de fuente, lenguaje o configuración invalida la caché. Los snapshots
+  antiguos no se presentan. El hover cede el turno a las consultas
+  pendientes; no cambia el cupo, el aislamiento ni los límites del runner.
+
+Con los motores reales en una instancia desechable y sin otros editores
+consultando:
+
+```sh
+python3 scripts/ci/eval_hover.py --port 25382 --json hover.json
+python3 scripts/ci/verify_editor.py --port 25382
+# Tras caducar el worker anterior:
+python3 scripts/ci/check_hover_worker.py --port 25382
+```
+
+`scripts/ci/editor_hover.json` y `scripts/ci/editor_hover_holdout.json`
+etiquetan símbolos, rangos, declaraciones y los tipos y documentos
+disponibles. Incluyen negativos, sobrecargas ambiguas, comentarios,
+Unicode y código incompleto. El evaluador alterna perfiles para medir
+un primer resultado en frío con el mismo worker aislado de siempre; las
+tres repeticiones siguientes son calientes. El tiempo es del endpoint,
+sin los 350 ms de espera del puntero. Los límites de referencia p95 son
+3.000/500/1.200 ms en frío y 200/100/350 ms en caliente (Java/C/C++);
+Java en frío vuelve a iniciar la JVM y JavacTask. Objetivos del corpus:
+≥95 % de identidades, rangos, declaraciones y tipos etiquetados por
+lenguaje, todos los fragmentos de documentación etiquetados y cero
+falsos positivos en negativos. La suite `editor-hover-real.spec.ts`
+comprueba ambos temas con `RETOLAB_E2E_URL` y
+`ALGORA_EDITOR_E2E_GENERATION` apuntando a la instancia desechable.
 
 ## Ayuda de firma
 

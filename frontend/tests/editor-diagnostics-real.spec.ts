@@ -92,5 +92,17 @@ for (const colorScheme of ['light', 'dark'] as const) {
     await expect(hover).toContainText('Suma de dos valores.');
     await expect(java.locator('.cm-lintRange-error')).toHaveText('missing');
     await expect(signature).toBeVisible();
+
+    // Contención con el autocompletado: se abre sobre el mismo documento con
+    // un error pendiente y, al cerrarlo, los diagnósticos ocupan el cupo.
+    await java.fill('class A {\nvoid f(){ int n = missing; Object s = "abc".sub');
+    const option = page.getByRole('option', { name: /substring/ }).first();
+    for (let attempt = 0; attempt < 3; attempt++) {
+      await java.press('Control+Space');
+      try { await expect(option).toBeVisible({ timeout: 8000 }); break; }
+      catch { await page.keyboard.press('Escape'); if (attempt === 2) throw new Error('Sin propuesta substring'); }
+    }
+    await page.keyboard.press('Escape');
+    await expect(java.locator('.cm-lintRange-error')).toHaveText(['missing', '"abc".sub']);
   });
 }

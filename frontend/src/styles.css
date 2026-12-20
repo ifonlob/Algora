@@ -400,10 +400,20 @@ tbody td { color: var(--muted); }
 .debug-tree mark { color: var(--link); background: var(--tint); margin-left: .5rem; }
 .editor-with-assistance { display: flex; flex-direction: column; height: 100%; }
 .editor-with-assistance > .editor { flex: 1; min-height: 0; }
+.editor-assistance-bar.actions { gap: .375rem; padding-inline: .5rem; }
+.editor-assistance-bar select { width: auto; max-width: 100%; }
+.editor-assistance-bar .button[aria-expanded='true'] {
+  color: var(--link); background: var(--tint); border-color: var(--focus); box-shadow: inset 0 -2px var(--focus);
+}
+/* Let the panel grow rather than taking the last lines away from CodeMirror. */
+.editor-area:has(.editor-assistance-result) { height: auto; }
+.editor-with-assistance:has(.editor-assistance-result) > .editor {
+  flex: none; height: clamp(9rem, 30dvh, var(--editor-height));
+}
 .editor-assistance-bar, .editor-assistance-result {
   border-bottom: 1px solid var(--line); background: var(--inset); padding: var(--space-1) var(--space-3);
 }
-.editor-assistance-result { max-height: 48%; overflow: auto; overflow-wrap: anywhere; }
+.editor-assistance-result { max-height: min(20rem, 45dvh); overflow: auto; overflow-wrap: anywhere; }
 .editor-assistance-result h3 { margin: 0; font-size: .9rem; }
 .editor-assistance-result p { margin: var(--space-1) 0; white-space: pre-wrap; }
 .editor-assistance-result ul { margin-block: var(--space-2); padding-inline-start: var(--space-5); }

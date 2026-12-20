@@ -518,6 +518,23 @@ test('Escape cancela los placeholders y Tab vuelve a indentar', { tag: '@sin-run
   await expect.poll(() => editor.evaluate(element => /^\s+\/\//.test(element.textContent ?? ''))).toBe(true);
 });
 
+for (const colorScheme of ['light', 'dark'] as const) {
+  test(`el panel de problemas deja espacio para escribir a 320 px · ${colorScheme}`, { tag: '@sin-runner' }, async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 568 });
+    await page.emulateMedia({ colorScheme });
+    await setup(page, route => route.fulfill({ json: [] }));
+    const editor = await open(page, 'full');
+    await editor.press('Alt+Shift+d');
+    await expect(page.getByText('No se encontraron diagnósticos.')).toBeVisible();
+    const height = await page.locator('.cm-editor').evaluate(element => element.clientHeight);
+    expect(height).toBeGreaterThanOrEqual(100);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+    await editor.press('End');
+    await editor.press('x');
+    await expect(editor).toContainText('prix');
+  });
+}
+
 test('mantiene el editor accesible en móvil y usa el analizador del lenguaje seleccionado', { tag: '@sin-runner' }, async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 800 });
   await page.emulateMedia({ colorScheme: 'dark' });

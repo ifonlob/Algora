@@ -199,14 +199,15 @@ Playwright compara títulos que no contienen ese directorio.
 
 Total 138 casos distintos, incluidos los 129 anteriores. La partición separada
 evita que Inicio retome una sesión anterior en vez de crear una elección.
-Para Orca usar `orca_navigation.sh`, `orca_refactoring.sh`, `orca_judge.sh`
+Para Orca usar `bash scripts/ci/orca_editor.sh assistance "$OUT/assistance"`,
+`orca_navigation.sh`, `orca_refactoring.sh`, `orca_judge.sh`
 y este último con `ORCA_DEBUG_PANEL=1` en `scripts/ci/`, con generación
 `ALGORA_EDITOR_E2E_GENERATION`, Xvfb, xdotool, D-Bus y directorio de evidencia
-por recorrido y `XDG_CONFIG_HOME` temporal independiente para evitar colisiones
-con otro lector. Se verifican frases de voz y foco, no solo el árbol accesible.
+por recorrido. El lanzador común usa preferencias temporales (`-u`), espera
+la salida del lector antes de cerrar Xvfb y comprueba frases de voz y foco.
 En un recorrido adicional de Java con teclado se comprobaron «Sugerencias»
 y `substring` (Ctrl+Espacio y flecha abajo), «Parámetro activo» al escribir
-`send(`, «Documentación de sum» y Copiar (Alt+Mayús+H y Tab), «Problemas»
+`send(` o la firma completa, «Documentación de sum» y Copiar (Alt+Mayús+H y Tab), «Problemas»
 (Alt+Mayús+D) y «Correcciones» (Ctrl+.) con aplicación de `valu` → `value`.
 Orca puede repetir el texto del parámetro o leer etiqueta y firma seguidas.
 En Chromium, 230 pulsaciones reales con pausas de 65–480 ms conservaron las

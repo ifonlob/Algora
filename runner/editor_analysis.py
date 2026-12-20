@@ -13,7 +13,8 @@ import uuid
 
 
 NAVIGATION = frozenset({"definition", "declaration", "typeDefinition", "references", "documentHighlight", "documentSymbol"})
-OPERATIONS = NAVIGATION | {"completion", "diagnostics", "hover", "signature", "codeaction"}
+REFACTORING = frozenset({"prepareRename", "rename"})
+OPERATIONS = NAVIGATION | REFACTORING | {"completion", "diagnostics", "hover", "signature", "codeaction"}
 NATIVE = {"C": ("solution.c", "c", "c17"), "CPP": ("solution.cpp", "cpp", "c++11")}
 MAX_OUTPUT = 512 * 1024
 MAX_RESULTS = 80
@@ -56,6 +57,27 @@ STD_HEADERS = {
 
 def utf16(text):
     return len(text.encode("utf-16-le")) // 2
+
+
+C_KEYWORDS = frozenset("""
+auto break case char const continue default do double else enum extern float for goto if inline
+int long register restrict return short signed sizeof static struct switch typedef union unsigned
+void volatile while _Alignas _Alignof _Atomic _Bool _Complex _Generic _Imaginary _Noreturn
+_Static_assert _Thread_local
+""".split())
+CPP_KEYWORDS = C_KEYWORDS | frozenset("""
+alignas alignof and and_eq asm auto bitand bitor bool catch char8_t char16_t char32_t class compl
+concept consteval constexpr constinit const_cast continue co_await co_return co_yield decltype
+delete dynamic_cast explicit export false friend mutable namespace new noexcept not not_eq nullptr
+operator or or_eq private protected public reflexpr reinterpret_cast requires static_assert static_cast
+template this thread_local throw true try typeid typename using virtual wchar_t xor xor_eq
+""".split())
+
+
+def valid_native_name(language, name):
+    if not isinstance(name, str) or not 0 < len(name) <= 64 or not name.isidentifier():
+        return False
+    return name not in (C_KEYWORDS if language == "C" else CPP_KEYWORDS)
 
 
 def lone_carriage_return(code):
@@ -197,6 +219,58 @@ class NativeDocument:
         if not isinstance(text, str) or len(text) > 512:
             raise ValueError("Edición LSP fuera de los límites")
         return {**self.range(edit["range"]), "insert": text}
+
+    def token_text(self, span):
+        encoded = "\n".join(self.lines).encode("utf-16-le")
+        return encoded[2 * span["from"]:2 * span["to"]].decode("utf-16-le")
+
+    def workspace_edits(self, response, old_name):
+        grouped = []
+        if isinstance(response, dict) and set(response) == {"changes"} and isinstance(response["changes"], dict):
+            grouped = list(response["changes"].items())
+        elif isinstance(response, dict) and set(response) == {"documentChanges"} \
+                and isinstance(response["documentChanges"], list):
+            for entry in response["documentChanges"]:
+                if not isinstance(entry, dict) or set(entry) != {"textDocument", "edits"}:
+                    return None
+                target = entry["textDocument"]
+                if not isinstance(target, dict) or set(target) - {"uri", "version"} or target.get("version") not in (None, 1):
+                    return None
+                grouped.append((target.get("uri"), entry["edits"]))
+        else:
+            return None
+        if len(grouped) != 1 or grouped[0][0] != self.uri or not isinstance(grouped[0][1], list):
+            return None
+        edits = []
+        for item in grouped[0][1]:
+            if not isinstance(item, dict) or set(item) != {"range", "newText"} or not isinstance(item["newText"], str):
+                return None
+            try:
+                span = self.navigation_range(item["range"])
+            except (ValueError, KeyError, TypeError):
+                return None
+            if span["from"] == span["to"] or self.token_text(span) != old_name:
+                return None
+            edits.append(span)
+        edits.sort(key=lambda item: (item["from"], item["to"]))
+        if not edits or len(edits) > MAX_RESULTS or len({(e["from"], e["to"]) for e in edits}) != len(edits):
+            return None
+        if any(next_edits["from"] < previous["to"] for previous, next_edits in zip(edits, edits[1:])):
+            return None
+        return edits
+
+    @staticmethod
+    def apply_utf16_edits(code, edits, name):
+        encoded = code.encode("utf-16-le")
+        replacement = name.encode("utf-16-le")
+        pieces = []
+        cursor = 0
+        for edit in edits:
+            pieces.append(encoded[2 * cursor:2 * edit["from"]])
+            pieces.append(replacement)
+            cursor = edit["to"]
+        pieces.append(encoded[2 * cursor:])
+        return b"".join(pieces).decode("utf-16-le")
 
     def completion(self, response, headers):
         kinds = {2: "method", 3: "function", 4: "function", 5: "property", 6: "variable",
@@ -551,7 +625,7 @@ HOVER_KINDS = frozenset({
     "namespace", "namespace-alias", "class", "struct", "union", "enum", "enumerator", "type-alias",
     "type-parameter", "template-type-parameter", "template-template-parameter", "non-type-template-parameter",
     "function", "constructor", "destructor", "instance-method", "static-method", "conversion-function",
-    "variable", "field", "parameter", "param", "macro",
+    "variable", "field", "parameter", "param", "macro", "template-type-param",
 })
 
 
@@ -731,11 +805,11 @@ class EditorAnalysis:
             ]
         return command
 
-    def run(self, language, operation, code, offset):
+    def run(self, language, operation, code, offset, name=None):
         deadline = time.monotonic() + TIMEOUT
         # Clangd retains symbols from closed documents in its dynamic index.
         # A navigation worker may therefore see only one source snapshot.
-        snapshot = code if language in NATIVE and operation in NAVIGATION else None
+        snapshot = code if language in NATIVE and operation in NAVIGATION | REFACTORING else None
         if self.idle is not None:
             self.idle.cancel()
         try:
@@ -748,9 +822,11 @@ class EditorAnalysis:
             pipe = self.worker[2]
             if language == "JAVA":
                 data = code.encode()
-                pipe.write(f"{operation} {offset} {len(data)}\n".encode() + data)
+                header = f"{operation} {offset} {len(data)}\n" if operation != "rename" else \
+                    f"{operation} {offset} {len(data)} {name.encode().hex() if name else ''}\n"
+                pipe.write(header.encode() + data)
                 return pipe.line()
-            return self.native(pipe, language, operation, code, offset)
+            return self.native(pipe, language, operation, code, offset, name)
         except (OSError, ValueError, subprocess.SubprocessError):
             self.close(deadline + 1)
             raise
@@ -859,9 +935,9 @@ class EditorAnalysis:
             pass  # El calentamiento es una ayuda; la consulta real aún puede responder.
 
     @staticmethod
-    def native(pipe, language, operation, code, offset):
+    def native(pipe, language, operation, code, offset, name=None):
         filename, language_id, _ = NATIVE[language]
-        navigation = operation in NAVIGATION
+        navigation = operation in NAVIGATION | REFACTORING
         if navigation and pipe.navigation_document is not None:
             document, diagnostic = pipe.navigation_document
         else:
@@ -892,6 +968,19 @@ class EditorAnalysis:
             pipe.send("textDocument/didClose", {"textDocument": target})
             allowed = C17_HEADERS if language == "C" else CPP11_HEADERS
             return document.code_actions(raw_items, responses, allowed)
+        if operation in REFACTORING:
+            result = EditorAnalysis.refactoring(pipe, language, document, diagnostic["params"]["diagnostics"],
+                                                offset, name if operation == "rename" else None)
+            if operation == "prepareRename":
+                if result is None:
+                    return []
+                return result[0] if isinstance(result, tuple) else result
+            if isinstance(result, tuple):
+                result = result[0]
+            if not isinstance(result, dict) or "edits" not in result:
+                reason = result.get("reason") if isinstance(result, dict) else None
+                return {"name": name, "edits": [], "reason": reason or "El símbolo no admite renombrado seguro."}
+            return result
         method = {"signature": "signatureHelp"}.get(operation, operation)
         invalid = []
         if navigation and operation != "documentSymbol":
@@ -954,6 +1043,139 @@ class EditorAnalysis:
             if len(resolved) == 1:
                 return resolved
         return locations
+
+    @staticmethod
+    def rename_kind(hover_kind):
+        return {
+            "variable": "variable", "field": "field", "parameter": "parameter",
+            "function": "function", "instance-method": "method", "static-method": "method",
+            "class": "class", "struct": "class", "union": "class", "enum": "class",
+            "type-alias": "class", "type-parameter": "typeParameter",
+            "template-type-parameter": "typeParameter", "template-type-param": "typeParameter",
+            "enumerator": "enumConstant",
+            "constructor": "constructor", "macro": "macro", "namespace": "namespace",
+        }.get(hover_kind)
+
+    @staticmethod
+    def refactoring(pipe, language, document, diagnostics, offset, new_name):
+        invalid = list(document.unresolved_navigation_ranges(diagnostics))
+        if any(item["from"] <= offset < item["to"] for item in invalid):
+            return None
+        if any(item.get("severity") == 1 for item in diagnostics):
+            return None
+        target = {"uri": document.uri}
+        pipe.send("textDocument/prepareRename", {"textDocument": target,
+                                                 "position": document.position(offset)}, 31)
+        response = pipe.until(lambda message: message.get("id") == 31).get("result")
+        span_data = response.get("range") if isinstance(response, dict) and "range" in response else response
+        if not isinstance(span_data, dict) or not {"start", "end"} <= set(span_data):
+            return None
+        try:
+            span = document.navigation_range(span_data)
+        except (ValueError, KeyError, TypeError):
+            return None
+        if span["from"] == span["to"] or not span["from"] <= offset <= span["to"]:
+            return None
+        old_name = document.token_text(span)
+        if isinstance(response, dict) and response.get("placeholder") not in (None, old_name):
+            return None
+        if not re.fullmatch(r"[^\W\d_][\w]*|_[\w]*", old_name, re.UNICODE):
+            return None
+
+        def hover_at(position_offset):
+            pipe.send("textDocument/hover", {"textDocument": target,
+                                             "position": document.position(position_offset)}, 32)
+            hover = pipe.until(lambda message: message.get("id") == 32).get("result")
+            found = document.hover(hover, position_offset, diagnostics)
+            return found[0] if found else None
+
+        pipe.send("textDocument/definition", {"textDocument": target,
+                                              "position": document.position(span["from"])}, 33)
+        definition = pipe.until(lambda message: message.get("id") == 33).get("result")
+        destinations = document.navigation("definition", definition, invalid)
+        if not destinations:
+            pipe.send("textDocument/declaration", {"textDocument": target,
+                                                   "position": document.position(span["from"])}, 37)
+            declaration = pipe.until(lambda message: message.get("id") == 37).get("result")
+            destinations = document.navigation("declaration", declaration, invalid)
+        hover = hover_at(span["from"])
+        if hover is None and destinations:
+            hover = hover_at(destinations[0]["from"])
+        if hover is None:
+            pipe.send("textDocument/references", {"textDocument": target,
+                                                  "position": document.position(span["from"]),
+                                                  "context": {"includeDeclaration": True}}, 36)
+            references = pipe.until(lambda message: message.get("id") == 36).get("result")
+            for reference in document.navigation("references", references, invalid)[:12]:
+                hover = hover_at(reference["from"])
+                if hover is not None:
+                    break
+        kind = EditorAnalysis.rename_kind(hover.get("kind") if hover else None)
+        if hover is not None and hover.get("name") != old_name:
+            return None
+        reason = None
+        if not destinations:
+            reason = "El símbolo está declarado fuera de este documento."
+        elif kind is None:
+            return None
+        elif kind == "constructor":
+            reason = "Renombra la clase para cambiar sus constructores."
+        elif kind in {"macro", "namespace"}:
+            reason = "Este símbolo no admite un renombrado seguro."
+        public = {"name": old_name, "from": span["from"], "to": span["to"], "kind": kind,
+                  "editable": reason is None}
+        if reason is not None:
+            public["reason"] = reason
+            return (public, span, kind, old_name) if new_name is None else public
+        if new_name is None:
+            return (public, span, kind, old_name)
+        if not valid_native_name(language, new_name):
+            return {"name": new_name, "edits": [], "reason": "El nombre no es un identificador válido."}
+        if new_name == old_name:
+            return {"name": new_name, "edits": [], "reason": "El nuevo nombre coincide con el actual."}
+        pipe.send("textDocument/rename", {"textDocument": target,
+                                          "position": document.position(span["from"]),
+                                          "newName": new_name}, 34)
+        rename_result = pipe.until(lambda message: message.get("id") == 34).get("result")
+        edits = document.workspace_edits(rename_result, old_name)
+        if edits is None:
+            return {"name": new_name, "edits": [], "reason": "No se pueden acreditar todas las referencias."}
+        candidate = document.apply_utf16_edits("\n".join(document.lines), edits, new_name)
+        if not EditorAnalysis.candidate_is_fixed_point(pipe, language, document, candidate, edits, new_name):
+            return {"name": new_name, "edits": [], "reason": "El nuevo nombre introduce una colisión o captura."}
+        return {"name": new_name,
+                "edits": [{**edit, "insert": new_name} for edit in edits]}
+
+    @staticmethod
+    def candidate_is_fixed_point(pipe, language, document, candidate, edits, new_name):
+        filename, language_id, _ = NATIVE[language]
+        candidate_document = NativeDocument(candidate, filename)
+        pipe.send("textDocument/didOpen", {"textDocument": {
+            "uri": candidate_document.uri, "languageId": language_id, "version": 1, "text": candidate}})
+        opened = True
+        try:
+            message = pipe.until(lambda item: item.get("method") == "textDocument/publishDiagnostics"
+                                 and item["params"].get("uri") == candidate_document.uri)
+            if any(item.get("severity") == 1 for item in message["params"].get("diagnostics", [])):
+                return False
+            expected = []
+            shift = 0
+            for edit in edits:
+                start = edit["from"] + shift
+                expected.append({"from": start, "to": start + utf16(new_name)})
+                shift += utf16(new_name) - (edit["to"] - edit["from"])
+            sentinel = "__algora_candidate_0"
+            while sentinel in candidate:
+                sentinel += "_"
+            pipe.send("textDocument/rename", {
+                "textDocument": {"uri": candidate_document.uri},
+                "position": candidate_document.position(expected[0]["from"]),
+                "newName": sentinel}, 35)
+            result = pipe.until(lambda item: item.get("id") == 35).get("result")
+            return candidate_document.workspace_edits(result, new_name) == expected
+        finally:
+            if opened:
+                pipe.send("textDocument/didClose", {"textDocument": {"uri": candidate_document.uri}})
 
     @staticmethod
     def constructor_target(pipe, document, locations, offset, invalid):

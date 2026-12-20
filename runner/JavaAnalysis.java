@@ -55,16 +55,25 @@ public class JavaAnalysis {
             var header = new StringBuilder();
             int next;
             while ((next = in.read()) != '\n') {
-                if (next < ' ' || next > '~' || header.length() >= 96) return;
+                if (next < ' ' || next > '~' || header.length() >= 224) return;
                 header.append((char) next);
             }
             String[] fields = header.toString().split(" ", -1);
-            if (fields.length != 3) return;
+            if (fields.length != 3 && fields.length != 4) return;
+            if (fields.length == 4 && !fields[0].equals("rename")) return;
             int length = integer(fields[2]);
             if (length < 0 || length > SOURCE_BYTES) return;
             byte[] bytes = in.readNBytes(length);
             if (bytes.length != length) return;
-            out.write(response(request(fields[0], fields[1], bytes, navigation)));
+            String renameName = null;
+            if (fields.length == 4) {
+                try {
+                    renameName = new String(HexFormat.of().parseHex(fields[3]), StandardCharsets.UTF_8);
+                } catch (IllegalArgumentException ex) {
+                    return;
+                }
+            }
+            out.write(response(request(fields[0], fields[1], bytes, navigation, renameName)));
             out.flush();
         }
     }
@@ -79,19 +88,30 @@ public class JavaAnalysis {
 
     private static Object request(String operation, String offsetText, byte[] bytes, NavigationSession navigation)
             throws Exception {
-        boolean navigates = NAVIGATION.contains(operation);
+        return request(operation, offsetText, bytes, navigation, null);
+    }
+
+    private static Object request(String operation, String offsetText, byte[] bytes, NavigationSession navigation,
+                                  String renameName) throws Exception {
+        boolean refactoring = operation.equals("prepareRename") || operation.equals("rename");
+        boolean navigates = NAVIGATION.contains(operation) || refactoring;
         if (bytes.length > SOURCE_BYTES || !navigates && !OPERATIONS.contains(operation)) return List.of();
+        if (operation.equals("rename") && renameName == null || !operation.equals("rename") && renameName != null) {
+            return List.of();
+        }
         String source = new String(bytes, StandardCharsets.UTF_8);
         int offset = integer(offsetText);
         if (offset < 0 || offset > source.length()
                 || offset < source.length() && Character.isLowSurrogate(source.charAt(offset))) return List.of();
         try {
-            if (navigates) return navigation.query(operation, source, offset);
+            if (navigates) return navigation.query(operation, source, offset, renameName);
             navigation.close();
             return run(operation, new Source(source), offset);
         } catch (IllegalArgumentException | IllegalStateException ex) {
             // javac can reject a recovered tree while it is being queried.
             navigation.close();
+            if (operation.equals("prepareRename")) return row("editable", false, "reason", "El simbolo no admite renombrado seguro.");
+            if (operation.equals("rename")) return row("name", renameName, "edits", List.of(), "reason", "El simbolo no admite renombrado seguro.");
             return operation.equals("signature") ? signatureHelp(List.of()) : List.of();
         }
     }
@@ -118,7 +138,24 @@ public class JavaAnalysis {
         private StandardJavaFileManager manager;
         private Analysis analysis;
 
-        List<?> query(String operation, String source, int offset) throws Exception {
+        Object query(String operation, String source, int offset) throws Exception {
+            return query(operation, source, offset, null);
+        }
+
+        Object query(String operation, String source, int offset, String renameName) throws Exception {
+            if (operation.equals("prepareRename") || operation.equals("rename")) {
+                var compiler = ToolProvider.getSystemJavaCompiler();
+                try (var freshManager = compiler.getStandardFileManager(null, Locale.ROOT, StandardCharsets.UTF_8)) {
+                    var modern = new Analysis(compiler, freshManager, source, false, true);
+                    if (modern.unit == null) {
+                        return operation.equals("prepareRename")
+                                ? row("editable", false, "reason", "El simbolo no admite renombrado seguro.")
+                                : row("name", renameName, "edits", List.of(), "reason", "El simbolo no admite renombrado seguro.");
+                    }
+                    return operation.equals("prepareRename") ? modern.prepareRename(offset)
+                            : modern.rename(offset, renameName);
+                }
+            }
             if (analysis == null || !analysis.source.text.equals(source)) {
                 close();
                 var compiler = ToolProvider.getSystemJavaCompiler();
@@ -158,14 +195,40 @@ public class JavaAnalysis {
         final Elements elements;
         final SourcePositions positions;
         final List<Diagnostic<? extends JavaFileObject>> messages = new ArrayList<>();
+        final JavaCompiler compiler;
+        final StandardJavaFileManager manager;
+        final boolean modernRelease;
 
         Analysis(JavaCompiler compiler, StandardJavaFileManager manager, String text) throws Exception {
-            this(compiler, manager, text, false);
+            this(compiler, manager, text, false, false);
         }
 
         Analysis(JavaCompiler compiler, StandardJavaFileManager manager, String text, boolean diagnostics) throws Exception {
+            this(compiler, manager, text, diagnostics, false);
+        }
+
+        Analysis(JavaCompiler compiler, StandardJavaFileManager manager, String text, boolean diagnostics,
+                 boolean modernRelease) throws Exception {
+            this.compiler = compiler;
+            this.manager = manager;
+            this.modernRelease = modernRelease;
             source = new Source(text);
-            var file = new SimpleJavaFileObject(URI.create("mem:///solution.java"), JavaFileObject.Kind.SOURCE) {
+            String fileName = "solution.java";
+            if (modernRelease) {
+                for (int i = 0; i + 1 < source.tokens.size(); i++) {
+                    if (!source.tokens.get(i).is("public")) continue;
+                    int j = i + 1;
+                    while (j < source.tokens.size() && Set.of("final", "abstract", "sealed", "non-sealed")
+                            .contains(source.tokens.get(j).text)) j++;
+                    if (j + 1 < source.tokens.size()
+                            && Set.of("class", "interface", "enum", "record").contains(source.tokens.get(j).text)
+                            && source.tokens.get(j + 1).kind == Kind.IDENTIFIER) {
+                        fileName = source.tokens.get(j + 1).text + ".java";
+                    }
+                    break;
+                }
+            }
+            var file = new SimpleJavaFileObject(URI.create("mem:///" + fileName), JavaFileObject.Kind.SOURCE) {
                 @Override public CharSequence getCharContent(boolean ignoreEncodingErrors) {
                     return text;
                 }
@@ -174,7 +237,7 @@ public class JavaAnalysis {
                 if (messages.size() < DIAGNOSTICS && diagnostic.getSource() != null
                         && diagnostic.getKind() != Diagnostic.Kind.NOTE
                         && diagnostic.getKind() != Diagnostic.Kind.OTHER) messages.add(diagnostic);
-            }, List.of("--release", "7", "-proc:none", "-classpath", "/empty",
+            }, List.of("--release", modernRelease ? "17" : "7", "-proc:none", "-classpath", "/empty",
                     "-sourcepath", "/empty", diagnostics ? "-Xlint:unchecked,deprecation,-options" : "-Xlint:-options",
                     "-Xmaxerrs", Integer.toString(DIAGNOSTICS)),
                     null, List.of(file));
@@ -712,6 +775,274 @@ public class JavaAnalysis {
             return ranges.size() > REFERENCES ? List.of() : new ArrayList<>(ranges.values());
         }
 
+        private record RenamePlan(Element element, Site site, String kind, String reason, List<Token> tokens) {}
+
+        private String renameFailure;
+        private boolean renameOverLimit;
+
+        private boolean hasErrors() {
+            return messages.stream().anyMatch(diagnostic -> diagnostic.getKind() == Diagnostic.Kind.ERROR);
+        }
+
+        private static String renameKind(Element element) {
+            return switch (element.getKind()) {
+                case PARAMETER -> "parameter";
+                case FIELD, ENUM_CONSTANT -> element.getKind() == ElementKind.ENUM_CONSTANT ? "enumConstant" : "field";
+                case LOCAL_VARIABLE, RESOURCE_VARIABLE, BINDING_VARIABLE -> "variable";
+                case METHOD -> "method";
+                case CONSTRUCTOR -> "constructor";
+                case CLASS, INTERFACE, ENUM, ANNOTATION_TYPE, RECORD -> "class";
+                case TYPE_PARAMETER -> "typeParameter";
+                default -> "unknown";
+            };
+        }
+
+        private static boolean validJavaName(String name) {
+            if (name == null || name.isEmpty() || name.codePoints().limit(65).count() > 64) return false;
+            int first = name.codePointAt(0);
+            if (!Character.isJavaIdentifierStart(first) || first == '_' || first == '$') return false;
+            if (!name.codePoints().allMatch(Character::isJavaIdentifierPart)) return false;
+            return !Set.of("abstract", "assert", "boolean", "break", "byte", "case", "catch", "char",
+                    "class", "const", "continue", "default", "do", "double", "else", "enum", "exports",
+                    "extends", "final", "finally", "float", "for", "goto", "if", "implements", "import",
+                    "instanceof", "int", "interface", "long", "module", "native", "new", "open", "package",
+                    "permits", "private", "protected", "public", "record", "requires", "return", "sealed",
+                    "short", "static", "strictfp", "super", "switch", "synchronized", "this", "throw",
+                    "throws", "to", "transient", "transitive", "try", "var", "void", "volatile", "while",
+                    "with", "yield", "true", "false", "null", "_").contains(name);
+        }
+
+        private Map<String, Object> rejection(String name, List<?> edits, String reason) {
+            return row("name", name, "edits", edits, "reason", reason);
+        }
+
+        private Site renameSiteAt(int offset) {
+            Token token = source.identifierAt(offset);
+            if (token == null) return null;
+            var matches = new ArrayList<Site>();
+            scanSites(site -> {
+                if (site.name.from == token.from && site.name.to == token.to
+                        && accessibleReference(site.path, site.element)) matches.add(site);
+            });
+            return matches.stream()
+                    .filter(site -> site.element instanceof TypeElement type
+                            && type.getSimpleName().contentEquals(token.text))
+                    .findFirst().orElseGet(() -> siteAt(offset));
+        }
+
+        Object prepareRename(int offset) {
+            Site selected = renameSiteAt(offset);
+            if (selected == null) {
+                return row("editable", false, "reason", "Coloca el cursor sobre un simbolo del documento.");
+            }
+            RenamePlan plan = renamePlan(selected);
+            var result = row("name", selected.name.text, "from", selected.name.from,
+                    "to", selected.name.to, "kind", renameKind(selected.element),
+                    "editable", plan.reason() == null);
+            if (plan.reason() != null) result.put("reason", plan.reason());
+            return result;
+        }
+
+        Object rename(int offset, String newName) {
+            if (!validJavaName(newName)) {
+                return rejection(newName, List.of(), "El nombre no es un identificador Java valido.");
+            }
+            Site selected = renameSiteAt(offset);
+            if (selected == null) return rejection(newName, List.of(), "Coloca el cursor sobre un simbolo del documento.");
+            RenamePlan plan = renamePlan(selected);
+            if (plan.reason() != null) return rejection(newName, List.of(), plan.reason());
+            if (plan.tokens() == null) {
+                return rejection(newName, List.of(), "No se pueden acreditar todas las referencias dentro del limite.");
+            }
+            String oldName = symbolName(selected.element);
+            if (newName.equals(oldName)) {
+                return rejection(newName, List.of(), "El nuevo nombre coincide con el actual.");
+            }
+            StringBuilder candidateText = new StringBuilder();
+            int cursor = 0;
+            var candidateExpected = new ArrayList<int[]>();
+            Token declaration = plan.tokens().stream()
+                    .filter(token -> token.from == plan.site().name.from && token.to == plan.site().name.to
+                            ? plan.site().element.equals(selected.element) : false)
+                    .findFirst().orElse(plan.tokens().stream()
+                            .filter(token -> {
+                                TreePath path = trees.getPath(selected.element);
+                                Token declared = path == null ? null : nameToken(path.getLeaf(), selected.element);
+                                return declared != null && token.from == declared.from && token.to == declared.to;
+                            }).findFirst().orElse(null));
+            if (declaration == null) {
+                return rejection(newName, List.of(), "No se puede acreditar todas las referencias.");
+            }
+            int shift = 0;
+            int candidateDeclaration = -1;
+            for (Token token : plan.tokens()) {
+                candidateText.append(source.text, cursor, token.from).append(newName);
+                int from = token.from + shift;
+                candidateExpected.add(new int[]{from, from + newName.length()});
+                if (token == declaration) candidateDeclaration = from;
+                shift += newName.length() - (token.to - token.from);
+                cursor = token.to;
+            }
+            candidateText.append(source.text.substring(cursor));
+            Analysis candidate;
+            try {
+                candidate = new Analysis(compiler, manager, candidateText.toString(), false, true);
+            } catch (Exception ex) {
+                return rejection(newName, List.of(), "No se puede acreditar todas las referencias.");
+            }
+            if (candidate.unit == null || candidate.hasErrors()) {
+                return rejection(newName, List.of(), "El renombrado no se puede acreditar sin producir errores.");
+            }
+            Site candidateSite = candidate.renameSiteAt(candidateDeclaration);
+            if (candidateSite == null) {
+                return rejection(newName, List.of(), "El renombrado no se puede acreditar sin ambigüedad.");
+            }
+            RenamePlan candidatePlan = candidate.renamePlan(candidateSite);
+            if (candidatePlan.reason() != null || candidatePlan.tokens() == null) {
+                return rejection(newName, List.of(), "El nuevo nombre introduce una colision o captura.");
+            }
+            var actual = candidatePlan.tokens().stream().map(token -> new int[]{token.from, token.to}).toList();
+            if (actual.size() != candidateExpected.size() || actual.stream().anyMatch(range ->
+                    candidateExpected.stream().noneMatch(other -> other[0] == range[0] && other[1] == range[1]))) {
+                return rejection(newName, List.of(), "El nuevo nombre introduce una colision o captura.");
+            }
+            var edits = plan.tokens().stream().map(token -> row("from", token.from, "to", token.to, "insert", newName)).toList();
+            return row("name", newName, "edits", edits);
+        }
+
+        private RenamePlan renamePlan(Site selected) {
+            Element element = selected.element;
+            String kind = renameKind(element);
+            String unsupported = "Este simbolo no admite un renombrado seguro.";
+            if (element.getKind() == ElementKind.CONSTRUCTOR) {
+                return new RenamePlan(element, selected, kind, "Renombra la clase para cambiar sus constructores.", null);
+            }
+            if (kind.equals("unknown") || !selected.name.is(symbolName(element))) {
+                return new RenamePlan(element, selected, kind, unsupported, null);
+            }
+            for (Element owner = element.getEnclosingElement(); owner != null; owner = owner.getEnclosingElement()) {
+                if (owner instanceof TypeElement type && type.getKind() == ElementKind.RECORD) {
+                    return new RenamePlan(element, selected, kind, "Los componentes de un record no admiten renombrado seguro.", null);
+                }
+            }
+            if (element instanceof TypeElement type && type.getKind() == ElementKind.RECORD) {
+                return new RenamePlan(element, selected, kind, "Este tipo no admite renombrado seguro.", null);
+            }
+            TreePath declarationPath = trees.getPath(element);
+            if (declarationPath == null || declarationPath.getCompilationUnit() != unit) {
+                return new RenamePlan(element, selected, kind, "El simbolo esta declarado fuera de este documento.", null);
+            }
+            if (nameToken(declarationPath.getLeaf(), element) == null) {
+                return new RenamePlan(element, selected, kind, unsupported, null);
+            }
+            if (ambiguousAt(selected.name) || hasErrors()) {
+                return new RenamePlan(element, selected, kind,
+                        ambiguousAt(selected.name) ? "El uso es ambiguo." : "Completa o corrige el codigo antes de renombrar.", null);
+            }
+            List<Token> tokens = renameTokens(element);
+            if (tokens == null && renameOverLimit) {
+                return new RenamePlan(element, selected, kind, null, null);
+            }
+            if (tokens == null || tokens.isEmpty()) {
+                return new RenamePlan(element, selected, kind,
+                        renameFailure != null ? renameFailure
+                                : "No se pueden acreditar todas las referencias dentro del limite.", null);
+            }
+            return new RenamePlan(element, selected, kind, null, tokens);
+        }
+
+        private List<Token> renameTokens(Element target) {
+            renameFailure = null;
+            renameOverLimit = false;
+            var group = equivalentElements(target);
+            if (group == null) {
+                renameFailure = "Este metodo forma parte de una jerarquia con declaraciones fuera del documento.";
+                return null;
+            }
+            var ranges = new TreeMap<Integer, Token>();
+            scanSites(site -> {
+                if (!group.contains(site.element) || ambiguousAt(site.name)
+                        || !site.name.is(symbolName(site.element))
+                        || !accessibleReference(site.path, site.element)) return;
+                ranges.putIfAbsent(site.name.from, site.name);
+            });
+            if (ranges.size() > REFERENCES) {
+                renameFailure = "No se pueden acreditar todas las referencias dentro del limite.";
+                renameOverLimit = true;
+                return null;
+            }
+            for (Element element : group) {
+                TreePath path = trees.getPath(element);
+                if (path == null || path.getCompilationUnit() != unit) {
+                    renameFailure = "Este metodo forma parte de una jerarquia con declaraciones fuera del documento.";
+                    return null;
+                }
+                Token declared = nameToken(path.getLeaf(), element);
+                if (declared == null || !ranges.containsKey(declared.from)) {
+                    renameFailure = "No se puede acreditar todas las referencias.";
+                    return null;
+                }
+            }
+            return new ArrayList<>(ranges.values());
+        }
+
+        private Set<Element> equivalentElements(Element target) {
+            var group = new LinkedHashSet<Element>();
+            group.add(target);
+            if (target.getKind() == ElementKind.METHOD && target instanceof ExecutableElement method) {
+                var methods = new LinkedHashSet<Element>();
+                scanSites(site -> {
+                    if (site.element.getKind() == ElementKind.METHOD) methods.add(site.element);
+                });
+                methods.add(target);
+                var pending = new ArrayDeque<Element>(group);
+                while (!pending.isEmpty()) {
+                    Element current = pending.pop();
+                    for (Element other : methods) {
+                        if (group.contains(other) || !(current instanceof ExecutableElement a
+                                && other instanceof ExecutableElement b)) continue;
+                        boolean related = a.getEnclosingElement() instanceof TypeElement ownerA
+                                && elements.overrides(a, b, ownerA)
+                                || b.getEnclosingElement() instanceof TypeElement ownerB
+                                && elements.overrides(b, a, ownerB);
+                        if (related && group.add(other)) pending.push(other);
+                    }
+                }
+                for (Element member : group) {
+                    if (!(member instanceof ExecutableElement executable)
+                            || executable.getModifiers().contains(Modifier.PRIVATE)) continue;
+                    if (executable.getEnclosingElement() instanceof TypeElement owner
+                            && overridesExternal(executable, owner, group)) return null;
+                }
+            } else if (target instanceof TypeElement type) {
+                scanSites(site -> {
+                    if (site.element.getKind() == ElementKind.CONSTRUCTOR
+                            && type.equals(site.element.getEnclosingElement())) group.add(site.element);
+                });
+            }
+            return group;
+        }
+
+        private boolean overridesExternal(ExecutableElement method, TypeElement owner, Set<Element> group) {
+            var pending = new ArrayDeque<TypeMirror>();
+            var seen = new HashSet<Element>();
+            pending.addAll(types.directSupertypes(owner.asType()));
+            while (!pending.isEmpty()) {
+                TypeMirror supertype = pending.pop();
+                if (!(types.erasure(supertype) instanceof DeclaredType declared)
+                        || !(declared.asElement() instanceof TypeElement supertypeElement)
+                        || !seen.add(supertypeElement)) continue;
+                for (Element member : supertypeElement.getEnclosedElements()) {
+                    if (member instanceof ExecutableElement inherited
+                            && !group.contains(inherited)
+                            && member.getKind() == ElementKind.METHOD
+                            && elements.overrides(method, inherited, owner)) return true;
+                }
+                pending.addAll(types.directSupertypes(declared));
+            }
+            return false;
+        }
+
         List<?> documentSymbols() {
             var result = new ArrayList<Map<String, Object>>();
             var parents = new IdentityHashMap<Tree, Integer>();
@@ -814,6 +1145,15 @@ public class JavaAnalysis {
                 return nameToken(identifier, element);
             }
             if (tree instanceof VariableTree variable) {
+                if (element.getKind() == ElementKind.ENUM_CONSTANT) {
+                    for (int i = source.atOrAfter(from); i < source.tokens.size(); i++) {
+                        Token token = source.tokens.get(i);
+                        if (token.from >= to) break;
+                        if (token.is(name)) return token;
+                        if (token.is("(") || token.is(",") || token.is("{") || token.is(";") || token.is("=")) break;
+                    }
+                    return null;
+                }
                 if (variable.getType() != null) {
                     // Postfix array brackets can make the type's end extend past the name.
                     from = Math.max(from, start(variable.getType()));

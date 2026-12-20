@@ -31,7 +31,8 @@ public class JavaAnalysis {
     private static final int SIGNATURES = 12;
     private static final int REFERENCES = 80;
     private static final Set<String> OPERATIONS =
-            Set.of("completion", "diagnostics", "hover", "signature", "definition", "references", "codeaction");
+            Set.of("completion", "diagnostics", "hover", "signature", "codeaction", "definition",
+                    "declaration", "typeDefinition", "references", "documentHighlight", "documentSymbol");
     // Índice de nombres de las firmas de Java 7 del JDK aislado.
     private static volatile Map<String, List<String>> CLASS_INDEX;
 
@@ -101,13 +102,16 @@ public class JavaAnalysis {
             if (operation.equals("diagnostics")) return analysis.diagnostics();
             if (operation.equals("codeaction")) return analysis.quickFixes(compiler, manager);
             if (analysis.unit == null) return List.of();
+            if (operation.equals("documentSymbol")) return analysis.documentSymbols();
             Site selected = analysis.siteAt(offset);
-            if (selected == null) return List.of();
+            if (selected == null || analysis.ambiguousAt(selected.name)) return List.of();
             return switch (operation) {
-                case "hover" -> offset < selected.name.to && !analysis.ambiguousAt(selected.name)
+                case "hover" -> offset < selected.name.to
                         ? List.of(describe(analysis, selected)) : List.of();
-                case "definition" -> analysis.definition(selected.element);
-                case "references" -> analysis.references(selected.element);
+                case "definition", "declaration" -> analysis.definition(selected.element);
+                case "typeDefinition" -> analysis.typeDefinition(selected);
+                case "references", "documentHighlight" -> analysis.references(selected.element,
+                        operation.equals("documentHighlight"));
                 default -> List.of();
             };
         }
@@ -635,7 +639,8 @@ public class JavaAnalysis {
 
         boolean ambiguousAt(Token token) {
             return messages.stream().anyMatch(diagnostic -> diagnostic.getCode().equals("compiler.err.ref.ambiguous")
-                    && diagnostic.getStartPosition() < token.to && token.from < diagnostic.getEndPosition());
+                    && diagnostic.getStartPosition() < token.to
+                    && token.from < Math.max(diagnostic.getStartPosition() + 1, diagnostic.getEndPosition()));
         }
 
         List<?> definition(Element element) {
@@ -645,15 +650,65 @@ public class JavaAnalysis {
             return name == null ? List.of() : List.of(range(name));
         }
 
-        List<?> references(Element element) {
-            var ranges = new LinkedHashMap<Integer, Map<String, Object>>();
+        List<?> typeDefinition(Site site) {
+            TypeMirror type = trees.getTypeMirror(site.path);
+            if (site.element.getKind() == ElementKind.CONSTRUCTOR) {
+                type = site.element.getEnclosingElement().asType();
+            } else if (type instanceof ExecutableType method) {
+                type = method.getReturnType();
+            }
+            while (type instanceof ArrayType array) type = array.getComponentType();
+            return type == null || type.getKind() == TypeKind.ERROR || types.asElement(type) == null
+                    ? List.of() : definition(types.asElement(type));
+        }
+
+        List<?> references(Element element, boolean highlight) {
+            var ranges = new TreeMap<Integer, Map<String, Object>>();
             scanSites(site -> {
-                if (element.equals(site.element) && ranges.size() < REFERENCES
-                        && !ranges.containsKey(site.name.from) && accessibleReference(site.path, element)) {
-                    ranges.putIfAbsent(site.name.from, range(site.name));
+                if (element.equals(site.element) && ranges.size() <= REFERENCES
+                        && !ambiguousAt(site.name) && accessibleReference(site.path, element)) {
+                    var item = range(site.name);
+                    if (highlight) item.put("kind", "text");
+                    ranges.putIfAbsent(site.name.from, item);
                 }
             });
-            return new ArrayList<>(ranges.values());
+            return ranges.size() > REFERENCES ? List.of() : new ArrayList<>(ranges.values());
+        }
+
+        List<?> documentSymbols() {
+            var result = new ArrayList<Map<String, Object>>();
+            var parents = new IdentityHashMap<Tree, Integer>();
+            scanSites(site -> {
+                var leaf = site.path.getLeaf();
+                if (result.size() >= REFERENCES || !(leaf instanceof ClassTree
+                        || leaf instanceof MethodTree || leaf instanceof VariableTree)) return;
+                int kind = switch (site.element.getKind()) {
+                    case CLASS -> 5;
+                    case INTERFACE, ANNOTATION_TYPE -> 11;
+                    case ENUM -> 10;
+                    case ENUM_CONSTANT -> 22;
+                    case METHOD -> 6;
+                    case CONSTRUCTOR -> 9;
+                    case FIELD -> 8;
+                    default -> 0;
+                };
+                int from = start(leaf), to = end(leaf);
+                if (kind == 0 || from < 0 || from > site.name.from || to < site.name.to) return;
+                var item = range(site.name);
+                item.put("start", from);
+                item.put("end", to);
+                item.put("name", symbolName(site.element));
+                item.put("kind", kind);
+                for (var path = site.path.getParentPath(); path != null; path = path.getParentPath()) {
+                    Integer parent = parents.get(path.getLeaf());
+                    if (parent == null) continue;
+                    item.put("parent", parent);
+                    break;
+                }
+                parents.put(leaf, site.name.from);
+                result.add(item);
+            });
+            return result;
         }
 
         void scanSites(java.util.function.Consumer<Site> collect) {

@@ -12,7 +12,8 @@ import org.springframework.web.bind.annotation.RestController;
 @RestController
 class EditorApi {
     private static final Set<String> OPERATIONS = Set.of(
-            "completion", "diagnostics", "hover", "signature", "definition", "references", "codeaction");
+            "completion", "diagnostics", "hover", "signature", "codeaction",
+            "definition", "declaration", "typeDefinition", "references", "documentHighlight", "documentSymbol");
     private static final int SOURCE_LIMIT = 65536;
     private final SandboxRunner runner;
     private final ObjectMapper json;
@@ -30,6 +31,7 @@ class EditorApi {
                 || code == null || offset == null || offset < 0 || offset > code.length()
                 || code.length() > SOURCE_LIMIT || code.getBytes(StandardCharsets.UTF_8).length > SOURCE_LIMIT
                 || code.indexOf('\0') >= 0 || loneCarriageReturn(code)
+                || (offset > 0 && offset < code.length() && code.charAt(offset - 1) == '\r')
                 || (offset < code.length() && Character.isLowSurrogate(code.charAt(offset)))) {
             throw Api.invalid("La consulta del editor no tiene el formato permitido.");
         }

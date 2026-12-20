@@ -21,7 +21,6 @@ MAX_OUTPUT = 512 * 1024
 MAX_RESULTS = 80
 TIMEOUT = 6
 JAVA_SOURCE = Path(__file__).with_name("JavaAnalysis.java").resolve()
-TRIPLET = "x86_64-linux-gnu"
 # clangd offers existing filenames, even when their APIs require a newer standard.
 # This guard applies only to header edits; symbol proposals still come from clangd.
 C17_HEADERS = frozenset("""
@@ -778,7 +777,7 @@ class EditorAnalysis:
             "/usr/bin/bwrap", "--unshare-user", "--unshare-all", "--disable-userns",
             "--assert-userns-disabled", "--cap-drop", "ALL", "--new-session", "--die-with-parent",
             "--clearenv", "--setenv", "LANG", "C.UTF-8", "--setenv", "HOME", "/work",
-            "--ro-bind", str(self.sandbox.lib), f"/lib/{TRIPLET}", "--ro-bind", "/lib64", "/lib64",
+            *self.sandbox.runtime_mounts,
             "--size", "16777216", "--tmpfs", "/tmp", "--size", "16777216", "--tmpfs", "/work",
             "--dev", "/dev", "--chdir", "/work",
         ]
@@ -802,7 +801,7 @@ class EditorAnalysis:
                 "--ro-bind", str(self.clangd / "bin/clangd"), "/tool/bin/clangd",
                 "--ro-bind", str(resources[0]), "/tool/resource/include",
                 "--ro-bind", "/usr/include", "/usr/include",
-                "--ro-bind", f"/usr/lib/gcc/{TRIPLET}", f"/usr/lib/gcc/{TRIPLET}",
+                "--ro-bind", f"/usr/lib/gcc/{self.sandbox.triplet}", f"/usr/lib/gcc/{self.sandbox.triplet}",
                 "--remount-ro", "/", "--", "/tool/bin/clangd", "-j=1",
                 "--resource-dir=/tool/resource", "--enable-config=false", "--background-index=false",
                 "--clang-tidy=false", "--completion-parse=always", "--limit-results=80",

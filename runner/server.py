@@ -5,6 +5,7 @@ import hmac
 import json
 import logging
 import os
+import platform
 import re
 import selectors
 import shutil
@@ -31,7 +32,10 @@ TASK_LIMIT = 48
 WORKER_JOBS = 1
 UUID_PATH = re.compile(r"/jobs/([0-9a-f-]{36})")
 SCRIPT = Path(__file__).with_name("sandbox.sh").resolve()
-TRIPLET = "x86_64-linux-gnu"
+GUEST_ABIS = {
+    "x86_64": ("amd64", "x86_64-linux-gnu", "/lib64"),
+    "aarch64": ("arm64", "aarch64-linux-gnu", "/lib/ld-linux-aarch64.so.1"),
+}
 SOURCES = {"JAVA": "solution.java", "C": "solution.c", "CPP": "solution.cpp"}
 NATIVE = {"C": ("gcc", "c17"), "CPP": ("g++", "c++11")}
 PROBES = {
@@ -57,11 +61,17 @@ class Job:
 
 class Sandbox:
     def __init__(self, artifact_root: Path | None = None):
-        self.jdk = Path(os.environ.get("RETOLAB_SANDBOX_JDK", "/usr/lib/jvm/java-17-openjdk-amd64")).resolve()
+        machine = platform.machine()
+        if sys.platform != "linux" or machine not in GUEST_ABIS:
+            raise RuntimeError("El ejecutor necesita Linux x86-64 o ARM64 dentro del entorno aislado.")
+        suffix, self.triplet, loader = GUEST_ABIS[machine]
+        self.jdk = Path(os.environ.get("RETOLAB_SANDBOX_JDK") or f"/usr/lib/jvm/java-17-openjdk-{suffix}").resolve()
         configured7 = os.environ.get("RETOLAB_SANDBOX_JDK7", "")
         self.jdk7 = Path(configured7).resolve() if configured7 else None
         self.config = Path("/etc/java-17-openjdk")
-        self.lib = Path("/usr/lib") / TRIPLET
+        self.lib = Path("/usr/lib") / self.triplet
+        self.runtime_mounts = ["--ro-bind", str(self.lib), f"/lib/{self.triplet}",
+                               "--ro-bind", loader, loader]
         root = artifact_root if artifact_root is not None else Path(os.environ["XDG_RUNTIME_DIR"])
         self.runtime = root / "retolab-runner"
         self.runtime.mkdir(mode=0o700, exist_ok=True)
@@ -159,10 +169,10 @@ class Sandbox:
         major = version.split(".")[0]
         mounts = ["--setenv", "PATH", "/usr/bin:/bin"]
         for path in (binary, "/usr/bin/as", "/usr/bin/ld", "/usr/include", str(self.lib),
-                     f"/usr/lib/gcc/{TRIPLET}/{major}"):
+                     f"/usr/lib/gcc/{self.triplet}/{major}"):
             mounts.extend(("--ro-bind", path, path))
         # Debian y Ubuntu pueden instalar los programas internos separados de las bibliotecas de GCC.
-        programs = f"/usr/libexec/gcc/{TRIPLET}/{major}"
+        programs = f"/usr/libexec/gcc/{self.triplet}/{major}"
         mounts.extend(("--ro-bind-try", programs, programs))
         library = " -lm" if language == "C" else ""
         return (f"{driver} {version} · -std={standard} -O2{library} "
@@ -214,8 +224,7 @@ class Sandbox:
             "/usr/bin/bwrap", "--unshare-user", "--unshare-all", "--disable-userns",
             "--assert-userns-disabled", "--cap-drop", "ALL", "--new-session", "--die-with-parent",
             "--clearenv", "--setenv", "LANG", "C.UTF-8", "--setenv", "HOME", "/tmp",
-            "--ro-bind", str(self.lib), f"/lib/{TRIPLET}",
-            "--ro-bind", "/lib64", "/lib64",
+            *self.runtime_mounts,
             *mounts,
             "--ro-bind", "/usr/bin/dash", "/bin/sh",
             "--ro-bind", "/usr/bin/cat", "/bin/cat",

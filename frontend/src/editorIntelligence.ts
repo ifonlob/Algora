@@ -236,6 +236,7 @@ export function editorIntelligence(language: Language, mode: EditorMode, automat
   const semantic = mode === 'standard' || mode === 'full';
   let suspendedUntil = 0;
   let pendingCompletions = 0;
+  let completionRequest: Promise<unknown> | undefined;
   const deferAutomatic = (error: unknown) => {
     // Dar margen al servicio tras un fallo; las consultas explícitas siguen disponibles.
     suspendedUntil = Date.now() + (error instanceof ApiError && error.status === 503 ? 10_000 : 5_000);
@@ -251,10 +252,15 @@ export function editorIntelligence(language: Language, mode: EditorMode, automat
     private manualOpen?: number;
     private quickFixController?: AbortController;
     quickFixRunning?: Promise<void>;
+    private quickFixDoc?: Text;
 
     constructor(readonly view: EditorView) {}
 
     update(update: ViewUpdate) {
+      if (update.docChanged && this.quickFixDoc) {
+        this.quickFixDoc = undefined;
+        this.cancelCodeActions();
+      }
       if (update.docChanged || !update.startState.selection.eq(update.state.selection)) {
         this.interactive?.abort();
         if (update.docChanged || !update.transactions.some(transaction => transaction.isUserEvent(navigationEvent))) show();
@@ -297,21 +303,23 @@ export function editorIntelligence(language: Language, mode: EditorMode, automat
     async queryCodeActions() {
       if (this.view.state.readOnly || !semantic) return;
       openQuickFixes();
+      if (this.quickFixRunning) return;
       const { doc } = this.view.state;
       const code = doc.toString();
       if (exceedsSourceLimit(code)) {
         quickfixReport({ kind: 'unavailable', message: sourceTooLarge });
         return;
       }
-      this.quickFixController?.abort();
       const controller = new AbortController();
       this.quickFixController = controller;
+      this.quickFixDoc = doc;
       quickfixReport({ kind: 'pending' });
       this.quickFixRunning = (async () => {
         try {
           await hover.running(this.view);
           await diagnostics.running(this.view);
           await this.signatureRunning;
+          await completionRequest?.catch(() => undefined);
           if (controller.signal.aborted || this.view.state.doc !== doc) {
             if (this.quickFixController === controller) quickfixReport({ kind: 'idle' });
             return;
@@ -344,7 +352,8 @@ export function editorIntelligence(language: Language, mode: EditorMode, automat
     }
 
     async query(operation: Exclude<EditorOperation, 'completion'>) {
-      if (this.view.state.readOnly || !semantic || (mode !== 'full' && operation !== 'diagnostics')) return;
+      if (this.view.state.readOnly || !semantic ||
+          (mode !== 'full' && operation !== 'diagnostics' && operation !== 'codeaction')) return;
       if (operation === 'diagnostics') {
         openProblems();
         diagnostics.start(this.view);
@@ -390,6 +399,7 @@ export function editorIntelligence(language: Language, mode: EditorMode, automat
       try {
         await hover.running(this.view);
         await diagnostics.running(this.view);
+        await this.quickFixRunning;
         if (controller.signal.aborted) return;
         const items = await analyze(language, code, snapshot.offset, operation, controller.signal);
         if (controller.signal.aborted || !matches(this.view, snapshot)) return;
@@ -411,7 +421,8 @@ export function editorIntelligence(language: Language, mode: EditorMode, automat
         this.signatureTimer = undefined;
         if ((!explicit && (!this.view.hasFocus || Date.now() < suspendedUntil)) ||
             signatureAnchor(this.view.state) !== open || this.dismissedOpen === open) return;
-        if (this.signatureRunning || pendingCompletions || this.interactive || diagnostics.running(this.view) || hover.running(this.view)) {
+        if (this.signatureRunning || pendingCompletions || this.interactive || this.quickFixRunning
+            || diagnostics.running(this.view) || hover.running(this.view)) {
           this.scheduleSignature(open, explicit, 120, retries);
           return;
         }
@@ -515,11 +526,15 @@ export function editorIntelligence(language: Language, mode: EditorMode, automat
     pendingCompletions++;
     try {
       await view.plugin(requests)?.signatureRunning;
-      await view.plugin(requests)?.quickFixRunning;
       await hover.running(view);
       await diagnostics.running(view);
+      await view.plugin(requests)?.quickFixRunning;
       if (context.aborted || controller.signal.aborted || !matches(view, snapshot)) return null;
-      const items = await analyze(language, code, pos, 'completion', controller.signal);
+      const request = analyze(language, code, pos, 'completion', controller.signal);
+      completionRequest = request;
+      const items = await request.finally(() => {
+        if (completionRequest === request) completionRequest = undefined;
+      });
       if (context.aborted || controller.signal.aborted || !matches(view, snapshot)) return null;
       suspendedUntil = 0;
       const options = items.flatMap((item): Completion[] => {

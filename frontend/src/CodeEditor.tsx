@@ -32,7 +32,7 @@ const spanish = EditorState.phrases.of({
   'Completions': 'Sugerencias', 'Diagnostics': 'Diagnósticos', 'No diagnostics': 'Sin diagnósticos',
 });
 
-const standardOperations = ['completion', 'diagnostics'] as const;
+const standardOperations = ['completion', 'diagnostics', 'codeaction'] as const;
 
 export default function CodeEditor({ language, code, theme, font, disabled, mode, automatic, parameters, active, onChange }: {
   language: Language; code: string; theme: 'light' | 'dark'; font: number; disabled: boolean; onChange: (code: string) => void;
@@ -48,6 +48,9 @@ export default function CodeEditor({ language, code, theme, font, disabled, mode
   const editor = useRef<EditorView>(null);
   const review = useRef<HTMLHeadingElement>(null);
   const effectiveMode = active && !disabled ? mode : 'off';
+  // CodeMirror stores one logical unit per line break. Preserve the draft's
+  // CRLF convention at the storage boundary, without sending stale offsets.
+  const crlf = code.includes('\r\n') && !code.replaceAll('\r\n', '').includes('\n');
   const semantic = effectiveMode === 'standard' || effectiveMode === 'full';
   const availableOperations = effectiveMode === 'full' ? Object.keys(editorOperations) as EditorOperation[] : standardOperations;
   const action = availableOperations.some(key => key === operation) ? operation : 'completion';
@@ -122,6 +125,7 @@ export default function CodeEditor({ language, code, theme, font, disabled, mode
 
   function closeQuickFixes() {
     setQuickFixesOpen(false);
+    if (editor.current && quickFixReport.kind === 'pending') intelligence.cancelQuickFixes(editor.current);
     editor.current?.focus();
   }
 
@@ -218,7 +222,7 @@ export default function CodeEditor({ language, code, theme, font, disabled, mode
       </section>}
     </>}
     <CodeMirror
-      value={code}
+      value={code.replaceAll('\r\n', '\n')}
       theme={theme}
       height="100%"
       className="editor"
@@ -226,7 +230,7 @@ export default function CodeEditor({ language, code, theme, font, disabled, mode
       extensions={extensions}
       basicSetup={{ foldGutter: false, highlightActiveLine: true, lineNumbers: true, autocompletion: false, lintKeymap: false }}
       onCreateEditor={view => { editor.current = view; }}
-      onChange={onChange}
+      onChange={value => onChange(crlf ? value.replaceAll('\n', '\r\n') : value)}
     />
   </div>;
 }

@@ -307,10 +307,10 @@ type CodeAction = {
 | Renombrar identificador/método no resuelto | Sí, por similitud de nombre acreditada en el ámbito o el receptor | No | No (salvo la sugerencia del motor) |
 | Calificar con namespace sugerido | N/A | N/A | Sí, `cout → std::cout` del motor |
 | Eliminar cabecera sin usar | N/A | No observado | Sí, del motor |
-| Declarar variable no resuelta | Sí, con el tipo inferido del lado derecho de la asignación y solo si no hay un nombre parecido | No | No |
-| Renombrar la clase pública al nombre del fichero | Sí (`Wrong → solution` en `solution.java`, si ese nombre no está ocupado) | N/A | N/A |
-| Eliminar argumentos sobrantes | Sí, solo con una única declaración del método y los primeros argumentos asignables a sus parámetros | Sin acción (clangd no la ofrece; añadir un valor sería inventarlo) | Sin acción (ídem) |
-| Cambiar el tipo de retorno | Sí, de `void` al tipo inferido solo si hay un único `return` con valor y sin `@Override` | No | No |
+| Declarar variable no resuelta | Sí, para una asignación independiente dentro de un bloque, con tipo inferido y sin un nombre parecido visible | No | No |
+| Renombrar la clase pública al nombre del fichero | Sí (`Wrong → solution` en `solution.java`), incluyendo constructores y referencias resueltas del documento. No se ofrece si el destino ya aparece o el cambio no cabe en una acción atómica | N/A | N/A |
+| Eliminar argumentos sobrantes | Solo se eliminan literales de una llamada local no cualificada, con una única declaración no variádica, sin métodos homónimos heredados y con los argumentos restantes asignables | Sin acción (clangd no la ofrece; añadir un valor sería inventarlo) | Sin acción (ídem) |
+| Cambiar el tipo de retorno | De `void` al tipo inferido si hay un único `return` con valor y el nombre del método no aparece en los supertipos, aunque falte `@Override` | No | No |
 | Conversiones de tipos, acceso privado, contexto estático, APIs posteriores al perfil | Sin corrección segura acreditada: el motor no ofrece acción y la alternativa cambiaría la semántica en silencio (p. ej. ensanchar un acceso o inventar un argumento) | Sin acción del motor | Sin acción del motor |
 
 Seguridad: las acciones de clangd llegan como comandos
@@ -323,11 +323,19 @@ tres correcciones conservadoras del propio diagnóstico: insertar `;`,
 insertar la llave de cierre al final de un bloque sin cerrar y eliminar
 una cabecera sin usar; nunca se insertan `;` al final de un bloque sin
 cerrar. En Java, `premature.eof` (código incompleto) no recibe acción.
-CRLF se acepta de extremo a extremo: el backend y el runner solo
-rechazan un `\r` suelto (sin `\n` siguiente), los rangos UTF-16 incluyen
-ambas unidades y las ediciones se aplican sobre el texto original. Hay
-casos CRLF en el corpus y una comprobación de rangos en
-`scripts/ci/verify_editor.py`.
+Las propuestas semánticas de Java se vuelven a analizar con JavacTask
+antes de ofrecerse (hasta ocho verificaciones por consulta). Si persiste
+el error original o aparece otro, no se muestran. No se ejecuta código.
+
+Para solicitudes HTTP con CRLF, los rangos UTF-16 cuentan ambas unidades
+y las inserciones conservan CRLF cuando el documento usa esa convención.
+CodeMirror analiza con sus saltos internos LF; al guardar o descargar,
+un borrador CRLF uniforme se serializa de nuevo con CRLF. Los documentos
+con saltos mezclados se normalizan a LF al editar. Una corrección ocupa
+una entrada aislada de undo/redo. Una edición invalida inmediatamente
+la vista previa y cancela su consulta; mientras hay una solicitud de
+correcciones activa, las demás operaciones del editor esperan su turno.
+La compilación de soluciones sigue en el circuito independiente del runner.
 
 Evaluación con `scripts/ci/eval_quickfix.py` sobre
 `editor_quickfix.json` (40 casos) y su holdout independiente
@@ -342,7 +350,12 @@ y coinciden con sus líneas base.
 
 ```sh
 python3 scripts/ci/eval_quickfix.py --port 25392 --json correcciones.json
+python3 scripts/ci/eval_quickfix.py --port 25392 --audit-only --json auditoria.json
 ```
+
+`editor_quickfix_audit.json` es un corpus posterior a #94, separado de los
+62 casos congelados. Comprueba los rechazos adversariales y vuelve a
+compilar localmente las correcciones positivas sin ejecutar los resultados.
 
 ## Documentación al señalar un símbolo
 

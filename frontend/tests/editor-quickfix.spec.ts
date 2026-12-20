@@ -126,3 +126,42 @@ test('una respuesta obsoleta se descarta y un 503 se muestra como fallo', { tag:
     await expect(panel.getByText(/Apply fix/)).toHaveCount(0);
   } finally { release(); }
 });
+
+test('una corrección espera al completado activo y no reutiliza la vista previa al editar', {
+  tag: '@sin-runner',
+}, async ({ page }) => {
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  const requested: string[] = [];
+  await setup(page, async route => {
+    const body = route.request().postDataJSON();
+    if (body.operation === 'completion') {
+      requested.push('completion');
+      await held;
+    }
+    if (body.operation === 'codeaction') {
+      requested.push('codeaction');
+      return route.fulfill({ json: coutAction(body) });
+    }
+    return route.fulfill({ json: [] });
+  });
+  try {
+    const editor = await open(page);
+    await editor.fill('#include <iostream>\nint f(){ cout << 1; }');
+    const completion = page.waitForRequest(request => request.url().endsWith('/editor/analyze') &&
+      request.postDataJSON().operation === 'completion');
+    await editor.press('Control+Space');
+    await completion;
+    await editor.press('Control+.');
+    const panel = page.getByRole('region', { name: 'Correcciones', exact: true });
+    await expect(panel.getByText('Buscando correcciones seguras…')).toBeVisible();
+    expect(requested).toEqual(['completion']);
+    release();
+    await expect(panel.getByRole('button', { name: /Aplicar:/ })).toBeVisible();
+    expect(requested).toEqual(['completion', 'codeaction']);
+    await editor.fill('#include <iostream>\nint f(){ return 7; }');
+    await expect(panel.getByRole('button', { name: /Aplicar:/ })).toHaveCount(0);
+    await expect(panel.getByRole('button', { name: 'Buscar correcciones' })).toBeVisible();
+    await expect(editor).toContainText('return 7;');
+  } finally { release(); }
+});

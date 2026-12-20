@@ -1,0 +1,342 @@
+[
+  {
+    "language": "JAVA",
+    "id": "local",
+    "source": "class X{int f(){int «@count»=1; return «count»+«count»;}}",
+    "name": "total",
+    "kind": "variable",
+    "prepare": "editable",
+    "rename": "apply",
+    "run": false
+  },
+  {
+    "language": "JAVA",
+    "id": "parameter",
+    "source": "class X{int f(int «@value»){return «value»+1;}}",
+    "name": "amount",
+    "kind": "parameter",
+    "prepare": "editable",
+    "rename": "apply",
+    "run": false
+  },
+  {
+    "language": "JAVA",
+    "id": "field",
+    "source": "class X{int «@score»; int f(){return this.«score»+«score»;}}",
+    "name": "points",
+    "kind": "field",
+    "prepare": "editable",
+    "rename": "apply",
+    "run": false
+  },
+  {
+    "language": "JAVA",
+    "id": "method",
+    "source": "class X{int «@score»(int v){return v;} int f(){return «score»(2);}}",
+    "name": "value",
+    "kind": "method",
+    "prepare": "editable",
+    "rename": "apply",
+    "run": false
+  },
+  {
+    "language": "JAVA",
+    "id": "class",
+    "source": "class «@Point»{«Point»(){} «Point» make(){return new «Point»();} «Point» other; }",
+    "name": "Coord",
+    "kind": "class",
+    "prepare": "editable",
+    "rename": "apply",
+    "run": false
+  },
+  {
+    "language": "JAVA",
+    "id": "shadow",
+    "source": "class X{int v; int f(){int «@v»=1; {int w=«v»;} return «v»;}}",
+    "name": "local",
+    "kind": "variable",
+    "prepare": "editable",
+    "rename": "apply",
+    "run": false
+  },
+  {
+    "language": "JAVA",
+    "id": "overload",
+    "source": "class X{void «@f»(String s){} void f(int i){} void g(){«f»(\"x\"); f(1);}}",
+    "name": "show",
+    "kind": "method",
+    "prepare": "editable",
+    "rename": "apply",
+    "run": false
+  },
+  {
+    "language": "JAVA",
+    "id": "generic-param",
+    "source": "class Box<«@T»>{«T» value; «T» get(){return value;}}",
+    "name": "Value",
+    "kind": "typeParameter",
+    "prepare": "editable",
+    "rename": "apply",
+    "run": false
+  },
+  {
+    "language": "JAVA",
+    "id": "executable",
+    "source": "public class Main{public static int «@twice»(int v){return v*2;} public static void main(String[] args){System.out.println(«twice»(21));}}",
+    "name": "doubleValue",
+    "kind": "method",
+    "prepare": "editable",
+    "rename": "apply",
+    "run": true
+  },
+  {
+    "language": "JAVA",
+    "id": "enum-constant",
+    "source": "class X{enum Color {«@RED», GREEN} Color f(){return Color.«RED»;}}",
+    "name": "CRIMSON",
+    "kind": "enumConstant",
+    "prepare": "editable",
+    "rename": "apply",
+    "run": false
+  },
+  {
+    "language": "JAVA",
+    "id": "override-family",
+    "source": "class P{void «f»(){}} class Q extends P{void «@f»(){} void g(){super.«f»(); «f»();}}",
+    "name": "run",
+    "kind": "method",
+    "prepare": "editable",
+    "rename": "apply",
+    "run": false
+  },
+  {
+    "language": "JAVA",
+    "id": "field-hiding",
+    "source": "class P{int a;} class Q extends P{int «@a»; int f(){return «a»+this.«a»;}}",
+    "name": "score",
+    "kind": "field",
+    "prepare": "editable",
+    "rename": "apply",
+    "run": false
+  },
+  {
+    "language": "JAVA",
+    "id": "external",
+    "source": "class X{void f(){System.out.@println(1);}}",
+    "name": "show",
+    "kind": "method",
+    "prepare": "not-editable",
+    "rename": "reject",
+    "run": false
+  },
+  {
+    "language": "JAVA",
+    "id": "constructor-direct",
+    "source": "class «A»{«@A»(){}}",
+    "name": "B",
+    "kind": "constructor",
+    "prepare": "not-editable",
+    "rename": "reject",
+    "run": false
+  },
+  {
+    "language": "JAVA",
+    "id": "duplicate-collision",
+    "source": "class X{int f(){int «@a»=1; int b=2; return «a»+b;}}",
+    "name": "b",
+    "kind": "variable",
+    "prepare": "editable",
+    "rename": "reject",
+    "run": false
+  },
+  {
+    "language": "JAVA",
+    "id": "shadow-capture",
+    "source": "class X{int «@a»; int f(){int b=2; {return «a»+b;}}}",
+    "name": "b",
+    "kind": "field",
+    "prepare": "editable",
+    "rename": "reject",
+    "run": false
+  },
+  {
+    "language": "JAVA",
+    "id": "incomplete",
+    "source": "class X{int «@café»;\r\nint f(){/*😀*/return café;",
+    "name": "valor",
+    "kind": "field",
+    "prepare": "not-editable",
+    "rename": "reject",
+    "run": false
+  },
+  {
+    "language": "C",
+    "id": "function-forward",
+    "source": "int «@run»(int); int g(){return «run»(3);} int «run»(int x){return x;}",
+    "name": "go",
+    "kind": "function",
+    "prepare": "editable",
+    "rename": "apply",
+    "run": false
+  },
+  {
+    "language": "C",
+    "id": "parameter",
+    "source": "int f(int «@value»){return «value»+1;}",
+    "name": "amount",
+    "kind": "parameter",
+    "prepare": "editable",
+    "rename": "apply",
+    "run": false
+  },
+  {
+    "language": "C",
+    "id": "struct-type",
+    "source": "struct «@Point»{int x;}; struct «Point» make(void){struct «Point» p; return p;}",
+    "name": "Coord",
+    "kind": "class",
+    "prepare": "editable",
+    "rename": "apply",
+    "run": false
+  },
+  {
+    "language": "C",
+    "id": "field-homonym",
+    "source": "struct X{int «@n»;}; struct Y{int n;}; int f(struct X*x,struct Y*y){return x->«n»+y->n;}",
+    "name": "score",
+    "kind": "field",
+    "prepare": "editable",
+    "rename": "apply",
+    "run": false
+  },
+  {
+    "language": "C",
+    "id": "function-pointer-param",
+    "source": "int g(int (*«@fn»)(int)){return «fn»(3);}",
+    "name": "callback",
+    "kind": "parameter",
+    "prepare": "editable",
+    "rename": "apply",
+    "run": false
+  },
+  {
+    "language": "C",
+    "id": "executable",
+    "source": "int «@twice»(int v){return v*2;} int main(void){return «twice»(21)==42?0:1;}",
+    "name": "doubleValue",
+    "kind": "function",
+    "prepare": "editable",
+    "rename": "apply",
+    "run": true
+  },
+  {
+    "language": "C",
+    "id": "macro",
+    "source": "#define «@STEP»(x) ((x)+1)\nint f(){return STEP(3);}",
+    "name": "NEXT",
+    "kind": "macro",
+    "prepare": "not-editable",
+    "rename": "reject",
+    "run": false
+  },
+  {
+    "language": "CPP",
+    "id": "overload",
+    "source": "void «@f»(double){} void f(int){} void g(){f(1); «f»(1.0);}",
+    "name": "show",
+    "kind": "function",
+    "prepare": "editable",
+    "rename": "apply",
+    "run": false
+  },
+  {
+    "language": "CPP",
+    "id": "class",
+    "source": "struct «@X»{«X»(); «X»(int);}; «X» f(){return «X»(1);}",
+    "name": "Item",
+    "kind": "class",
+    "prepare": "editable",
+    "rename": "apply",
+    "run": false
+  },
+  {
+    "language": "CPP",
+    "id": "template-type",
+    "source": "template<class «@T»> struct A{«T» value;}; int f(A<int> x){return x.value;}",
+    "name": "Value",
+    "kind": "typeParameter",
+    "prepare": "editable",
+    "rename": "apply",
+    "run": false
+  },
+  {
+    "language": "CPP",
+    "id": "field-template",
+    "source": "template<class T> struct A{T «@value»;}; int f(A<int> x){return x.«value»;}",
+    "name": "amount",
+    "kind": "field",
+    "prepare": "editable",
+    "rename": "apply",
+    "run": false
+  },
+  {
+    "language": "CPP",
+    "id": "namespace-var",
+    "source": "namespace a{int «@i»;} namespace b{int i;} int f(){return a::«i»+b::i;}",
+    "name": "score",
+    "kind": "variable",
+    "prepare": "editable",
+    "rename": "apply",
+    "run": false
+  },
+  {
+    "language": "CPP",
+    "id": "override",
+    "source": "struct B{virtual void «f»();}; struct D:B{void «@f»() override;}; void g(D& d){d.«f»();}",
+    "name": "run",
+    "kind": "method",
+    "prepare": "editable",
+    "rename": "apply",
+    "run": false
+  },
+  {
+    "language": "CPP",
+    "id": "constructor-direct",
+    "source": "struct «X»{«@X»(int);}; «X» f(){return X(1);}",
+    "name": "Item",
+    "kind": "constructor",
+    "prepare": "not-editable",
+    "rename": "reject",
+    "run": false
+  },
+  {
+    "language": "CPP",
+    "id": "ambiguous",
+    "source": "namespace x{int i;} namespace y{int i;} using namespace x; using namespace y; int n=@i;",
+    "name": "score",
+    "kind": "variable",
+    "prepare": "not-editable",
+    "rename": "reject",
+    "run": false
+  },
+  {
+    "language": "CPP",
+    "id": "executable",
+    "source": "struct S{int «@twice»(int v){return v*2;}}; int main(){S s; return s.«twice»(21)==42?0:1;}",
+    "name": "doubleValue",
+    "kind": "method",
+    "prepare": "editable",
+    "rename": "apply",
+    "run": true
+  },
+  {
+    "language": "CPP",
+    "id": "shadow-capture",
+    "source": "int «@a»; int f(){int b=2; {return «a»+b;}}",
+    "name": "b",
+    "kind": "variable",
+    "prepare": "editable",
+    "rename": "reject",
+    "run": false
+  }
+]

@@ -436,10 +436,15 @@ class Handler(BaseHTTPRequestHandler):
             if not 0 < length <= 512 * 1024:
                 return self.reply(413, {})
             body = json.loads(self.rfile.read(length))
-            if set(body) != {"language", "operation", "code", "offset"}:
+            allowed = {"language", "operation", "code", "offset"}
+            if set(body) not in (allowed, allowed | {"name"}) or not allowed <= set(body):
                 return self.reply(400, {})
             language, operation, code, offset = (body[key] for key in ("language", "operation", "code", "offset"))
+            name = body.get("name")
             if (language not in SOURCES or operation not in OPERATIONS or type(offset) is not int
+                    or name is not None and (not isinstance(name, str) or len(name) > 256 or "\0" in name)
+                    or operation == "rename" and name is None
+                    or operation != "rename" and name is not None
                     or not isinstance(code, str) or "\0" in code or lone_carriage_return(code)
                     or len(code.encode()) > SOURCE_LIMIT
                     or not 0 <= offset <= utf16(code)):
@@ -450,7 +455,7 @@ class Handler(BaseHTTPRequestHandler):
         if not analyzer.slot.acquire(blocking=False):
             return self.reply(429, {})
         try:
-            result = analyzer.run(language, operation, code, offset)
+            result = analyzer.run(language, operation, code, offset, name)
         except (OSError, ValueError, subprocess.SubprocessError) as error:
             LOG.info("editor=%s resultado=NO_DISPONIBLE causa=%s", language, type(error).__name__)
             return self.reply(503, {})

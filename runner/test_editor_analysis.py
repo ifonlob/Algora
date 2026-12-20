@@ -1,6 +1,6 @@
 import unittest
 
-from editor_analysis import CPP11_HEADERS, NativeDocument, hover_symbol, signature_help
+from editor_analysis import CPP11_HEADERS, NativeDocument, hover_symbol, signature_help, valid_native_name
 
 from editor_analysis import C17_HEADERS
 
@@ -57,6 +57,29 @@ class NativeDocumentTest(unittest.TestCase):
             {"label": "many", "textEdit": {"range": span, "newText": "word"},
              "additionalTextEdits": [{"range": insertion, "newText": "#include <vector>\n"}] * 5},
         ], CPP11_HEADERS), [])
+
+
+class RenameTest(unittest.TestCase):
+    def test_valid_native_name_rejects_keywords_digits_and_dollar(self):
+        self.assertTrue(valid_native_name("C", "café"))
+        self.assertTrue(valid_native_name("CPP", "total_1"))
+        for language, name in (("C", "sizeof"), ("C", "1x"), ("C", "$x"), ("CPP", "class"), ("CPP", "namespace"), ("CPP", "")):
+            self.assertFalse(valid_native_name(language, name), (language, name))
+
+    def test_workspace_edits_require_one_local_document_and_exact_tokens(self):
+        document = NativeDocument("int count; int f(){return count;}", "solution.c")
+        span = {"start": {"line": 0, "character": 4}, "end": {"line": 0, "character": 9}}
+        edits = [{"range": span, "newText": "total"}]
+        self.assertEqual(document.workspace_edits({"changes": {document.uri: edits}}, "count"),
+                         [{"from": 4, "to": 9}])
+        self.assertIsNone(document.workspace_edits({"changes": {"file:///work/other.c": edits}}, "count"))
+        self.assertIsNone(document.workspace_edits({"changes": {document.uri: edits,
+                                                                 "file:///work/other.c": edits}}, "count"))
+        self.assertIsNone(document.workspace_edits({"changes": {document.uri: edits}}, "other"))
+        many = [edits[0]] * 81
+        self.assertIsNone(document.workspace_edits({"changes": {document.uri: many}}, "count"))
+        versioned = {"documentChanges": [{"textDocument": {"uri": document.uri, "version": 2}, "edits": edits}]}
+        self.assertIsNone(document.workspace_edits(versioned, "count"))
 
 
 class SignatureHelpTest(unittest.TestCase):

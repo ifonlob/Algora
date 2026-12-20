@@ -384,6 +384,10 @@ tbody td { color: var(--muted); }
 .editor-assistance-result ul { margin-block: var(--space-2); padding-inline-start: var(--space-5); }
 .editor-assistance-result li + li { margin-block-start: var(--space-2); }
 .editor-assistance-result pre { margin: 0; white-space: pre-wrap; background: var(--surface); padding: var(--space-1); }
+.editor-rename form { display: grid; gap: var(--space-2); margin-block-start: var(--space-2); }
+.editor-rename input { max-width: 24rem; }
+.editor-rename del { color: var(--danger); }
+.editor-rename ins { color: var(--primary); text-decoration: none; }
 .editor-breadcrumbs { border-bottom: 1px solid var(--line); padding-inline: var(--space-3); }
 .editor-breadcrumbs ol { display: flex; flex-wrap: wrap; align-items: center; list-style: none; padding: 0; margin: 0; }
 .editor-breadcrumbs li + li::before { content: '/'; color: var(--muted); margin-inline: var(--space-1); }

@@ -24,6 +24,7 @@ export const editorOperations = {
   documentSymbol: 'Símbolos del documento',
   prepareRename: 'Renombrar símbolo',
   codeaction: 'Correcciones',
+  judge: 'Restricciones del juez',
 } as const;
 
 export type EditorOperation = keyof typeof editorOperations;

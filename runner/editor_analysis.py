@@ -14,7 +14,8 @@ import uuid
 
 NAVIGATION = frozenset({"definition", "declaration", "typeDefinition", "references", "documentHighlight", "documentSymbol"})
 REFACTORING = frozenset({"prepareRename", "rename"})
-OPERATIONS = NAVIGATION | REFACTORING | {"completion", "diagnostics", "hover", "signature", "codeaction"}
+JUDGE = frozenset({"judge"})
+OPERATIONS = NAVIGATION | REFACTORING | JUDGE | {"completion", "diagnostics", "hover", "signature", "codeaction"}
 NATIVE = {"C": ("solution.c", "c", "c17"), "CPP": ("solution.cpp", "cpp", "c++11")}
 MAX_OUTPUT = 512 * 1024
 MAX_RESULTS = 80
@@ -809,7 +810,7 @@ class EditorAnalysis:
         deadline = time.monotonic() + TIMEOUT
         # Clangd retains symbols from closed documents in its dynamic index.
         # A navigation worker may therefore see only one source snapshot.
-        snapshot = code if language in NATIVE and operation in NAVIGATION | REFACTORING else None
+        snapshot = code if language in NATIVE and operation in NAVIGATION | REFACTORING | JUDGE else None
         if self.idle is not None:
             self.idle.cancel()
         try:
@@ -937,7 +938,7 @@ class EditorAnalysis:
     @staticmethod
     def native(pipe, language, operation, code, offset, name=None):
         filename, language_id, _ = NATIVE[language]
-        navigation = operation in NAVIGATION | REFACTORING
+        navigation = operation in NAVIGATION | REFACTORING | JUDGE
         if navigation and pipe.navigation_document is not None:
             document, diagnostic = pipe.navigation_document
         else:
@@ -968,6 +969,9 @@ class EditorAnalysis:
             pipe.send("textDocument/didClose", {"textDocument": target})
             allowed = C17_HEADERS if language == "C" else CPP11_HEADERS
             return document.code_actions(raw_items, responses, allowed)
+        if operation == "judge":
+            return EditorAnalysis.judge_findings(pipe, language, document,
+                                                  diagnostic["params"]["diagnostics"])
         if operation in REFACTORING:
             result = EditorAnalysis.refactoring(pipe, language, document, diagnostic["params"]["diagnostics"],
                                                 offset, name if operation == "rename" else None)
@@ -1043,6 +1047,155 @@ class EditorAnalysis:
             if len(resolved) == 1:
                 return resolved
         return locations
+
+    @staticmethod
+    def judge_tokens(code):
+        tokens = []
+        state = "code"
+        index = 0
+        units = 0
+        while index < len(code):
+            char = code[index]
+            width = 2 if ord(char) > 0xFFFF else 1
+            nxt = code[index + 1] if index + 1 < len(code) else ""
+            if state == "code":
+                if char == "/" and nxt == "/":
+                    state = "line"; index += 2; units += 2; continue
+                if char == "/" and nxt == "*":
+                    state = "block"; index += 2; units += 2; continue
+                if char == '"': state = "string"
+                elif char == "'": state = "char"
+                elif char == "_" or char.isalpha():
+                    end = index + 1
+                    end_units = units + width
+                    while end < len(code) and (code[end] == "_" or code[end].isalnum()):
+                        end_units += 2 if ord(code[end]) > 0xFFFF else 1
+                        end += 1
+                    tokens.append({"text": code[index:end], "from": units, "to": end_units, "_index": index})
+                    units = end_units; index = end; continue
+            elif state == "line":
+                if char == "\n": state = "code"
+            elif state == "block":
+                if char == "*" and nxt == "/":
+                    state = "code"; index += 2; units += 2; continue
+            elif char == "\\":
+                index += 1; units += width
+                if index < len(code):
+                    units += 2 if ord(code[index]) > 0xFFFF else 1
+                    index += 1
+                continue
+            elif (state == "string" and char == '"') or (state == "char" and char == "'"):
+                state = "code"
+            index += 1; units += width
+        return tokens
+
+    @staticmethod
+    def judge_findings(pipe, language, document, diagnostics):
+        if any(item.get("severity") == 1 for item in diagnostics):
+            return []
+        code = "\n".join(document.lines)
+        tokens = EditorAnalysis.judge_tokens(code)
+        invalid = list(document.unresolved_navigation_ranges(diagnostics))
+        target = {"uri": document.uri}
+        findings = {}
+
+        def semantic(token):
+            if any(item["from"] <= token["from"] < item["to"] for item in invalid):
+                return None, False
+            pipe.send("textDocument/hover", {"textDocument": target,
+                                             "position": document.position(token["from"])}, 41)
+            response = pipe.until(lambda message: message.get("id") == 41).get("result")
+            hovered = document.hover(response, token["from"], diagnostics)
+            pipe.send("textDocument/definition", {"textDocument": target,
+                                                  "position": document.position(token["from"])}, 42)
+            definition = pipe.until(lambda message: message.get("id") == 42).get("result")
+            local = bool(document.navigation("definition", definition, invalid))
+            return (hovered[0] if hovered else None), local
+
+        def add(token, rule, severity, category, url, message):
+            findings.setdefault((token["from"], token["to"], rule), {
+                "from": token["from"], "to": token["to"], "severity": severity, "source": "aceptaelreto",
+                "profile": "aceptaelreto-public-v1", "rule": rule, "category": category,
+                "url": url, "message": message})
+
+        faq = "https://aceptaelreto.com/doc/faq.php#restricciones"
+        # Punto de entrada.
+        valid_main = False
+        invalid_mains = []
+        for token in tokens:
+            if token["text"] != "main":
+                continue
+            hovered, _local = semantic(token)
+            if not hovered or hovered.get("name") != "main" or hovered.get("kind") != "function":
+                continue
+            if hovered.get("returnType") == "int" and not hovered.get("scope"):
+                valid_main = True
+            else:
+                invalid_mains.append(token)
+        if not valid_main:
+            entry_url = "https://aceptaelreto.com/doc/verdicts.php#CE"
+            entry_message = "El punto de entrada debe ser int main() global en una aplicación de consola."
+            if invalid_mains:
+                for token in invalid_mains:
+                    add(token, "JUDGE-C-ENTRY", "error", "incompatible", entry_url, entry_message)
+            elif tokens:
+                add(tokens[0], "JUDGE-C-ENTRY", "error", "incompatible", entry_url, entry_message)
+        process = {"system", "popen", "fork", "vfork", "execl", "execle", "execlp", "execv", "execve", "posix_spawn"}
+        file_functions = {"fopen", "freopen", "creat", "unlink"}
+        network = {"socket", "bind", "listen", "accept", "connect", "send", "recv", "sendto", "recvfrom",
+                   "getaddrinfo", "gethostbyname"}
+        candidates = process | file_functions | network | {
+            "fflush", "sync", "endl", "remove", "rename", "open", "ofstream", "ifstream", "fstream"}
+        for position, token in enumerate(tokens):
+            name = token["text"]
+            if name not in candidates:
+                continue
+            hovered, local = semantic(token)
+            if not hovered or local or hovered.get("name") != name:
+                continue
+            if name == "fflush" and hovered.get("kind") == "function":
+                following = tokens[position + 1] if position + 1 < len(tokens) else None
+                between = code[token["_index"] + len(name):following["_index"]] if following else ""
+                if following and following["text"] == "stdin" and "(" in between and ";" not in between:
+                    argument, _ = semantic(following)
+                    if argument and argument.get("name") == "stdin":
+                        add(token, "JUDGE-C-FFLUSH-STDIN", "error", "incompatible", faq,
+                            "fflush(stdin) está prohibido por el juez (veredicto RF).")
+            elif name == "sync" and language == "CPP":
+                previous = tokens[position - 1] if position else None
+                origin_ok = hovered.get("origin") == "<iostream>" or "basic_istream" in (hovered.get("scope") or "")
+                if previous and previous["text"] == "cin" and origin_ok and "sync()" in (hovered.get("declaration") or ""):
+                    receiver, receiver_local = semantic(previous)
+                    if receiver and receiver.get("name") == "cin" and not receiver_local:
+                        add(token, "JUDGE-CPP-CIN-SYNC", "error", "incompatible", faq,
+                            "cin.sync() está prohibido por el juez (veredicto RF).")
+            elif name == "endl" and language == "CPP" and hovered.get("kind") == "function":
+                add(token, "JUDGE-CPP-ENDL", "warning", "recommendation",
+                    "https://aceptaelreto.com/doc/firstproblem.php",
+                    "Evita endl: vacía la salida en cada línea y puede provocar TLE; usa '\\n'.")
+            elif name in {"remove", "rename"} and hovered.get("kind") == "function" \
+                    and hovered.get("origin") in {"<stdio.h>", "<cstdio>"}:
+                add(token, "JUDGE-C-FILE", "error", "incompatible", faq,
+                    "El acceso a ficheros está prohibido por el juez; usa la entrada y salida estándar.")
+            elif name == "open" and (hovered.get("kind") == "function" or "filebuf" in (hovered.get("scope") or "")
+                                     or hovered.get("origin") == "<fstream>"):
+                add(token, "JUDGE-C-FILE", "error", "incompatible", faq,
+                    "El acceso a ficheros está prohibido por el juez; usa la entrada y salida estándar.")
+            elif name in {"ofstream", "ifstream", "fstream"} and hovered.get("kind") in {"type-alias", "class", "struct"}:
+                add(token, "JUDGE-C-FILE", "error", "incompatible", faq,
+                    "Los flujos de fichero (ficheros) están prohibidos por el juez; usa la entrada y salida estándar.")
+            elif name in process and hovered.get("kind") == "function":
+                add(token, "JUDGE-C-PROCESS", "error", "incompatible", faq,
+                    "Ejecutar otros procesos está prohibido por el juez.")
+            elif name in file_functions and hovered.get("kind") == "function":
+                add(token, "JUDGE-C-FILE", "error", "incompatible", faq,
+                    "El acceso a ficheros está prohibido por el juez; usa la entrada y salida estándar.")
+            elif name in network and hovered.get("kind") == "function":
+                add(token, "JUDGE-C-NETWORK", "error", "incompatible", faq,
+                    "El acceso a la red está prohibido por el juez.")
+        if len(findings) > MAX_RESULTS:
+            return []
+        return [findings[key] for key in sorted(findings)]
 
     @staticmethod
     def rename_kind(hover_kind):

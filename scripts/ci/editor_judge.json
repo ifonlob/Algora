@@ -1,0 +1,241 @@
+[
+  {
+    "language": "JAVA",
+    "id": "gui",
+    "source": "public class solution extends javax.swing.«JFrame» {public static void main(String[] args){}}",
+    "findings": [
+      {
+        "rule": "JUDGE-JAVA-GUI",
+        "severity": "error"
+      }
+    ]
+  },
+  {
+    "language": "JAVA",
+    "id": "thread-sleep",
+    "source": "public class solution{public static void main(String[] args)throws Exception{«Thread».«sleep»(1);}}",
+    "findings": [
+      {
+        "rule": "JUDGE-JAVA-THREAD",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-JAVA-THREAD",
+        "severity": "error"
+      }
+    ]
+  },
+  {
+    "language": "JAVA",
+    "id": "thread-subclass",
+    "source": "class T extends «Thread»{} public class solution{public static void main(String[] args){}}",
+    "findings": [
+      {
+        "rule": "JUDGE-JAVA-THREAD",
+        "severity": "error"
+      }
+    ]
+  },
+  {
+    "language": "JAVA",
+    "id": "file-new",
+    "source": "public class solution{public static void main(String[] args){java.io.File f=new java.io.«File»(\"x\");}}",
+    "findings": [
+      {
+        "rule": "JUDGE-JAVA-FILE",
+        "severity": "error"
+      }
+    ]
+  },
+  {
+    "language": "JAVA",
+    "id": "network-socket",
+    "source": "public class solution{public static void main(String[] args)throws Exception{Object s=new java.net.«Socket»();}}",
+    "findings": [
+      {
+        "rule": "JUDGE-JAVA-NETWORK",
+        "severity": "error"
+      }
+    ]
+  },
+  {
+    "language": "JAVA",
+    "id": "process-exec",
+    "source": "public class solution{public static void main(String[] args)throws Exception{Runtime.getRuntime().«exec»(\"x\");}}",
+    "findings": [
+      {
+        "rule": "JUDGE-JAVA-PROCESS",
+        "severity": "error"
+      }
+    ]
+  },
+  {
+    "language": "JAVA",
+    "id": "entry-valid",
+    "source": "public class solution{public static void main(String[] args){}}",
+    "findings": []
+  },
+  {
+    "language": "JAVA",
+    "id": "entry-missing",
+    "source": "public class «solution»{void f(){}}",
+    "findings": [
+      {
+        "rule": "JUDGE-JAVA-ENTRY",
+        "severity": "error"
+      }
+    ]
+  },
+  {
+    "language": "JAVA",
+    "id": "entry-nonpublic",
+    "source": "class «Main»{public static void main(String[] args){}}",
+    "findings": [
+      {
+        "rule": "JUDGE-JAVA-ENTRY",
+        "severity": "error"
+      }
+    ]
+  },
+  {
+    "language": "JAVA",
+    "id": "entry-bad-main",
+    "source": "public class solution{public void «main»(String s){}}",
+    "findings": [
+      {
+        "rule": "JUDGE-JAVA-ENTRY",
+        "severity": "error"
+      }
+    ]
+  },
+  {
+    "language": "JAVA",
+    "id": "valid-io",
+    "source": "public class solution{public static void main(String[] args){System.out.println(\"system Thread File\");}}",
+    "findings": []
+  },
+  {
+    "language": "C",
+    "id": "system",
+    "source": "#include <stdlib.h>\nint main(){«system»(\"pause\");return 0;}",
+    "findings": [
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      }
+    ]
+  },
+  {
+    "language": "C",
+    "id": "fflush-stdin",
+    "source": "#include <stdio.h>\nint main(){«fflush»(stdin);return 0;}",
+    "findings": [
+      {
+        "rule": "JUDGE-C-FFLUSH-STDIN",
+        "severity": "error"
+      }
+    ]
+  },
+  {
+    "language": "C",
+    "id": "fflush-stdout",
+    "source": "#include <stdio.h>\nint main(){fflush(stdout);return 0;}",
+    "findings": []
+  },
+  {
+    "language": "C",
+    "id": "fopen",
+    "source": "#include <stdio.h>\nint main(){FILE*f=«fopen»(\"x\",\"r\");return f!=0;}",
+    "findings": [
+      {
+        "rule": "JUDGE-C-FILE",
+        "severity": "error"
+      }
+    ]
+  },
+  {
+    "language": "C",
+    "id": "local-system",
+    "source": "int system(const char*s){return 0;} int main(){return system(\"x\");}",
+    "findings": []
+  },
+  {
+    "language": "C",
+    "id": "entry-missing",
+    "source": "«int» f(void){return 1;}",
+    "findings": [
+      {
+        "rule": "JUDGE-C-ENTRY",
+        "severity": "error"
+      }
+    ]
+  },
+  {
+    "language": "C",
+    "id": "entry-void-compiler",
+    "source": "void main(){}",
+    "findings": []
+  },
+  {
+    "language": "CPP",
+    "id": "cin-sync",
+    "source": "#include <iostream>\nint main(){std::cin.«sync»();return 0;}",
+    "findings": [
+      {
+        "rule": "JUDGE-CPP-CIN-SYNC",
+        "severity": "error"
+      }
+    ]
+  },
+  {
+    "language": "CPP",
+    "id": "local-sync",
+    "source": "struct S{void sync(){}};int main(){S cin;cin.sync();return 0;}",
+    "findings": []
+  },
+  {
+    "language": "CPP",
+    "id": "endl",
+    "source": "#include <iostream>\nint main(){std::cout<<std::«endl»;return 0;}",
+    "findings": [
+      {
+        "rule": "JUDGE-CPP-ENDL",
+        "severity": "warning"
+      }
+    ]
+  },
+  {
+    "language": "CPP",
+    "id": "ofstream",
+    "source": "#include <fstream>\nint main(){std::«ofstream» out(\"x\");return 0;}",
+    "findings": [
+      {
+        "rule": "JUDGE-C-FILE",
+        "severity": "error"
+      }
+    ]
+  },
+  {
+    "language": "CPP",
+    "id": "remove-algorithm",
+    "source": "#include <algorithm>\n#include <vector>\nint main(){std::vector<int>v;std::remove(v.begin(),v.end(),3);return 0;}",
+    "findings": []
+  },
+  {
+    "language": "CPP",
+    "id": "entry-argc",
+    "source": "int main(int argc,char**argv){return argc==0;}",
+    "findings": []
+  },
+  {
+    "language": "CPP",
+    "id": "socket",
+    "source": "#include <sys/socket.h>\nint main(){int s=«socket»(0,0,0);return s;}",
+    "findings": [
+      {
+        "rule": "JUDGE-C-NETWORK",
+        "severity": "error"
+      }
+    ]
+  }
+]

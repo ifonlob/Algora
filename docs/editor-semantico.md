@@ -256,25 +256,59 @@ perfil publicado**: que los 63 casos se acepten o rechacen igual con
 compiladores locales ajustados a lo que la FAQ anuncia. La equivalencia
 exacta con el servidor no se ha verificado y no bloquea esta entrega.
 
-#### Restricciones del juez: categoría independiente (no implementada)
+#### Restricciones del juez: catálogo `aceptaelreto-public-v1`
 
-La FAQ distingue dos clases de rechazo que no deben confundirse con un
-error del compilador:
+La FAQ distingue dos clases de rechazo que no deben confundirse:
 
-1. **Error de compilación**: el código no compila con el perfil publicado
-   (sintaxis, tipos, símbolos, argumentos, ámbito o acceso). Es lo único
-   que miden los diagnósticos del editor.
+1. **Error de compilación**: el código no compila con el perfil publicado.
+   Lo siguen midiendo los diagnósticos (`javac`/`clangd`), sin cambios.
 2. **Restricción del juez**: el código puede compilar, pero el juez lo
-   detiene o rechaza al ejecutarlo —por ejemplo, por usar funciones
-   restringidas (`system`, `fflush(stdin)`, `cin.sync()`), acceder a
-   ficheros o red, manipular los flujos de `System.in`/`System.out`,
-   usar AWT/Swing o `java.lang.Thread`, o superar los límites de tiempo
-   y memoria del problema— con veredictos como **RF**.
+   detiene o rechaza al ejecutarlo (veredicto RF, CE de entrada, etc.).
 
-Algora no implementa todavía un módulo de restricciones y el editor no
-presenta estos casos como errores de compilación. Quedan registrados
-como trabajo futuro, con su propia detección y sus propias pruebas.
-Mantener la distinción evita inventar diagnósticos del motor.
+La nueva operación `judge` y el panel **Juez** del modo semántico aplican
+el catálogo versionado `aceptaelreto-public-v1`, construido solo con reglas
+con evidencia oficial. Cada hallazgo lleva `rule`, categoría
+(`incompatible` o `recommendation`), explicación y enlace oficial. No hay
+Quick Fixes del juez: ninguno de estos cambios es seguro sin decisión del
+usuario, y el panel no modifica el código. Si el documento tiene errores
+del compilador, la comprobación del juez devuelve vacío (primero se
+corrige la compilación); con más de 80 hallazgos también se descarta el
+conjunto completo.
+
+| Regla | Lenguajes | Categoría | Evidencia oficial (consulta el 20-12-2026) | Certeza |
+|---|---|---|---|---|
+| `JUDGE-JAVA-GUI` | Java | incompatible | FAQ «bibliotecas»: paquetes estándar salvo GUI (`awt`, `swing`) | Alta: paquetes nombrados |
+| `JUDGE-JAVA-THREAD` | Java | incompatible | FAQ «bibliotecas» y «restricciones»: no `java.lang.Thread`, ni `Thread.sleep` | Alta |
+| `JUDGE-JAVA-FILE` | Java | incompatible | FAQ «restricciones»: denegado el acceso a ficheros; constructor/métodos de `File`, streams de fichero y `java.nio.file` | Alta en la operación; el tipo a secas no se marca |
+| `JUDGE-JAVA-NETWORK` | Java | incompatible | FAQ «restricciones»: denegado el acceso a la red; `Socket` y familia, `URL.openConnection/openStream`, DNS | Alta en la operación |
+| `JUDGE-JAVA-PROCESS` | Java | incompatible | FAQ «restricciones»: prohibido ejecutar otro proceso; `ProcessBuilder`, `Runtime.exec`, `Process` | Alta |
+| `JUDGE-JAVA-STREAM-FD` | Java | incompatible | FAQ «restricciones»: usar los identificadores de los ficheros de `System.in/out`; `getFD()` en streams de fichero | Alta |
+| `JUDGE-JAVA-ENTRY` | Java | incompatible | Veredictos (CE): clase pública sin tildes y `main` público, estático y `String[]`; plantillas: clase `solution` | Alta |
+| `JUDGE-C-PROCESS` | C, C++ | incompatible | FAQ «restricciones»: prohibido ejecutar otro proceso (`system` y familia `exec*`/`fork`/`popen`) | Alta |
+| `JUDGE-C-FILE` | C, C++ | incompatible | FAQ «restricciones»: denegado el acceso a ficheros; `fopen`/`freopen`/`remove`/`rename`/`open`, `ofstream`/`ifstream`/`fstream` (semántico, no textual) | Alta en la operación |
+| `JUDGE-C-NETWORK` | C, C++ | incompatible | FAQ «restricciones»: denegado el acceso a la red; familia `socket` | Alta en la operación |
+| `JUDGE-C-FFLUSH-STDIN` | C, C++ | incompatible | FAQ «restricciones»: `fflush(stdin)` produce RF | Alta (explícito) |
+| `JUDGE-CPP-CIN-SYNC` | C++ | incompatible | FAQ «restricciones»: `cin.sync()` produce RF | Alta (explícito) |
+| `JUDGE-C-ENTRY` | C, C++ | incompatible | Plantillas `int main()`; veredictos: sin `main` válido no hay ejecutable. `void main` ya lo marca el compilador y no se duplica | Alta |
+| `JUDGE-CPP-ENDL` | C++ | recommendation | Primer problema: `endl` puede provocar TLE en problemas introductorios | Media: rendimiento, no prohibición |
+
+No verificables estáticamente (documentadas, **sin diagnóstico**): límites
+de tiempo/memoria por problema, modelo de datos de 32 bits, `locale` de
+los decimales en Java (la FAQ indica que el juez ya usa el punto), una
+llamada prohibida dentro de una definición de macro que clangd no resuelve
+por tokens, y cualquier API no nombrada por la documentación oficial.
+Tampoco se inventan versiones de GCC/glibc: la FAQ no las publica.
+
+Reproducción:
+
+```sh
+python3 scripts/ci/eval_judge.py --port 25392 --json juez.json
+(cd frontend && npm run test:e2e -- tests/editor-judge.spec.ts)
+```
+
+Los corpus `editor_judge*.json` se congelaron antes de implementar y sus
+hashes se conservan en la evidencia. Compatibilidad local con el perfil
+público; no equivalencia exacta con el servidor remoto.
 
 ## Correcciones (Quick Fixes)
 

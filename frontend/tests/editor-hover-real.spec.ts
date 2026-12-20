@@ -41,7 +41,10 @@ for (const colorScheme of ['light', 'dark'] as const) {
       expect(bounds).not.toBeNull();
       expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(page.viewportSize()!.width);
       await page.screenshot({ path: info.outputPath(`hover-${item.language}-${colorScheme}.png`) });
-      await page.mouse.click(point.x, point.y);
+      await page.mouse.move(8, point.y);
+      await page.waitForTimeout(300);
+      const fresh = await pointAtSymbol(page, editor, item.name);
+      await page.mouse.click(fresh.x, fresh.y);
       await editor.press('Alt+Shift+h');
       await expect(card).toBeFocused();
       const copy = card.getByRole('button', { name: 'Copiar documentación del símbolo' });

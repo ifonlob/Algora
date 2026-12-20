@@ -32,7 +32,7 @@ public class JavaAnalysis {
     private static final int REFERENCES = 80;
     private static final Set<String> OPERATIONS = Set.of("completion", "diagnostics", "hover", "signature", "codeaction");
     private static final Set<String> NAVIGATION = Set.of("definition", "declaration", "typeDefinition",
-            "references", "documentHighlight", "documentSymbol");
+            "references", "documentHighlight", "documentSymbol", "judge");
     // Índice de nombres de las firmas de Java 7 del JDK aislado.
     private static volatile Map<String, List<String>> CLASS_INDEX;
 
@@ -143,6 +143,13 @@ public class JavaAnalysis {
         }
 
         Object query(String operation, String source, int offset, String renameName) throws Exception {
+            if (operation.equals("judge")) {
+                var compiler = ToolProvider.getSystemJavaCompiler();
+                try (var freshManager = compiler.getStandardFileManager(null, Locale.ROOT, StandardCharsets.UTF_8)) {
+                    var modern = new Analysis(compiler, freshManager, source, false, true);
+                    return modern.unit == null ? List.of() : modern.judgeRestrictions();
+                }
+            }
             if (operation.equals("prepareRename") || operation.equals("rename")) {
                 var compiler = ToolProvider.getSystemJavaCompiler();
                 try (var freshManager = compiler.getStandardFileManager(null, Locale.ROOT, StandardCharsets.UTF_8)) {
@@ -1041,6 +1048,145 @@ public class JavaAnalysis {
                 pending.addAll(types.directSupertypes(declared));
             }
             return false;
+        }
+
+        private static String enclosingTypeName(Element element) {
+            for (Element owner = element instanceof TypeElement ? element : element.getEnclosingElement();
+                 owner != null; owner = owner.getEnclosingElement()) {
+                if (owner instanceof TypeElement type) return type.getQualifiedName().toString();
+            }
+            return "";
+        }
+
+        private static boolean pureTypeContext(Site site) {
+            TreePath path = site.path;
+            while (path.getParentPath() != null) {
+                TreePath parent = path.getParentPath();
+                Tree leaf = parent.getLeaf();
+                if (leaf instanceof VariableTree variable && variable.getType() == path.getLeaf()) return true;
+                if (leaf instanceof MethodTree method && method.getReturnType() == path.getLeaf()) return true;
+                path = parent;
+            }
+            return false;
+        }
+
+        private static boolean validMainSignature(ExecutableElement method) {
+            if (!method.getModifiers().contains(Modifier.PUBLIC)
+                    || !method.getModifiers().contains(Modifier.STATIC)
+                    || method.getReturnType().getKind() != TypeKind.VOID
+                    || method.getParameters().size() != 1) return false;
+            var parameter = method.getParameters().get(0);
+            return parameter.asType() instanceof ArrayType array
+                    && array.getComponentType().getKind() == TypeKind.DECLARED
+                    && array.getComponentType().toString().equals("java.lang.String");
+        }
+
+        List<?> judgeRestrictions() {
+            if (unit == null || hasErrors()) return List.of();
+            var allSites = new ArrayList<Site>();
+            scanSites(allSites::add);
+            var findings = new TreeMap<String, Map<String, Object>>();
+            java.util.function.BiConsumer<Token, String[]> add = (token, data) -> findings.putIfAbsent(
+                    token.from + "|" + data[0], row("from", token.from, "to", token.to,
+                            "severity", "error", "source", "aceptaelreto", "profile", "aceptaelreto-public-v1",
+                            "rule", data[0], "category", "incompatible", "url", data[1], "message", data[2]));
+            String faqRestrictions = "https://aceptaelreto.com/doc/faq.php#restricciones";
+            String faqLibraries = "https://aceptaelreto.com/doc/faq.php#bibliotecas";
+            var fileTypes = Set.of("java.io.File", "java.io.FileInputStream", "java.io.FileOutputStream",
+                    "java.io.RandomAccessFile");
+            var networkTypes = Set.of("java.net.Socket", "java.net.ServerSocket", "java.net.DatagramSocket",
+                    "java.net.DatagramPacket");
+            for (Site site : allSites) {
+                Element element = site.element;
+                String enclosing = enclosingTypeName(element);
+                String simple = symbolName(element);
+                boolean pure = pureTypeContext(site);
+                boolean inImport = false;
+                boolean delegation = site.name.is("this") || site.name.is("super");
+                for (TreePath parent = site.path.getParentPath(); parent != null; parent = parent.getParentPath()) {
+                    if (parent.getLeaf() instanceof ImportTree) { inImport = true; break; }
+                }
+                if (inImport || delegation) continue;
+                boolean streamFd = element.getKind() == ElementKind.METHOD && simple.equals("getFD")
+                        && Set.of("java.io.FileInputStream", "java.io.FileOutputStream").contains(enclosing);
+                if (enclosing.equals("java.awt") || enclosing.startsWith("java.awt.")
+                        || enclosing.equals("javax.swing") || enclosing.startsWith("javax.swing.")) {
+                    add.accept(site.name, new String[]{"JUDGE-JAVA-GUI", faqLibraries,
+                            "java.awt y javax.swing no estan permitidos por el juez (sin interfaz grafica)."});
+                }
+                if (enclosing.equals("java.lang.Thread")) {
+                    add.accept(site.name, new String[]{"JUDGE-JAVA-THREAD", faqLibraries,
+                            "java.lang.Thread y las hebras no estan permitidos por el juez."});
+                }
+                if (!pure && element.getKind() == ElementKind.CONSTRUCTOR && fileTypes.contains(enclosing)) {
+                    add.accept(site.name, new String[]{"JUDGE-JAVA-FILE", faqRestrictions,
+                            "El acceso a ficheros esta prohibido por el juez; usa la entrada y salida estandar."});
+                }
+                if (!pure && !streamFd && element.getKind() == ElementKind.METHOD
+                        && (fileTypes.contains(enclosing) || enclosing.startsWith("java.nio.file."))) {
+                    add.accept(site.name, new String[]{"JUDGE-JAVA-FILE", faqRestrictions,
+                            "El acceso a ficheros esta prohibido por el juez; usa la entrada y salida estandar."});
+                }
+                if (!pure && element.getKind() == ElementKind.CONSTRUCTOR && networkTypes.contains(enclosing)) {
+                    add.accept(site.name, new String[]{"JUDGE-JAVA-NETWORK", faqRestrictions,
+                            "El acceso a la red esta prohibido por el juez."});
+                }
+                if (!pure && element.getKind() == ElementKind.METHOD
+                        && ((enclosing.equals("java.net.URL") && (simple.equals("openConnection") || simple.equals("openStream")))
+                        || (enclosing.equals("java.net.URLConnection")
+                            && Set.of("connect", "getInputStream", "getOutputStream").contains(simple))
+                        || (enclosing.equals("java.net.InetAddress")
+                            && (simple.startsWith("getBy") || simple.equals("getLocalHost"))))) {
+                    add.accept(site.name, new String[]{"JUDGE-JAVA-NETWORK", faqRestrictions,
+                            "El acceso a la red esta prohibido por el juez."});
+                }
+                if (!pure && (enclosing.equals("java.lang.ProcessBuilder") || enclosing.equals("java.lang.Process")
+                        || enclosing.equals("java.lang.Runtime") && simple.equals("exec"))) {
+                    add.accept(site.name, new String[]{"JUDGE-JAVA-PROCESS", faqRestrictions,
+                            "Ejecutar otros procesos esta prohibido por el juez."});
+                }
+                if (!pure && element.getKind() == ElementKind.METHOD && simple.equals("getFD")
+                        && Set.of("java.io.FileInputStream", "java.io.FileOutputStream").contains(enclosing)) {
+                    add.accept(site.name, new String[]{"JUDGE-JAVA-STREAM-FD", faqRestrictions,
+                            "No uses los descriptores de fichero asociados a System.in y System.out."});
+                }
+            }
+            boolean hasValidEntry = false;
+            var invalidClassSites = new ArrayList<Site>();
+            var invalidMainSites = new ArrayList<Site>();
+            var classSites = allSites.stream()
+                    .filter(site -> site.path.getLeaf() instanceof ClassTree && site.element instanceof TypeElement)
+                    .toList();
+            for (Site classSite : classSites) {
+                var type = (TypeElement) classSite.element;
+                var mains = type.getEnclosedElements().stream()
+                        .filter(member -> member.getKind() == ElementKind.METHOD && member.getSimpleName().contentEquals("main"))
+                        .filter(ExecutableElement.class::isInstance).map(ExecutableElement.class::cast).toList();
+                var valid = mains.stream().filter(JavaAnalysis.Analysis::validMainSignature).toList();
+                boolean ascii = type.getQualifiedName().codePoints().allMatch(cp -> cp < 128);
+                if (!valid.isEmpty() && type.getModifiers().contains(Modifier.PUBLIC) && ascii) {
+                    hasValidEntry = true;
+                } else if (!valid.isEmpty()) {
+                    invalidClassSites.add(classSite);
+                } else {
+                    for (ExecutableElement main : mains) {
+                        allSites.stream()
+                                .filter(site -> site.element.equals(main)
+                                        && site.path.getLeaf() instanceof MethodTree)
+                                .findFirst().ifPresent(invalidMainSites::add);
+                    }
+                }
+            }
+            if (!hasValidEntry) {
+                String[] entryData = {"JUDGE-JAVA-ENTRY", "https://aceptaelreto.com/doc/verdicts.php#CE",
+                        "La clase de entrada debe ser publica, sin tildes, con main publico, estatico y String[]."};
+                if (!invalidClassSites.isEmpty()) invalidClassSites.forEach(site -> add.accept(site.name, entryData));
+                else if (!invalidMainSites.isEmpty()) invalidMainSites.forEach(site -> add.accept(site.name, entryData));
+                else if (!classSites.isEmpty()) add.accept(classSites.get(0).name, entryData);
+                else if (!allSites.isEmpty()) add.accept(allSites.get(0).name, entryData);
+            }
+            if (findings.size() > REFERENCES) return List.of();
+            return new ArrayList<>(findings.values());
         }
 
         List<?> documentSymbols() {

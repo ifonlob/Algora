@@ -16,6 +16,8 @@ import { editorHover } from './editorHover';
 import { readCodeActions } from './editorQuickFix';
 import { readPrepareRename, readRename } from './editorRefactoring';
 import type { PrepareRename, RenameOutcome } from './editorRefactoring';
+import { readJudgeFindings } from './editorJudge';
+import type { JudgeReport } from './editorJudge';
 import type { QuickFixReport } from './editorQuickFix';
 import { dismissSignature, moveSignature, readSignatureHelp, setSignature, signatureAnchor, signatureState } from './editorSignatures';
 import type { Language } from './types';
@@ -179,7 +181,7 @@ function analyzePayload(language: Language, code: string, offset: number,
 }
 
 async function navigationPayload(language: Language, code: string, offset: number,
-  operation: NavigationOperation | 'documentSymbol' | 'prepareRename' | 'rename', signal: AbortSignal, name?: string) {
+  operation: NavigationOperation | 'documentSymbol' | 'prepareRename' | 'rename' | 'judge', signal: AbortSignal, name?: string) {
   for (const delay of [150, 300, 600, 900, 1200]) {
     signal.throwIfAborted();
     try {
@@ -267,7 +269,8 @@ export function editorIntelligence(language: Language, mode: EditorMode, automat
   show: (result?: Assistance) => void, report: (result: DiagnosticReport) => void, openProblems: () => void,
   quickfixReport: (result: QuickFixReport) => void, openQuickFixes: () => void,
   outlineReport: (result: OutlineReport) => void, openNavigationMenu: () => void,
-  openRename: (prepared: { doc: Text; offset: number; preparation: PrepareRename }) => void) {
+  openRename: (prepared: { doc: Text; offset: number; preparation: PrepareRename }) => void,
+  judgeReport: (result: JudgeReport) => void, openJudge: () => void) {
   const enabled = mode !== 'off';
   const semantic = mode === 'standard' || mode === 'full';
   let suspendedUntil = 0;
@@ -292,6 +295,9 @@ export function editorIntelligence(language: Language, mode: EditorMode, automat
     private quickFixController?: AbortController;
     quickFixRunning?: Promise<void>;
     private quickFixDoc?: Text;
+    private judgeController?: AbortController;
+    judgeRunning?: Promise<void>;
+    private judgeDoc?: Text;
 
     constructor(readonly view: EditorView) {}
 
@@ -303,6 +309,10 @@ export function editorIntelligence(language: Language, mode: EditorMode, automat
       if (update.docChanged && this.quickFixDoc) {
         this.quickFixDoc = undefined;
         this.cancelCodeActions();
+      }
+      if (update.docChanged && this.judgeDoc) {
+        this.judgeDoc = undefined;
+        this.cancelJudge();
       }
       if (update.docChanged || !update.startState.selection.eq(update.state.selection)) {
         if (update.docChanged || !this.queryingOutline) this.interactive?.abort();
@@ -341,7 +351,7 @@ export function editorIntelligence(language: Language, mode: EditorMode, automat
 
     busyForDiagnostics(): boolean {
       return !!(pendingCompletions || this.signatureRunning || this.signatureTimer || this.interactive
-        || this.quickFixRunning || hover.running(this.view));
+        || this.quickFixRunning || this.judgeRunning || hover.running(this.view));
     }
 
     async queryCodeActions() {
@@ -397,6 +407,59 @@ export function editorIntelligence(language: Language, mode: EditorMode, automat
       quickfixReport({ kind: 'idle' });
     }
 
+    async queryJudge() {
+      if (this.view.state.readOnly || !semantic) return;
+      openJudge();
+      if (this.judgeRunning) return;
+      const { doc } = this.view.state;
+      const code = doc.toString();
+      if (exceedsSourceLimit(code)) {
+        judgeReport({ kind: 'unavailable', message: sourceTooLarge });
+        return;
+      }
+      const controller = new AbortController();
+      this.judgeController = controller;
+      this.judgeDoc = doc;
+      judgeReport({ kind: 'pending' });
+      const navigation = this.navigationRunning;
+      this.judgeRunning = (async () => {
+        try {
+          await hover.running(this.view);
+          await diagnostics.running(this.view);
+          await this.signatureRunning;
+          await completionRequest?.catch(() => undefined);
+          await navigation;
+          await this.quickFixRunning;
+          if (controller.signal.aborted || this.view.state.doc !== doc) {
+            if (this.judgeController === controller) judgeReport({ kind: 'idle' });
+            return;
+          }
+          const payload = await navigationPayload(language, code, 0, 'judge', controller.signal);
+          if (controller.signal.aborted || this.view.state.doc !== doc) return;
+          const findings = readJudgeFindings(payload, code);
+          judgeReport(findings === undefined
+            ? { kind: 'unavailable', message: 'No se pudieron comprobar las restricciones del juez.' }
+            : { kind: 'ready', doc, findings });
+        } catch (error) {
+          if (controller.signal.aborted || this.view.state.doc !== doc) return;
+          judgeReport({ kind: 'unavailable', message: error instanceof ApiError && error.status === 429
+            ? 'El analizador está ocupado. Vuelve a consultar.'
+            : 'No se pudieron comprobar las restricciones del juez.' });
+        } finally {
+          if (this.judgeController === controller) {
+            this.judgeController = undefined;
+            this.judgeRunning = undefined;
+          }
+        }
+      })();
+      await this.judgeRunning;
+    }
+
+    cancelJudge() {
+      this.judgeController?.abort();
+      judgeReport({ kind: 'idle' });
+    }
+
     async query(operation: Exclude<EditorOperation, 'completion'>, jump: boolean = false) {
       if (this.view.state.readOnly || !semantic ||
           (mode !== 'full' && operation !== 'diagnostics' && operation !== 'codeaction')) return;
@@ -407,6 +470,10 @@ export function editorIntelligence(language: Language, mode: EditorMode, automat
       }
       if (operation === 'codeaction') {
         await this.queryCodeActions();
+        return;
+      }
+      if (operation === 'judge') {
+        await this.queryJudge();
         return;
       }
       if (operation === 'hover') {
@@ -838,6 +905,7 @@ export function editorIntelligence(language: Language, mode: EditorMode, automat
     cancelRename: (view: EditorView) => view.plugin(requests)?.cancelRename(),
     cancelDiagnostics: (view: EditorView) => diagnostics.cancel(view),
     cancelQuickFixes: (view: EditorView) => view.plugin(requests)?.cancelCodeActions(),
+    cancelJudge: (view: EditorView) => view.plugin(requests)?.cancelJudge(),
     dismiss: (view: EditorView) => {
       hover.close(view);
       view.plugin(requests)?.closeSignature();

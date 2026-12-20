@@ -13,6 +13,9 @@ on:
       - 'frontend/package-lock.json'
       - 'runner/**'
       - 'scripts/*-release.sh'
+      - 'scripts/portable/**'
+      - 'scripts/tests/portable.py'
+      - 'scripts/ci/candidate.py'
       - 'scripts/ci/publication.py'
       - 'docs/distribucion.md'
       - 'docs/editor-semantico.md'
@@ -54,9 +57,13 @@ jobs:
           package-manager-cache: false
       - name: Compilar y verificar
         env:
-          VERSION: ${{ inputs.version || (github.event_name == 'pull_request' && format('0.0.0-ci.{0}', github.run_number)) || github.ref_name }}
+          VERSION: ${{ inputs.version || (github.head_ref == 'release/v1.1.0' && format('1.1.0-rc.{0}', github.run_number)) || (github.event_name == 'pull_request' && format('0.0.0-ci.{0}', github.run_number)) || github.ref_name }}
         run: |
+          python3 scripts/tests/portable.py
+          shellcheck --severity=warning scripts/portable/*.sh scripts/portable/Algora.command
           scripts/prepare-release.sh "$VERSION" "$RUNNER_TEMP/entrega"
+          python3 scripts/portable/package.py "$RUNNER_TEMP"/entrega/algora-*.tar.gz "$RUNNER_TEMP/entrega/candidatos"
+          (cd "$RUNNER_TEMP/entrega/candidatos" && sha256sum -c SHA256SUMS)
           cd "$RUNNER_TEMP/entrega"
           sha256sum -c SHA256SUMS
           mkdir "$RUNNER_TEMP/prueba"
@@ -69,3 +76,52 @@ jobs:
           path: ${{ runner.temp }}/entrega/
           if-no-files-found: error
           retention-days: 7
+
+  host:
+    name: Lanzador y web (${{ matrix.os }})
+    needs: paquete
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, macos-15, macos-15-intel, ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53
+        with:
+          name: algora-distribucion
+          path: entrega
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Ejecutar Chromium con API sintética (no certifica el runner)
+        shell: bash
+        run: |
+          npm --prefix frontend ci --no-fund --no-audit
+          (cd frontend && npx playwright install chromium)
+          python scripts/ci/candidate.py host
+
+  vm:
+    name: Debian 13 en KVM · ejecución real
+    needs: paquete
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53
+        with:
+          name: algora-distribucion
+          path: entrega
+      - name: Habilitar KVM solo para el usuario de la VM efímera
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils ovmf acl
+          sudo setfacl -m "u:$(id -un):rw" /dev/kvm
+      - name: Instalar y comprobar con motores reales
+        run: python3 scripts/ci/candidate.py vm

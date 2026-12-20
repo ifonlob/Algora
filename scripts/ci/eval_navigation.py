@@ -57,7 +57,7 @@ def main():
                                              expected=expected, actual=actual))
                     timing[language, "first" if repetition == 0 else "repeat"].append(ms)
     for (language, phase), ms in sorted(timing.items()):
-        print(language, phase, "p50/p95/p99 ms", *(round(percentile(ms, p), 1) for p in (50, 95, 99)))
+        print(language, phase, "p50/p95/p99 ms", *(percentile(ms, p) for p in (.50, .95, .99)))
     count = sum(row["exact"] for row in observations)
     print(f"{count}/{len(observations)} exact; hashes: {hashes}")
     if args.json:

@@ -20,6 +20,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from editor_analysis import EditorAnalysis, OPERATIONS, lone_carriage_return, utf16
+from debug_session import Debugger
 
 SOURCE_LIMIT = 65536
 OUTPUT_LIMIT = 65536
@@ -178,24 +179,38 @@ class Sandbox:
             except (OSError, ValueError, subprocess.SubprocessError) as error:
                 LOG.warning("perfil=%s estado=NO_DISPONIBLE causa=%s", language, type(error).__name__)
 
-    def command(self, work, unit, language):
+    def command(self, work, unit, language, *, debug=False):
+        mounts = self.mounts[language]
+        script = SCRIPT
+        if debug:
+            script = SCRIPT.with_name("debug.sh")
+            if language == "JAVA":
+                mounts = ["--ro-bind", str(self.jdk), "/jdk",
+                          "--ro-bind-try", str(self.config), str(self.config),
+                          "--ro-bind", str(SCRIPT.with_name("Debug.java")), "/adapter/Debug.java"]
+            else:
+                python = f"/usr/lib/python{sys.version_info.major}.{sys.version_info.minor}"
+                mounts = [*mounts, "--ro-bind", "/usr/bin/gdb", "/usr/bin/gdb",
+                          "--ro-bind", "/usr/share/gdb/python", "/usr/share/gdb/python",
+                          "--ro-bind", python, python, "--setenv", "PYTHONSAFEPATH", "1",
+                          "--ro-bind", str(SCRIPT.with_name("debug_gdb.py")), "/adapter/debug_gdb.py"]
         return [
             "systemd-run", "--user", "--quiet", "--wait", "--pipe", "--collect",
             "--service-type=exec", "--unit=" + unit,
             "-p", "WorkingDirectory=/", "-p", "NoNewPrivileges=yes",
             "-p", f"MemoryMax={MEMORY_MIB}M", "-p", "MemorySwapMax=0",
             "-p", "OOMPolicy=kill", "-p", f"TasksMax={TASK_LIMIT}",
-            "-p", "CPUQuota=100%", "-p", "RuntimeMaxSec=13s", "-p", "TimeoutStopSec=1s",
+            "-p", "CPUQuota=100%", "-p", f"RuntimeMaxSec={305 if debug else 13}s", "-p", "TimeoutStopSec=1s",
             "-p", "KillMode=control-group", "-p", "LimitCORE=0", "-p", "LimitFSIZE=4M",
             "/usr/bin/bwrap", "--unshare-user", "--unshare-all", "--disable-userns",
             "--assert-userns-disabled", "--cap-drop", "ALL", "--new-session", "--die-with-parent",
             "--clearenv", "--setenv", "LANG", "C.UTF-8", "--setenv", "HOME", "/tmp",
             "--ro-bind", str(self.lib), f"/lib/{TRIPLET}",
             "--ro-bind", "/lib64", "/lib64",
-            *self.mounts[language],
+            *mounts,
             "--ro-bind", "/usr/bin/dash", "/bin/sh",
             "--ro-bind", "/usr/bin/cat", "/bin/cat",
-            "--ro-bind", str(SCRIPT), "/sandbox.sh",
+            "--ro-bind", str(script), "/sandbox.sh",
             "--ro-bind", str(work), "/inputs",
             "--proc", "/proc", "--dev", "/dev",
             "--size", "16777216", "--tmpfs", "/tmp",
@@ -397,6 +412,15 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, runner.sandbox.profiles)
         if method == "POST" and self.path == "/editor/analyze":
             return self.analyze()
+        if method == "POST" and self.path == "/debug":
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if not 0 < length <= 800000:
+                    return self.reply(413, {})
+                query = json.loads(self.rfile.read(length))
+            except (ValueError, RecursionError):
+                return self.reply(400, {})
+            return self.reply(*self.server.debugger.handle(query))
         match = UUID_PATH.fullmatch(self.path)
         if not match:
             return self.reply(404, {})
@@ -505,6 +529,7 @@ def main(artifact_root: Path | None = None):
             server.authorization = ("Bearer " + token).encode()
             server.runner = Runner(sandbox)
             server.analyzer = EditorAnalysis(sandbox)
+            server.debugger = Debugger(sandbox)
             signal.signal(signal.SIGTERM, terminate)
             message = f"Ejecutor privado disponible en 127.0.0.1:{port}."
             LOG.info("%s", message)
@@ -515,6 +540,7 @@ def main(artifact_root: Path | None = None):
             except KeyboardInterrupt:
                 server.runner.stop()
             finally:
+                server.debugger.close()
                 with server.analyzer.slot:
                     server.analyzer.close()
     except (OSError, RuntimeError, subprocess.SubprocessError) as error:

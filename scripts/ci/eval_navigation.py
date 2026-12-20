@@ -2,7 +2,7 @@
 """Compare navigation ranges with independently labelled source spans."""
 
 import argparse
-from collections import defaultdict
+from collections import Counter, defaultdict
 import hashlib
 import json
 from pathlib import Path
@@ -49,16 +49,23 @@ def main():
                 for repetition in range(args.rounds):
                     items, status, ms = analyze(args.port, language, code, operation, offset)
                     actual = sorted((item["from"], item["to"]) for item in items)
+                    extra = list((Counter(actual) - Counter(expected)).elements())
+                    missing = list((Counter(expected) - Counter(actual)).elements())
                     exact = status == 200 and actual == expected
                     if not exact:
                         print(f"{split} {language} {case} {operation}: HTTP {status}, {actual} != {expected}", flush=True)
                     observations.append(dict(split=split, language=language, case=case, operation=operation,
                                              repetition=repetition, status=status, ms=ms, exact=exact,
-                                             expected=expected, actual=actual))
+                                             expected=expected, actual=actual, extra=extra, missing=missing))
                     timing[language, "first" if repetition == 0 else "repeat"].append(ms)
     for (language, phase), ms in sorted(timing.items()):
         print(language, phase, "p50/p95/p99 ms", *(percentile(ms, p) for p in (.50, .95, .99)))
     count = sum(row["exact"] for row in observations)
+    for language in ("JAVA", "C", "CPP"):
+        for operation in ("definition", "declaration", "typeDefinition", "references", "documentHighlight", "documentSymbol"):
+            batch = [r for r in observations if r["language"] == language and r["operation"] == operation]
+            print(f"{language} {operation}: {sum(r['exact'] for r in batch)}/{len(batch)} exactos; "
+                  f"{sum(len(r['extra']) for r in batch)} incorrectos; {sum(len(r['missing']) for r in batch)} omitidos")
     print(f"{count}/{len(observations)} exact; hashes: {hashes}")
     if args.json:
         args.json.write_text(json.dumps(dict(sha256=hashes, observations=observations), indent=2) + "\n")

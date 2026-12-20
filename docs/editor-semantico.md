@@ -559,3 +559,73 @@ incompletas y cero firmas incorrectas. Presupuesto p95 local caliente:
 respectivamente, en la máquina de referencia (sin carga concurrente).
 Los corpus congelados de autocompletado de la PR #89 se reejecutan sin
 cambiar casos ni etiquetas.
+## Navegación semántica
+
+En modo **Completo**, `F12` o `Ctrl+clic` (también `⌘+clic`) va a la definición
+si hay un destino único. `Mayús+F12` abre las referencias y las marca en el
+editor. El menú **Navegación** (`Mayús+F10` o clic secundario) también permite
+ir a la declaración o a la definición del tipo, y resaltar referencias.
+`Escape` cierra el menú o los resultados desde su panel. Los destinos
+devuelven el foco al editor.
+
+**Estructura** consulta los símbolos del documento y muestra su jerarquía.
+Una vez consultados, la ruta semántica ofrece accesos a los símbolos que
+contienen el cursor. Una edición invalida estructura, resultados, resaltados
+e historial. En ese caso, **Buscar símbolos** actualiza la estructura.
+**Atrás** y **Adelante** (`Alt+←` / `Alt+→` en el editor) recorren los saltos
+de la instantánea actual, con hasta 50 entradas anteriores.
+
+| Operación | Java (JavacTask, perfil Java 7) | C (clangd, C17) y C++ (clangd, C++11) |
+|---|---|---|
+| Definición y declaración | Declaración del elemento atribuido en el documento; ambas coinciden. En llamadas virtuales muestra la declaración resuelta por el compilador. | `definition` y `declaration` de clangd; distinguen prototipo y cuerpo cuando están disponibles. clangd puede devolver la declaración si falta un cuerpo. |
+| Definición del tipo | Tipo atribuido, tipo del resultado de un método, tipo de componente de array o declaración de un parámetro de tipo, cuando tienen destino local. | `typeDefinition`; se consulta también el destino del alias para seguirlo hasta un tipo local cuando clangd lo confirma. |
+| Referencias y resaltado | Identidad del `Element` atribuido, incluida su declaración; las marcas no distinguen lectura de escritura. | `references` con declaración y `documentHighlight`; respeta la categoría de lectura, escritura o texto si el motor la entrega. |
+| Estructura y ruta | Clases, interfaces, enumeraciones, constructores, métodos y miembros con posición real; jerarquía por `TreePath`. | `documentSymbol` jerárquico de clangd y sus rangos de selección; depende de la cobertura de ese motor. |
+
+El contrato usa `POST /api/v1/editor/analyze` con `definition`, `declaration`,
+`typeDefinition`, `references`, `documentHighlight` o `documentSymbol`. Los
+destinos son `{from, to}` UTF‑16 del documento consultado; los resaltados
+añaden `kind: 'text' | 'read' | 'write'` y los símbolos añaden `name`,
+`kind` (código LSP), `start`, `end` y, si tiene padre, `parent` (posición
+`from` del padre). El protocolo HTTP cuenta las dos unidades de CRLF;
+CodeMirror envía el texto interno LF y conserva el CRLF uniforme al
+serializar el borrador, como en Correcciones.
+
+El editor solo ofrece ubicaciones dentro del archivo actual. No abre
+cabeceras, fuentes del JDK ni otros archivos; Hover mantiene la información
+de biblioteca que ya ofrecía. No se resuelven destinos dependientes,
+implícitos, ambiguos o sin posición comprobable; con código incompleto solo
+se ofrecen los símbolos atribuidos. Se omiten conjuntos de referencias
+superiores a 80 resultados en lugar de presentarlos incompletos; la
+estructura muestra hasta 80 símbolos. Los análisis no ejecutan el código.
+
+La navegación reutiliza el analizador privado y su turno. JavacTask conserva
+una única instantánea atribuida; al cambiar el código o pedir otro análisis
+se libera. Clangd mantiene una única URI abierta por instantánea de
+navegación y cambia de trabajador al cambiar el texto o pasar a otros
+servicios: cerrar un documento no basta para vaciar su índice dinámico.
+Las respuestas de una consulta cancelada, de otro documento o de un cursor
+obsoleto no se aplican. El trabajo de compilación sigue su circuito
+independiente. El perfil del juez es una aproximación local a su
+especificación pública.
+
+Reproducción desde esta rama, en una instancia desechable:
+
+```sh
+export RETOLAB_E2E_URL=http://127.0.0.1:25391
+export ALGORA_EDITOR_E2E_GENERATION=$(curl -fsS http://127.0.0.1:25392/api/v1/workspace | jq -r .generation)
+python3 scripts/ci/eval_navigation.py --port 25392 --json navegacion.json
+python3 scripts/ci/verify_navigation.py --port 25392 --generation "$ALGORA_EDITOR_E2E_GENERATION"
+python3 scripts/ci/profile_navigation.py --port 25392 --json recursos.json
+(cd frontend && npm run test:e2e -- tests/editor-navigation.spec.ts)
+bash scripts/ci/orca_navigation.sh /tmp/opencode/algora-orca-navegacion
+```
+
+Los tres `scripts/ci/editor_navigation*.json` contienen los casos
+congelados principal, de regresión y holdout. El perfilador mide peticiones
+frías con rotación verificada de cgroup, cálidas en el mismo trabajador,
+CPU acumulada por consulta y memoria del cgroup. Ejecútalo sin otros
+análisis en el mismo usuario; el corpus mide además la repetición inmediata
+de cada consulta, que no equivale por sí sola a arrancar en frío. Orca
+requiere Chromium de Playwright, Xvfb (`ORCA_XVFB` si no está en `PATH`) y
+una sesión D-Bus de prueba.

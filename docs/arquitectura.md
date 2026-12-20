@@ -220,8 +220,11 @@ límites, autenticación y conservación antes de transmitir código.
 `POST /api/v1/debug` es un contrato efímero independiente de los trabajos
 persistentes. El backend valida y reenvía a `POST /debug` del runner privado.
 La [decisión de depuración](depurador.md) detalla protocolo, plazos específicos
-(unidad de hasta 305 s), cancelación y recuperación. No existe reanudación
-de estas sesiones desde la base del cuaderno.
+(unidad de hasta 305 s), cancelación y recuperación. En depuración, systemd
+crea y retira el directorio privado de cada unidad. Su proceso principal vigila
+el cierre del canal del runner: incluso ante `SIGKILL` del runner, la retirada
+del grupo y de las entradas no requiere reinicio. No existe reanudación de
+estas sesiones desde la base del cuaderno.
 
 Se admite un backend por base del cuaderno. Después de Flyway y antes de que
 arranquen los consumidores de cola:

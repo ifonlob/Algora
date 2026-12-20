@@ -34,6 +34,8 @@ para trazar a su propio hijo en hosts compatibles. Para Java,
 proporciona espejos, eventos y pasos sobre JDWP sin implementar el protocolo
 binario. El transporte solo existe en el namespace privado, nunca en el host.
 JDK 17 y `javac -g --release 7` son un perfil de depuración específico.
+Las JVM de compilador, adaptador y solución usan un hilo JIT C1 cada una
+(`TieredStopAtLevel=1`, `CICompilerCount=1`).
 [DAP](https://microsoft.github.io/debug-adapter-protocol/overview.html) inspira
 capabilities, eventos de parada y vida de las variables hasta reanudar; no se
 expone DAP completo (attach, evaluate, setVariable, runInTerminal).
@@ -134,13 +136,30 @@ una; salida combinada: 65 536 bytes; ficheros: 4 MiB. Arranque del motor
 10 s, ejecución acumulada 8 s, ausencia de consultas 15 s, vida 300 s y
 `RuntimeMaxSec=305s`. El supervisor comprueba la parada de la unidad y el
 borrado del temporal antes de liberar el cupo. Si falla retiene el registro
-para recuperación y rechaza sesiones. Ante caída, EOF cierra el adaptador;
-systemd conserva el plazo independiente. El reinicio recupera solo el prefijo
-del puerto bajo bloqueo. Si el lanzador no libera el bloqueo en 17 s, falla
-cerrado: reintentar tras el vencimiento de la unidad. Sin reiniciar, una caída
-abrupta puede dejar la copia privada en el directorio de runtime hasta su
-recuperación. No hay migración. Para revertir, detener la instancia y restaurar
-la distribución anterior completa.
+para recuperación y rechaza sesiones. Una consulta que llega durante la
+retirada por inactividad recibe 404 y no vuelve a activar la pausa.
+
+### Caída del runner sin reinicio
+
+Systemd crea `RuntimeDirectory=retolab-runner/job-<puerto>-<uuid>-debug`
+con modo 0700 y `RuntimeDirectoryPreserve=no`. El runner solo escribe fuente
+y entrada tras comprobar el directorio y las cuotas. Así no hay una ventana
+en la que la copia privada exista sin unidad responsable de retirarla.
+`debug_guard.py` es el proceso principal de esa unidad. Comparte las cuotas
+y ejecuta exclusivamente Bubblewrap con los argumentos del runner. Permanece
+fuera de la caja y no procesa órdenes ni datos del alumno. Observa mediante
+`poll` la salida de Bubblewrap por `pidfd` y el cierre del canal cuyo único
+escritor es el runner. Si este muere, el guardia sale incluso con el compilador
+ocupado o el adaptador suspendido. Systemd detiene el grupo completo
+(`KillMode=control-group`, `TimeoutStopSec=1s`), retira el directorio y
+descarga la unidad transitoria (`--collect`).
+
+Se requiere el gestor de usuario de systemd operativo, cgroups v2 y soporte
+de `pidfd`. El plazo absoluto de la unidad actúa como respaldo independiente.
+El reinicio conserva la recuperación defensiva por prefijo del puerto bajo
+bloqueo. Si el lanzador no libera el bloqueo en 17 s, falla cerrado. No hay
+migración. Para revertir, detener la instancia y restaurar la distribución
+anterior completa.
 
 ## Verificación reproducible
 
@@ -167,12 +186,43 @@ Oráculos congelados en `1087063` antes de los motores (`e28b4e0`).
 Principal 6/6, regresión 5/5, reserva 4/4 y adversarial 7/7: 22/22 tanto
 directos como por HTTP. Verificación separada de pausa C y Java, paso sobre
 llamada con condición falsa en los tres lenguajes, rechazo de cuatro acciones
-con capacidad ajena, 403/409/429, cancelación, caducidad, SIGTERM y SIGKILL
-en arranque, pausa y ejecución con reinicio. Comprobados unidad, cgroup,
-temporales, recuperación del cupo y salida del padre e hijo por `pidfd`.
+con capacidad ajena, 403/409/429, cancelación, caducidad y SIGTERM.
+Comprobados unidad, cgroup, temporales, recuperación del cupo y salida del
+padre e hijo por `pidfd`.
 La verificación del sandbox ordinario también pasó. Ningún escape, cruce,
 huérfano o transición incorrecta observado en estas pruebas finales. La
 cobertura no es una demostración general de aislamiento del kernel.
+
+La primera prueba de `SIGKILL` sin reinicio falló en pausa: salieron 4/4
+procesos y desapareció el grupo, pero seguía existiendo el directorio.
+`verify_debug.py` exige ahora que **antes de reiniciar**, sin enviar `stop`,
+en un máximo de 8 s hayan salido todos los procesos observados por `pidfd`,
+desaparecido el cgroup y los directorios del puerto, y que systemd responda
+`LoadState=not-found`. Comprueba que existen la fuente y `stdin` privados
+antes de cada caída. Incluye compilación con `javac` presente, pausa,
+ejecución Java (al menos 200 ms de CPU de usuario de la JVM objetivo tras
+continuar), padre e hijo nativos y GDB suspendido por `SIGSTOP`. El reinicio
+posterior comprueba que se puede volver a depurar.
+
+| Fase al matar el runner | Procesos observados que salieron | Retirada confirmada |
+|---|---:|---:|
+| C en pausa | 5/5 | 84 ms |
+| Java en ejecución (210 ms de CPU observados) | 5/5 | 85 ms |
+| Compilación Java | 5/5 | 85 ms |
+| C con descendiente | 6/6 | 96 ms |
+| GDB suspendido | 5/5 | 86 ms |
+
+Son tiempos hasta la comprobación, con sondeo cada 75 ms y una muestra por
+fase. Los cinco casos dieron `not-found`, sin cgroup ni entradas restantes.
+
+Al añadir el guardia, una ejecución HTTP dio 21/22: el kernel rechazó una
+tarea de la unidad durante el arranque de `exception`. Se redujo el número
+de hilos JIT sin aumentar `pids.max`. Se repite la traza de excepción Java
+12 veces y se exige `pids.events:max=0` en cada entrada a `main`. Resultado:
+12/12, pico de 43 tareas hasta la entrada. En una prueba adicional de 24
+arranques de esa fuente en tandas de tres cajas independientes, 24/24 llegaron
+a la entrada, con pico observado de 44 y sin rechazos observados. El corpus
+HTTP volvió a 22/22 sin alterar las expectativas.
 
 Regresiones #89–#101: hashes y observaciones sin tiempos idénticos a la base
 de #101 para completado 212+30, firmas 456, hover 464, diagnósticos 504,
@@ -203,13 +253,16 @@ Huellas SHA-256 de los registros locales sintéticos de esta evaluación (los
 tiempos y los identificadores de nuevas ejecuciones variarán):
 
 ```text
-720411ef21addc654517b2b9c8dc627f69bf1dcfa0ffe6368fd350c612f011c0  real-direct-final.log
-72ab7bc13d63b7ebd9bec1db8f05ff80e97a5063e888bbf01beaff9d62201ccf  real-http-final.log
-eb5bde8114d894b84f16482c943880145e00962f17ab46b6c5bccbc903e55731  verify-step.log
-0752b28d0104be03b33a454e2049f0d51b3148363dcb438e88b608f536ea08e5  profile-2.log
-4e742e23d40777db70d2cb3f17e797ac602bc170b474fc52156e96319cf9600d  profile-loaded.log
-a044e61bf26135175cc909c716d4b1bb26033381d495c176255455bf0d607cd8  playwright-debug-final2.log
-7918aa103c5985f9438ce653cef3b565f745b3473063a7928bde034ce7a67d96  orca-step-2/orca-debug.log
+720411ef21addc654517b2b9c8dc627f69bf1dcfa0ffe6368fd350c612f011c0  guard-direct-c1.log
+72ab7bc13d63b7ebd9bec1db8f05ff80e97a5063e888bbf01beaff9d62201ccf  guard-http-c1.log
+aab5413932a9ea18c21aa1711337a069f7761963736e64ce14611d8b63c76080  crash-no-restart-red.log
+65730079c5975474576a92049e181bd40003f0a913a406dcbc4404e8e12d5f63  guard-verified.log
+0877f59ac98f3cb7b66a0126b337c76eff625ac0b4d03a54990cce64b9317e35  guard-baseline.log
+8f99e9a79f43203e1d0818bbe0dfef8f44d78f3618a43a5c30371bdf8b377279  guard-pressure-c1.log
+d9de3e28376ce3a8b9b31ca08b4cc2bc8d421da4fa077b325487baf7d7b1e56c  guard-profile-c1.log
+12e9a51b24883c9e3ec9feee27ace68cd7ef8b139eeef3243bb4c39d64284efc  guard-profile-loaded-c1.log
+11e13b97c1cfef28d439b292a48c86e20b0b70f086d931a08d4487fa532dfa0a  guard-playwright.log
+c634974914ee4c105d64cf240b33d07077f9f77d45e9373836d1afc33ad9b8f0  guard-orca/orca-debug.log
 ```
 
 ## Medición local · 20 de diciembre de 2026
@@ -219,13 +272,16 @@ superior, con el runner ya sondeado. Por lenguaje: 20 cajas nuevas, 24
 pasos por caja (480), HTTP privado hasta primera pausa y hasta nueva pausa
 con consulta cada 25 y 5 ms, respectivamente. CPU de todo el cgroup en ms y
 pico de memoria en MiB, muestreados antes de detener. No incluyen el tiempo
-de pintado ni el sondeo de 90 ms del cliente.
+de pintado ni el sondeo de 90 ms del cliente. Incluyen el guardia y el
+ajuste de JIT. La primera serie no añade carga al runner medido, pero
+coincidió con otras verificaciones en instancias separadas del mismo equipo;
+no es una comparación de velocidad en un host ocioso.
 
 | Motor | Inicio ms | Paso ms | CPU ms/sesión | Pico MiB |
 |---|---|---|---|---|
-| Java | 1621,6/1673,9/1702,2 | 28,2/29,5/40,0 | 1718,8/1785,2/1798,7 | 118,9/120,6/120,6 |
-| C | 130,3/155,3/155,8 | 23,9/28,9/29,5 | 108,2/117,0/118,3 | 14,9/15,2/15,3 |
-| C++ | 156,0/162,8/182,1 | 24,8/29,2/30,9 | 122,9/126,8/132,2 | 15,0/15,4/15,4 |
+| Java | 1144,8/1200,0/1228,1 | 28,6/30,7/39,9 | 1187,6/1212,8/1254,4 | 91,9/97,1/97,4 |
+| C | 157,4/183,6/185,5 | 24,4/29,7/31,7 | 134,3/138,2/141,6 | 19,6/19,8/20,1 |
+| C++ | 156,7/187,5/211,0 | 24,2/29,1/30,0 | 137,2/142,9/143,4 | 19,6/19,9/20,1 |
 
 En carga se lanzan al comenzar los pasos una secuencia de las 14 operaciones
 semánticas del mismo lenguaje y una compilación y ejecución Java. Cinco
@@ -235,9 +291,9 @@ son distintas; no se presupone que cada paso coincida con ambas.
 
 | Perfil | Paso ms | Lote semántico ms | Compilar y ejecutar ms |
 |---|---|---|---|
-| Java | 28,9/39,6/52,7 | 416,8/3011,5/3011,5 | 686,9/780,7/780,7 |
-| C | 25,0/30,4/31,9 | 399,0/414,2/414,2 | 683,9/761,2/761,2 |
-| C++ | 25,5/30,6/36,4 | 819,2/862,7/862,7 | 686,8/777,4/777,4 |
+| Java | 28,2/29,4/39,2 | 324,1/2745,3/2745,3 | 606,3/607,1/607,1 |
+| C | 27,8/28,5/28,8 | 293,3/346,5/346,5 | 606,0/606,8/606,8 |
+| C++ | 27,8/28,8/29,2 | 703,7/738,8/738,8 | 681,5/682,2/682,2 |
 
 Con cinco lotes, p95 y p99 son el máximo, no una estimación de colas
 extremas. Cada clase de trabajo tiene un cupo propio y un límite de CPU;

@@ -322,7 +322,7 @@ def test_runtime_timeout():
         if resp and resp.get("state") == "DONE":
             result = resp.get("result", {})
             outcome = result.get("outcome")
-            assert outcome in ("TIME_LIMIT", "SERVICE_ERROR"), f"Outcome inesperado: {outcome}"
+            assert outcome == "TIME_LIMIT", result
             assert result.get("phase") == "RUNNING", f"Phase debería ser RUNNING: {result.get('phase')}"
             print(f"  ✓ Timeout ejecución manejado (outcome={outcome}, wallMs={result.get('wallMs')})")
             break
@@ -356,19 +356,16 @@ def test_output_limit():
         if resp and resp.get("state") == "DONE":
             result = resp.get("result", {})
             outcome = result.get("outcome")
-            assert outcome in ("OUTPUT_LIMIT", "OK"), f"Outcome inesperado: {outcome}"
-            if outcome == "OUTPUT_LIMIT":
-                print(f"  ✓ Límite de salida aplicado (outcome={outcome})")
-            else:
-                # Si es OK, verificar que la salida fue truncada
-                stdout = result.get("stdout", "")
-                print(f"  ✓ Salida truncada silenciosamente (longitud={len(stdout)})")
+            assert outcome == "OUTPUT_LIMIT", outcome
+            size = sum(len(result[key].encode()) for key in ("stdout", "stderr"))
+            assert 0 < size <= 65536, size
+            print(f"  ✓ Límite de salida aplicado ({size} bytes)")
             break
     else:
         raise AssertionError("Timeout en prueba de límite de salida")
 
 def test_memory_limit():
-    """Verifica límite de memoria (OOM)."""
+    """Heap de la JVM; las cuotas del cgroup se leen en la prueba de cancelación."""
     print("\n=== Verificando límite de memoria ===")
     
     java_code = b'''
@@ -395,7 +392,7 @@ def test_memory_limit():
         if resp and resp.get("state") == "DONE":
             result = resp.get("result", {})
             outcome = result.get("outcome")
-            assert outcome in ("MEMORY_LIMIT", "RUNTIME_ERROR", "SERVICE_ERROR"), f"Outcome inesperado: {outcome}"
+            assert outcome == "RUNTIME_ERROR" and "OutOfMemoryError" in result["stderr"], result
             print(f"  ✓ Límite de memoria aplicado (outcome={outcome}, peakKiB={result.get('peakKiB')})")
             break
     else:
@@ -431,6 +428,17 @@ def test_cancellation():
     else:
         raise AssertionError("No llegó a RUNNING")
     
+    unit = f"retolab-job-{RUNNER_PORT}-{identifier}.service"
+    path = subprocess.check_output(["systemctl", "--user", "show", unit, "-p", "ControlGroup", "--value"],
+                                   text=True, timeout=2).strip()
+    group = Path("/sys/fs/cgroup") / path.lstrip("/")
+    assert group.name == unit
+    for key, limit in {"memory.max": 384 * 1024**2, "memory.swap.max": 0, "pids.max": 48}.items():
+        assert int((group / key).read_text()) == limit, key
+    quota, period = map(int, (group / "cpu.max").read_text().split())
+    assert 0 < quota <= period
+    print("Cgroup activo: 384 MiB, swap 0, 48 tareas, hasta una CPU")
+
     # Cancelar
     resp = runner_request("DELETE", f"/jobs/{identifier}")
     assert resp is not None, "Cancelación falló"
@@ -442,7 +450,7 @@ def test_cancellation():
         if resp and resp.get("state") == "DONE":
             result = resp.get("result", {})
             outcome = result.get("outcome")
-            assert outcome in ("CANCELED", "SERVICE_ERROR"), f"Outcome inesperado tras cancelación: {outcome}"
+            assert outcome == "CANCELED", result
             print(f"  ✓ Cancelación funcionó (outcome={outcome})")
             break
     else:

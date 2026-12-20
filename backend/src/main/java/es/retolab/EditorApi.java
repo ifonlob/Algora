@@ -16,7 +16,7 @@ class EditorApi {
     private static final Set<String> OPERATIONS = Set.of(
             "completion", "diagnostics", "hover", "signature", "codeaction",
             "definition", "declaration", "typeDefinition", "references", "documentHighlight", "documentSymbol",
-            "prepareRename", "rename");
+            "prepareRename", "rename", "judge");
     private static final Set<String> RENAME_KINDS = Set.of("variable", "parameter", "field", "method", "function",
             "class", "typeParameter", "enumConstant", "constructor", "macro", "namespace", "unknown");
     private static final int SOURCE_LIMIT = 65536;

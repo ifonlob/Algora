@@ -1,0 +1,240 @@
+"""Disposable private runner only. Never attaches to or stops a pre-existing server."""
+from concurrent.futures import ThreadPoolExecutor
+import json
+import os
+from pathlib import Path
+import secrets
+import select
+import socket
+import subprocess
+import sys
+import time
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
+import uuid
+
+from eval_debug import launch, oracle, wait
+
+
+def eventually(check, timeout=20):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        value = check()
+        if value:
+            return value
+        time.sleep(.075)
+    raise AssertionError(check)
+
+
+class Fixture:
+    def __init__(self):
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            self.port = sock.getsockname()[1]
+        self.dir = Path(os.environ["XDG_RUNTIME_DIR"]) / "retolab-runner"
+        self.pattern = f"job-{self.port}-*"
+        assert not list(self.dir.glob(self.pattern))
+        self.process = None
+
+    def start(self):
+        self.auth = secrets.token_hex(32)
+        env = {k: os.environ[k] for k in ("PATH", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS",
+               "RETOLAB_CLANGD_HOME") if k in os.environ}
+        self.process = subprocess.Popen([sys.executable, "runner/server.py"], env=dict(
+            env, RETOLAB_RUNNER_PORT=str(self.port), RETOLAB_RUNNER_TOKEN=self.auth))
+
+        def ready():
+            assert self.process.poll() is None
+            try:
+                status, _ = self.http("/debug", {"action": "poll", "token": "0"*64})
+                return status == 404 and not list(self.dir.glob(self.pattern))
+            except (URLError, TimeoutError, ConnectionError):
+                return False
+        eventually(ready, 30)
+
+    def http(self, path, body=None, auth=True):
+        request = Request(f"http://127.0.0.1:{self.port}{path}",
+                          None if body is None else json.dumps(body).encode(),
+                          {"Content-Type": "application/json",
+                           "Authorization": "Bearer " + (self.auth if auth else "invalid")})
+        try:
+            with urlopen(request, timeout=10) as response:
+                return response.status, json.load(response)
+        except HTTPError as error:
+            return error.code, {}
+
+    def send(self, **q):
+        status, response = self.http("/debug", q)
+        assert status == 200, (q["action"], status)
+        return response
+
+    def begin(self, case):
+        def attempt():
+            status, response = self.http("/debug", launch(case))
+            if status == 429:
+                return None
+            assert status == 200, status
+            return response
+        result = eventually(attempt)
+        token = result["token"]
+        paused = wait(self.send, token, result)
+        assert paused["state"] == "PAUSED", paused
+        return token, paused
+
+    def group(self):
+        work, = self.dir.glob(self.pattern)
+        identifier = work.name[len(self.pattern)-1:][:36]
+        unit = f"retolab-job-{self.port}-{uuid.UUID(identifier)}.service"
+        path = subprocess.check_output(["systemctl", "--user", "show", unit, "-p", "ControlGroup", "--value"],
+                                       text=True, timeout=2).strip()
+        assert path.startswith("/") and path.endswith(unit)
+        return Path("/sys/fs/cgroup" + path)
+
+    def removed(self, group):
+        eventually(lambda: not group.exists() and not list(self.dir.glob(self.pattern)), 8)
+        state = subprocess.run(["systemctl", "--user", "is-active", group.name],
+                               text=True, capture_output=True, timeout=3)
+        assert state.stdout.strip() in {"inactive", "unknown"}, state.stdout
+
+    def kill(self):
+        self.process.kill()
+        self.process.wait(timeout=3)
+
+    def close(self):
+        if self.process and self.process.poll() is None:
+            self.process.terminate()
+            self.process.wait(timeout=12)
+
+
+def concurrent(fixture, token, stopped):
+    code = "public class solution{public static void main(String[] args){int x=4;System.out.println(x);}}"
+    job = "/jobs/" + str(uuid.uuid4())
+    operations = ("completion", "signature", "hover", "diagnostics", "codeaction", "definition", "references",
+                  "declaration", "documentHighlight", "typeDefinition", "documentSymbol", "prepareRename",
+                  "rename", "judge")
+    def semantic():
+        for operation in operations:
+            body = dict(language="JAVA", operation=operation, code=code, offset=code.index("x="))
+            if operation == "rename":
+                body["name"] = "count"
+            status, _ = fixture.http("/editor/analyze", body)
+            assert status == 200, (operation, status)
+        return len(operations)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        analysis = pool.submit(semantic)
+        assert fixture.http(job, dict(language="JAVA", code=code, stdin=""))[0] == 202
+        running = fixture.send(action="continue", token=token, seq=stopped["seq"])
+        def pause():
+            r = fixture.send(action="poll", token=token)
+            if r["state"] != "RUNNING":
+                return None
+            status, result = fixture.http("/debug", dict(action="pause", token=token, seq=running["seq"]))
+            return result if status == 200 else None
+        result = wait(fixture.send, token, eventually(pause, 3))
+        assert result["reason"] == "pause" and result["frames"][0]["line"] == 3, result
+        job_result = eventually(lambda: fixture.http(job)[1]["result"])
+        assert job_result["outcome"] == "OK" and job_result["stdout"] == "4\n"
+        print("Pause C: line 3; concurrent compilation and execution OK; semantic", analysis.result(), "/14")
+
+
+def check(fixture):
+    spin = next(c for c in oracle("adversarial") if c["id"] == "spin")
+    token, paused = fixture.begin(spin)
+    group = fixture.group()
+    limits = {name: (group / name).read_text().strip() for name in
+              ("memory.max", "memory.swap.max", "cpu.max", "pids.max")}
+    assert limits["memory.max"] == str(384*1024**2) and limits["memory.swap.max"] == "0"
+    quota, period = map(int, limits["cpu.max"].split())
+    assert quota == period and limits["pids.max"] == "48"
+    print("Cgroup", limits)
+    assert fixture.http("/debug", launch(spin))[0] == 429
+    assert fixture.http("/debug", {"action": "poll", "token": token}, auth=False)[0] == 403
+    for action in ("poll", "continue", "watch", "stop"):
+        assert fixture.http("/debug", {"action": action, "token": secrets.token_hex(32)})[0] == 404
+    assert fixture.http("/debug", dict(action="over", token=token, seq=1))[0] == 409
+    print("Foreign token 4/4 rejected; authentication 403; capacity 429; stale 409")
+    concurrent(fixture, token, paused)
+    fixture.send(action="stop", token=token)
+    fixture.removed(group)
+    fork = dict(language="C", code="#include <unistd.h>\nint main(){\n if(fork()<0) return 1;\n"
+                " for(;;) pause();\n}")
+    token, paused = fixture.begin(fork)
+    group = fixture.group()
+    fixture.send(action="continue", token=token, seq=paused["seq"])
+
+    def descendants():
+        pids = []
+        for pid in (group/"cgroup.procs").read_text().split():
+            try:
+                if Path(f"/proc/{pid}/comm").read_text().strip() == "program":
+                    pids.append(int(pid))
+            except FileNotFoundError:
+                pass
+        return pids if len(pids) == 2 else None
+    fds = []
+    try:
+        exited = select.poll()
+        for pid in eventually(descendants, 4):
+            fds.append(os.pidfd_open(pid))
+            exited.register(fds[-1], select.POLLIN)
+        fixture.send(action="stop", token=token)
+        fixture.removed(group)
+        assert len(exited.poll(0)) == 2
+        print("Parent and child exited (pidfd); unit inactive; capacity recovered")
+    finally:
+        for fd in fds:
+            os.close(fd)
+    java = dict(language="JAVA", code="public class solution { public static void main(String[] a){\n"
+                " int i=0;\n while(true) i=1-i;\n }}")
+    result = fixture.send(**launch(java))
+    eventually(lambda: list(fixture.dir.glob(fixture.pattern)))
+    time.sleep(.15)
+    group = fixture.group()
+    fixture.send(action="stop", token=result["token"])
+    fixture.removed(group)
+    print("Cancel during startup OK")
+    token, paused = fixture.begin(java)
+    group = fixture.group()
+    r = fixture.send(action="continue", token=token, seq=paused["seq"])
+    time.sleep(.2)
+    r = wait(fixture.send, token, fixture.send(action="pause", token=token, seq=r["seq"]))
+    assert r["reason"] == "pause" and r["frames"][0]["line"] == 3, r
+    fixture.send(action="continue", token=token, seq=r["seq"])
+    fixture.send(action="stop", token=token)
+    fixture.removed(group)
+    print("Pause Java: line 3; cancel during execution OK")
+    token, _ = fixture.begin(spin)
+    group = fixture.group()
+    eventually(lambda: not group.exists(), 20)
+    fixture.removed(group)
+    assert fixture.http("/debug", dict(action="poll", token=token))[0] == 404
+    print("Disconnected client expired; token and group removed")
+    for case, phase in ((spin, "paused"), (java, "running"), (java, "starting")):
+        if phase == "starting":
+            fixture.send(**launch(case))
+            eventually(lambda: list(fixture.dir.glob(fixture.pattern)))
+            time.sleep(.15)
+        else:
+            token, paused = fixture.begin(case)
+            if phase == "running":
+                fixture.send(action="continue", token=token, seq=paused["seq"])
+        group = fixture.group()
+        fixture.kill()
+        fixture.start()
+        fixture.removed(group)
+        print("SIGKILL and recovery OK:", phase)
+    token, _ = fixture.begin(spin)
+    group = fixture.group()
+    fixture.close()
+    fixture.removed(group)
+    print("Graceful shutdown OK, no remaining artifacts")
+
+
+if __name__ == "__main__":
+    fixture = Fixture()
+    try:
+        fixture.start()
+        check(fixture)
+    finally:
+        fixture.close()

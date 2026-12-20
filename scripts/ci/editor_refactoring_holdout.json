@@ -1,0 +1,122 @@
+[
+  {
+    "language": "JAVA",
+    "id": "nested-class",
+    "source": "class Outer{class «@Inner»{}} class Use{Outer.«Inner» x;}",
+    "name": "Core",
+    "kind": "class",
+    "prepare": "editable",
+    "rename": "apply",
+    "run": false
+  },
+  {
+    "language": "JAVA",
+    "id": "enum-type",
+    "source": "class X{enum «@Color»{RED} «Color» f(){return Color.RED;}}",
+    "name": "Shade",
+    "kind": "class",
+    "prepare": "editable",
+    "rename": "apply",
+    "run": false
+  },
+  {
+    "language": "JAVA",
+    "id": "method-reference",
+    "source": "class X{int «@value»(int v){return v;} int f(){java.util.function.IntUnaryOperator op=this::«value»; return op.applyAsInt(1);}}",
+    "name": "amount",
+    "kind": "method",
+    "prepare": "editable",
+    "rename": "apply",
+    "run": false
+  },
+  {
+    "language": "JAVA",
+    "id": "generic-method",
+    "source": "class X{<«@T»> «T» id(«T» v){return v;}}",
+    "name": "Value",
+    "kind": "typeParameter",
+    "prepare": "editable",
+    "rename": "apply",
+    "run": false
+  },
+  {
+    "language": "JAVA",
+    "id": "recursive",
+    "source": "class X{int «@fact»(int n){return n<=1?1:n*«fact»(n-1);}}",
+    "name": "factorial",
+    "kind": "method",
+    "prepare": "editable",
+    "rename": "apply",
+    "run": false
+  },
+  {
+    "language": "C",
+    "id": "typedef",
+    "source": "typedef int «@Score»; «Score» f(«Score» v){return v;}",
+    "name": "Points",
+    "kind": "class",
+    "prepare": "editable",
+    "rename": "apply",
+    "run": false
+  },
+  {
+    "language": "C",
+    "id": "enum-constant",
+    "source": "enum E{«@RED»}; enum E f(void){return «RED»;}",
+    "name": "CRIMSON",
+    "kind": "enumConstant",
+    "prepare": "editable",
+    "rename": "apply",
+    "run": false
+  },
+  {
+    "language": "CPP",
+    "id": "alias",
+    "source": "using «@Score» = int; «Score» f(«Score» v){return v;}",
+    "name": "Points",
+    "kind": "class",
+    "prepare": "editable",
+    "rename": "apply",
+    "run": false
+  },
+  {
+    "language": "CPP",
+    "id": "out-of-line-class",
+    "source": "struct «@X»{«X»(int);}; «X»::«X»(int){} «X» f(){return «X»(1);}",
+    "name": "Item",
+    "kind": "class",
+    "prepare": "editable",
+    "rename": "apply",
+    "run": false
+  },
+  {
+    "language": "CPP",
+    "id": "recursive",
+    "source": "int «@fact»(int n){return n<=1?1:n*«fact»(n-1);}",
+    "name": "factorial",
+    "kind": "function",
+    "prepare": "editable",
+    "rename": "apply",
+    "run": false
+  },
+  {
+    "language": "CPP",
+    "id": "template-specialization",
+    "source": "template<class T> struct A{T v;}; template<> struct A<int>{int «@value»;}; int f(A<int>x){return x.«value»;}",
+    "name": "amount",
+    "kind": "field",
+    "prepare": "editable",
+    "rename": "apply",
+    "run": false
+  },
+  {
+    "language": "JAVA",
+    "id": "record-reject",
+    "source": "record R(int «@value»){} class X{int f(R r){return r.«value»();}}",
+    "name": "amount",
+    "kind": "field",
+    "prepare": "not-editable",
+    "rename": "reject",
+    "run": false
+  }
+]

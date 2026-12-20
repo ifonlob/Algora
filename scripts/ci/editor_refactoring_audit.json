@@ -1,0 +1,122 @@
+[
+  {
+    "language": "JAVA",
+    "id": "ambiguous-null",
+    "source": "class X{void f(Integer i){} void f(String s){} void g(){@f(null);}}",
+    "name": "show",
+    "kind": "method",
+    "prepare": "not-editable",
+    "rename": "reject",
+    "run": false
+  },
+  {
+    "language": "JAVA",
+    "id": "lambda-param",
+    "source": "class X{int f(){java.util.function.IntUnaryOperator op=«@v»->«v»+1; return op.applyAsInt(1);}}",
+    "name": "amount",
+    "kind": "parameter",
+    "prepare": "editable",
+    "rename": "apply",
+    "run": false
+  },
+  {
+    "language": "JAVA",
+    "id": "varargs-param",
+    "source": "class X{int f(int «@v»... xs){return «v»[0]+xs.length;}}",
+    "name": "values",
+    "kind": "parameter",
+    "prepare": "editable",
+    "rename": "apply",
+    "run": false
+  },
+  {
+    "language": "JAVA",
+    "id": "static-import-external",
+    "source": "class X{void f(){System.out.@println(1);}}",
+    "name": "show",
+    "kind": "method",
+    "prepare": "not-editable",
+    "rename": "reject",
+    "run": false
+  },
+  {
+    "language": "C",
+    "id": "macro-argument",
+    "source": "#define TWICE(x) ((x)+(x))\nint f(int «@v»){return TWICE(«v»);}",
+    "name": "amount",
+    "kind": "parameter",
+    "prepare": "editable",
+    "rename": "apply",
+    "run": false
+  },
+  {
+    "language": "C",
+    "id": "function-pointer-typedef",
+    "source": "typedef int (*«@Fn»)(int); «Fn» f(«Fn» g){return g;}",
+    "name": "Callback",
+    "kind": "class",
+    "prepare": "editable",
+    "rename": "apply",
+    "run": false
+  },
+  {
+    "language": "CPP",
+    "id": "destructor",
+    "source": "struct X{~@X();};",
+    "name": "Item",
+    "kind": "constructor",
+    "prepare": "not-editable",
+    "rename": "reject",
+    "run": false
+  },
+  {
+    "language": "CPP",
+    "id": "operator-overload",
+    "source": "struct X{bool «@operator»==(const X&) const;};",
+    "name": "equals",
+    "kind": "method",
+    "prepare": "not-editable",
+    "rename": "reject",
+    "run": false
+  },
+  {
+    "language": "CPP",
+    "id": "structured-binding",
+    "source": "int f(){int a=1,b=2; auto [x,«@y»]=std::pair{a,b}; return x+«y»;}",
+    "name": "second",
+    "kind": "variable",
+    "prepare": "not-editable",
+    "rename": "reject",
+    "run": false
+  },
+  {
+    "language": "JAVA",
+    "id": "unicode-surrogate",
+    "source": "class X{int «@count»; int f(){/*😀😀*/return «count»;}}",
+    "name": "total",
+    "kind": "field",
+    "prepare": "editable",
+    "rename": "apply",
+    "run": false
+  },
+  {
+    "language": "CPP",
+    "id": "macro-call",
+    "source": "int run(){return 1;}\n#define RUN() run()\nint f(){return @RUN();}",
+    "name": "go",
+    "kind": "macro",
+    "prepare": "not-editable",
+    "rename": "reject",
+    "run": false
+  },
+  {
+    "language": "JAVA",
+    "id": "exact-duplicate-collision",
+    "source": "class X{void «@f»(int i){} void g(int i){} void h(){«f»(1);g(2);}}",
+    "name": "g",
+    "kind": "method",
+    "prepare": "editable",
+    "rename": "reject",
+    "run": false
+  }
+]

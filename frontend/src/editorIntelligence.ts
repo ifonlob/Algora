@@ -314,6 +314,7 @@ export function editorIntelligence(language: Language, mode: EditorMode, automat
         if (update.docChanged || !this.queryingOutline &&
             !update.transactions.some(transaction => transaction.isUserEvent(navigationEvent))) show();
         if (mode === 'full') {
+          this.signatureController?.abort();
           this.signatureVersion++;
           window.clearTimeout(this.signatureTimer);
           this.signatureTimer = undefined;
@@ -329,6 +330,7 @@ export function editorIntelligence(language: Language, mode: EditorMode, automat
         }
       }
       if (update.transactions.some(transaction => transaction.effects.some(effect => effect.is(dismissSignature)))) {
+        this.signatureController?.abort();
         this.dismissedOpen = signatureAnchor(update.state);
         this.signatureVersion++;
         window.clearTimeout(this.signatureTimer);
@@ -360,10 +362,6 @@ export function editorIntelligence(language: Language, mode: EditorMode, automat
       this.quickFixDoc = doc;
       quickfixReport({ kind: 'pending' });
       try {
-        if (controller.signal.aborted || this.view.state.doc !== doc) {
-          if (this.quickFixController === controller) quickfixReport({ kind: 'idle' });
-          return;
-        }
         const payload = await analyzePayload(language, code, 0, 'codeaction', controller.signal);
         const actions = readCodeActions(payload, code);
         if (controller.signal.aborted || this.view.state.doc !== doc) {
@@ -403,10 +401,6 @@ export function editorIntelligence(language: Language, mode: EditorMode, automat
       this.judgeDoc = doc;
       judgeReport({ kind: 'pending' });
       try {
-        if (controller.signal.aborted || this.view.state.doc !== doc) {
-          if (this.judgeController === controller) judgeReport({ kind: 'idle' });
-          return;
-        }
         const payload = await navigationPayload(language, code, 0, 'judge', controller.signal);
         if (controller.signal.aborted || this.view.state.doc !== doc) return;
         const findings = readJudgeFindings(payload, code);
@@ -697,6 +691,7 @@ export function editorIntelligence(language: Language, mode: EditorMode, automat
       return fallback;
     }
     try {
+      if (context.aborted || controller.signal.aborted || !matches(view, snapshot)) return null;
       const items = await analyze(language, code, pos, 'completion', controller.signal);
       if (context.aborted || controller.signal.aborted || !matches(view, snapshot)) return null;
       suspendedUntil = 0;

@@ -108,6 +108,7 @@ export function editorDiagnostics(automatic: boolean,
 
     update(update: ViewUpdate) {
       if (!update.docChanged) return;
+      this.controller?.abort();
       this.analyzed = undefined;
       window.clearTimeout(this.timer);
       this.timer = undefined;

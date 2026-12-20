@@ -180,6 +180,7 @@ export function editorHover(automatic: boolean,
     update(update: ViewUpdate) {
       if (update.docChanged) this.cache.clear();
       if (update.docChanged || !update.startState.selection.eq(update.state.selection)) {
+        this.controller?.abort();
         this.target = undefined;
         this.manual = false;
         this.dismissed = undefined;
@@ -253,6 +254,7 @@ export function editorHover(automatic: boolean,
     close() {
       const shown = this.view.state.field(activeHover, false);
       if (!shown && !this.target) return false;
+      this.controller?.abort();
       const active = !!(shown || this.timer !== undefined || this.running || this.manual);
       this.dismissed = this.target?.from ?? shown?.pos;
       this.target = undefined;

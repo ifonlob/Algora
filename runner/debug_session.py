@@ -209,25 +209,28 @@ class Session:
         unit = self.sandbox.unit_name(identifier)
         prefix = f"{self.sandbox.job_prefix}{identifier}-"
         result = "UNAVAILABLE"
-        work = None
         try:
             work = Path(tempfile.mkdtemp(prefix=prefix, dir=self.sandbox.runtime))
+            self.cleanup_failed = True
+            retired = True
             try:
                 (work / FILES[self.language]).write_bytes(self.code.encode())
                 (work / "stdin").write_bytes(self.stdin.encode())
                 cmd = self.sandbox.command(work, unit, self.language, debug=True)
                 with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                       stderr=subprocess.DEVNULL, pass_fds=self.sandbox.launcher_fds) as proc:
-                    self.cleanup_failed = True
+                    retired = False
                     try:
-                        result = self.drive(proc)
+                        if not self.cancel.is_set():
+                            self.sandbox.allow_debug(unit, proc)
+                            result = self.drive(proc)
                     finally:
-                        if proc.poll() is None:
-                            self.sandbox.stop(unit, proc, verify=True)
-                        self.cleanup_failed = False
+                        self.sandbox.stop(unit, proc, verify=True)
+                        retired = True
             finally:
-                if not self.cleanup_failed:
+                if retired:
                     shutil.rmtree(work)
+                    self.cleanup_failed = False
         except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError, subprocess.SubprocessError):
             result = "UNAVAILABLE"
         finally:
@@ -312,14 +315,15 @@ class Session:
         require(all(isinstance(v, str) for v in output.values()))
         if sum(len(v.encode()) for v in output.values()) > 65536:
             return "OUTPUT_LIMIT"
-        self.output = output
         if kind in TERMINAL:
+            self.output = output
             return kind
         frames = snapshot(event["frames"], self.lines)
         require(frames)
-        self.pending = None
         if kind == "breakpoint":
             require(frames[0]["line"] in self.points)
+        self.pending = None
+        self.output = output
         if kind == "breakpoint" and self.state != "PAUSING" and self.sent == "continue":
             cond = self.points.get(frames[0]["line"])
             if cond:

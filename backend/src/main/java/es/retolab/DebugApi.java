@@ -48,10 +48,19 @@ class DebugApi {
             case "pause" -> q.size() == 3;
             case "over", "into", "out", "continue" ->
                     q.size() == 3 || q.size() == 4 && points(q.path("breakpoints"));
-            case "watch" -> q.size() == 5 && q.path("frame").isInt() && q.path("expressions").isArray()
-                    && q.get("expressions").size() <= 12;
+            case "watch" -> q.size() == 5 && q.path("frame").isInt()
+                    && q.get("frame").intValue() >= 0 && q.get("frame").intValue() < 24
+                    && expressions(q.path("expressions"));
             default -> false;
         };
+    }
+
+    private static boolean expressions(JsonNode items) {
+        if (!items.isArray() || items.size() > 12) return false;
+        for (var item : items) {
+            if (!item.isTextual() || item.textValue().length() > 120) return false;
+        }
+        return true;
     }
 
     private static boolean source(JsonNode text) {

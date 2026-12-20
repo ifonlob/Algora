@@ -37,6 +37,42 @@ class Safety(unittest.TestCase):
             self.assertTrue(session.cleanup_failed)
             self.assertTrue(list(Path(root).glob("fixture-*")))
 
+    def test_removal_failure_after_launcher_exit_is_not_a_success(self):
+        with tempfile.TemporaryDirectory() as root:
+            sandbox = Mock(runtime=Path(root), job_prefix="fixture-", launcher_fds=())
+            session = Session(sandbox, self.base, {})
+            session.cancel.set()
+            with patch("subprocess.Popen") as popen, patch("shutil.rmtree", side_effect=OSError()):
+                proc = popen.return_value.__enter__.return_value
+                proc.poll.return_value = 0
+                session.worker()
+            sandbox.stop.assert_called_once_with(sandbox.unit_name.return_value, proc, verify=True)
+            self.assertEqual(session.state, "UNAVAILABLE")
+            self.assertTrue(session.cleanup_failed)
+
+    def test_bad_event_does_not_publish_partial_data(self):
+        session = Session(None, self.base, {})
+        with self.assertRaises(ValueError):
+            session.receive(dict(event="entry", turn=0, stdout="discard", frames=[]))
+        self.assertEqual(session.output["stdout"], "")
+
+    def test_missing_or_unlimited_controller_refuses_launch(self):
+        from server import Sandbox
+        with tempfile.TemporaryDirectory() as root:
+            group = Path(root)
+            for name, value in (("memory.max", "402653184"), ("memory.swap.max", "0"),
+                                ("cpu.max", "100000 100000"), ("pids.max", "48")):
+                (group / name).write_text(value)
+            self.assertTrue(Sandbox.debug_limits(group))
+            for name in ("cpu.max", "memory.max", "memory.swap.max", "pids.max"):
+                path = group / name
+                original = path.read_text()
+                path.write_text("max")
+                self.assertFalse(Sandbox.debug_limits(group))
+                path.unlink()
+                self.assertFalse(Sandbox.debug_limits(group))
+                path.write_text(original)
+
     def test_only_snapshot_operations(self):
         frame = {"locals": [{"name": "a", "type": "int[]", "value": "2",
                              "children": [{"name": "[0]", "type": "int", "value": "4"}]}],

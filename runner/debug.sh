@@ -1,6 +1,9 @@
 #!/bin/sh
 # Only run inside the session's bwrap namespace.
 set -eu
+# The supervisor verifies the effective cgroup before allowing the compiler to read source.
+IFS= read -r gate
+[ "$gate" = GO ] || exit 1
 fail() {
     printf 'COMPILE_ERROR\n'
     exec /bin/cat /work/build.log

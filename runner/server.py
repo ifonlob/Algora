@@ -220,6 +220,30 @@ class Sandbox:
         ]
 
     @staticmethod
+    def debug_limits(group):
+        try:
+            quota, period = map(int, (group / "cpu.max").read_text().split())
+            return (0 < quota <= period
+                    and int((group / "memory.max").read_text()) == MEMORY_MIB * 1024**2
+                    and int((group / "memory.swap.max").read_text()) == 0
+                    and int((group / "pids.max").read_text()) == TASK_LIMIT)
+        except (OSError, ValueError):
+            return False
+
+    def allow_debug(self, unit, process):
+        deadline = time.monotonic() + 2
+        while process.poll() is None and time.monotonic() < deadline:
+            group = self.accounting(unit)
+            if group and group.name == unit and group.resolve().is_relative_to("/sys/fs/cgroup"):
+                if self.debug_limits(group):
+                    process.stdin.write(b"GO\n")
+                    process.stdin.flush()
+                    return
+                break
+            time.sleep(.025)
+        raise OSError("No se confirmaron los límites del depurador")
+
+    @staticmethod
     def stop(unit, process, *, verify=False):
         try:
             if verify:

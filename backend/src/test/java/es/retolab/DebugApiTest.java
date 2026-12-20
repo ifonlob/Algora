@@ -14,6 +14,8 @@ class DebugApiTest {
         var api = new DebugApi(runner, json);
         for (String request : new String[]{
                 "{\"action\":\"poll\"}", "{\"action\":\"attach\",\"pid\":1}",
+                "{\"action\":\"watch\",\"token\":\"" + "0".repeat(64) + "\",\"seq\":1,\"frame\":0,\"expressions\":[{}]}",
+                "{\"action\":\"watch\",\"token\":\"" + "0".repeat(64) + "\",\"seq\":1,\"frame\":0,\"expressions\":[\"" + "a".repeat(121) + "\"]}",
                 "{\"action\":\"start\",\"language\":\"C\",\"code\":\"x\",\"stdin\":\"\",\"breakpoints\":{},\"flags\":\"-O3\"}",
                 "{\"action\":\"over\",\"token\":\"" + "0".repeat(64) + "\"}"}) {
             Api failure = assertThrows(Api.class, () -> api.debug(json.readTree(request)));

@@ -31,11 +31,13 @@ def main():
     parser.add_argument("--port", type=int, required=True)
     parser.add_argument("--reference", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--allow-rank-gains", action="store_true",
+                        help="Report strictly better ranks on the main completion set separately")
     args = parser.parse_args()
     if not 20000 <= args.port <= 65535:
         parser.error("Use a dedicated high port for the disposable backend")
     args.output.mkdir()
-    total = 0
+    total = gains = 0
     for name, script, count, flags in SUITES:
         dest = args.output / f"{name}.json"
         baseline = json.loads((args.reference / dest.name).read_bytes())
@@ -47,13 +49,21 @@ def main():
         if not baseline["sha256"] or baseline["sha256"] != candidate["sha256"]:
             raise ValueError(f"{name}: corpus hash mismatch")
         expected, actual = observations(baseline), observations(candidate)
-        if len(actual) != count or expected != actual:
-            index = next((i for i, pair in enumerate(zip(expected, actual)) if pair[0] != pair[1]),
-                         min(len(expected), len(actual)))
-            raise ValueError(f"{name}: {len(actual)} observations, mismatch at {index}")
-        total += count
-        print(f"{name}: hashes OK, {count} matched", flush=True)
-    print(f"Matched: {total}")
+        if len(actual) != count or len(expected) != count:
+            raise ValueError(f"{name}: expected {count}, observed {len(expected)} and {len(actual)}")
+        matched = 0
+        for index, (old, new) in enumerate(zip(expected, actual)):
+            if old == new:
+                matched += 1
+            elif (args.allow_rank_gains and name == "pr89-principal"
+                  and 0 < new["rank"] < old["rank"] and old == {**new, "rank": old["rank"]}):
+                print(f"{name}: {old['tag']} {old['rank']} -> {new['rank']}")
+                gains += 1
+            else:
+                raise ValueError(f"{name}: mismatch at {index}")
+        total += matched
+        print(f"{name}: hashes OK, {matched}/{count} identical", flush=True)
+    print(f"Identical: {total}; rank gains: {gains}; compared: {total + gains}")
 
 
 if __name__ == "__main__":

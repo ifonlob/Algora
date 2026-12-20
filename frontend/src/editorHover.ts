@@ -157,7 +157,7 @@ function renderHover(view: EditorView, symbol: HoverSymbol, manual: boolean, clo
   return { dom, mount() { if (manual) dom.focus({ preventScroll: true }); } };
 }
 
-export function editorHover(automatic: boolean, busy: (view: EditorView) => boolean,
+export function editorHover(automatic: boolean,
   request: (code: string, offset: number, signal: AbortSignal) => Promise<unknown>,
   notice: (message?: string, pending?: true) => void) {
   const plugin = ViewPlugin.fromClass(class {
@@ -180,6 +180,7 @@ export function editorHover(automatic: boolean, busy: (view: EditorView) => bool
     update(update: ViewUpdate) {
       if (update.docChanged) this.cache.clear();
       if (update.docChanged || !update.startState.selection.eq(update.state.selection)) {
+        this.controller?.abort();
         this.target = undefined;
         this.manual = false;
         this.dismissed = undefined;
@@ -253,6 +254,7 @@ export function editorHover(automatic: boolean, busy: (view: EditorView) => bool
     close() {
       const shown = this.view.state.field(activeHover, false);
       if (!shown && !this.target) return false;
+      this.controller?.abort();
       const active = !!(shown || this.timer !== undefined || this.running || this.manual);
       this.dismissed = this.target?.from ?? shown?.pos;
       this.target = undefined;
@@ -277,7 +279,7 @@ export function editorHover(automatic: boolean, busy: (view: EditorView) => bool
       this.timer = window.setTimeout(() => {
         this.timer = undefined;
         if (range !== this.target) return;
-        if (this.running || busy(this.view)) {
+        if (this.running) {
           this.schedule(range, 130, retries);
           return;
         }
@@ -335,6 +337,5 @@ export function editorHover(automatic: boolean, busy: (view: EditorView) => bool
     extensions: [activeHover, plugin],
     activate: (view: EditorView) => view.plugin(plugin)?.activate(),
     close: (view: EditorView) => view.plugin(plugin)?.close() ?? false,
-    running: (view: EditorView) => view.plugin(plugin)?.running,
   };
 }

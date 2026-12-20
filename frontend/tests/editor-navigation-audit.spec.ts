@@ -81,6 +81,35 @@ test('cerrar estructura cancela la petición pendiente y descarta su ruta', asyn
   } finally { release(); }
 });
 
+for (const colorScheme of ['light', 'dark'] as const) {
+  test(`Estructura permite cancelar con Escape y no roba el foco al terminar · ${colorScheme}`, async ({ page }) => {
+    await page.emulateMedia({ colorScheme });
+    const editor = page.getByRole('textbox', { name: 'Código Java', exact: true });
+    await editor.fill('class Pending {}');
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    await page.route('**/editor/analyze', async route => {
+      await held;
+      await route.fulfill({ json: [] }).catch(() => undefined);
+    });
+    const toggle = page.getByRole('button', { name: 'Estructura', exact: true });
+    const close = page.getByRole('button', { name: 'Cerrar estructura' });
+    try {
+      await toggle.click();
+      await expect(close).toBeFocused({ timeout: 1500 });
+      await page.keyboard.press('Escape');
+      await expect(toggle).toBeFocused();
+      await toggle.click();
+      await expect(close).toBeFocused();
+      await editor.focus();
+    } finally {
+      release();
+    }
+    await expect(page.getByRole('status').filter({ hasText: 'No se encontraron símbolos' })).toBeVisible();
+    await expect(editor).toBeFocused();
+  });
+}
+
 test('la edición sigue disponible durante una definición Java en frío', async ({ page, request }) => {
   const native = await request.post('/api/v1/editor/analyze', {
     headers: { 'X-RetoLab': '1' }, data: { language: 'C', operation: 'documentSymbol', code: 'int n;', offset: 0 },

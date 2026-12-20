@@ -76,6 +76,26 @@ test('un programa válido no recibe restricciones del juez', async ({ page }) =>
   await expect(panel.getByText(/No se encontraron restricciones/)).toBeVisible();
 });
 
+test('salir del editor cancela la consulta pendiente del juez', async ({ page }) => {
+  await open(page);
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  await page.route('**/editor/analyze', async route => {
+    await held;
+    await route.fulfill({ json: [] }).catch(() => undefined);
+  });
+  const started = page.waitForRequest(r => r.url().endsWith('/editor/analyze') && r.postDataJSON().operation === 'judge');
+  await consult(page);
+  const request = await started;
+  const failed = page.waitForEvent('requestfailed', { predicate: r => r === request, timeout: 2500 });
+  try {
+    await page.evaluate(() => { location.hash = '#/catalogo'; });
+    await failed;
+  } finally {
+    release();
+  }
+});
+
 test('una respuesta obsoleta del juez no se muestra como resultado', async ({ page }) => {
   await open(page);
   const editor = page.getByRole('textbox', { name: 'Código Java', exact: true });

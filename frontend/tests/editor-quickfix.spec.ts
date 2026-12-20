@@ -70,6 +70,34 @@ function coutAction(body: { code: string }) {
     edits: [{ from, to: from + 4, insert: 'std::cout' }] }];
 }
 
+test('diagnósticos ya vencidos toman el turno sin otro temporizador tras una corrección', {
+  tag: '@sin-runner',
+}, async ({ page }) => {
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  const order: string[] = [];
+  await setup(page, async route => {
+    const body = route.request().postDataJSON();
+    if (body.code.includes('cout')) {
+      order.push(body.operation);
+      if (body.operation === 'codeaction') await held;
+    }
+    await route.fulfill({ json: body.operation === 'codeaction' ? coutAction(body) : [] });
+  });
+  await page.clock.install();
+  const editor = await open(page);
+  try {
+    await editor.fill('#include <iostream>\nint f(){ cout << 1; }');
+    await editor.press('Control+.');
+    await expect.poll(() => order).toEqual(['codeaction']);
+    await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now() + 1500)));
+    expect(order).toEqual(['codeaction']);
+    release();
+    await expect.poll(() => order, { timeout: 2000 }).toEqual(['codeaction', 'diagnostics']);
+    await expect(page.getByRole('status').filter({ hasText: '1 corrección disponible.' })).toBeVisible();
+  } finally { release(); }
+});
+
 test('Ctrl+. abre la vista previa, aplica atómicamente y se deshace', { tag: '@sin-runner' }, async ({ page }) => {
   await setup(page, async route => {
     const body = route.request().postDataJSON();

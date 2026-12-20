@@ -6,6 +6,19 @@ from editor_analysis import C17_HEADERS
 
 
 class NativeDocumentTest(unittest.TestCase):
+    def test_completion_prefers_existing_symbols_over_header_insertions_stably(self):
+        document = NativeDocument("val", "solution.c")
+        start = {"line": 0, "character": 0}
+        span = {"start": start, "end": {"line": 0, "character": 3}}
+        items = [{"label": label, "textEdit": {"range": span, "newText": label}}
+                 for label in ("VAL_ONE", "value", "VAL_TWO", "valid")]
+        for item in items[::2]:
+            item["additionalTextEdits"] = [{"range": {"start": start, "end": start},
+                                           "newText": "#include <stdint.h>\n"}]
+        result = document.completion(items, C17_HEADERS)
+        self.assertEqual([entry["label"] for entry in result], ["value", "valid", "VAL_ONE", "VAL_TWO"])
+        self.assertEqual(result[-1]["additional"][0]["insert"], "#include <stdint.h>\n")
+
     def test_positions_count_utf16_code_units(self):
         document = NativeDocument("/*😀*/\nvalue", "solution.cpp")
         self.assertEqual(document.position(9), {"line": 1, "character": 2})

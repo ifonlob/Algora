@@ -90,7 +90,7 @@ const diagnosticContext = Facet.define<object, object | undefined>({ combine: va
 const idle: DiagnosticReport = { kind: 'idle' };
 const pending: DiagnosticReport = { kind: 'pending' };
 
-export function editorDiagnostics(automatic: boolean, busy: (view: EditorView) => boolean,
+export function editorDiagnostics(automatic: boolean,
   request: (code: string, signal: AbortSignal) => Promise<EditorDiagnostic[]>,
   report: (value: DiagnosticReport) => void) {
   const context = {};
@@ -108,6 +108,7 @@ export function editorDiagnostics(automatic: boolean, busy: (view: EditorView) =
 
     update(update: ViewUpdate) {
       if (!update.docChanged) return;
+      this.controller?.abort();
       this.analyzed = undefined;
       window.clearTimeout(this.timer);
       this.timer = undefined;
@@ -145,7 +146,7 @@ export function editorDiagnostics(automatic: boolean, busy: (view: EditorView) =
       window.clearTimeout(this.timer);
       this.timer = window.setTimeout(() => {
         this.timer = undefined;
-        if (this.running || busy(this.view)) {
+        if (this.running) {
           this.schedule(130, retries);
           return;
         }
@@ -194,6 +195,5 @@ export function editorDiagnostics(automatic: boolean, busy: (view: EditorView) =
     ],
     start: (view: EditorView) => view.plugin(plugin)?.start(),
     cancel: (view: EditorView) => view.plugin(plugin)?.cancel(),
-    running: (view: EditorView) => view.plugin(plugin)?.running,
   };
 }

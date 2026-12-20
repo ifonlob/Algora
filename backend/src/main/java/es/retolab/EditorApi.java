@@ -7,6 +7,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.Iterator;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.Semaphore;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
@@ -22,6 +23,8 @@ class EditorApi {
     private static final int SOURCE_LIMIT = 65536;
     private final SandboxRunner runner;
     private final ObjectMapper json;
+    // Mirror the runner's single semantic slot before opening a loopback connection.
+    private final Semaphore analysis = new Semaphore(1);
 
     EditorApi(SandboxRunner runner, ObjectMapper json) {
         this.runner = runner;
@@ -43,7 +46,16 @@ class EditorApi {
             throw Api.invalid("La consulta del editor no tiene el formato permitido.");
         }
         try {
-            JsonNode result = json.readTree(runner.analyzeEditor(json.writeValueAsString(query)));
+            if (!analysis.tryAcquire()) {
+                throw Api.busy("El análisis del editor está ocupado. Vuelve a intentarlo.");
+            }
+            byte[] response;
+            try {
+                response = runner.analyzeEditor(json.writeValueAsString(query));
+            } finally {
+                analysis.release();
+            }
+            JsonNode result = json.readTree(response);
             if (result != null) {
                 if (query.operation().equals("prepareRename") && validPrepare(result, code)) {
                     return result;

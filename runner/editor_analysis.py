@@ -299,7 +299,9 @@ class NativeDocument:
                           "info": documentation(item.get("documentation")), "additional": additional})
             if len(found) == MAX_RESULTS:
                 break
-        return found
+        # A cold standard-library index can put dozens of auto-imports before
+        # in-scope symbols. Preserve clangd's order within each edit cost.
+        return sorted(found, key=lambda proposal: bool(proposal["additional"]))
 
     @staticmethod
     def is_header_insertion(edit, headers):
@@ -787,7 +789,8 @@ class EditorAnalysis:
                 "--setenv", "LD_LIBRARY_PATH", "/jdk/lib",
                 "--ro-bind", str(JAVA_SOURCE), "/JavaAnalysis.java",
                 "--remount-ro", "/", "--", "/jdk/bin/java", "-Xmx192m",
-                "-XX:+UseSerialGC", "-XX:ActiveProcessorCount=1", "/JavaAnalysis.java",
+                "-XX:+UseSerialGC", "-XX:ActiveProcessorCount=1",
+                "-XX:TieredStopAtLevel=1", "-XX:CICompilerCount=1", "/JavaAnalysis.java",
             ]
         else:
             if self.clangd is None:

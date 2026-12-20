@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
-from editor_analysis import EditorAnalysis, OPERATIONS, lone_carriage_return, utf16
+from editor_analysis import EditorAnalysis, OPERATIONS, lone_carriage_return
 from debug_session import Debugger
 
 SOURCE_LIMIT = 65536
@@ -442,6 +442,15 @@ class RunnerServer(ThreadingHTTPServer):
         self.debugger.reap()
 
 
+def valid_editor_offset(code, offset):
+    """Match the API: UTF-16 boundaries cannot split CRLF or surrogate pairs."""
+    data = code.encode("utf-16-le")
+    pos = offset * 2
+    return (0 <= pos <= len(data)
+            and not (pos and data[pos - 2:pos] == b"\r\x00")
+            and not (pos < len(data) and 0xDC <= data[pos + 1] <= 0xDF))
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "AlgoraRunner"
 
@@ -497,7 +506,7 @@ class Handler(BaseHTTPRequestHandler):
                 if (set(body) != {"language", "code", "stdin"} or language not in SOURCES
                         or max(len(code), len(stdin)) > SOURCE_LIMIT):
                     return self.reply(400, {})
-            except (ValueError, KeyError, TypeError, AttributeError):
+            except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
                 return self.reply(400, {})
             if language not in runner.sandbox.profiles:
                 return self.reply(503, {})
@@ -529,9 +538,9 @@ class Handler(BaseHTTPRequestHandler):
                     or operation != "rename" and name is not None
                     or not isinstance(code, str) or "\0" in code or lone_carriage_return(code)
                     or len(code.encode()) > SOURCE_LIMIT
-                    or not 0 <= offset <= utf16(code)):
+                    or not valid_editor_offset(code, offset)):
                 return self.reply(400, {})
-        except (ValueError, KeyError, TypeError):
+        except (ValueError, KeyError, TypeError, RecursionError):
             return self.reply(400, {})
         analyzer = self.server.analyzer
         if not analyzer.slot.acquire(blocking=False):

@@ -160,8 +160,8 @@ test('diagnósticos agrupa ediciones rápidas e ignora el resultado del document
       const panel = page.getByRole('region', { name: 'Problemas', exact: true });
       await editor.fill('class A { int n = intermedio; }');
       await editor.fill('class A { /*😀*/ int n = último; }');
+      await expect(panel.getByText('<img src=x> Error más reciente')).toBeVisible({ timeout: 4000 });
       release();
-      await expect(panel.getByText('<img src=x> Error más reciente')).toBeVisible();
       await expect(panel.locator('img')).toHaveCount(0);
       await expect(panel.getByText('Mensaje obsoleto')).toHaveCount(0);
       expect(analyzed.some(code => code.includes('intermedio'))).toBe(false);
@@ -318,10 +318,11 @@ test('descarta firmas de snapshots anteriores y mantiene Escape durante la edici
     await editor.fill('class A { void f(){ outer(');
     await first;
     const next = page.waitForRequest(request => request.url().endsWith('/editor/analyze')
-      && request.postDataJSON().operation === 'signature' && request.postDataJSON().code.includes('inner(1,'));
+      && request.postDataJSON().operation === 'signature' && request.postDataJSON().code.includes('inner(1,'),
+    { timeout: 4000 });
     await page.keyboard.insertText('inner(1,');
-    release();
     await next;
+    release();
     await expect(help).toHaveCount(0);
     releaseCurrent();
     await expect(help).toContainText('inner(');
@@ -408,11 +409,11 @@ test('ignora resultados obsoletos al editar y vuelve a analizar con la opción a
     await hover;
     const diagnostics = page.waitForResponse(response => response.url().endsWith('/editor/analyze')
       && response.request().postDataJSON().operation === 'diagnostics'
-      && response.request().postDataJSON().code === `${code}n`);
+      && response.request().postDataJSON().code === `${code}n`, { timeout: 4000 });
     await editor.press('End');
     await page.keyboard.insertText('n');
-    release();
     await diagnostics;
+    release();
     await expect(page.getByText('Resultado obsoleto')).toHaveCount(0);
   } finally { release(); }
 });
@@ -517,6 +518,23 @@ test('Escape cancela los placeholders y Tab vuelve a indentar', { tag: '@sin-run
   await editor.press('Tab');
   await expect.poll(() => editor.evaluate(element => /^\s+\/\//.test(element.textContent ?? ''))).toBe(true);
 });
+
+for (const colorScheme of ['light', 'dark'] as const) {
+  test(`el panel de problemas deja espacio para escribir a 320 px · ${colorScheme}`, { tag: '@sin-runner' }, async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 568 });
+    await page.emulateMedia({ colorScheme });
+    await setup(page, route => route.fulfill({ json: [] }));
+    const editor = await open(page, 'full');
+    await editor.press('Alt+Shift+d');
+    await expect(page.getByText('No se encontraron diagnósticos.')).toBeVisible();
+    const height = await page.locator('.cm-editor').evaluate(element => element.clientHeight);
+    expect(height).toBeGreaterThanOrEqual(100);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+    await editor.press('End');
+    await editor.press('x');
+    await expect(editor).toContainText('prix');
+  });
+}
 
 test('mantiene el editor accesible en móvil y usa el analizador del lenguaje seleccionado', { tag: '@sin-runner' }, async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 800 });

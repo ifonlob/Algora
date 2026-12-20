@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useState } from 'react';
 
-export class ApiError extends Error {
-  constructor(message: string, readonly status: number, readonly code?: string) { super(message); }
-}
+import { ApiError } from './apiError';
+import { EditorQueue } from './editorQueue';
+export { ApiError };
+
+const editor = new EditorQueue();
 
 export async function api<T>(path: string, options: {
   method?: string; data?: unknown; generation?: string; preferencesVersion?: string; signal?: AbortSignal;
@@ -11,13 +13,19 @@ export async function api<T>(path: string, options: {
   if (options.generation) headers['X-RetoLab-Workspace'] = options.generation;
   if (options.preferencesVersion) headers['X-RetoLab-Preferences-Version'] = options.preferencesVersion;
   if (options.data !== undefined) headers['Content-Type'] = 'application/json';
-  const response = await fetch(`/api/v1${path}`, {
-    method: options.method ?? 'GET',
-    headers,
-    body: options.data === undefined ? undefined : JSON.stringify(options.data),
-    signal: options.signal,
-    cache: 'no-store',
-  });
+  const body = options.data === undefined ? undefined : JSON.stringify(options.data);
+  const method = options.method ?? 'GET';
+  const send = (signal?: AbortSignal) => request<T>(path, { method, headers, body, signal, cache: 'no-store' });
+  if (path === '/editor/analyze' && method === 'POST' && options.signal && body) {
+    const operation = (options.data as { operation?: string } | null)?.operation;
+    return editor.submit(JSON.stringify(headers) + body, operation === 'diagnostics' || operation === 'hover',
+      options.signal, send) as Promise<T>;
+  }
+  return send(options.signal);
+}
+
+async function request<T>(path: string, init: RequestInit): Promise<T> {
+  const response = await fetch(`/api/v1${path}`, init);
   if (!response.ok) {
     const problem = await response.json().catch(() => null);
     throw new ApiError(problem?.detail ?? 'Algora no respondió. Comprueba la conexión y vuelve a intentarlo.',

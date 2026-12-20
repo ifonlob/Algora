@@ -36,7 +36,8 @@ for mode in fetch push; do
     authorized_url "$urls"
 done
 task_branch() {
-    [[ $1 =~ ^(feature|fix|refactor|docs|test|ci|release|hotfix)/[a-z0-9][a-z0-9-]*$ ]] ||
+    [[ $1 =~ ^(feature|fix|refactor|docs|test|ci|release|hotfix)/[a-z0-9][a-z0-9-]*$ ||
+       $1 =~ ^release/v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] ||
         fail 'Usa tipo/descripcion-en-minusculas (véase la guía).'
     git check-ref-format --branch "$1" >/dev/null
 }

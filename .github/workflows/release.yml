@@ -16,6 +16,7 @@ on:
       - 'scripts/ci/publication.py'
       - 'docs/distribucion.md'
       - 'docs/editor-semantico.md'
+      - 'docs/depurador.md'
       - 'docs/THIRD-PARTY-NOTICES.md'
       - 'CHANGELOG.md'
       - 'LICENSE'

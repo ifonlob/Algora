@@ -77,6 +77,8 @@ check)
     python3 -m unittest discover -s runner
     bash -n scripts/task
     sh -n runner/sandbox.sh
+    sh -n runner/debug.sh
+    sha256sum -c scripts/ci/debug.sha256
     ;;
 pr|ci|review|ready|attempt)
     branch=$(git symbolic-ref --quiet --short HEAD) || fail 'HEAD no está asociado a una rama.'

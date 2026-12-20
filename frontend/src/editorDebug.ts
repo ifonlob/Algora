@@ -56,19 +56,22 @@ class Breakpoint extends GutterMarker {
   }
 }
 const dot = new Breakpoint();
-const marks = StateEffect.define<{ points: number[]; line?: number }>();
+const marks = StateEffect.define<{ points: number[]; line?: number; selected?: number }>();
 const positions = StateField.define({
   create: () => ({ dots: RangeSet.empty as RangeSet<GutterMarker>, lines: Decoration.none }),
   update(value, transaction) {
     if (transaction.docChanged) return { dots: RangeSet.empty, lines: Decoration.none };
     for (const effect of transaction.effects) {
       if (!effect.is(marks)) continue;
-      const { points, line } = effect.value;
+      const { points, line, selected } = effect.value;
       const doc = transaction.newDoc;
       const dots = RangeSet.of(points.filter(n => n <= doc.lines).map(n => dot.range(doc.line(n).from)), true);
-      const lines = line && line <= doc.lines
-        ? Decoration.set([Decoration.line({ class: 'cm-debug-current' }).range(doc.line(line).from)])
-        : Decoration.none;
+      const ranges = [];
+      if (line && line <= doc.lines)
+        ranges.push(Decoration.line({ class: 'cm-debug-current' }).range(doc.line(line).from));
+      if (selected && selected !== line && selected <= doc.lines)
+        ranges.push(Decoration.line({ class: 'cm-debug-frame' }).range(doc.line(selected).from));
+      const lines = Decoration.set(ranges, true);
       return { dots, lines };
     }
     return value;
@@ -89,11 +92,11 @@ export function debugGutter(toggle: (line: number) => void) {
   })];
 }
 
-export function mark(view: EditorView, points: number[], line?: number, scroll = false) {
+export function mark(view: EditorView, points: number[], line?: number, selected?: number) {
   if (!view.state.field(positions, false)) return;
-  const effects: StateEffect<unknown>[] = [marks.of({ points, line })];
-  if (scroll && line && line <= view.state.doc.lines) {
-    effects.push(EditorView.scrollIntoView(view.state.doc.line(line).from, { y: 'center' }));
+  const effects: StateEffect<unknown>[] = [marks.of({ points, line, selected })];
+  if (selected && selected <= view.state.doc.lines) {
+    effects.push(EditorView.scrollIntoView(view.state.doc.line(selected).from, { y: 'center' }));
   }
   view.dispatch({ effects });
 }

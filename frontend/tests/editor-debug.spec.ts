@@ -110,12 +110,14 @@ test('JDI: entrada personalizada, matriz, llamada, selección del marco y salida
   await button('Entrar').click();
   await expect(panel.getByRole('status')).toContainText('Línea 3');
   await button('#1 main · L7').click();
-  await expect(page.locator('.cm-debug-current')).toContainText('twice(m');
+  await expect(page.locator('.cm-debug-current')).toContainText('return n+n');
+  await expect(page.locator('.cm-debug-frame')).toContainText('twice(m');
   await panel.locator('summary').filter({ hasText: 'int[][]' }).click();
   await panel.locator('summary').filter({ hasText: '[0]' }).click();
   await expect(panel.getByText('[0] int = 21', { exact: true })).toBeVisible();
   await button('Salir de función').click();
   await expect(panel.getByRole('status')).toContainText('Línea 7');
+  await expect(panel.getByText('[0] int = 21', { exact: true })).toBeVisible();
   await button('Continuar').click();
   await expect(panel.getByLabel('Salida estándar')).toHaveText('42');
 });

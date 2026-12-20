@@ -12,15 +12,23 @@ type Session = { launch?: Promise<Launch>; token?: string; seq: number; request:
 type WatchResult = { snapshot: DebugState; frame: number; watches: string[]; values?: (string | null)[] };
 type Points = Record<number, string>;
 
-function Variables({ items, before }: { items: Variable[]; before?: Variable[] }) {
+type Expansion = { path: string; expanded: Set<string>; expand: (id: string, open: boolean) => void };
+
+function Variables({ items, before, path, expanded, expand }: Expansion & { items: Variable[]; before?: Variable[] }) {
   if (!items.length) return <p className="muted">Sin datos visibles.</p>;
-  return <ul className="debug-tree">{items.map((item, index) => {
+  const cells = items.every(item => !item.children.length && /^\[\d+\]$/.test(item.name));
+  return <ul className={cells ? 'debug-tree debug-cells' : 'debug-tree'}>{items.map((item, index) => {
+    const id = `${path}/${index}:${item.name}`;
     const matches = before?.filter(v => v.name === item.name && v.type === item.type);
     const old = matches?.length === 1 ? matches[0] : undefined;
     const label = <><b>{item.name}</b> <span className="muted">{item.type}</span> = {item.value}
       {old && item.value !== old.value && <mark>antes: {old.value}</mark>}</>;
-    return <li key={`${item.name}-${index}`}>{item.children.length
-      ? <details><summary>{label}</summary><Variables items={item.children} before={old?.children}/></details>
+    return <li key={id}>{item.children.length
+      ? <details open={expanded.has(id)} onToggle={e => {
+        if (e.target === e.currentTarget) expand(id, e.currentTarget.open);
+      }}><summary>{label}</summary>
+        <Variables items={item.children} before={old?.children} path={id} expanded={expanded} expand={expand}/>
+      </details>
       : label}</li>;
   })}</ul>;
 }
@@ -44,6 +52,7 @@ export default function EditorDebug({ language, code, sample, view, points, togg
   const [stdin, setStdin] = useState('');
   const [target, setTarget] = useState('1');
   const [frame, setFrame] = useState(0);
+  const [expanded, setExpanded] = useState(new Set<string>());
   const [expression, setExpression] = useState('');
   const [watches, setWatches] = useState<string[]>([]);
   const [result, setResult] = useState<WatchResult>();
@@ -51,12 +60,23 @@ export default function EditorDebug({ language, code, sample, view, points, togg
     ? result : undefined;
   const [previous, setPrevious] = useState<Frame[]>([]);
   const selected = snapshot?.frames[frame];
+  const scope = selected && `${snapshot.frames.length - frame}:${selected.name}`;
   const before = snapshot && previous[previous.length - snapshot.frames.length + frame];
   const paused = snapshot?.state === 'PAUSED';
   const running = snapshot?.state === 'RUNNING';
   const active = paused || running || snapshot?.state === 'PAUSING' || snapshot?.state === 'STARTING';
   const lines = code.split('\n').length;
   const ids = Object.keys(points).map(Number);
+
+  function expand(id: string, open: boolean) {
+    setExpanded(old => {
+      if (old.has(id) === open) return old;
+      const next = new Set(old);
+      if (open) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+  }
 
   function detach() {
     const session = current.current;
@@ -74,6 +94,7 @@ export default function EditorDebug({ language, code, sample, view, points, togg
   function clearSession() {
     setSnapshot(undefined);
     setPrevious([]);
+    setExpanded(new Set());
     setResult(undefined);
     setUsed(undefined);
     setEngine('');
@@ -99,8 +120,8 @@ export default function EditorDebug({ language, code, sample, view, points, togg
   }, [code, language]);
 
   useEffect(() => {
-    if (view.current) mark(view.current, Object.keys(points).map(Number), selected?.line, !!selected);
-  }, [view, points, selected]);
+    if (view.current) mark(view.current, Object.keys(points).map(Number), snapshot?.frames[0]?.line, selected?.line);
+  }, [view, points, selected, snapshot]);
 
   useEffect(() => {
     const session = current.current;
@@ -140,6 +161,8 @@ export default function EditorDebug({ language, code, sample, view, points, togg
       session.timer = window.setTimeout(() => void request(session, 'poll'), update.state === 'PAUSED' ? 3500 : 90);
     } else {
       setPrevious([]);
+      setExpanded(new Set());
+      setBusy(false);
       void detach();
     }
   }
@@ -247,9 +270,11 @@ export default function EditorDebug({ language, code, sample, view, points, togg
         </div>
         <div>
           <h4>Locales y argumentos</h4>
-          <Variables items={selected.locals} before={before?.name === selected.name ? before.locals : undefined}/>
+          <Variables items={selected.locals} before={before?.name === selected.name ? before.locals : undefined}
+            path={`${scope}:local`} expanded={expanded} expand={expand}/>
           {!!selected.globals.length && <><h4>Globales y estáticas</h4>
-            <Variables items={selected.globals} before={before?.globals}/></>}
+            <Variables items={selected.globals} before={before?.globals} path={`${scope}:global`}
+              expanded={expanded} expand={expand}/></>}
         </div>
       </div>}
       {snapshot && (snapshot.stdout || snapshot.stderr || !active) && <div className="debug-scopes">
@@ -282,7 +307,7 @@ export default function EditorDebug({ language, code, sample, view, points, togg
           value={points[n]} maxLength={120} onChange={event => condition(n, event.target.value)}/>
         <button className="text-button" aria-label={`Quitar línea ${n}`} onClick={() => toggle(n)}>Quitar</button>
       </div>)}
-      <p className="muted">Pulsa el margen del editor o añade una línea ejecutable. Los puntos se aplican al reanudar.
+      <p className="muted">Pulsa el margen del editor o añade una línea ejecutable. Los puntos se aplican al pulsar Continuar.
         Usa campos, índices, enteros y comparaciones sin llamadas. Editar el código detiene la sesión y borra los puntos.</p>
       {used && <div><h4>Entrada utilizada · {used.name}</h4>
         <pre aria-label="Entrada utilizada">{used.stdin || 'Sin datos'}</pre>

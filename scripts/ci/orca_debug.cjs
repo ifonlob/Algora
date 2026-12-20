@@ -31,12 +31,15 @@ async function main() {
     key('Return');
     await expect(panel.getByRole('status')).toContainText('Línea 2');
     await expect(button('Reiniciar')).toBeFocused();
+    // Let Orca finish the polite live-region announcement before Tab interrupts speech.
+    await page.waitForTimeout(1200);
     for (const name of ['Detener', 'Continuar', 'Entrar', 'Paso por encima']) {
       key('Tab');
       await expect(button(name)).toBeFocused();
     }
     key('Return');
     await expect(panel.getByRole('status')).toContainText('Línea 3');
+    await page.waitForTimeout(1200);
     await expect(panel.getByText('i', { exact: true })).toBeVisible();
     await page.screenshot({ path: `${process.env.ORCA_EVIDENCE}/orca-debug.png` });
     key('Escape');

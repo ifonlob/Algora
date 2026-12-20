@@ -106,24 +106,34 @@ class Fixture:
             self.process.wait(timeout=12)
 
 
-def concurrent(fixture, token, stopped):
-    code = "public class solution{public static void main(String[] args){int x=4;System.out.println(x);}}"
-    job = "/jobs/" + str(uuid.uuid4())
-    operations = ("completion", "signature", "hover", "diagnostics", "codeaction", "definition", "references",
-                  "declaration", "documentHighlight", "typeDefinition", "documentSymbol", "prepareRename",
-                  "rename", "judge")
-    def semantic():
-        for operation in operations:
-            body = dict(language="JAVA", operation=operation, code=code, offset=code.index("x="))
-            if operation == "rename":
-                body["name"] = "count"
-            status, _ = fixture.http("/editor/analyze", body)
-            assert status == 200, (operation, status)
-        return len(operations)
+SAMPLE = "public class solution{public static void main(String[] args){int x=4;System.out.println(x);}}"
+OPERATIONS = ("completion", "signature", "hover", "diagnostics", "codeaction", "definition", "references",
+              "declaration", "documentHighlight", "typeDefinition", "documentSymbol", "prepareRename",
+              "rename", "judge")
 
+
+def semantic(fixture, language="JAVA"):
+    code = SAMPLE if language == "JAVA" else "int main(){int x=4;return x-4;}"
+    for operation in OPERATIONS:
+        body = dict(language=language, operation=operation, code=code, offset=code.index("x="))
+        if operation == "rename":
+            body["name"] = "count"
+        status, _ = fixture.http("/editor/analyze", body)
+        assert status == 200, (operation, status)
+    return len(OPERATIONS)
+
+
+def compile_run(fixture):
+    job = "/jobs/" + str(uuid.uuid4())
+    assert fixture.http(job, dict(language="JAVA", code=SAMPLE, stdin=""))[0] == 202
+    result = eventually(lambda: fixture.http(job)[1]["result"])
+    assert result["outcome"] == "OK" and result["stdout"] == "4\n"
+
+
+def concurrent(fixture, token, stopped):
     with ThreadPoolExecutor(max_workers=2) as pool:
-        analysis = pool.submit(semantic)
-        assert fixture.http(job, dict(language="JAVA", code=code, stdin=""))[0] == 202
+        analysis = pool.submit(semantic, fixture)
+        execution = pool.submit(compile_run, fixture)
         running = fixture.send(action="continue", token=token, seq=stopped["seq"])
         def pause():
             r = fixture.send(action="poll", token=token)
@@ -133,8 +143,7 @@ def concurrent(fixture, token, stopped):
             return result if status == 200 else None
         result = wait(fixture.send, token, eventually(pause, 3))
         assert result["reason"] == "pause" and result["frames"][0]["line"] == 3, result
-        job_result = eventually(lambda: fixture.http(job)[1]["result"])
-        assert job_result["outcome"] == "OK" and job_result["stdout"] == "4\n"
+        execution.result()
         print("Pause C: line 3; concurrent compilation and execution OK; semantic", analysis.result(), "/14")
 
 

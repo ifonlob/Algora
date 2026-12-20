@@ -1,0 +1,20 @@
+[
+  ["JAVA","inherited-overload","class Base { int pick(int x){return x;} int pick(long x){return 0;} } class Child extends Base { int f(){return pick(1);} }",[
+    ["definition","pick",2,[["pick",0]]],["references","pick",2,[["pick",0],["pick",2]]]
+  ]],
+  ["JAVA","ambiguous","class A { void pick(String x){} void pick(Integer x){} void f(){pick(null);} }",[
+    ["definition","pick",2,[]],["references","pick",2,[]],["documentHighlight","pick",2,[]]
+  ]],
+  ["C","unicode-crlf","int café;\r\nint f(void){ /*😀*/ int café=1; return café; }\r\n",[
+    ["definition","café",2,[["café",1]]],["references","café",2,[["café",1],["café",2]]],["typeDefinition","café",2,[]]
+  ]],
+  ["C","implicit","int f(void){return missing(1);}",[
+    ["definition","missing",0,[]],["declaration","missing",0,[]],["references","missing",0,[]]
+  ]],
+  ["CPP","ambiguous","void pick(long); void pick(unsigned); void f(){pick(1);}",[
+    ["definition","pick",2,[]],["declaration","pick",2,[]],["references","pick",2,[]],["documentHighlight","pick",2,[]]
+  ]],
+  ["CPP","unicode-crlf","struct Café {};\r\nint f(){ /*😀*/ Café obj; (void)obj; return 0; }\r\n",[
+    ["typeDefinition","obj",1,[["Café",0]]],["references","obj",1,[["obj",0],["obj",1]]]
+  ]]
+]

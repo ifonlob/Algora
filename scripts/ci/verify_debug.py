@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import secrets
 import select
+import signal
 import socket
 import subprocess
 import sys
@@ -47,10 +48,15 @@ class Fixture:
         def ready():
             assert self.process.poll() is None
             try:
-                status, _ = self.http("/debug", {"action": "poll", "token": "0"*64})
-                return status == 404 and not list(self.dir.glob(self.pattern))
+                status, response = self.http("/debug", launch(dict(language="C", code="int main(){}")))
             except (URLError, TimeoutError, ConnectionError):
                 return False
+            if status == 429:
+                return False  # There can be a gap between the three startup probes.
+            assert status == 200, status
+            self.send(action="stop", token=response["token"])
+            assert not list(self.dir.glob(self.pattern))
+            return True
         eventually(ready, 30)
 
     def http(self, path, body=None, auth=True):
@@ -101,6 +107,22 @@ class Fixture:
         self.process.kill()
         self.process.wait(timeout=3)
 
+    @staticmethod
+    def java_progress(group):
+        # RUNNING only confirms that continue was queued. Observe the target JVM
+        # (not the JDI adapter) consuming user CPU in the unbounded loop.
+        for pid in (group / "cgroup.procs").read_text().split():
+            proc = Path("/proc") / pid
+            if b"-agentlib:jdwp=" in (proc / "cmdline").read_bytes():
+                def ticks():
+                    return int((proc / "stat").read_text().rsplit(")", 1)[1].split()[11])
+                start = ticks()
+                hz = os.sysconf("SC_CLK_TCK")
+                eventually(lambda: ticks() - start >= hz / 5, 4)
+                print(f"Target JVM progressed: {ticks() - start}/{hz} user CPU ticks before SIGKILL")
+                return
+        raise AssertionError("Missing target JVM")
+
     def crash(self, group, phase):
         work, = self.dir.glob(self.pattern)
         assert (work / "stdin").is_file() and len(list(work.glob("solution.*"))) == 1
@@ -108,6 +130,7 @@ class Fixture:
         with ExitStack() as stack:
             exited = select.poll()
             members = []
+            roles = []
             for pid in (group / "cgroup.procs").read_text().split():
                 try:
                     fd = os.pidfd_open(int(pid))
@@ -116,7 +139,21 @@ class Fixture:
                 stack.callback(os.close, fd)
                 exited.register(fd, select.POLLIN)
                 members.append(fd)
+                try:
+                    role = Path(f"/proc/{pid}/comm").read_text().strip()
+                except FileNotFoundError:
+                    continue
+                roles.append(role)
+                if phase == "stalled" and role == "gdb":
+                    signal.pidfd_send_signal(fd, signal.SIGSTOP)
+                    eventually(lambda: "T" in Path(f"/proc/{pid}/status").read_text().split("State:")[1].split()[0], 1)
             assert members
+            if phase == "starting":
+                assert "javac" in roles, roles
+            if phase == "stalled":
+                assert "gdb" in roles, roles
+            if phase == "descendants":
+                assert roles.count("program") == 2, roles
             start = time.monotonic()
             self.kill()
             # Do not start a replacement or issue a stop: recovery must be autonomous.
@@ -182,7 +219,32 @@ def concurrent(fixture, token, stopped):
         print("Pause C: line 3; concurrent compilation and execution OK; semantic", analysis.result(), "/14")
 
 
+def java_starts(fixture):
+    case = next(c for c in oracle("regression") if c["id"] == "exception")
+    peaks = []
+    starts = 0
+
+    def observe(**q):
+        nonlocal starts
+        state = fixture.send(**q)
+        if state.get("reason") == "entry":
+            starts += 1
+            group = fixture.group()
+            events = dict(line.split() for line in (group / "pids.events").read_text().splitlines())
+            assert events["max"] == "0", events
+            counter = group / "pids.peak"
+            if counter.exists():
+                peaks.append(int(counter.read_text()))
+        return state
+
+    for _ in range(12):
+        run(case, observe)
+    assert starts == 12, starts
+    print("JDI: 12/12 exception traces, no rejected tasks; peak at entry:", max(peaks, default="n/a"))
+
+
 def check(fixture):
+    java_starts(fixture)
     for language in ("JAVA", "C", "CPP"):
         java = language == "JAVA"
         code = (("public class solution { static " if java else "") +
@@ -263,7 +325,8 @@ def check(fixture):
     fixture.removed(group)
     assert fixture.http("/debug", dict(action="poll", token=token))[0] == 404
     print("Disconnected client expired; token and group removed")
-    for case, phase in ((spin, "paused"), (java, "running"), (java, "starting"), (fork, "descendants")):
+    for case, phase in ((spin, "paused"), (java, "running"), (java, "starting"),
+                        (fork, "descendants"), (spin, "stalled")):
         if phase == "starting":
             fixture.send(**launch(case))
             eventually(lambda: list(fixture.dir.glob(fixture.pattern)))
@@ -273,6 +336,9 @@ def check(fixture):
             if phase in ("running", "descendants"):
                 fixture.send(action="continue", token=token, seq=paused["seq"])
         group = fixture.group()
+        if phase == "running":
+            fixture.java_progress(group)
+            assert fixture.send(action="poll", token=token)["state"] == "RUNNING"
         if phase == "descendants":
             eventually(descendants, 4)
         fixture.crash(group, phase)

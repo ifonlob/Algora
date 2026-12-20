@@ -7,9 +7,10 @@ type Severity = EditorDiagnostic['severity'];
 const severities: readonly Severity[] = ['error', 'warning', 'info', 'hint'];
 const labels = { error: 'Errores', warning: 'Advertencias', info: 'Información', hint: 'Indicaciones' };
 
-export default function EditorProblems({ report, locate, go, close, refresh, cancel }: {
+export default function EditorProblems({ report, locate, go, close, refresh, cancel, quickFix }: {
   report: DiagnosticReport; locate: (range: Range) => string; go: (range: Range) => void;
   close: () => void; refresh: () => void; cancel: () => void;
+  quickFix?: (entry: EditorDiagnostic) => void;
 }) {
   const [filter, setFilter] = useState<Severity | 'all'>('all');
   const panelId = useId();
@@ -58,6 +59,9 @@ export default function EditorProblems({ report, locate, go, close, refresh, can
           <button type="button" className="button compact"
             aria-describedby={`${panelId}-severity-${index} ${panelId}-message-${index} ${panelId}-source-${index}`}
             onClick={() => go(entry)}>{locate(entry)}</button>
+          {quickFix && <button type="button" className="button compact"
+            aria-describedby={`${panelId}-severity-${index} ${panelId}-message-${index} ${panelId}-source-${index}`}
+            onClick={() => quickFix(entry)}>Correcciones</button>}
         </div>
         <p id={`${panelId}-message-${index}`}>{entry.message}</p>
         {entry.related.length > 0 && <ul className="editor-problem-related">

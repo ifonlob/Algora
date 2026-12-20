@@ -454,6 +454,16 @@ tbody td { color: var(--muted); }
 .cm-symbol-hover p, .cm-symbol-hover pre { margin: var(--space-1) 0 0; white-space: pre-wrap; }
 .cm-symbol-meta { color: var(--muted); }
 
+.editor-quickfix-list { list-style: none; padding-inline-start: 0; }
+.editor-quickfix-list > li { padding-block-start: var(--space-2); border-top: 1px solid var(--line); }
+.editor-quickfix-preview pre {
+  margin-block: var(--space-1); padding: var(--space-1) var(--space-2);
+  background: var(--surface); border: 1px solid var(--line); border-radius: .375rem;
+  font-family: var(--mono); font-size: var(--small); white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.editor-quickfixes strong[data-severity='error'] { color: var(--danger); }
+.editor-quickfixes strong[data-severity='warning'] { color: var(--warn); }
+.editor-quickfixes strong[data-severity='info'], .editor-quickfixes strong[data-severity='hint'] { color: var(--link); }
 .editor-problems .editor-problem-list { list-style: none; padding-inline-start: 0; }
 .editor-problem-list > li { padding-block-start: var(--space-2); border-top: 1px solid var(--line); }
 .editor-problem-related { color: var(--muted); }

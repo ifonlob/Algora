@@ -2,6 +2,8 @@ import unittest
 
 from editor_analysis import CPP11_HEADERS, NativeDocument, hover_symbol, signature_help
 
+from editor_analysis import C17_HEADERS
+
 
 class NativeDocumentTest(unittest.TestCase):
     def test_positions_count_utf16_code_units(self):
@@ -87,6 +89,50 @@ class SignatureHelpTest(unittest.TestCase):
         self.assertEqual(result["activeParameter"], 1)
         self.assertEqual([(p["from"], p["to"]) for p in result["signatures"][0]["parameters"]], [(2, 5), (7, 10)])
         self.assertEqual(result["signatures"][1]["parameters"][1]["to"], 34)
+
+
+class CodeActionTest(unittest.TestCase):
+    def test_command_shaped_action_is_attached_to_its_diagnostic(self):
+        source = "#include <iostream>\nint f(){ cout << 1; }"
+        document = NativeDocument(source, "solution.cpp")
+        raw = [{"range": {"start": document.position(29), "end": document.position(33)},
+                "severity": 1, "code": "undeclared_var_use_suggest", "message": "Use of undeclared identifier 'cout'"}]
+        action = {"title": "Apply fix: change 'cout' to 'std::cout'", "command": "clangd.applyFix",
+                  "arguments": [{"changes": {document.uri: [
+                      {"range": raw[0]["range"], "newText": "std::cout"}]}}]}
+        result = document.code_actions(raw, [(raw[0], [action])], CPP11_HEADERS)
+        self.assertEqual(len(result), 1)
+        self.assertEqual(result[0]["edits"], [{"from": 29, "to": 33, "insert": "std::cout"}])
+        self.assertEqual(result[0]["diagnostic"]["code"], "undeclared_var_use_suggest")
+        self.assertTrue(result[0]["preferred"])
+
+    def test_external_overlapping_and_modern_header_edits_are_rejected_wholly(self):
+        source = "int f(){ return missing(); }"
+        document = NativeDocument(source, "solution.c")
+        raw = [{"range": {"start": document.position(16), "end": document.position(23)},
+                "severity": 2, "code": "-Wimplicit-function-declaration", "message": "implicit"}]
+        span = raw[0]["range"]
+        def action(uri, rng, text, title="fix"):
+            return {"title": title, "arguments": [{"changes": {uri: [{"range": rng, "newText": text}]}}]}
+        external = action("file:///usr/include/stdio.h", span, "x")
+        modern = action(document.uri, {"start": document.position(0), "end": document.position(0)},
+                        "#include <optional>\n")
+        overlapping = {"title": "dup", "arguments": [{"changes": {document.uri: [
+            {"range": span, "newText": "a"}, {"range": span, "newText": "b"}]}}]}
+        ok = action(document.uri, {"start": document.position(0), "end": document.position(0)},
+                    "#include <stdio.h>\n", "include")
+        result = document.code_actions([raw[0]], [(raw[0], [external, modern, overlapping, ok])], C17_HEADERS)
+        self.assertEqual([item["title"] for item in result], ["include"])
+
+    def test_standard_edit_shape_and_duplicate_actions(self):
+        document = NativeDocument("int f(){ return 0 }", "solution.cpp")
+        raw = [{"range": {"start": document.position(17), "end": document.position(17)},
+                "severity": 1, "code": "expected_semi_after_stmt", "message": "Expected ';'"}]
+        action = {"title": "insert ;", "edit": {"changes": {document.uri: [
+            {"range": raw[0]["range"], "newText": ";"}]}}}
+        result = document.code_actions(raw, [(raw[0], [action, action])], CPP11_HEADERS)
+        self.assertEqual(len(result), 1)
+        self.assertEqual(result[0]["edits"], [{"from": 17, "to": 17, "insert": ";"}])
 
 
 class HoverTest(unittest.TestCase):

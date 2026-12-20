@@ -57,16 +57,13 @@ export default function EditorOutline({ report, go, refresh, close }: {
   report: OutlineReport; go: SymbolLink; refresh: () => void; close: () => void;
 }) {
   const closeButton = useRef<HTMLButtonElement>(null);
-  const opened = useRef(false);
   useEffect(() => {
-    if (opened.current || report.kind === 'pending') return;
     const origin = document.activeElement;
     const frame = requestAnimationFrame(() => {
-      opened.current = true;
       if (document.activeElement === origin) closeButton.current?.focus();
     });
     return () => cancelAnimationFrame(frame);
-  }, [report.kind]);
+  }, []);
   return <section className="editor-assistance-result editor-outline" aria-label="Estructura del documento"
     onKeyDown={event => {
       if (event.key === 'Escape') { event.preventDefault(); close(); }
@@ -75,14 +72,15 @@ export default function EditorOutline({ report, go, refresh, close }: {
       <h3>Estructura del documento</h3>
       <button ref={closeButton} type="button" className="button compact" onClick={close}>Cerrar estructura</button>
     </div>
-    {report.kind === 'pending' && <p role="status">Buscando símbolos del documento…</p>}
-    {report.kind === 'ready' && report.symbols.length === 80 &&
-      <p role="status">Se muestran los primeros 80 símbolos. Puede haber más.</p>}
-    {report.kind === 'unavailable' && <p role="status">No se pudo consultar la estructura.</p>}
+    <p className="muted" role="status">{report.kind === 'pending' ? 'Buscando símbolos del documento…'
+      : report.kind === 'unavailable' ? 'No se pudo consultar la estructura.'
+      : report.kind === 'idle' ? 'El documento cambió. Vuelve a buscar símbolos.'
+      : report.symbols.length === 80 ? 'Se muestran los primeros 80 símbolos. Puede haber más.'
+      : report.symbols.length ? `Símbolos encontrados: ${report.symbols.length}.`
+      : 'No se encontraron símbolos en este archivo.'}</p>
     {(report.kind === 'idle' || report.kind === 'unavailable') &&
       <button type="button" className="button compact" onClick={refresh}>Buscar símbolos</button>}
-    {report.kind === 'ready' && (report.symbols.length ?
-      <SymbolList nodes={symbolTree(report.symbols)} go={go} locate={symbol => `Línea ${report.doc.lineAt(symbol.from).number}`} /> :
-      <p>No se encontraron símbolos en este archivo.</p>)}
+    {report.kind === 'ready' && report.symbols.length > 0 &&
+      <SymbolList nodes={symbolTree(report.symbols)} go={go} locate={symbol => `Línea ${report.doc.lineAt(symbol.from).number}`} />}
   </section>;
 }

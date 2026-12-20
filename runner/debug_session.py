@@ -4,19 +4,17 @@ import hmac
 import json
 import operator
 import os
-from pathlib import Path
 import re
 import secrets
 import selectors
-import shutil
 import subprocess
-import tempfile
 import threading
 import time
 import uuid
 
 
 FILES = {"JAVA": "solution.java", "C": "solution.c", "CPP": "solution.cpp"}
+IDLE_SECONDS = 15
 VERBS = {"continue", "into", "over", "out"}
 TERMINAL = {"DONE", "COMPILE_ERROR", "RUNTIME_ERROR", "OUTPUT_LIMIT", "TIME_LIMIT",
             "EXPIRED", "STOPPED", "UNAVAILABLE"}
@@ -168,6 +166,10 @@ class Session:
 
     def control(self, q):
         with self.lock:
+            # The cgroup and its files can disappear before stop() returns.
+            # A late poll must not revive the old pause in that interval.
+            if self.state == "EXPIRED" or (self.finished is None and time.monotonic() - self.touched > IDLE_SECONDS):
+                return 404, {}
             action = q["action"]
             if action == "poll":
                 require(set(q) == {"action", "token"})
@@ -207,29 +209,26 @@ class Session:
     def worker(self):
         identifier = str(uuid.uuid4())
         unit = self.sandbox.unit_name(identifier)
-        prefix = f"{self.sandbox.job_prefix}{identifier}-"
+        work = self.sandbox.runtime / f"{self.sandbox.job_prefix}{identifier}-debug"
         result = "UNAVAILABLE"
         try:
-            work = Path(tempfile.mkdtemp(prefix=prefix, dir=self.sandbox.runtime))
-            self.cleanup_failed = True
-            retired = True
-            try:
-                (work / FILES[self.language]).write_bytes(self.code.encode())
-                (work / "stdin").write_bytes(self.stdin.encode())
-                cmd = self.sandbox.command(work, unit, self.language, debug=True)
-                with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                      stderr=subprocess.DEVNULL, pass_fds=self.sandbox.launcher_fds) as proc:
-                    retired = False
+            cmd = self.sandbox.command(work, unit, self.language, debug=True)
+            with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  stderr=subprocess.DEVNULL, pass_fds=self.sandbox.launcher_fds) as proc:
+                self.cleanup_failed = True
+                try:
+                    if not self.cancel.is_set():
+                        self.sandbox.allow_debug(unit, proc, work, FILES[self.language], self.code, self.stdin)
+                        result = self.drive(proc)
+                finally:
+                    self.sandbox.stop(unit, proc, verify=True)
+                    # Treat even an inaccessible path as a failed retirement.
                     try:
-                        if not self.cancel.is_set():
-                            self.sandbox.allow_debug(unit, proc)
-                            result = self.drive(proc)
-                    finally:
-                        self.sandbox.stop(unit, proc, verify=True)
-                        retired = True
-            finally:
-                if retired:
-                    shutil.rmtree(work)
+                        work.lstat()
+                    except FileNotFoundError:
+                        pass
+                    else:
+                        raise OSError("El directorio de depuración sigue presente")
                     self.cleanup_failed = False
         except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError, subprocess.SubprocessError):
             result = "UNAVAILABLE"
@@ -255,7 +254,7 @@ class Session:
             while not self.cancel.is_set():
                 now = time.monotonic()
                 with self.lock:
-                    if now - self.touched > 15:
+                    if now - self.touched > IDLE_SECONDS:
                         return "EXPIRED"
                     if now - started > 300 or (self.state == "STARTING" and now - started > 10):
                         return "TIME_LIMIT"

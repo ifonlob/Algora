@@ -30,6 +30,7 @@ class Safety(unittest.TestCase):
             session = Session(sandbox, self.base, {})
             session.cancel.set()
             sandbox.stop.side_effect = OSError()
+            sandbox.command.side_effect = lambda work, *args, **kwargs: work.mkdir()
             with patch("subprocess.Popen") as popen, patch.object(session, "drive", return_value="STOPPED"):
                 popen.return_value.__enter__.return_value.poll.return_value = None
                 session.worker()
@@ -42,7 +43,8 @@ class Safety(unittest.TestCase):
             sandbox = Mock(runtime=Path(root), job_prefix="fixture-", launcher_fds=())
             session = Session(sandbox, self.base, {})
             session.cancel.set()
-            with patch("subprocess.Popen") as popen, patch("shutil.rmtree", side_effect=OSError()):
+            sandbox.command.side_effect = lambda work, *args, **kwargs: work.mkdir()
+            with patch("subprocess.Popen") as popen:
                 proc = popen.return_value.__enter__.return_value
                 proc.poll.return_value = 0
                 session.worker()
@@ -55,6 +57,13 @@ class Safety(unittest.TestCase):
         with self.assertRaises(ValueError):
             session.receive(dict(event="entry", turn=0, stdout="discard", frames=[]))
         self.assertEqual(session.output["stdout"], "")
+
+    def test_expired_session_cannot_be_renewed_during_retirement(self):
+        session = Session(None, self.base, {})
+        session.receive(dict(event="entry", turn=0, frames=[dict(name="main", line=1, locals=[], globals=[])]))
+        session.touched -= 16
+        self.assertEqual(session.control(dict(action="poll", token=session.token)), (404, {}))
+        self.assertEqual(session.control(dict(action="continue", token=session.token, seq=session.seq)), (404, {}))
 
     def test_missing_or_unlimited_controller_refuses_launch(self):
         from server import Sandbox

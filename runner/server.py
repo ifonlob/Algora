@@ -182,7 +182,15 @@ class Sandbox:
     def command(self, work, unit, language, *, debug=False):
         mounts = self.mounts[language]
         script = SCRIPT
+        guard = []
         if debug:
+            if (work.parent != Path(os.environ["XDG_RUNTIME_DIR"]) / "retolab-runner"
+                    or not re.fullmatch(r"job-(?:[0-9]+-)?[a-f0-9-]{36}-debug", work.name)
+                    or os.path.lexists(work)):
+                raise ValueError("Directorio de depuración no disponible")
+            guard = ["-p", f"RuntimeDirectory=retolab-runner/{work.name}",
+                     "-p", "RuntimeDirectoryMode=0700", "-p", "RuntimeDirectoryPreserve=no",
+                     "/usr/bin/python3", "-I", "-S", str(SCRIPT.with_name("debug_guard.py"))]
             script = SCRIPT.with_name("debug.sh")
             if language == "JAVA":
                 mounts = ["--ro-bind", str(self.jdk), "/jdk",
@@ -202,6 +210,7 @@ class Sandbox:
             "-p", "OOMPolicy=kill", "-p", f"TasksMax={TASK_LIMIT}",
             "-p", "CPUQuota=100%", "-p", f"RuntimeMaxSec={305 if debug else 13}s", "-p", "TimeoutStopSec=1s",
             "-p", "KillMode=control-group", "-p", "LimitCORE=0", "-p", "LimitFSIZE=4M",
+            *guard,
             "/usr/bin/bwrap", "--unshare-user", "--unshare-all", "--disable-userns",
             "--assert-userns-disabled", "--cap-drop", "ALL", "--new-session", "--die-with-parent",
             "--clearenv", "--setenv", "LANG", "C.UTF-8", "--setenv", "HOME", "/tmp",
@@ -230,12 +239,17 @@ class Sandbox:
         except (OSError, ValueError):
             return False
 
-    def allow_debug(self, unit, process):
+    def allow_debug(self, unit, process, work, filename, code, stdin):
         deadline = time.monotonic() + 2
         while process.poll() is None and time.monotonic() < deadline:
             group = self.accounting(unit)
-            if group and group.name == unit and group.resolve().is_relative_to("/sys/fs/cgroup"):
-                if self.debug_limits(group):
+            if group and group.name == unit and group.resolve().is_relative_to("/sys/fs/cgroup") and work.is_dir():
+                if self.debug_limits(group) and not work.is_symlink() and not work.stat().st_mode & 0o077:
+                    # Never create the directory ourselves: systemd must own it before
+                    # the first byte of source or input is materialized.
+                    for name, data in ((filename, code), ("stdin", stdin)):
+                        with (work / name).open("xb") as target:
+                            target.write(data.encode())
                     process.stdin.write(b"GO\n")
                     process.stdin.flush()
                     return
@@ -574,7 +588,10 @@ def main(artifact_root: Path | None = None):
             server.runner = Runner(sandbox)
             server.analyzer = EditorAnalysis(sandbox)
             server.debugger = Debugger(sandbox)
-            debug_profiles = threading.Thread(target=server.debugger.verify, args=(PROBES,), daemon=True)
+            # A custom artifact root (isolated ordinary-job tests) is outside the
+            # user manager's RuntimeDirectory tree. Never fall back to manual creation.
+            probes = PROBES if sandbox.runtime == Path(os.environ["XDG_RUNTIME_DIR"]) / "retolab-runner" else {}
+            debug_profiles = threading.Thread(target=server.debugger.verify, args=(probes,), daemon=True)
             debug_profiles.start()
             signal.signal(signal.SIGTERM, terminate)
             message = f"Ejecutor privado disponible en 127.0.0.1:{port}."

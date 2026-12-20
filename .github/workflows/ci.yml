@@ -79,7 +79,7 @@ jobs:
           persist-credentials: false
       - name: Comprobar sintaxis sin ejecutar soluciones
         run: |
-          python3 -m py_compile runner/server.py runner/editor_analysis.py runner/debug_session.py runner/debug_gdb.py
+          python3 -m py_compile runner/server.py runner/editor_analysis.py runner/debug_session.py runner/debug_guard.py runner/debug_gdb.py
           python3 -m unittest discover -s runner
           dash -n runner/sandbox.sh
           dash -n runner/debug.sh

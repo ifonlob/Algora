@@ -32,7 +32,7 @@ git archive "$commit" -- backend/{pom.xml,mvnw,.mvn/wrapper/maven-wrapper.proper
     'backend/src/main/resources/db/migration/V*__*.sql' \
     frontend/{package.json,package-lock.json,index.html,tsconfig.json,vite.config.ts,public/algora.svg} \
     'frontend/src/*.ts' 'frontend/src/*.tsx' 'frontend/src/*.css' \
-    runner/{server.py,sandbox.sh,editor_analysis.py,JavaAnalysis.java,debug_session.py,debug_gdb.py,debug.sh,Debug.java} scripts/start-release.sh \
+    runner/{server.py,sandbox.sh,editor_analysis.py,JavaAnalysis.java,debug_session.py,debug_guard.py,debug_gdb.py,debug.sh,Debug.java} scripts/start-release.sh \
     docs/{distribucion.md,editor-semantico.md,depurador.md,THIRD-PARTY-NOTICES.md} \
     .env.example compose.yaml LICENSE CHANGELOG.md | tar -xf - -C "$tmp"
 [[ -z $(find "$tmp" -type l -print -quit) ]] || die "Entrada de compilación enlazada."
@@ -44,7 +44,7 @@ pkg="$tmp/$name"
 mkdir -p "$pkg"/{backend,frontend,runner,scripts,docs}
 install -m 644 "$tmp/backend/target/"*.jar "$pkg/backend/algora.jar"
 install -m 644 "$tmp"/{.env.example,compose.yaml,LICENSE} "$pkg/"
-install -m 644 "$tmp/runner/"{server.py,sandbox.sh,editor_analysis.py,JavaAnalysis.java,debug_session.py,debug_gdb.py,debug.sh,Debug.java} "$pkg/runner/"
+install -m 644 "$tmp/runner/"{server.py,sandbox.sh,editor_analysis.py,JavaAnalysis.java,debug_session.py,debug_guard.py,debug_gdb.py,debug.sh,Debug.java} "$pkg/runner/"
 install -m 644 "$tmp/frontend/dist/"{index.html,algora.svg} "$pkg/frontend/"
 mkdir "$pkg/frontend/assets"
 shopt -s nullglob

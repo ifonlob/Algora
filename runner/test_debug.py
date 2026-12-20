@@ -1,9 +1,42 @@
 import unittest
 
-from debug_session import evaluate, expression, validate
+from debug_session import Debugger, Session, evaluate, expression, validate
+from unittest.mock import Mock, patch
+from pathlib import Path
+import tempfile
 
 
 class Safety(unittest.TestCase):
+    base = dict(action="start", language="C", code="int main(){}", stdin="", breakpoints={})
+
+    def test_mount_is_not_a_probe(self):
+        sandbox = Mock(mounts={"C": []}, profiles={})
+        with patch("threading.Thread.start"):
+            self.assertEqual(Debugger(sandbox).handle(self.base)[0], 503)
+
+    def test_unsolicited_or_repeated_event_is_rejected(self):
+        session = Session(None, self.base, {})
+        event = dict(event="entry", turn=0, frames=[dict(name="main", line=1, locals=[], globals=[])])
+        session.receive(event)
+        with self.assertRaises(ValueError):
+            session.receive(event)
+        session.control(dict(action="continue", seq=session.seq, token=session.token))
+        with self.assertRaises(ValueError):
+            session.receive(event | {"event": "step"})
+
+    def test_cancellation_failure_is_not_a_success(self):
+        with tempfile.TemporaryDirectory() as root:
+            sandbox = Mock(runtime=Path(root), job_prefix="fixture-", launcher_fds=())
+            session = Session(sandbox, self.base, {})
+            session.cancel.set()
+            sandbox.stop.side_effect = OSError()
+            with patch("subprocess.Popen") as popen, patch.object(session, "drive", return_value="STOPPED"):
+                popen.return_value.__enter__.return_value.poll.return_value = None
+                session.worker()
+            self.assertEqual(session.state, "UNAVAILABLE")
+            self.assertTrue(session.cleanup_failed)
+            self.assertTrue(list(Path(root).glob("fixture-*")))
+
     def test_only_snapshot_operations(self):
         frame = {"locals": [{"name": "a", "type": "int[]", "value": "2",
                              "children": [{"name": "[0]", "type": "int", "value": "4"}]}],

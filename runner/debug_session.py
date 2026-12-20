@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import secrets
 import selectors
+import shutil
 import subprocess
 import tempfile
 import threading
@@ -146,6 +147,10 @@ class Session:
         self.cancel = threading.Event()
         self.touched = time.monotonic()
         self.seq = 0
+        self.turn = 0
+        self.sent = "start"
+        self.cleanup_failed = False
+        self.finished = None
         self.pending = None
         self.output = {"stdout": "", "stderr": ""}
         self.publish("STARTING")
@@ -204,24 +209,38 @@ class Session:
         unit = self.sandbox.unit_name(identifier)
         prefix = f"{self.sandbox.job_prefix}{identifier}-"
         result = "UNAVAILABLE"
+        work = None
         try:
-            with tempfile.TemporaryDirectory(prefix=prefix, dir=self.sandbox.runtime) as tmp:
-                work = Path(tmp)
+            work = Path(tempfile.mkdtemp(prefix=prefix, dir=self.sandbox.runtime))
+            try:
                 (work / FILES[self.language]).write_bytes(self.code.encode())
                 (work / "stdin").write_bytes(self.stdin.encode())
                 cmd = self.sandbox.command(work, unit, self.language, debug=True)
                 with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                       stderr=subprocess.DEVNULL, pass_fds=self.sandbox.launcher_fds) as proc:
+                    self.cleanup_failed = True
                     try:
                         result = self.drive(proc)
                     finally:
                         if proc.poll() is None:
-                            self.sandbox.stop(unit, proc)
+                            self.sandbox.stop(unit, proc, verify=True)
+                        self.cleanup_failed = False
+            finally:
+                if not self.cleanup_failed:
+                    shutil.rmtree(work)
         except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError, subprocess.SubprocessError):
             result = "UNAVAILABLE"
         finally:
             with self.lock:
-                self.publish("STOPPED" if self.cancel.is_set() else result)
+                self.finished = time.monotonic()
+                self.code = self.stdin = ""
+                if self.cleanup_failed:
+                    self.publish("UNAVAILABLE")
+                elif result == "EXPIRED" or self.cancel.is_set():
+                    self.output = {"stdout": "", "stderr": ""}
+                    self.publish("EXPIRED" if result == "EXPIRED" else "STOPPED")
+                else:
+                    self.publish(result)
 
     def drive(self, proc):
         buffer = bytearray()
@@ -243,7 +262,10 @@ class Session:
                             return "TIME_LIMIT"
                     last = now
                     if self.pending:
-                        command = " ".join([self.pending, *map(str, self.points)]) + "\n"
+                        if self.pending != "pause":
+                            self.turn += 1
+                            self.sent = self.pending
+                        command = " ".join([self.pending, str(self.turn), *map(str, self.points)]) + "\n"
                         require(os.write(proc.stdin.fileno(), command.encode("ascii")) == len(command))
                         self.pending = None
                 if not selector.select(.025):
@@ -256,6 +278,7 @@ class Session:
                     return "UNAVAILABLE"
                 buffer.extend(chunk)
                 if buffer.startswith(b"COMPILE_ERROR\n"):
+                    require(self.state == "STARTING")
                     if len(buffer) > 65536:
                         return "OUTPUT_LIMIT"
                     continue
@@ -273,6 +296,16 @@ class Session:
 
     def receive(self, event):
         kind = event["event"]
+        require(type(event.get("turn")) is int and event["turn"] == self.turn)
+        require(self.state in ("STARTING", "RUNNING", "PAUSING") and self.pending in (None, "pause"))
+        if self.state == "STARTING":
+            require(kind in {"entry", "exception", "signal", "RUNTIME_ERROR", "OUTPUT_LIMIT"})
+        else:
+            require(kind not in {"entry", "COMPILE_ERROR"})
+        if kind == "step":
+            require(self.sent in {"over", "out", "into"})
+        if kind == "pause":
+            require(self.state == "PAUSING")
         require(kind in {"DONE", "RUNTIME_ERROR", "OUTPUT_LIMIT", "COMPILE_ERROR",
                          "breakpoint", "step", "entry", "exception", "pause", "signal"})
         output = {key: event.get(key, "") for key in ("stdout", "stderr")}
@@ -285,7 +318,9 @@ class Session:
         frames = snapshot(event["frames"], self.lines)
         require(frames)
         self.pending = None
-        if kind == "breakpoint" and self.state != "PAUSING":
+        if kind == "breakpoint":
+            require(frames[0]["line"] in self.points)
+        if kind == "breakpoint" and self.state != "PAUSING" and self.sent == "continue":
             cond = self.points.get(frames[0]["line"])
             if cond:
                 try:
@@ -305,6 +340,45 @@ class Debugger:
         self.lock = threading.Lock()
         self.active = None
         self.closed = False
+        self.verified = set()
+        self.verifying = False
+
+    def verify(self, probes):
+        self.verifying = True
+        for language, code in probes.items():
+            if self.closed or language not in self.sandbox.profiles:
+                continue
+            q = dict(language=language, code=code.decode(), stdin="36\n" if language == "C" else "5\n")
+            probe = Session(self.sandbox, q, {})
+            with self.lock:
+                if self.closed:
+                    return
+                self.active = probe
+                probe.thread.start()
+            deadline = time.monotonic() + 12
+            while probe.thread.is_alive() and not self.closed and time.monotonic() < deadline:
+                with probe.lock:
+                    paused = probe.state == "PAUSED"
+                if paused:
+                    probe.control(dict(action="continue", seq=probe.seq, token=probe.token))
+                probe.thread.join(.04)
+            if probe.thread.is_alive():
+                probe.cancel.set()
+                probe.thread.join(6)
+            with self.lock:
+                if probe.cleanup_failed or probe.thread.is_alive():
+                    self.closed = True
+                    return
+                self.active = None
+                if probe.state == "DONE" and probe.output["stdout"] == "6\n" and probe.turn:
+                    self.verified.add(language)
+        self.verifying = False
+
+    def reap(self):
+        with self.lock:
+            s = self.active
+            if s and not s.cleanup_failed and s.finished and time.monotonic() - s.finished > 15:
+                self.active = None
 
     def handle(self, q):
         try:
@@ -313,11 +387,13 @@ class Debugger:
                     return 503, {}
                 require(isinstance(q, dict))
                 session = self.active
+                if session and session.cleanup_failed and not session.thread.is_alive():
+                    return 503, {}
                 if q.get("action") == "start":
                     breakpoints = validate(q)
-                    if session and session.thread.is_alive():
+                    if self.verifying or session and session.thread.is_alive():
                         return 429, {}
-                    if q["language"] not in self.sandbox.mounts:
+                    if q["language"] not in self.verified:
                         return 503, {}
                     self.active = session = Session(self.sandbox, q, breakpoints)
                     response = dict(token=session.token, **session.view(), capabilities={
@@ -327,14 +403,14 @@ class Debugger:
                     session.thread.start()
                     return 200, response
                 require(isinstance(q.get("token"), str) and isinstance(q.get("action"), str))
-                if not session or not hmac.compare_digest(session.token, q["token"]):
+                if not session or session.state == "EXPIRED" or not hmac.compare_digest(session.token, q["token"]):
                     return 404, {}
                 if q["action"] != "stop":
                     return session.control(q)
                 require(set(q) == {"action", "token"})
                 session.cancel.set()
             session.thread.join(6)
-            if session.thread.is_alive():
+            if session.thread.is_alive() or session.cleanup_failed:
                 return 503, {}
             with self.lock:
                 if self.active is session:

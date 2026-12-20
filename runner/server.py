@@ -220,11 +220,26 @@ class Sandbox:
         ]
 
     @staticmethod
-    def stop(unit, process):
+    def stop(unit, process, *, verify=False):
         try:
-            subprocess.run(
+            if verify:
+                # Do not race a launch that has not yet registered its transient unit.
+                deadline = time.monotonic() + 1
+                while process.poll() is None and not Sandbox.accounting(unit):
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError()
+                    time.sleep(.025)
+            stopped = subprocess.run(
                 ["systemctl", "--user", "stop", unit], capture_output=True, timeout=3, check=False,
             )
+            if verify:
+                # --collect can unload a normally exited unit between show and stop (exit 5).
+                if stopped.returncode not in (0, 5):
+                    raise OSError("Falló la parada del depurador")
+                state = subprocess.check_output(["systemctl", "--user", "show", unit, "-p", "ActiveState",
+                                                 "--value"], timeout=1, text=True).strip()
+                if state not in {"inactive", "failed"}:
+                    raise OSError("No se pudo confirmar la retirada de la unidad")
         finally:
             if process.poll() is None:
                 process.kill()
@@ -384,6 +399,11 @@ class Runner:
                 job.thread.join(timeout=8)
 
 
+class RunnerServer(ThreadingHTTPServer):
+    def service_actions(self):
+        self.debugger.reap()
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "AlgoraRunner"
 
@@ -519,7 +539,7 @@ def main(artifact_root: Path | None = None):
 
     try:
         sandbox = Sandbox(artifact_root)
-        with ThreadingHTTPServer(("127.0.0.1", port), Handler) as server, \
+        with RunnerServer(("127.0.0.1", port), Handler) as server, \
                 (sandbox.runtime / f"runner-{port}.lock").open("a") as lock:
             sandbox.recover(port, lock.fileno())
             sandbox.verify()
@@ -530,6 +550,8 @@ def main(artifact_root: Path | None = None):
             server.runner = Runner(sandbox)
             server.analyzer = EditorAnalysis(sandbox)
             server.debugger = Debugger(sandbox)
+            debug_profiles = threading.Thread(target=server.debugger.verify, args=(PROBES,), daemon=True)
+            debug_profiles.start()
             signal.signal(signal.SIGTERM, terminate)
             message = f"Ejecutor privado disponible en 127.0.0.1:{port}."
             LOG.info("%s", message)
@@ -541,6 +563,7 @@ def main(artifact_root: Path | None = None):
                 server.runner.stop()
             finally:
                 server.debugger.close()
+                debug_profiles.join(timeout=6)
                 with server.analyzer.slot:
                     server.analyzer.close()
     except (OSError, RuntimeError, subprocess.SubprocessError) as error:

@@ -78,14 +78,15 @@ def run(case, send):
 
 def direct():
     sys.path.insert(0, str(Path("runner").resolve()))
-    from server import Sandbox
+    from server import Sandbox, PROBES
     from debug_session import Debugger
     sandbox = Sandbox()
     sandbox.job_prefix = f"job-{os.getpid()}-"
     sandbox.unit_prefix = f"algora-eval-{os.getpid()}-"
-    for lang in ("JAVA", "C", "CPP"):
-        _, sandbox.mounts[lang] = sandbox.tools(lang)
+    sandbox.verify()
     service = Debugger(sandbox)
+    service.verify(PROBES)
+    print("Verified debug profiles:", sorted(service.verified), flush=True)
     def send(**query):
         status, response = service.handle(query)
         return response if status == 200 else {"state": {400: "INVALID", 404: "MISSING",

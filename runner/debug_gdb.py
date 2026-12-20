@@ -2,6 +2,7 @@
 import json
 import os
 import queue
+import select
 import signal
 import threading
 
@@ -14,18 +15,31 @@ commands = queue.Queue(1)
 finished = threading.Event()
 event = None
 inferior_pid = None
+turn = 0
+channels = {}
+streams = {"stdout": bytearray(), "stderr": bytearray()}
+output_lock = threading.Lock()
+
+
+def drain():
+    for fd, stream in channels.items():
+        while True:
+            try:
+                data = os.read(fd, 8192)
+            except BlockingIOError:
+                break
+            streams[stream].extend(data)
+            if sum(map(len, streams.values())) > 65536:
+                os.write(1, f'\n@{{"event":"OUTPUT_LIMIT","turn":{turn}}}\n'.encode())
+                os._exit(1)
 
 
 def emit(kind, frames=None):
-    data = {"event": kind, "frames": frames}
-    size = 0
-    for key in ("stdout", "stderr"):
-        with open("/work/" + key, "rb") as stream:
-            raw = stream.read(65537)
-        size += len(raw)
-        data[key] = raw.decode(errors="replace")
-    if size > 65536:
-        data = {"event": "OUTPUT_LIMIT"}
+    data = {"event": kind, "frames": frames, "turn": turn}
+    with output_lock:
+        drain()
+        for key, raw in streams.items():
+            data[key] = raw.decode(errors="replace")
     # Keep inferior output and GDB console text out of the protocol.
     raw = ("\n@" + json.dumps(data, ensure_ascii=False) + "\n").encode()
     while raw:
@@ -41,19 +55,19 @@ def read_commands():
         pending += chunk
         while b"\n" in pending:
             line, _, pending = pending.partition(b"\n")
-            verb, *numbers = line.decode("ascii").split()
+            verb, number, *numbers = line.decode("ascii").split()
             if verb == "pause":
                 if inferior_pid:
                     os.kill(inferior_pid, signal.SIGINT)
             else:
-                commands.put((verb, [int(n) for n in numbers]))
+                commands.put((verb, int(number), [int(n) for n in numbers]))
 
 
 def output_guard():
-    while not finished.wait(.05):
-        if sum(os.stat(path).st_size for path in ("stdout", "stderr")) > 65536:
-            os.write(1, b'\n@{"event":"OUTPUT_LIMIT"}\n')
-            os._exit(1)
+    while not finished.is_set():
+        if select.select(list(channels), [], [], .25)[0]:
+            with output_lock:
+                drain()
 
 
 def location(frame):
@@ -156,7 +170,7 @@ def stopped(e):
 
 
 def run():
-    global inferior_pid
+    global inferior_pid, turn
     gdb.events.stop.connect(stopped)
     gdb.events.exited.connect(stopped)
     gdb.execute("set pagination off")
@@ -166,8 +180,9 @@ def run():
     gdb.execute("set confirm off")
     gdb.execute("set step-mode off")
     gdb.Breakpoint("main", temporary=True, internal=True)
-    for path in ("stdout", "stderr"):
-        open(path, "wb").close()
+    for path in streams:
+        os.mkfifo(path, 0o600)
+        channels[os.open(path, os.O_RDWR | os.O_NONBLOCK)] = path
     threading.Thread(target=read_commands, daemon=True).start()
     threading.Thread(target=output_guard, daemon=True).start()
     gdb.execute("run < /inputs/stdin > /work/stdout 2> /work/stderr", to_string=True)
@@ -191,7 +206,7 @@ def run():
             emit("RUNTIME_ERROR")
             return
         emit(kind, stack)
-        action, points = commands.get()
+        action, turn, points = commands.get()
         file = location(next_frame()).symtab.fullname()
         for n in set(installed) - set(points):
             installed.pop(n).delete()

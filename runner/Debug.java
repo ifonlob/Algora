@@ -21,6 +21,7 @@ public class Debug {
     private final ByteArrayOutputStream stderr = new ByteArrayOutputStream();
     private Thread out, err;
     private boolean entered;
+    private int turn;
     private int budget;
 
     public static void main(String[] args) throws Exception {
@@ -107,7 +108,7 @@ public class Debug {
     }
 
     private void emit(String event, List<?> frames) {
-        System.out.println("@" + json(Map.of("event", event, "frames", frames,
+        System.out.println("@" + json(Map.of("event", event, "frames", frames, "turn", turn,
                 "stdout", stdout.toString(StandardCharsets.UTF_8), "stderr", stderr.toString(StandardCharsets.UTF_8))));
     }
 
@@ -211,9 +212,10 @@ public class Debug {
         String command;
         do command = commands.take(); while (command.startsWith("pause"));
         String[] parts = command.split(" ");
+        turn = Integer.parseInt(parts[1]);
         lines.clear();
         manager.deleteEventRequests(new ArrayList<>(manager.breakpointRequests()));
-        for (int i = 1; i < parts.length; i++) lines.add(Integer.parseInt(parts[i]));
+        for (int i = 2; i < parts.length; i++) lines.add(Integer.parseInt(parts[i]));
         for (var type : types) install(type);
         if (!parts[0].equals("continue")) {
             int mode = switch (parts[0]) {

@@ -10,6 +10,7 @@ import time
 import urllib.error
 import urllib.request
 
+from eval_diagnostics import compiler_oracle
 from eval_signatures import LANGUAGES, percentile
 
 
@@ -37,14 +38,21 @@ def apply_edits(code, edits):
 def valid_edits(code, edits):
     if not edits or len(edits) > 8:
         return False
-    limit = len(code.encode("utf-16-le")) // 2
+    units = code.encode("utf-16-le")
+    limit = len(units) // 2
     previous = None
     for edit in sorted(edits, key=lambda item: item["from"]):
         if not (0 <= edit["from"] <= edit["to"] <= limit) or len(edit["insert"]) > 512:
             return False
-        if previous is not None and edit["from"] <= previous:
+        if previous is not None and (edit["from"] < previous["to"] or edit["from"] == previous["from"]):
             return False
-        previous = edit["to"]
+        try:
+            units[:2 * edit["from"]].decode("utf-16-le")
+            units[:2 * edit["to"]].decode("utf-16-le")
+            edit["insert"].encode("utf-16-le")
+        except UnicodeError:
+            return False
+        previous = edit
     return True
 
 
@@ -53,9 +61,11 @@ def main():
     parser.add_argument("--port", type=int, required=True)
     parser.add_argument("--rounds", default=2, type=int)
     parser.add_argument("--json", type=Path)
+    parser.add_argument("--audit-only", action="store_true", help="Run the independent post-merge audit.")
     args = parser.parse_args()
     records, hashes = [], {}
-    for split in ("editor_quickfix", "editor_quickfix_holdout"):
+    splits = ("editor_quickfix_audit",) if args.audit_only else ("editor_quickfix", "editor_quickfix_holdout")
+    for split in splits:
         data = Path(__file__).with_name(split + ".json").read_bytes()
         hashes[split] = hashlib.sha256(data).hexdigest()
         print(f"{split} sha256={hashes[split]}", flush=True)
@@ -69,7 +79,7 @@ def main():
                 actions, status, ms = analyze(args.port, language, "codeaction", code)
                 before, before_status, _ = analyze(args.port, language, "diagnostics", code)
                 found, applied = [], None
-                unsafe = 0
+                unsafe = sum(not valid_edits(code, action["edits"]) for action in actions)
                 for expected in spec["actions"]:
                     match = next((a for a in actions if expected["match"] in a["title"]), None)
                     found.append(match is not None)
@@ -79,13 +89,13 @@ def main():
                 forbidden_code_ok = not any(
                     action["diagnostic"]["code"] == forbidden
                     for action in actions for forbidden in spec.get("absentActionsForCode", []))
-                resolved = new_errors = None
+                resolved = new_errors = compiled = None
                 if applied is not None:
                     target = next(e for e in spec["actions"] if e.get("apply"))
-                    if not valid_edits(code, applied["edits"]):
-                        unsafe += 1
-                    else:
+                    if valid_edits(code, applied["edits"]):
                         fixed = apply_edits(code, applied["edits"])
+                        if "\r\n" in code and "\n" in fixed.replace("\r\n", ""):
+                            unsafe += 1
                         after, after_status, _ = analyze(args.port, language, "diagnostics", fixed)
                         assert before_status == after_status == 200
                         before_codes = [d["code"] for d in before if d["severity"] == "error"]
@@ -99,6 +109,11 @@ def main():
                         new_errors = introduced
                         if introduced:
                             unsafe += 1
+                        if args.audit_only and repetition == 0:
+                            compiler, = compiler_oracle([(language, case_id, fixed, [])])
+                            compiled = not compiler["compiler_error"]
+                            if not compiled:
+                                unsafe += 1
                 exact = (status == 200 and all(found) and absent_ok and forbidden_code_ok
                          and unsafe == 0 and (applied is not None or not any(e.get("apply") for e in spec["actions"])))
                 records.append({
@@ -106,7 +121,7 @@ def main():
                     "phase": "cold" if repetition == 0 else "hot", "status": status, "ms": round(ms, 2),
                     "expected": len(spec["actions"]), "found": sum(found),
                     "absent_ok": absent_ok and forbidden_code_ok, "applied": applied["title"] if applied else None,
-                    "resolved": resolved, "new_errors": new_errors, "unsafe": unsafe,
+                    "resolved": resolved, "new_errors": new_errors, "compiled": compiled, "unsafe": unsafe,
                     "returned": len(actions), "actions": actions, "exact": exact,
                 })
                 if not exact:
@@ -127,7 +142,7 @@ def main():
         stats[key]["returned"] += row["returned"]
     for row in records:
         times[row["language"], row["phase"]].append(row["ms"])
-    failed = False
+    failed = any(not row["exact"] for row in records)
     for (split, language), values in sorted(stats.items()):
         coverage = f"{values['found']}/{values['expected']}"
         print(f"{split} {language}: cobertura={coverage}, casos exactos={values['exact_cases']}/{values['cases']}, "

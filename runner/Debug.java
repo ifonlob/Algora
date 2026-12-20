@@ -57,6 +57,7 @@ public class Debug {
         String address = listener.startListening(args);
         try {
             child = new ProcessBuilder("/jdk/bin/java", "-Xmx96m", "-XX:+UseSerialGC", "-XX:ActiveProcessorCount=1",
+                    "-XX:TieredStopAtLevel=1", "-XX:CICompilerCount=1",
                     "-Dfile.encoding=UTF-8", "-Duser.language=en", "-Duser.country=US",
                     "-agentlib:jdwp=transport=dt_socket,server=n,suspend=y,address=" + address,
                     "-cp", "/work", "solution").redirectInput(new File("/inputs/stdin")).start();

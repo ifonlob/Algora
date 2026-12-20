@@ -611,6 +611,23 @@ obsoleto no se aplican. El trabajo de compilación sigue su circuito
 independiente. El perfil del juez es una aproximación local a su
 especificación pública.
 
+En Java, si JavacTask identifica un constructor predeterminado implícito
+sin posición, el salto lleva al nombre de su clase. En C++, para una
+construcción funcional en la que clangd señala el tipo, se comprueba qué
+constructor incluye la llamada entre sus referencias. Se usa únicamente
+una sobrecarga confirmada, entre un máximo de doce candidatos de la
+estructura local. Sin confirmación se conserva el destino de clangd.
+Estructura avisa al alcanzar 80 símbolos. Las consultas de referencias
+sin resultados explican también el límite de 80.
+
+Auditoría independiente del corpus congelado:
+
+```sh
+python3 scripts/ci/navigation_audit.py --port 25392 --json auditoria.json
+python3 scripts/ci/verify_navigation_audit.py --port 25392
+(cd frontend && npm run test:e2e -- tests/editor-navigation-audit.spec.ts)
+```
+
 Reproducción desde esta rama, en una instancia desechable:
 
 ```sh

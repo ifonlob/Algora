@@ -76,6 +76,8 @@ export default function EditorOutline({ report, go, refresh, close }: {
       <button ref={closeButton} type="button" className="button compact" onClick={close}>Cerrar estructura</button>
     </div>
     {report.kind === 'pending' && <p role="status">Buscando símbolos del documento…</p>}
+    {report.kind === 'ready' && report.symbols.length === 80 &&
+      <p role="status">Se muestran los primeros 80 símbolos. Puede haber más.</p>}
     {report.kind === 'unavailable' && <p role="status">No se pudo consultar la estructura.</p>}
     {(report.kind === 'idle' || report.kind === 'unavailable') &&
       <button type="button" className="button compact" onClick={refresh}>Buscar símbolos</button>}

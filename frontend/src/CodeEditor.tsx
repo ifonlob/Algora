@@ -151,6 +151,12 @@ export default function CodeEditor({ language, code, theme, font, disabled, mode
     if (view) void intelligence.query(view, 'documentSymbol');
   }
 
+  function closeOutline() {
+    setOutlineOpen(false);
+    if (outline.kind === 'pending' && editor.current) intelligence.dismiss(editor.current);
+    outlineToggle.current?.focus();
+  }
+
   function locateSymbol(symbol: NavigationRange) {
     const view = editor.current;
     if (view && outline.kind === 'ready') navigate(view, outline.doc, symbol);
@@ -202,7 +208,7 @@ export default function CodeEditor({ language, code, theme, font, disabled, mode
           }}>Correcciones{quickFixReport.kind === 'ready' ? ` (${quickFixReport.actions.length})` : ''}</button>}
         {effectiveMode === 'full' && <>
           <button type="button" className="button compact" ref={outlineToggle} aria-expanded={outlineOpen}
-            onClick={() => { if (outlineOpen) setOutlineOpen(false); else openOutline(); }}>Estructura</button>
+            onClick={outlineOpen ? closeOutline : openOutline}>Estructura</button>
           <button type="button" className="button compact" aria-expanded={navigationMenuOpen}
             onClick={() => setNavigationMenuOpen(!navigationMenuOpen)}>Navegación</button>
           <button type="button" className="button compact" disabled={!history.back}
@@ -235,11 +241,7 @@ export default function CodeEditor({ language, code, theme, font, disabled, mode
           }}>{editorOperations[operation]}</button>)}
       </section>}
       {effectiveMode === 'full' && outlineOpen && <EditorOutline report={outline} go={locateSymbol}
-        refresh={openOutline} close={() => {
-          setOutlineOpen(false);
-          if (outline.kind === 'pending' && editor.current) intelligence.dismiss(editor.current);
-          outlineToggle.current?.focus();
-        }} />}
+        refresh={openOutline} close={closeOutline} />}
       {effectiveMode === 'full' && outline.kind === 'ready' && <EditorBreadcrumbs symbols={outline.symbols}
         offset={position} go={locateSymbol} />}
       {semantic && problemsOpen && <EditorProblems report={diagnostics} refresh={consultProblems} close={closeProblems}
@@ -304,7 +306,9 @@ export default function CodeEditor({ language, code, theme, font, disabled, mode
           <ul>{assistance.locations.map(location => <li key={`${location.from}:${location.to}`}>
             {locationButton(assistance, location)}
           </li>)}</ul> :
-          <p>No se encontraron ubicaciones en este archivo.</p>)}
+          <p>No se encontraron ubicaciones en este archivo.
+            {(assistance.operation === 'references' || assistance.operation === 'documentHighlight') &&
+              ' Si hay más de 80 referencias, se omite el conjunto completo.'}</p>)}
       </section>}
     </>}
     <CodeMirror

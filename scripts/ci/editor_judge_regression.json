@@ -669,7 +669,7 @@
   {
     "language": "C",
     "id": "crlf-unicode",
-    "source": "public class solution{public static void main(String[] args){/*😀*/Object o=new java.io.«File»(\"x\");\r\n}}",
+    "source": "#include <stdlib.h>\r\nint main(){/*😀*/«system»(\"x\");return 0;}",
     "findings": [
       {
         "rule": "JUDGE-C-PROCESS",
@@ -680,7 +680,7 @@
   {
     "language": "CPP",
     "id": "crlf-unicode",
-    "source": "public class solution{public static void main(String[] args){/*😀*/Object o=new java.io.«File»(\"x\");\r\n}}",
+    "source": "#include <iostream>\r\nint main(){/*😀*/std::cin.«sync»();return 0;}",
     "findings": [
       {
         "rule": "JUDGE-CPP-CIN-SYNC",

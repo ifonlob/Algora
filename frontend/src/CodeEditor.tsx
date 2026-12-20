@@ -84,7 +84,7 @@ export default function CodeEditor({ language, code, theme, font, disabled, mode
     setDebugOpen(false);
     editor.current?.focus();
   }
-  const showDebug = debugOpen && !disabled && active;
+  const showDebug = debugOpen && !disabled;
   const debugButton = !disabled && active && <button type="button" className="button compact toggle"
     aria-expanded={showDebug} onClick={() => showDebug ? closeDebug() : setDebugOpen(true)}>Depurar</button>;
   const review = useRef<HTMLHeadingElement>(null);

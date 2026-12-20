@@ -24,7 +24,11 @@ dbus-run-session -- bash -ec '
   reader=$!
   sleep 2
   kill -0 "$reader"
-  node scripts/ci/orca_judge.cjs
+  if [[ ${ORCA_DEBUG_PANEL:-} == 1 ]]; then
+    node scripts/ci/orca_debug.cjs
+  else
+    node scripts/ci/orca_judge.cjs
+  fi
 ' > "$ORCA_TMP/session.log" 2>&1 || {
   tail -25 "$ORCA_TMP/session.log" >&2
   printf 'Registro temporal: %s\n' "$ORCA_TMP" >&2

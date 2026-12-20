@@ -2,19 +2,21 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { RefObject } from 'react';
 import type { EditorView } from '@codemirror/view';
 import { ApiError, message } from './api';
-import { debug, mark, reasons, retire, states } from './editorDebug';
+import { checkSnapshot, debug, mark, reasons, retire, states } from './editorDebug';
 import type { DebugState, Frame, Variable } from './editorDebug';
 import type { Language, TestCase } from './types';
 
 type Launch = DebugState & { token: string; capabilities: { engine: string } };
 type Action = 'continue' | 'over' | 'into' | 'out' | 'pause';
-type Session = { token?: string; seq: number; request: number; previous: Frame[]; timer?: number };
+type Session = { launch?: Promise<Launch>; token?: string; seq: number; request: number; previous: Frame[]; timer?: number };
+type WatchResult = { snapshot: DebugState; frame: number; watches: string[]; values?: (string | null)[] };
 type Points = Record<number, string>;
 
 function Variables({ items, before }: { items: Variable[]; before?: Variable[] }) {
   if (!items.length) return <p className="muted">Sin datos visibles.</p>;
   return <ul className="debug-tree">{items.map((item, index) => {
-    const old = before?.find(v => v.name === item.name && v.type === item.type);
+    const matches = before?.filter(v => v.name === item.name && v.type === item.type);
+    const old = matches?.length === 1 ? matches[0] : undefined;
     const label = <><b>{item.name}</b> <span className="muted">{item.type}</span> = {item.value}
       {old && item.value !== old.value && <mark>antes: {old.value}</mark>}</>;
     return <li key={`${item.name}-${index}`}>{item.children.length
@@ -30,17 +32,23 @@ export default function EditorDebug({ language, code, sample, view, points, togg
 }) {
   const heading = useRef<HTMLHeadingElement>(null);
   const current = useRef<Session | null>(null);
+  const retiring = useRef(Promise.resolve(true));
+  const revision = useRef(0);
   const [snapshot, setSnapshot] = useState<DebugState>();
   const [engine, setEngine] = useState('');
   const [notice, setNotice] = useState('Elige la entrada e inicia el programa.');
   const [busy, setBusy] = useState(false);
+  const [stopping, setStopping] = useState(false);
+  const [used, setUsed] = useState<{ name: string; stdin: string }>();
   const [custom, setCustom] = useState(!sample);
   const [stdin, setStdin] = useState('');
   const [target, setTarget] = useState('1');
   const [frame, setFrame] = useState(0);
   const [expression, setExpression] = useState('');
   const [watches, setWatches] = useState<string[]>([]);
-  const [values, setValues] = useState<(string | null)[]>([]);
+  const [result, setResult] = useState<WatchResult>();
+  const observed = result && result.snapshot === snapshot && result.frame === frame && result.watches === watches
+    ? result : undefined;
   const [previous, setPrevious] = useState<Frame[]>([]);
   const selected = snapshot?.frames[frame];
   const before = snapshot && previous[previous.length - snapshot.frames.length + frame];
@@ -52,23 +60,40 @@ export default function EditorDebug({ language, code, sample, view, points, togg
 
   function detach() {
     const session = current.current;
+    revision.current++;
     current.current = null;
     window.clearTimeout(session?.timer);
-    return session?.token ? retire(session.token) : Promise.resolve(true);
+    if (session?.token) retiring.current = retire(session.token);
+    else if (session?.launch) retiring.current = session.launch.then(
+      reply => reply?.token ? retire(reply.token) : false,
+      error => error instanceof ApiError && [400, 429].includes(error.status),
+    );
+    return retiring.current;
+  }
+
+  function clearSession() {
+    setSnapshot(undefined);
+    setPrevious([]);
+    setResult(undefined);
+    setUsed(undefined);
+    setEngine('');
+    setBusy(false);
+    setStopping(false);
   }
 
   useLayoutEffect(() => {
     heading.current?.focus();
-    const leave = () => { void detach(); };
+    const leave = () => {
+      void detach();
+      clearSession();
+      setNotice('La página se ha cerrado. Vuelve a iniciar la depuración.');
+    };
     window.addEventListener('pagehide', leave);
     return () => { window.removeEventListener('pagehide', leave); };
   }, []);
 
   useLayoutEffect(() => {
-    setSnapshot(undefined);
-    setBusy(false);
-    setPrevious([]);
-    setEngine('');
+    clearSession();
     setNotice('Elige la entrada e inicia el programa.');
     return () => { void detach(); };
   }, [code, language]);
@@ -79,20 +104,28 @@ export default function EditorDebug({ language, code, sample, view, points, togg
 
   useEffect(() => {
     const session = current.current;
-    setValues([]);
-    if (!session?.token || !paused || !watches.length) return;
+    setResult(undefined);
+    if (!session?.token || !paused || !snapshot || !watches.length) return;
     let valid = true;
     const seq = session.seq;
+    function publish(values?: (string | null)[]) {
+      if (valid && session && snapshot && current.current === session && session.seq === seq)
+        setResult({ snapshot, frame, watches, values });
+    }
     debug<{ seq: number; values: (string | null)[] }>({
       action: 'watch', token: session.token, seq, frame, expressions: watches,
     }).then(reply => {
-      if (valid && current.current === session && session.seq === seq && reply.seq === seq) setValues(reply.values);
-    }, () => { if (valid) setValues(watches.map(() => null)); });
+      if (reply?.seq === seq && Array.isArray(reply.values) && reply.values.length === watches.length &&
+          reply.values.every(v => v === null || typeof v === 'string')) publish(reply.values);
+      else publish();
+    }, () => publish());
     return () => { valid = false; };
   }, [frame, watches, paused, snapshot]);
 
   function display(session: Session, update: DebugState) {
-    if (current.current !== session || update.seq < session.seq) return;
+    if (current.current !== session) return;
+    checkSnapshot(update, lines);
+    if (update.seq < session.seq) throw new ApiError('El depurador devolvió un estado anterior.', 503);
     if (update.seq > session.seq) {
       session.seq = update.seq;
       if (update.state === 'PAUSED') {
@@ -105,15 +138,17 @@ export default function EditorDebug({ language, code, sample, view, points, togg
     }
     if (['STARTING', 'RUNNING', 'PAUSING', 'PAUSED'].includes(update.state)) {
       session.timer = window.setTimeout(() => void request(session, 'poll'), update.state === 'PAUSED' ? 3500 : 90);
+    } else {
+      setPrevious([]);
+      void detach();
     }
   }
 
   function fail(session: Session, error: unknown) {
     if (current.current !== session) return;
     void detach();
-    setBusy(false);
+    clearSession();
     setNotice(message(error));
-    setSnapshot(undefined);
   }
 
   async function request(session: Session, action: Action | 'poll') {
@@ -140,22 +175,26 @@ export default function EditorDebug({ language, code, sample, view, points, togg
 
   async function start() {
     const cleanup = detach();
+    const input = custom || !sample ? { name: 'Entrada personalizada', stdin } : { name: sample.name, stdin: sample.stdin };
     const session: Session = { seq: 0, request: 0, previous: [] };
     current.current = session;
+    clearSession();
     setBusy(true);
-    setSnapshot(undefined);
-    setEngine('');
+    setUsed(input);
     setNotice(states.STARTING);
     try {
-      if (!await cleanup) throw new ApiError('No se confirmó la parada anterior.', 503);
+      const ok = await cleanup;
       if (current.current !== session) return;
-      const result = await debug<Launch>({ action: 'start', language, code,
-        stdin: custom ? stdin : sample?.stdin ?? '', breakpoints: points });
-      if (current.current !== session) {
-        void retire(result.token);
-        return;
+      if (!ok) {
+        retiring.current = Promise.resolve(true);
+        throw new ApiError('No se confirmó la parada anterior. La sesión caduca sin conexión.', 503);
       }
+      session.launch = debug<Launch>({ action: 'start', language, code, stdin: input.stdin, breakpoints: points });
+      const result = await session.launch;
+      if (current.current !== session) return;
+      if (!/^[a-f0-9]{64}$/.test(result?.token)) throw new ApiError('Respuesta de inicio incompleta.', 503);
       session.token = result.token;
+      session.launch = undefined;
       setEngine(result.capabilities.engine);
       setBusy(false);
       display(session, result);
@@ -164,15 +203,19 @@ export default function EditorDebug({ language, code, sample, view, points, togg
 
   async function stop() {
     const done = detach();
-    setSnapshot(undefined);
-    setBusy(false);
+    const id = revision.current;
+    clearSession();
+    setStopping(true);
     setNotice('Deteniendo…');
     const ok = await done;
-    if (!current.current) setNotice(ok ? states.STOPPED : 'No se confirmó la parada. La sesión caduca sin conexión.');
+    if (id !== revision.current) return;
+    retiring.current = Promise.resolve(true);
+    setStopping(false);
+    setNotice(ok ? states.STOPPED : 'No se confirmó la parada. La sesión caduca sin conexión.');
   }
 
   function advance(action: Action) {
-    if (current.current && !busy) void request(current.current, action);
+    if (current.current && !busy && (action === 'pause' ? running : paused)) void request(current.current, action);
   }
 
   return <section className="debug-panel" aria-label="Depuración" onKeyDown={event => {
@@ -180,15 +223,16 @@ export default function EditorDebug({ language, code, sample, view, points, togg
   }}>
     <div className="actions wrap debug-controls">
       <h3 ref={heading} tabIndex={-1}>Depuración {engine}</h3>
-      <button className="button compact primary" disabled={busy} onClick={() => void start()}>
+      <button className="button compact primary" aria-disabled={busy || stopping}
+        onClick={() => { if (!busy && !stopping) void start(); }}>
         {snapshot ? 'Reiniciar' : 'Iniciar'}</button>
-      <button className="button compact" disabled={!active && !busy} onClick={() => void stop()}>
+      <button className="button compact" aria-disabled={!active && !busy} onClick={() => { if (active || busy) void stop(); }}>
         {snapshot?.state === 'STARTING' || (!snapshot && busy) ? 'Cancelar' : 'Detener'}</button>
-      <button className="button compact" disabled={busy || (!paused && !running)}
+      <button className="button compact" aria-disabled={busy || (!paused && !running)}
         onClick={() => advance(running ? 'pause' : 'continue')}>{running ? 'Pausar' : 'Continuar'}</button>
-      <button className="button compact" disabled={!paused || busy} onClick={() => advance('into')}>Entrar</button>
-      <button className="button compact" disabled={!paused || busy} onClick={() => advance('over')}>Paso por encima</button>
-      <button className="button compact" disabled={!paused || busy} onClick={() => advance('out')}>Salir de función</button>
+      <button className="button compact" aria-disabled={!paused || busy} onClick={() => advance('into')}>Entrar</button>
+      <button className="button compact" aria-disabled={!paused || busy} onClick={() => advance('over')}>Paso por encima</button>
+      <button className="button compact" aria-disabled={!paused || busy} onClick={() => advance('out')}>Salir de función</button>
       <button className="button compact" onClick={close}>Cerrar depuración</button>
     </div>
     <p role="status">{notice || (snapshot && `${states[snapshot.state]}${paused
@@ -222,7 +266,8 @@ export default function EditorDebug({ language, code, sample, view, points, togg
         <button className="button compact" disabled={!expression.trim() || watches.length >= 12}>Vigilar</button>
       </form>
       {watches.map((item, i) => <div key={item} className="actions wrap">
-        <code>{item} = {paused ? values[i] === null ? 'No evaluable' : values[i] ?? '…' : '—'}</code>
+        <code>{item} = {!paused ? '—' : !observed ? '…' : !observed.values ? 'Consulta fallida' :
+          observed.values[i] ?? 'No evaluable'}</code>
         <button className="text-button" aria-label={`Quitar vigilancia ${item}`}
           onClick={() => setWatches(watches.filter(w => w !== item))}>Quitar</button>
       </div>)}
@@ -238,7 +283,10 @@ export default function EditorDebug({ language, code, sample, view, points, togg
         <button className="text-button" aria-label={`Quitar línea ${n}`} onClick={() => toggle(n)}>Quitar</button>
       </div>)}
       <p className="muted">Pulsa el margen del editor o añade una línea ejecutable. Los puntos se aplican al reanudar.
-        Usa campos, índices, enteros y comparaciones sin llamadas. Editar el código detiene la sesión.</p>
+        Usa campos, índices, enteros y comparaciones sin llamadas. Editar el código detiene la sesión y borra los puntos.</p>
+      {used && <div><h4>Entrada utilizada · {used.name}</h4>
+        <pre aria-label="Entrada utilizada">{used.stdin || 'Sin datos'}</pre>
+        <p className="muted">La selección siguiente se aplicará al reiniciar.</p></div>}
       <label>Entrada de depuración
         <select value={custom || !sample ? 'custom' : 'sample'} disabled={active || busy}
           onChange={event => setCustom(event.target.value === 'custom')}>
@@ -248,7 +296,9 @@ export default function EditorDebug({ language, code, sample, view, points, togg
       </label>
       <textarea rows={3} aria-label="Datos de entrada" disabled={active || busy} readOnly={!custom && !!sample}
         value={custom || !sample ? stdin : sample.stdin} onChange={event => setStdin(event.target.value)}/>
-      <p className="muted">Vista parcial: 24 llamadas, 16 elementos por estructura, 5 niveles. Perfil local de depuración;
+      <p className="muted">Vista parcial: 24 llamadas, 16 elementos por estructura, 5 niveles.
+        «Antes» compara la última pausa por nombre, tipo y posición en la pila; puede ser otra llamada.
+        Perfil local de depuración;
         no se guarda como intento.</p>
     </div>
   </section>;

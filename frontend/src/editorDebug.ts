@@ -1,6 +1,6 @@
 import { Decoration, EditorView, gutter, GutterMarker } from '@codemirror/view';
 import { RangeSet, StateEffect, StateField } from '@uiw/react-codemirror';
-import { api } from './api';
+import { api, ApiError } from './api';
 
 export type Variable = { name: string; type: string; value: string; children: Variable[] };
 export type Frame = { name: string; line: number; locals: Variable[]; globals: Variable[] };
@@ -24,9 +24,25 @@ export const debug = <T>(data: unknown) => api<T>('/debug', {
   method: 'POST', data, signal: AbortSignal.timeout(10000),
 });
 
+export function checkSnapshot(update: DebugState, lines: number) {
+  function valid(items: Variable[], depth = 0): boolean {
+    return Array.isArray(items) && (!items.length || depth <= 5) && items.every(item =>
+      item && [item.name, item.type, item.value].every(v => typeof v === 'string') && valid(item.children, depth + 1));
+  }
+  if (!update || !Object.hasOwn(states, update.state) || !Number.isSafeInteger(update.seq) || update.seq < 1 ||
+    typeof update.stdout !== 'string' || typeof update.stderr !== 'string' ||
+    !Array.isArray(update.frames) || update.frames.length > 24 ||
+    (update.state === 'PAUSED' ? !update.frames.length || !Object.hasOwn(reasons, update.reason) : update.frames.length) ||
+    !update.frames.every(f => f && Number.isInteger(f.line) && f.line >= 1 && f.line <= lines &&
+      typeof f.name === 'string' && valid(f.locals) && valid(f.globals))) {
+    throw new ApiError('El depurador devolvió un estado incompleto. Vuelve a iniciar.', 503);
+  }
+}
+
 export function retire(token: string) {
   return fetch('/api/v1/debug', {
-    method: 'POST', keepalive: true, headers: { 'X-RetoLab': '1', 'Content-Type': 'application/json' },
+    method: 'POST', keepalive: true, signal: AbortSignal.timeout(10000),
+    headers: { 'X-RetoLab': '1', 'Content-Type': 'application/json' },
     body: JSON.stringify({ action: 'stop', token }),
   }).then(response => response.ok || response.status === 404).catch(() => false);
 }

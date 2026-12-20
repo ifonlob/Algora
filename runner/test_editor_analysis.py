@@ -63,7 +63,7 @@ class RenameTest(unittest.TestCase):
     def test_valid_native_name_rejects_keywords_digits_and_dollar(self):
         self.assertTrue(valid_native_name("C", "café"))
         self.assertTrue(valid_native_name("CPP", "total_1"))
-        for language, name in (("C", "class"), ("C", "1x"), ("C", "$x"), ("CPP", "namespace"), ("CPP", "")):
+        for language, name in (("C", "sizeof"), ("C", "1x"), ("C", "$x"), ("CPP", "class"), ("CPP", "namespace"), ("CPP", "")):
             self.assertFalse(valid_native_name(language, name), (language, name))
 
     def test_workspace_edits_require_one_local_document_and_exact_tokens(self):

@@ -1,5 +1,6 @@
 """Disposable private runner only. Never attaches to or stops a pre-existing server."""
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 import json
 import os
 from pathlib import Path
@@ -99,6 +100,40 @@ class Fixture:
     def kill(self):
         self.process.kill()
         self.process.wait(timeout=3)
+
+    def crash(self, group, phase):
+        work, = self.dir.glob(self.pattern)
+        assert (work / "stdin").is_file() and len(list(work.glob("solution.*"))) == 1
+        assert work.stat().st_mode & 0o077 == 0
+        with ExitStack() as stack:
+            exited = select.poll()
+            members = []
+            for pid in (group / "cgroup.procs").read_text().split():
+                try:
+                    fd = os.pidfd_open(int(pid))
+                except ProcessLookupError:
+                    continue
+                stack.callback(os.close, fd)
+                exited.register(fd, select.POLLIN)
+                members.append(fd)
+            assert members
+            start = time.monotonic()
+            self.kill()
+            # Do not start a replacement or issue a stop: recovery must be autonomous.
+            def retired():
+                return (len(exited.poll(0)) == len(members) and not group.exists()
+                        and not work.exists() and not list(self.dir.glob(self.pattern)))
+            try:
+                eventually(retired, 7)
+            except AssertionError:
+                raise AssertionError(f"{phase}: exited={len(exited.poll(0))}/{len(members)} "
+                                     f"group={group.exists()} work={work.exists()}") from None
+            state = subprocess.check_output(["systemctl", "--user", "show", group.name, "-p",
+                                             "LoadState", "--value"], timeout=1, text=True).strip()
+            elapsed = time.monotonic() - start
+            assert state == "not-found" and self.process.returncode == -9 and elapsed <= 8, (state, elapsed)
+            print(f"SIGKILL without restart {phase}: {len(members)}/{len(members)} pidfds exited, "
+                  f"unit={state}, cgroup and inputs removed in {elapsed:.3f}s", flush=True)
 
     def close(self):
         if self.process and self.process.poll() is None:
@@ -228,20 +263,20 @@ def check(fixture):
     fixture.removed(group)
     assert fixture.http("/debug", dict(action="poll", token=token))[0] == 404
     print("Disconnected client expired; token and group removed")
-    for case, phase in ((spin, "paused"), (java, "running"), (java, "starting")):
+    for case, phase in ((spin, "paused"), (java, "running"), (java, "starting"), (fork, "descendants")):
         if phase == "starting":
             fixture.send(**launch(case))
             eventually(lambda: list(fixture.dir.glob(fixture.pattern)))
             time.sleep(.15)
         else:
             token, paused = fixture.begin(case)
-            if phase == "running":
+            if phase in ("running", "descendants"):
                 fixture.send(action="continue", token=token, seq=paused["seq"])
         group = fixture.group()
-        fixture.kill()
+        if phase == "descendants":
+            eventually(descendants, 4)
+        fixture.crash(group, phase)
         fixture.start()
-        fixture.removed(group)
-        print("SIGKILL and recovery OK:", phase)
     token, _ = fixture.begin(spin)
     group = fixture.group()
     fixture.close()

@@ -172,6 +172,30 @@ function analyzePayload(language: Language, code: string, offset: number, operat
   return api<unknown>('/editor/analyze', { method: 'POST', data: { language, code, offset, operation }, signal });
 }
 
+async function navigationPayload(language: Language, code: string, offset: number,
+  operation: NavigationOperation | 'documentSymbol', signal: AbortSignal) {
+  for (const delay of [150, 300, 600, 900, 1200]) {
+    signal.throwIfAborted();
+    try {
+      return await analyzePayload(language, code, offset, operation, signal);
+    } catch (error) {
+      if (!(error instanceof ApiError) || error.status !== 429 || signal.aborted) throw error;
+    }
+    // Aborting a client request may leave the editor's server-side turn busy.
+    await new Promise<void>(resolve => {
+      const resume = () => {
+        window.clearTimeout(timer);
+        signal.removeEventListener('abort', resume);
+        resolve();
+      };
+      const timer = window.setTimeout(resume, delay);
+      signal.addEventListener('abort', resume, { once: true });
+    });
+  }
+  signal.throwIfAborted();
+  return analyzePayload(language, code, offset, operation, signal);
+}
+
 async function analyze(language: Language, code: string, offset: number, operation: EditorOperation, signal: AbortSignal) {
   const payload = await analyzePayload(language, code, offset, operation, signal);
   if (!Array.isArray(payload)) throw new Error('Respuesta de análisis inválida');
@@ -436,7 +460,7 @@ export function editorIntelligence(language: Language, mode: EditorMode, automat
           await hover.running(this.view);
           await diagnostics.running(this.view);
           if (controller.signal.aborted) return;
-          const payload = await analyzePayload(language, code, outline ? 0 : snapshot.offset, operation, controller.signal);
+          const payload = await navigationPayload(language, code, outline ? 0 : snapshot.offset, operation, controller.signal);
           if (controller.signal.aborted || this.view.state.doc !== doc || !outline && !matches(this.view, snapshot)) return;
           suspendedUntil = 0;
           if (outline) {

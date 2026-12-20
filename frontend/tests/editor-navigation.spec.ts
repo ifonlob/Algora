@@ -144,3 +144,24 @@ test('una definición tardía no desplaza la selección tras editar', async ({ p
     await expect(page.getByRole('region', { name: 'Resultado de asistencia' })).toHaveCount(0);
   } finally { release(); }
 });
+
+test('navegación reintenta un turno ocupado sin perder el origen', async ({ page, request }) => {
+  test.skip(!generation, 'Requiere la instancia desechable.');
+  expect((await (await request.get('/api/v1/workspace')).json()).generation).toBe(generation);
+  let attempts = 0;
+  await page.route('**/editor/analyze', async route => {
+    if (route.request().postDataJSON().operation !== 'definition') return route.continue();
+    attempts++;
+    if (attempts === 1) return route.fulfill({ status: 429, json: { message: 'Analizador ocupado' } });
+    return route.continue();
+  });
+  await open(page, 'light');
+  await page.getByLabel('Lenguaje').selectOption('JAVA');
+  const editor = page.getByRole('textbox', { name: 'Código Java', exact: true });
+  await editor.fill(samples[0].source);
+  await atUse(editor, samples[0].source);
+  await editor.press('F12');
+  await expect(page.getByRole('button', { name: 'Atrás', exact: true })).toBeEnabled({ timeout: 12_000 });
+  expect(await selected(editor)).toBe('target');
+  expect(attempts).toBe(2);
+});

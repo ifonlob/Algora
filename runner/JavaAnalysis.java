@@ -30,25 +30,26 @@ public class JavaAnalysis {
     private static final int DIAGNOSTICS = 60;
     private static final int SIGNATURES = 12;
     private static final int REFERENCES = 80;
-    private static final Set<String> OPERATIONS =
-            Set.of("completion", "diagnostics", "hover", "signature", "codeaction", "definition",
-                    "declaration", "typeDefinition", "references", "documentHighlight", "documentSymbol");
+    private static final Set<String> OPERATIONS = Set.of("completion", "diagnostics", "hover", "signature", "codeaction");
+    private static final Set<String> NAVIGATION = Set.of("definition", "declaration", "typeDefinition",
+            "references", "documentHighlight", "documentSymbol");
     // Índice de nombres de las firmas de Java 7 del JDK aislado.
     private static volatile Map<String, List<String>> CLASS_INDEX;
 
     public static void main(String[] args) throws Exception {
-        try (var out = new OutputStreamWriter(System.out, StandardCharsets.UTF_8)) {
+        try (var out = new OutputStreamWriter(System.out, StandardCharsets.UTF_8);
+             var navigation = new NavigationSession()) {
             if (args.length == 0) {
-                serve(new BufferedInputStream(System.in), out);
+                serve(new BufferedInputStream(System.in), out, navigation);
             } else if (args.length == 2) {
-                out.write(response(request(args[0], args[1], System.in.readNBytes(SOURCE_BYTES + 1))));
+                out.write(response(request(args[0], args[1], System.in.readNBytes(SOURCE_BYTES + 1), navigation)));
             } else {
                 out.write("[]\n");
             }
         }
     }
 
-    private static void serve(InputStream in, Writer out) throws Exception {
+    private static void serve(InputStream in, Writer out, NavigationSession navigation) throws Exception {
         while (true) {
             // Read only the header, then precisely the advertised UTF-8 bytes.
             var header = new StringBuilder();
@@ -63,7 +64,7 @@ public class JavaAnalysis {
             if (length < 0 || length > SOURCE_BYTES) return;
             byte[] bytes = in.readNBytes(length);
             if (bytes.length != length) return;
-            out.write(response(request(fields[0], fields[1], bytes)));
+            out.write(response(request(fields[0], fields[1], bytes, navigation)));
             out.flush();
         }
     }
@@ -76,16 +77,21 @@ public class JavaAnalysis {
         }
     }
 
-    private static Object request(String operation, String offsetText, byte[] bytes) throws Exception {
-        if (bytes.length > SOURCE_BYTES || !OPERATIONS.contains(operation)) return List.of();
+    private static Object request(String operation, String offsetText, byte[] bytes, NavigationSession navigation)
+            throws Exception {
+        boolean navigates = NAVIGATION.contains(operation);
+        if (bytes.length > SOURCE_BYTES || !navigates && !OPERATIONS.contains(operation)) return List.of();
         String source = new String(bytes, StandardCharsets.UTF_8);
         int offset = integer(offsetText);
         if (offset < 0 || offset > source.length()
                 || offset < source.length() && Character.isLowSurrogate(source.charAt(offset))) return List.of();
         try {
+            if (navigates) return navigation.query(operation, source, offset);
+            navigation.close();
             return run(operation, new Source(source), offset);
         } catch (IllegalArgumentException | IllegalStateException ex) {
             // javac can reject a recovered tree while it is being queried.
+            navigation.close();
             return operation.equals("signature") ? signatureHelp(List.of()) : List.of();
         }
     }
@@ -102,18 +108,45 @@ public class JavaAnalysis {
             if (operation.equals("diagnostics")) return analysis.diagnostics();
             if (operation.equals("codeaction")) return analysis.quickFixes(compiler, manager);
             if (analysis.unit == null) return List.of();
+            Site selected = analysis.siteAt(offset);
+            return selected != null && offset < selected.name.to && !analysis.ambiguousAt(selected.name)
+                    ? List.of(describe(analysis, selected)) : List.of();
+        }
+    }
+
+    private static final class NavigationSession implements AutoCloseable {
+        private StandardJavaFileManager manager;
+        private Analysis analysis;
+
+        List<?> query(String operation, String source, int offset) throws Exception {
+            if (analysis == null || !analysis.source.text.equals(source)) {
+                close();
+                var compiler = ToolProvider.getSystemJavaCompiler();
+                manager = compiler.getStandardFileManager(null, Locale.ROOT, StandardCharsets.UTF_8);
+                analysis = new Analysis(compiler, manager, source);
+            }
+            if (analysis.unit == null) return List.of();
             if (operation.equals("documentSymbol")) return analysis.documentSymbols();
             Site selected = analysis.siteAt(offset);
             if (selected == null || analysis.ambiguousAt(selected.name)) return List.of();
             return switch (operation) {
-                case "hover" -> offset < selected.name.to
-                        ? List.of(describe(analysis, selected)) : List.of();
                 case "definition", "declaration" -> analysis.definition(selected.element);
                 case "typeDefinition" -> analysis.typeDefinition(selected);
                 case "references", "documentHighlight" -> analysis.references(selected.element,
                         operation.equals("documentHighlight"));
                 default -> List.of();
             };
+        }
+
+        @Override public void close() throws IOException {
+            analysis = null;
+            if (manager != null) {
+                try {
+                    manager.close();
+                } finally {
+                    manager = null;
+                }
+            }
         }
     }
 

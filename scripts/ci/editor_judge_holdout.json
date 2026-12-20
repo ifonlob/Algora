@@ -2,7 +2,7 @@
   {
     "language": "JAVA",
     "id": "process-builder",
-    "source": "class X{void f()throws Exception{Object p=new java.lang.«ProcessBuilder»(\"x\");}}",
+    "source": "public class solution{public static void main(String[] args)throws Exception{Object p=new java.lang.«ProcessBuilder»(\"x\");}}",
     "findings": [
       {
         "rule": "JUDGE-JAVA-PROCESS",
@@ -13,7 +13,7 @@
   {
     "language": "JAVA",
     "id": "files-read",
-    "source": "class X{void f()throws Exception{Object o=java.nio.file.Files.«readAllLines»(null);}}",
+    "source": "public class solution{public static void main(String[] args)throws Exception{Object o=java.nio.file.Files.«readAllLines»(null);}}",
     "findings": [
       {
         "rule": "JUDGE-JAVA-FILE",
@@ -24,7 +24,7 @@
   {
     "language": "JAVA",
     "id": "url-open",
-    "source": "class X{void f()throws Exception{Object o=new java.net.URL(\"http://x\").«openConnection»();}}",
+    "source": "public class solution{public static void main(String[] args)throws Exception{Object o=new java.net.URL(\"http://x\").«openConnection»();}}",
     "findings": [
       {
         "rule": "JUDGE-JAVA-NETWORK",
@@ -35,7 +35,7 @@
   {
     "language": "JAVA",
     "id": "getfd",
-    "source": "class X{void f(java.io.FileOutputStream out)throws Exception{out.«getFD»();}}",
+    "source": "public class solution{void f(java.io.FileOutputStream out)throws Exception{out.«getFD»();} public static void main(String[] args){}}",
     "findings": [
       {
         "rule": "JUDGE-JAVA-STREAM-FD",

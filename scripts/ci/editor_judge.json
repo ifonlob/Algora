@@ -2,7 +2,7 @@
   {
     "language": "JAVA",
     "id": "gui",
-    "source": "class X extends javax.swing.«JFrame» {}",
+    "source": "public class solution extends javax.swing.«JFrame» {public static void main(String[] args){}}",
     "findings": [
       {
         "rule": "JUDGE-JAVA-GUI",
@@ -13,7 +13,7 @@
   {
     "language": "JAVA",
     "id": "thread-sleep",
-    "source": "class X{void f()throws Exception{«Thread».«sleep»(1);}}",
+    "source": "public class solution{public static void main(String[] args)throws Exception{«Thread».«sleep»(1);}}",
     "findings": [
       {
         "rule": "JUDGE-JAVA-THREAD",
@@ -28,7 +28,7 @@
   {
     "language": "JAVA",
     "id": "thread-subclass",
-    "source": "class T extends «Thread»{}",
+    "source": "class T extends «Thread»{} public class solution{public static void main(String[] args){}}",
     "findings": [
       {
         "rule": "JUDGE-JAVA-THREAD",
@@ -39,7 +39,7 @@
   {
     "language": "JAVA",
     "id": "file-new",
-    "source": "class X{void f(){java.io.File f=new java.io.«File»(\"x\");}}",
+    "source": "public class solution{public static void main(String[] args){java.io.File f=new java.io.«File»(\"x\");}}",
     "findings": [
       {
         "rule": "JUDGE-JAVA-FILE",
@@ -50,7 +50,7 @@
   {
     "language": "JAVA",
     "id": "network-socket",
-    "source": "class X{void f()throws Exception{Object s=new java.net.«Socket»();}}",
+    "source": "public class solution{public static void main(String[] args)throws Exception{Object s=new java.net.«Socket»();}}",
     "findings": [
       {
         "rule": "JUDGE-JAVA-NETWORK",
@@ -61,7 +61,7 @@
   {
     "language": "JAVA",
     "id": "process-exec",
-    "source": "class X{void f()throws Exception{Runtime.getRuntime().«exec»(\"x\");}}",
+    "source": "public class solution{public static void main(String[] args)throws Exception{Runtime.getRuntime().«exec»(\"x\");}}",
     "findings": [
       {
         "rule": "JUDGE-JAVA-PROCESS",

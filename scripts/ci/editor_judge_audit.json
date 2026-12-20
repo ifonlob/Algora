@@ -2,7 +2,7 @@
   {
     "language": "JAVA",
     "id": "dead-branch-file",
-    "source": "class X{void f(){if(false){Object o=new java.io.«File»(\"x\");}}}",
+    "source": "public class solution{public static void main(String[] args){if(false){Object o=new java.io.«File»(\"x\");}}}",
     "findings": [
       {
         "rule": "JUDGE-JAVA-FILE",
@@ -13,7 +13,7 @@
   {
     "language": "JAVA",
     "id": "static-import-sleep",
-    "source": "import static java.lang.Thread.sleep; class X{void f()throws Exception{«sleep»(1);}}",
+    "source": "import static java.lang.Thread.sleep; public class solution{public static void main(String[] args)throws Exception{«sleep»(1);}}",
     "findings": [
       {
         "rule": "JUDGE-JAVA-THREAD",
@@ -24,7 +24,7 @@
   {
     "language": "JAVA",
     "id": "local-thread-shadow",
-    "source": "class Thread{static void sleep(int i){}} class X{void f(){Thread.sleep(1);}}",
+    "source": "class Thread{static void sleep(int i){}} public class solution{public static void main(String[] args){Thread.sleep(1);}}",
     "findings": []
   },
   {
@@ -86,7 +86,7 @@
   {
     "language": "JAVA",
     "id": "thread-via-subclass-ctor",
-    "source": "class T extends «Thread»{T(){super();}}",
+    "source": "class T extends «Thread»{T(){super();}} public class solution{public static void main(String[] args){}}",
     "findings": [
       {
         "rule": "JUDGE-JAVA-THREAD",
@@ -103,7 +103,7 @@
   {
     "language": "JAVA",
     "id": "file-type-only",
-    "source": "class X{java.io.File f;}",
+    "source": "public class solution{java.io.File f; public static void main(String[] args){}}",
     "findings": []
   }
 ]

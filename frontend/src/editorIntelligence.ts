@@ -346,6 +346,7 @@ export function editorIntelligence(language: Language, mode: EditorMode, automat
       this.interactive?.abort();
       this.signatureController?.abort();
       this.quickFixController?.abort();
+      this.judgeController?.abort();
       window.clearTimeout(this.signatureTimer);
     }
 

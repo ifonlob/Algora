@@ -1,5 +1,6 @@
-import { use, useEffect, useMemo, useRef, useState } from 'react';
+import { use, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import CodeMirror, { EditorState, EditorView } from '@uiw/react-codemirror';
+import type { ViewUpdate } from '@uiw/react-codemirror';
 import { closeCompletion, startCompletion } from '@codemirror/autocomplete';
 import { editorOperations } from './editorAssistance';
 import type { EditorMode, EditorOperation } from './editorAssistance';
@@ -95,7 +96,23 @@ export default function CodeEditor({ language, code, theme, font, disabled, mode
   useEffect(() => {
     if (assistance?.kind === 'review' || assistance?.kind === 'locations') review.current?.focus();
   }, [assistance]);
-  useEffect(() => { if (navigationMenuOpen) firstNavigationCommand.current?.focus(); }, [navigationMenuOpen]);
+  useEffect(() => {
+    if (!navigationMenuOpen) return;
+    // Let CodeMirror finish the keyboard/pointer event before moving focus out.
+    const frame = requestAnimationFrame(() => firstNavigationCommand.current?.focus());
+    return () => cancelAnimationFrame(frame);
+  }, [navigationMenuOpen]);
+  const editorUpdated = useCallback((update: ViewUpdate) => {
+    if (effectiveMode !== 'full') return;
+    if (update.selectionSet || update.docChanged) setPosition(update.state.selection.main.head);
+    const next = update.state.field(navigationHistory, false);
+    if (next && next !== update.startState.field(navigationHistory, false)) {
+      setHistory({ back: !!next.back.length, forward: !!next.forward.length });
+    }
+  }, [effectiveMode]);
+  const sourceChanged = useCallback((value: string) => {
+    onChange(crlf ? value.replaceAll('\n', '\r\n') : value);
+  }, [crlf, onChange]);
 
   function invoke() {
     const view = editor.current;
@@ -299,15 +316,8 @@ export default function CodeEditor({ language, code, theme, font, disabled, mode
       extensions={extensions}
       basicSetup={{ foldGutter: false, highlightActiveLine: true, lineNumbers: true, autocompletion: false, lintKeymap: false }}
       onCreateEditor={view => { editor.current = view; }}
-      onUpdate={update => {
-        if (effectiveMode !== 'full') return;
-        if (update.selectionSet || update.docChanged) setPosition(update.state.selection.main.head);
-        const next = update.state.field(navigationHistory, false);
-        if (next && next !== update.startState.field(navigationHistory, false)) {
-          setHistory({ back: !!next.back.length, forward: !!next.forward.length });
-        }
-      }}
-      onChange={value => onChange(crlf ? value.replaceAll('\n', '\r\n') : value)}
+      onUpdate={editorUpdated}
+      onChange={sourceChanged}
     />
   </div>;
 }

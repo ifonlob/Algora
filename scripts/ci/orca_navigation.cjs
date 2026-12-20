@@ -34,11 +34,16 @@ async function main() {
     await expect(editor).toBeFocused();
     expect(await editor.evaluate(element => element.ownerDocument.getSelection()?.toString())).toBe('target');
     await results.getByRole('heading').press('Escape');
+    await expect(results).toHaveCount(0);
+    await expect(editor).toBeFocused();
+    await page.waitForTimeout(1000);
     await editor.press('Shift+F10');
     const menu = page.getByRole('region', { name: 'Menú de navegación' });
     await expect(menu.getByRole('button', { name: 'Definición', exact: true })).toBeFocused();
     await page.waitForTimeout(1400);
+    await expect(menu.getByRole('button', { name: 'Definición', exact: true })).toBeFocused();
     await page.keyboard.press('Escape');
+    await expect(menu).toHaveCount(0);
     await expect(editor).toBeFocused();
     await page.getByRole('button', { name: 'Estructura', exact: true }).click();
     const outline = page.getByRole('region', { name: 'Estructura del documento' });

@@ -104,7 +104,12 @@ for (const colorScheme of ['light', 'dark'] as const) {
       await expect.poll(() => selected(editor), { timeout: 12_000 }).toBe('target');
       await page.getByRole('button', { name: 'Estructura', exact: true }).click();
       const outline = page.getByRole('region', { name: 'Estructura del documento' });
-      await outline.getByRole('button', { name: /^use · Línea/ }).click({ timeout: 12_000 });
+      const use = outline.getByRole('button', { name: /^use · Línea/ });
+      await expect(use).toBeVisible({ timeout: 12_000 });
+      await expect(outline.getByRole('button', { name: 'Cerrar estructura' })).toBeFocused();
+      await page.keyboard.press('Tab');
+      await expect(outline.getByRole('button', { name: /· Línea/ }).first()).toBeFocused();
+      await use.click();
       const breadcrumbs = page.getByRole('navigation', { name: 'Ruta semántica' });
       await expect(breadcrumbs.getByRole('button', { name: 'use' })).toBeVisible();
       if (language === 'JAVA') await expect(breadcrumbs.getByRole('button', { name: 'Outer' })).toBeVisible();

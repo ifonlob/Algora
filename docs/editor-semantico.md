@@ -574,6 +574,8 @@ contienen el cursor. Una edición invalida estructura, resultados, resaltados
 e historial. En ese caso, **Buscar símbolos** actualiza la estructura.
 **Atrás** y **Adelante** (`Alt+←` / `Alt+→` en el editor) recorren los saltos
 de la instantánea actual, con hasta 50 entradas anteriores.
+Para salir del editor con `Tab` o `Mayús+Tab`, `Ctrl+M` (en macOS,
+`Alt+Mayús+M`) alterna el modo de foco de CodeMirror.
 
 | Operación | Java (JavacTask, perfil Java 7) | C (clangd, C17) y C++ (clangd, C++11) |
 |---|---|---|
@@ -627,5 +629,5 @@ frías con rotación verificada de cgroup, cálidas en el mismo trabajador,
 CPU acumulada por consulta y memoria del cgroup. Ejecútalo sin otros
 análisis en el mismo usuario; el corpus mide además la repetición inmediata
 de cada consulta, que no equivale por sí sola a arrancar en frío. Orca
-requiere Chromium de Playwright, Xvfb (`ORCA_XVFB` si no está en `PATH`) y
+requiere Chromium de Playwright, `xdotool`, Xvfb (`ORCA_XVFB` si no está en `PATH`) y
 una sesión D-Bus de prueba.

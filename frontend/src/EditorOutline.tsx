@@ -56,15 +56,24 @@ function SymbolList({ nodes, go, locate }: {
 export default function EditorOutline({ report, go, refresh, close }: {
   report: OutlineReport; go: SymbolLink; refresh: () => void; close: () => void;
 }) {
-  const heading = useRef<HTMLHeadingElement>(null);
-  useEffect(() => { heading.current?.focus(); }, []);
+  const closeButton = useRef<HTMLButtonElement>(null);
+  const opened = useRef(false);
+  useEffect(() => {
+    if (opened.current || report.kind === 'pending') return;
+    const origin = document.activeElement;
+    const frame = requestAnimationFrame(() => {
+      opened.current = true;
+      if (document.activeElement === origin) closeButton.current?.focus();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [report.kind]);
   return <section className="editor-assistance-result editor-outline" aria-label="Estructura del documento"
     onKeyDown={event => {
       if (event.key === 'Escape') { event.preventDefault(); close(); }
     }}>
     <div className="actions wrap">
-      <h3 ref={heading} tabIndex={-1}>Estructura del documento</h3>
-      <button type="button" className="button compact" onClick={close}>Cerrar estructura</button>
+      <h3>Estructura del documento</h3>
+      <button ref={closeButton} type="button" className="button compact" onClick={close}>Cerrar estructura</button>
     </div>
     {report.kind === 'pending' && <p role="status">Buscando símbolos del documento…</p>}
     {report.kind === 'unavailable' && <p role="status">No se pudo consultar la estructura.</p>}

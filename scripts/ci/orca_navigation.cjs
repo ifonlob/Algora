@@ -1,8 +1,15 @@
 const { chromium, expect } = require('../../frontend/node_modules/@playwright/test');
+const { execFileSync } = require('node:child_process');
 const fs = require('node:fs/promises');
 
+function key(chord) {
+  execFileSync('xdotool', ['key', '--clearmodifiers', chord]);
+}
+
 async function main() {
-  const browser = await chromium.launch({ headless: false, args: ['--force-renderer-accessibility', '--ozone-platform=x11'] });
+  const browser = await chromium.launch({
+    headless: false, args: ['--force-renderer-accessibility', '--ozone-platform=x11', '--disable-features=Translate'],
+  });
   try {
     const page = await browser.newPage({ viewport: { width: 1300, height: 900 } });
     const base = process.env.RETOLAB_E2E_URL;
@@ -20,49 +27,58 @@ async function main() {
     await editor.press('ArrowDown');
     await editor.press('End');
     for (let i = 0; i < 7; i++) await editor.press('ArrowLeft');
-    await editor.press('Shift+F12');
+    key('shift+F12');
     const results = page.getByRole('region', { name: 'Resultado de asistencia' });
     await expect(results.getByRole('heading', { name: 'Referencias' })).toBeFocused({ timeout: 12_000 });
     await page.waitForTimeout(1400);
-    await page.keyboard.press('Tab');
+    key('Tab');
     await expect(results.getByRole('button', { name: 'Cerrar' })).toBeFocused();
     await page.waitForTimeout(1200);
-    await page.keyboard.press('Tab');
+    key('Tab');
     await expect(results.getByRole('button', { name: /Línea 2, columna/ })).toBeFocused();
     await page.waitForTimeout(1400);
-    await page.keyboard.press('Enter');
+    key('Return');
     await expect(editor).toBeFocused();
     expect(await editor.evaluate(element => element.ownerDocument.getSelection()?.toString())).toBe('target');
-    await results.getByRole('heading').press('Escape');
+    key('shift+F12');
+    await expect(results.getByRole('heading')).toBeFocused();
+    key('Escape');
     await expect(results).toHaveCount(0);
     await expect(editor).toBeFocused();
     await page.waitForTimeout(1000);
-    await editor.press('Shift+F10');
+    key('shift+F10');
     const menu = page.getByRole('region', { name: 'Menú de navegación' });
     await expect(menu.getByRole('button', { name: 'Definición', exact: true })).toBeFocused();
     await page.waitForTimeout(1400);
     await expect(menu.getByRole('button', { name: 'Definición', exact: true })).toBeFocused();
-    await page.keyboard.press('Escape');
+    key('Escape');
     await expect(menu).toHaveCount(0);
     await expect(editor).toBeFocused();
-    await page.getByRole('button', { name: 'Estructura', exact: true }).click();
+    const structure = page.getByRole('button', { name: 'Estructura', exact: true });
+    key('ctrl+m');
+    for (let attempt = 0; attempt < 8; attempt++) {
+      if (await structure.evaluate(button => button === document.activeElement)) break;
+      key('shift+Tab');
+      await page.waitForTimeout(200);
+    }
+    await expect(structure).toBeFocused();
+    await page.waitForTimeout(1000);
+    key('Return');
     const outline = page.getByRole('region', { name: 'Estructura del documento' });
-    await expect(outline.getByRole('heading')).toBeFocused();
     await expect(outline.getByRole('button', { name: 'Outer · Línea 1' })).toBeVisible();
-    await page.waitForTimeout(1500);
-    await page.keyboard.press('Tab');
     await expect(outline.getByRole('button', { name: 'Cerrar estructura' })).toBeFocused();
     await page.waitForTimeout(1200);
-    await page.keyboard.press('Tab');
+    key('Tab');
     await expect(outline.getByRole('button', { name: 'Outer · Línea 1' })).toBeFocused();
     await page.waitForTimeout(1500);
     await page.screenshot({ path: `${process.env.ORCA_EVIDENCE}/orca-navegacion.png` });
-    await page.keyboard.press('Enter');
+    key('Return');
     await expect(editor).toBeFocused();
     await expect(page.getByRole('navigation', { name: 'Ruta semántica' }).getByRole('button', { name: 'Outer' })).toBeVisible();
     const log = await fs.readFile(process.env.ORCA_RAW_LOG, 'utf8');
     const speech = log.split('\n').filter(line => line.includes('SPEECH OUTPUT:'));
-    const phrases = [/Referencias heading/, /Línea 2, columna/, /Definición/, /Estructura del documento heading/, /Outer.*Línea 1/];
+    const phrases = [/Referencias heading/, /Línea 2, columna/, /Definición/,
+      /Estructura del documento landmark/, /Cerrar estructura/, /Outer.*Línea 1/];
     for (const phrase of phrases) {
       expect(speech.some(line => phrase.test(line)), `Orca debe anunciar: ${phrase}`).toBe(true);
     }

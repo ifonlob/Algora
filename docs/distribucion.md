@@ -1,5 +1,95 @@
 # Distribución local de Algora
 
+## Notas de 1.1.0 · candidato de la PR #107
+
+**Estado: certificación abierta.** Para el uso ordinario conserva la instalación
+estable. El candidato añade los nueve servicios del editor enumerados en el
+CHANGELOG. La compatibilidad con el juez es aproximada: el invitado compila
+Java con JDK 17 y `--release 7`, y C/C++ con GCC de Debian.
+
+| Anfitrión | Paquete ZIP | Evidencia inicial | Pendiente |
+|---|---|---|---|
+| Ubuntu 25.10 x86-64 | linux-x86_64 | Aplicación y motores nativos, web del ZIP | VM: equipo sin KVM |
+| Ubuntu 24.04 x86-64 y ARM64 | linux-x86_64, linux-aarch64 | Lanzador y web sintética en CI | Paridad en KVM |
+| Windows 11 x64 y ARM64 | windows-x64, windows-arm64 | Web sintética en Windows Server 2025 x64 solamente | Ambos equipos con WSL 2 |
+| macOS Intel y Apple Silicon | macos-x86_64, macos-arm64 | Empaquetado | Web y VM en ambos equipos |
+| Debian, Fedora y Arch | linux-x86_64, linux-aarch64 | Empaquetado | Instalación y ejecución en cada anfitrión |
+
+Referencias: [CI inicial](https://github.com/ifonlob/Algora/actions/runs/50672615188)
+y [distribución inicial](https://github.com/ifonlob/Algora/actions/runs/50672615204).
+`doctor` y Chromium con respuestas simuladas no demuestran que los compiladores
+funcionen. Debian como invitado tampoco acredita Debian como anfitrión.
+
+### Instalación experimental y recuperación
+
+1. En la ejecución de **Preparar distribución** del commit deseado descarga
+   `algora-distribucion`. Dentro de `candidatos`, compara el SHA-256 del ZIP
+   con su línea en `SHA256SUMS` (`Get-FileHash` en PowerShell, `shasum -a 256`
+   en macOS, `sha256sum` en Linux). Usa un origen de confianza: el manifiesto
+   adjunto detecta corrupción, no sustituye una firma.
+2. Extrae en una carpeta privada. Reserva cuatro CPU virtuales, 6 GiB de RAM,
+   32 GiB de disco y conexión para el primer arranque. Lee `LEEME.txt`.
+   Linux requiere KVM accesible, QEMU, UEFI, Bash, OpenSSH, curl y tar;
+   macOS, virtualización de Apple; Windows 11, WSL 2 actualizado con systemd.
+3. En esa carpeta ejecuta `bash Algora.command doctor` o `.\Algora.cmd doctor`.
+   Sustituye `doctor` por `install`. Abre `http://127.0.0.1:18741`.
+   Usa `stop` antes de apagar y `start` para volver. `update` se ejecuta
+   desde el paquete nuevo; `uninstall` conserva la VM con datos y configuración.
+   No elimines la VM ni anules el registro de la distribución si contiene tu cuaderno.
+4. Antes de cambiar de versión, exporta el cuaderno desde Ajustes, conserva una
+   copia privada fuera de la VM y guarda aparte el `.env`. Desde 1.0.0 importa
+   en un cuaderno vacío, comprueba sesiones, borradores, preferencias y repaso.
+   No sobrescribas una base con actividad. Si falla, detén el candidato y abre
+   la versión anterior con su base original. No se transfieren claves del tutor.
+
+### Decisión técnica y límites de confianza
+
+La dependencia no era solo `apt`: Python usa `fcntl`, sockets y señales POSIX;
+los scripts usan Bash y dash. El runner necesita un UID no privilegiado,
+`XDG_RUNTIME_DIR`, bus de usuario, unidades transitorias de systemd y cgroups v2.
+Bubblewrap crea espacios de nombres sin red y monta en lectura el cargador ELF,
+las bibliotecas multiarch, GCC, JDK, clangd y GDB con Python. Las rutas amd64
+fijas impedían incluso seleccionar correctamente el JDK en ARM64.
+
+Portar únicamente el lanzador nativo a Windows o macOS dejaría sin implementar
+esos controles. Docker para PostgreSQL sigue siendo útil en desarrollo; un
+contenedor ordinario no garantiza delegación de cgroups ni systemd de usuario.
+No se exige Docker privilegiado ni acceso a su socket. Se eligió Linux dedicado
+con Lima en macOS/Linux y una distribución WSL 2 propia en Windows. WSL comparte
+kernel con otras distribuciones y su reenvío de localhost requiere comprobación
+específica. El instalador administra el invitado; el runner se ejecuta sin root.
+El límite de análisis es 512 MiB y 32 tareas; el de depuración, 384 MiB y 48
+tareas; ambos con una CPU y sin swap. Una ABI desconocida debe fallar.
+
+Los ZIP se construyen determinísticamente a partir del mismo tarball con
+`python3 scripts/portable/package.py ARCHIVO.tar.gz DESTINO_NUEVO`.
+Dos compilaciones de `cf78036` dieron los mismos siete SHA-256. Esto no fija
+el estado futuro de APT ni de la distribución descargada por WSL. El invitado
+usa clangd 19; las métricas locales con clangd 20.1.8 no son extrapolables.
+
+### Medidas locales del candidato inicial
+
+Ubuntu 25.10 x86-64, servicios desechables, referencia #105: `compare_editor.py`
+dio 2.078/2.078 observaciones idénticas. `eval_debug.py`: 22/22 directas y
+22/22 HTTP; 26/26 procesos retirados tras SIGKILL. Aislamiento, perfiles y
+cancelación superados. Playwright: 127 + 4 + 1 + 6 casos; se repitió el lote
+de reanudación tras una colisión de directorios de trazas. Orca completó cinco
+recorridos. Ráfaga: 600/600, p95 105 ms. Prueba sostenida: 1.954 peticiones,
+cuatro trabajadores. Latencias de definición (100 muestras por celda, ms):
+
+| Lenguaje | Frío p50/p95/p99 | Caliente p50/p95/p99 |
+|---|---|---|
+| Java | 1209,6 / 1285,8 / 1397,3 | 2,0 / 2,6 / 3,4 |
+| C | 102,1 / 126,5 / 130,3 | 1,6 / 3,0 / 3,4 |
+| C++ | 105,4 / 124,4 / 173,5 | 1,8 / 2,8 / 4,1 |
+
+`python3 scripts/ci/upgrade.py PAQUETE_1.0.0.tar.gz CANDIDATO.tar.gz` comprueba
+el hash oficial anterior y usa PostgreSQL 17 desechable. Se verificaron tanto
+la apertura directa como la restauración, con tres borradores Unicode y CRLF,
+cuatro revisiones, dos sesiones, un resultado oficial y una observación.
+Se compararon todas las tablas, las preferencias, estados BKT sin la fecha
+de cálculo y contadores Elo. Solo la restauración renueva la generación.
+
 ## Preparar desde el repositorio
 
 En Linux con Git, Bash, GNU tar/coreutils, `unzip`, JDK 21 y Node 24 con npm,

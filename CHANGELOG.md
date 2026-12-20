@@ -5,6 +5,18 @@ y [Versionado Semántico](https://semver.org/lang/es/). Las versiones internas
 de políticas del recomendador, algoritmos de aprendizaje y esquemas de datos
 siguen su propia numeración y no coinciden con la versión del producto.
 
+## [1.1.0] - Candidato sin publicar
+
+- Editor Java, C y C++: autocompletado, Signature Help, Hover, diagnósticos,
+  Quick Fixes, navegación, renombrado con vista previa, restricciones del juez
+  y depurador con JDI y GDB. Incluye navegación por teclado y anuncios accesibles.
+- Cola por pestaña, cancelación de solicitudes obsoletas, análisis aislado
+  y comprobación de perfiles antes de ofrecer ejecución.
+- Seis paquetes experimentales con Debian 13 en Lima o WSL 2. La disponibilidad
+  de un ZIP no acredita compatibilidad; véase `docs/distribucion.md`.
+- Migración desde 1.0.0 comprobada con datos sintéticos, sin cambios de esquema.
+  Las credenciales y los ajustes externos se configuran aparte.
+
 ## [1.0.0] - 2026-12-16
 
 Primera versión estable de Algora: cuaderno personal de práctica para

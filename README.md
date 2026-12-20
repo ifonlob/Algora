@@ -155,6 +155,14 @@ La depuración requiere además GDB con Python para C/C++ o el JDK 17 completo c
 
 ## 6. Arranque local
 
+### Candidato 1.1.0
+
+La [PR #107](https://github.com/ifonlob/Algora/pull/107) incorpora autocompletado,
+ayuda de firmas, documentación al pasar el cursor, diagnósticos, correcciones,
+navegación, refactorización, reglas del juez y depuración para Java, C y C++.
+Consulta la [matriz de compatibilidad y migración](docs/distribucion.md)
+antes de probar los ZIP experimentales. La última versión publicada sigue siendo 1.0.0.
+
 ### Desde la release v1.0.0
 
 Descarga `algora-1.0.0.tar.gz` y `SHA256SUMS` de la

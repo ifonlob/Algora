@@ -1,4 +1,5 @@
 import { EditorSelection } from '@uiw/react-codemirror';
+import { isolateHistory } from '@codemirror/commands';
 import type { EditorView, Text } from '@uiw/react-codemirror';
 import { diagnosticNames, diagnosticSource } from './editorDiagnostics';
 import type { EditorDiagnostic } from './editorDiagnostics';
@@ -66,8 +67,9 @@ export function readCodeActions(payload: unknown, code: string): CodeAction[] {
       const entry = record(rawEdit);
       const range = entry ? readRange(entry, code) : undefined;
       const insert = entry?.insert;
-      if (!range || typeof insert !== 'string' || insert.length > 512) { valid = false; break; }
-      edits.push({ ...range, insert, expected: code.slice(range.from, range.to) });
+      if (!range || typeof insert !== 'string' || insert.length > 512 ||
+          /\r(?!\n)|\0|[\uD800-\uDFFF]/u.test(insert)) { valid = false; break; }
+      edits.push({ ...range, insert: insert.replaceAll('\r\n', '\n'), expected: code.slice(range.from, range.to) });
     }
     if (!valid) continue;
     edits.sort((a, b) => a.from - b.from);
@@ -97,9 +99,11 @@ export function applyCodeAction(view: EditorView, doc: Text, action: CodeAction)
         state.doc.sliceString(edit.from, edit.to) !== edit.expected) return false;
   }
   const first = action.edits[0];
+  const changes = state.changes(action.edits.map(edit => ({ from: edit.from, to: edit.to, insert: edit.insert })));
   view.dispatch({
-    changes: action.edits.map(edit => ({ from: edit.from, to: edit.to, insert: edit.insert })),
-    selection: EditorSelection.cursor(first.from + first.insert.length),
+    changes,
+    selection: EditorSelection.cursor(changes.mapPos(first.to, 1)),
+    annotations: isolateHistory.of('full'),
     scrollIntoView: true,
     userEvent: 'input.quickfix',
   });

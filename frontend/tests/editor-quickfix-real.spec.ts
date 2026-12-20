@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { readFile } from 'node:fs/promises';
 
 const generation = process.env.ALGORA_EDITOR_E2E_GENERATION;
 test.skip(!generation, 'Requiere una instancia desechable con los analizadores locales.');
@@ -68,5 +69,36 @@ for (const colorScheme of ['light', 'dark'] as const) {
     await panel.getByRole('button', { name: 'Cerrar correcciones' }).press('Escape');
     await expect(panel).toHaveCount(0);
     await expect(java).toBeFocused();
+
+    // Seed a CRLF draft through the real API. Keyboard input alone would
+    // already be normalized by the browser before reaching CodeMirror.
+    const url = '/api/v1/problems/116/draft';
+    const existing = await request.get(url);
+    expect(existing.ok()).toBe(true);
+    const original = '/*😀*/\r\npublic class Otro {\r\n  Otro(){}\r\n  Otro make(){return new Otro();}\r\n}';
+    const seeded = await request.put(url, {
+      headers: { 'X-RetoLab': '1', 'X-RetoLab-Workspace': generation! },
+      data: { language: 'JAVA', code: original, version: (await existing.json()).version },
+    });
+    expect(seeded.ok()).toBe(true);
+    await page.reload();
+    if (colorScheme === 'dark') await page.getByRole('tab', { name: 'Editor' }).click();
+    await page.getByLabel('Lenguaje').selectOption('JAVA');
+    await expect(java).toContainText('public class Otro');
+    const downloadCode = async () => {
+      const event = page.waitForEvent('download');
+      await page.getByRole('button', { name: 'Descargar', exact: true }).click();
+      return readFile(await (await event).path(), 'utf8');
+    };
+    expect(await downloadCode()).toBe(original);
+    await java.press('Control+.');
+    await expect(panel.locator('.editor-quickfix-preview li')).toHaveCount(4);
+    await panel.getByRole('button', { name: /Aplicar: Renombrar clase/ }).click();
+    const corrected = original.replaceAll('Otro', 'solution');
+    expect(await downloadCode()).toBe(corrected);
+    await java.press('Control+z');
+    expect(await downloadCode()).toBe(original);
+    await java.press('Control+Shift+z');
+    expect(await downloadCode()).toBe(corrected);
   });
 }

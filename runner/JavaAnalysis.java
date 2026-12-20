@@ -99,7 +99,7 @@ public class JavaAnalysis {
             if (operation.equals("signature")) return signatureHelp(signatures(compiler, manager, source, offset));
             var analysis = new Analysis(compiler, manager, source.text, operation.equals("diagnostics"));
             if (operation.equals("diagnostics")) return analysis.diagnostics();
-            if (operation.equals("codeaction")) return analysis.quickFixes();
+            if (operation.equals("codeaction")) return analysis.quickFixes(compiler, manager);
             if (analysis.unit == null) return List.of();
             Site selected = analysis.siteAt(offset);
             if (selected == null) return List.of();
@@ -190,8 +190,9 @@ public class JavaAnalysis {
             return new int[]{from, to};
         }
 
-        List<?> quickFixes() {
+        List<?> quickFixes(JavaCompiler compiler, StandardJavaFileManager manager) throws Exception {
             var result = new LinkedHashSet<Map<String, Object>>();
+            int validationBudget = 8;
             for (var message : messages) {
                 if (message.getKind() != Diagnostic.Kind.ERROR) continue;
                 try {
@@ -206,24 +207,68 @@ public class JavaAnalysis {
                                         List.of(edit(range[0], range[0], token))));
                             }
                         });
-                    } else if (code != null && (code.equals("compiler.err.cant.resolve.location")
+                        continue;
+                    }
+                    var candidates = new LinkedHashSet<Map<String, Object>>();
+                    if (code != null && (code.equals("compiler.err.cant.resolve.location")
                             || code.equals("compiler.err.cant.resolve.location.args"))) {
-                        unresolvedFixes(message, range, diagnostic, result);
+                        unresolvedFixes(message, range, diagnostic, candidates);
                     } else if ("compiler.err.class.public.should.be.in.file".equals(code)) {
-                        publicClassFixes(message, diagnostic, result);
+                        publicClassFixes(range, diagnostic, candidates);
                     } else if ("compiler.err.prob.found.req".equals(code)
                             && message.getMessage(Locale.ROOT).contains("unexpected return value")) {
-                        returnTypeFixes(range, diagnostic, result);
+                        returnTypeFixes(range, diagnostic, candidates);
                     } else if ("compiler.err.cant.apply.symbol".equals(code)
                             && message.getMessage(Locale.ROOT).contains("differ in length")) {
-                        extraArgumentFixes(message, range, diagnostic, result);
+                        extraArgumentFixes(range, diagnostic, candidates);
                     }
-                    if (result.size() >= 80) break;
+                    for (var candidate : candidates) {
+                        if (validationBudget-- <= 0) break;
+                        if (validates(compiler, manager, message, candidate)) result.add(candidate);
+                    }
                 } catch (RuntimeException ignored) {
                     // Una recuperación de javac puede dejar árboles sin atribuir.
                 }
             }
-            return new ArrayList<>(result);
+            return result.stream().limit(80).toList();
+        }
+
+        private record ErrorKey(String code, String message) {
+            ErrorKey(Diagnostic<?> diagnostic) {
+                this(diagnostic.getCode(), diagnostic.getMessage(Locale.ROOT));
+            }
+        }
+
+        private boolean validates(JavaCompiler compiler, StandardJavaFileManager manager,
+                Diagnostic<?> target, Map<String, Object> candidate) throws Exception {
+            if (messages.size() >= DIAGNOSTICS) return false;
+            var received = (List<?>) candidate.get("edits");
+            if (received.isEmpty() || received.size() > 8) return false;
+            var corrected = new StringBuilder(source.text);
+            int previous = source.text.length() + 1;
+            for (int i = received.size() - 1; i >= 0; i--) {
+                var edit = (Map<?, ?>) received.get(i);
+                int from = (Integer) edit.get("from"), to = (Integer) edit.get("to");
+                if (from < 0 || from > to || from >= previous || to > previous || to > source.text.length()) return false;
+                corrected.replace(from, to, (String) edit.get("insert"));
+                previous = from;
+            }
+            var remaining = new HashMap<ErrorKey, Integer>();
+            for (var diagnostic : messages) {
+                if (diagnostic != target && diagnostic.getKind() == Diagnostic.Kind.ERROR) {
+                    remaining.merge(new ErrorKey(diagnostic), 1, Integer::sum);
+                }
+            }
+            var checked = new Analysis(compiler, manager, corrected.toString());
+            if (checked.messages.size() >= DIAGNOSTICS) return false;
+            for (var diagnostic : checked.messages) {
+                if (diagnostic.getKind() != Diagnostic.Kind.ERROR) continue;
+                var key = new ErrorKey(diagnostic);
+                int count = remaining.getOrDefault(key, 0);
+                if (count == 0) return false;
+                remaining.put(key, count - 1);
+            }
+            return true;
         }
 
         private static Optional<String> expectedToken(String message) {
@@ -297,7 +342,7 @@ public class JavaAnalysis {
                     if (found[0] == null && !method && node.getName().contentEquals(simple)
                             && (position(positions.getEndPosition(unit, node)) == range[1]
                             || position(positions.getStartPosition(unit, node)) == range[0])) {
-                        found[0] = new TreePath(getCurrentPath(), node);
+                        found[0] = getCurrentPath();
                     }
                     return super.visitIdentifier(node, ignored);
                 }
@@ -308,7 +353,7 @@ public class JavaAnalysis {
                             || (nameStart >= range[0] && source.text.substring(nameStart, range[1]).equals(simple));
                     if (found[0] == null && method && node.getIdentifier().contentEquals(simple)
                             && atRange) {
-                        found[0] = new TreePath(getCurrentPath(), node);
+                        found[0] = getCurrentPath();
                     }
                     return super.visitMemberSelect(node, ignored);
                 }
@@ -337,12 +382,6 @@ public class JavaAnalysis {
                         }
                     }
                 }
-                new Scan() {
-                    @Override public Void visitVariable(VariableTree node, Void ignored) {
-                        distance(candidates, node.getName().toString(), simple);
-                        return super.visitVariable(node, ignored);
-                    }
-                }.scan(unit, null);
             }
             if (!method && candidates.isEmpty()) {
                 declareFixes(simple, range, diagnostic, out);
@@ -359,28 +398,27 @@ public class JavaAnalysis {
             }
         }
 
-        private void publicClassFixes(Diagnostic<? extends JavaFileObject> message,
+        private void publicClassFixes(int[] range,
                 Map<String, Object> diagnostic, Set<Map<String, Object>> out) {
-            var matcher = Pattern.compile("class (\\w+) is public").matcher(message.getMessage(Locale.ROOT));
-            if (!matcher.find()) return;
-            String name = matcher.group(1);
-            boolean taken = unit.getTypeDecls().stream()
-                    .anyMatch(decl -> decl.getKind() == Tree.Kind.CLASS
-                            && ((ClassTree) decl).getSimpleName().contentEquals("solution"));
-            if (taken) return;
-            new Scan() {
-                @Override public Void visitClass(ClassTree node, Void ignored) {
-                    if (node.getSimpleName().contentEquals(name)
-                            && node.getModifiers().getFlags().contains(Modifier.PUBLIC)) {
-                        int from = source.text.indexOf(name, Math.max(0, start(node)));
-                        if (from >= 0 && source.text.substring(from, from + name.length()).equals(name)) {
-                            out.add(action("Renombrar clase a 'solution'", true, diagnostic,
-                                    List.of(edit(from, from + name.length(), "solution"))));
-                        }
+            if (source.tokens.stream().anyMatch(token -> token.is("solution"))) return;
+            for (var declaration : unit.getTypeDecls()) {
+                if (!(declaration instanceof ClassTree node) || start(node) != range[0]
+                        || !node.getModifiers().getFlags().contains(Modifier.PUBLIC)) continue;
+                Element target = trees.getElement(new TreePath(new TreePath(unit), node));
+                if (!(target instanceof TypeElement) || nameToken(node, target) == null) return;
+                String name = node.getSimpleName().toString();
+                var edits = new TreeMap<Integer, Map<String, Object>>();
+                scanSites(site -> {
+                    var symbol = site.element;
+                    if (site.name.is(name) && (symbol.equals(target) || symbol.getKind() == ElementKind.CONSTRUCTOR
+                            && symbol.getEnclosingElement().equals(target))) {
+                        edits.put(site.name.from, edit(site.name.from, site.name.to, "solution"));
                     }
-                    return super.visitClass(node, ignored);
-                }
-            }.scan(unit, null);
+                });
+                if (!edits.containsKey(nameToken(node, target).from)) return;
+                out.add(action("Renombrar clase a 'solution'", true, diagnostic, new ArrayList<>(edits.values())));
+                return;
+            }
         }
 
         private void returnTypeFixes(int[] range, Map<String, Object> diagnostic, Set<Map<String, Object>> out) {
@@ -403,7 +441,10 @@ public class JavaAnalysis {
             var method = (MethodTree) methodPath.getLeaf();
             if (method.getReturnType() == null || !method.getReturnType().toString().equals("void")
                     || method.getModifiers().getAnnotations().stream()
-                            .anyMatch(a -> a.getAnnotationType().toString().endsWith("Override"))) return;
+                             .anyMatch(a -> a.getAnnotationType().toString().endsWith("Override"))) return;
+            if (!(trees.getElement(methodPath) instanceof ExecutableElement signature)
+                    || !(signature.getEnclosingElement() instanceof TypeElement owner)
+                    || !inheritedMethods(owner, signature.getSimpleName()).isEmpty()) return;
             var returns = new int[1];
             var typed = new boolean[1];
             new Scan() {
@@ -428,14 +469,26 @@ public class JavaAnalysis {
                     List.of(edit(from, from + 4, type))));
         }
 
-        private void extraArgumentFixes(Diagnostic<? extends JavaFileObject> message, int[] range,
+        private List<ExecutableElement> inheritedMethods(TypeElement owner, Name name) {
+            var methods = new ArrayList<ExecutableElement>();
+            for (var parent : types.directSupertypes(owner.asType())) {
+                if (!(types.asElement(parent) instanceof TypeElement type)) continue;
+                for (Element member : elements.getAllMembers(type)) {
+                    if (member instanceof ExecutableElement method && member.getKind() == ElementKind.METHOD
+                            && method.getSimpleName().contentEquals(name)) methods.add(method);
+                }
+            }
+            return methods;
+        }
+
+        private void extraArgumentFixes(int[] range,
                 Map<String, Object> diagnostic, Set<Map<String, Object>> out) {
             String name = source.text.substring(range[0], range[1]);
             var methods = new ArrayList<TreePath>();
             var calls = new ArrayList<TreePath>();
             new Scan() {
                 @Override public Void visitMethod(MethodTree node, Void ignored) {
-                    if (node.getName().contentEquals(name)) methods.add(new TreePath(getCurrentPath(), node));
+                    if (node.getName().contentEquals(name)) methods.add(getCurrentPath());
                     return super.visitMethod(node, ignored);
                 }
 
@@ -445,7 +498,7 @@ public class JavaAnalysis {
                             : node.getMethodSelect() instanceof MemberSelectTree select
                             ? select.getIdentifier().toString() : "";
                     if (called.equals(name) && start(node) <= range[0] && end(node) >= range[1]) {
-                        calls.add(new TreePath(getCurrentPath(), node));
+                        calls.add(getCurrentPath());
                     }
                     return super.visitMethodInvocation(node, ignored);
                 }
@@ -453,19 +506,33 @@ public class JavaAnalysis {
             if (methods.size() != 1 || calls.size() != 1) return;
             var method = (MethodTree) methods.get(0).getLeaf();
             var call = (MethodInvocationTree) calls.get(0).getLeaf();
+            var callScope = scope(calls.get(0));
+            if (!(call.getMethodSelect() instanceof IdentifierTree)
+                    || !(trees.getElement(methods.get(0)) instanceof ExecutableElement signature)
+                    || signature.isVarArgs()
+                    || !(signature.getEnclosingElement() instanceof TypeElement owner)
+                    || !inheritedMethods(owner, signature.getSimpleName()).isEmpty()
+                    || callScope == null || !owner.equals(callScope.getEnclosingClass())) return;
             var parameters = method.getParameters();
             if (call.getArguments().size() <= parameters.size()) return;
+            for (var argument : call.getArguments().subList(parameters.size(), call.getArguments().size())) {
+                ExpressionTree expression = argument;
+                while (expression instanceof ParenthesizedTree group) expression = group.getExpression();
+                if (!(expression instanceof LiteralTree)) return;
+            }
             for (int i = 0; i < parameters.size(); i++) {
                 var actual = trees.getTypeMirror(new TreePath(calls.get(0), call.getArguments().get(i)));
                 var formal = trees.getTypeMirror(new TreePath(methods.get(0), parameters.get(i).getType()));
                 if (actual == null || formal == null || actual.getKind() == TypeKind.ERROR
                         || !types.isAssignable(actual, formal)) return;
             }
-            var lastKept = call.getArguments().get(parameters.size() - 1);
             var last = call.getArguments().get(call.getArguments().size() - 1);
-            int from = end(lastKept);
+            int from = parameters.isEmpty() ? start(call.getArguments().get(0))
+                    : end(call.getArguments().get(parameters.size() - 1));
             int to = end(last);
-            if (from < 0 || to > source.text.length()) return;
+            if (from < 0 || to < from || to > source.text.length()) return;
+            String removed = source.text.substring(from, to);
+            if (removed.contains("/*") || removed.contains("//")) return;
             out.add(action("Eliminar argumentos sobrantes", true, diagnostic, List.of(edit(from, to, ""))));
         }
 
@@ -504,12 +571,15 @@ public class JavaAnalysis {
                     if (found[0] == null && node.getVariable() instanceof IdentifierTree identifier
                             && identifier.getName().contentEquals(simple)
                             && range[0] >= start(node) && range[1] <= end(node)) {
-                        found[0] = new TreePath(getCurrentPath(), node);
+                        found[0] = getCurrentPath();
                     }
                     return super.visitAssignment(node, ignored);
                 }
             }.scan(unit, null);
             if (found[0] == null) return;
+            var statement = found[0].getParentPath();
+            if (!(statement.getLeaf() instanceof ExpressionStatementTree)
+                    || !(statement.getParentPath().getLeaf() instanceof BlockTree)) return;
             var assignment = (AssignmentTree) found[0].getLeaf();
             var type = trees.getTypeMirror(new TreePath(found[0], assignment.getExpression()));
             if (type == null || type.getKind() == TypeKind.ERROR || type.getKind() == TypeKind.VOID

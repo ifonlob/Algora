@@ -92,6 +92,25 @@ class SignatureHelpTest(unittest.TestCase):
 
 
 class CodeActionTest(unittest.TestCase):
+    def test_workspace_edits_reject_resource_changes_stale_versions_and_split_boundaries(self):
+        document = NativeDocument("/*😀*/\r\nvalue\r\n", "solution.cpp")
+        start = {"line": 1, "character": 0}
+        valid = {"newText": "#include <vector>\n", "range": {"start": start, "end": start}}
+        changes = {"textDocument": {"uri": document.uri, "version": 1}, "edits": [valid]}
+        action = {"title": "fix", "edit": {"documentChanges": [changes]}}
+        self.assertEqual(document.parse_action(action, CPP11_HEADERS, True),
+                         ("fix", [{"from": 8, "to": 8, "insert": "#include <vector>\r\n"}]))
+        for invalid in (
+            {"documentChanges": [changes, {"kind": "create", "uri": document.uri}]},
+            {"documentChanges": [{**changes, "textDocument": {"uri": document.uri, "version": 2}}]},
+        ):
+            self.assertIsNone(document.parse_action({"title": "fix", "edit": invalid}, CPP11_HEADERS, True))
+        for column in (3, 7):
+            point = {"line": 0, "character": column}
+            split = {**valid, "range": {"start": point, "end": start}}
+            self.assertIsNone(document.parse_action(
+                {"title": "fix", "edit": {"changes": {document.uri: [split]}}}, CPP11_HEADERS, True))
+
     def test_command_shaped_action_is_attached_to_its_diagnostic(self):
         source = "#include <iostream>\nint f(){ cout << 1; }"
         document = NativeDocument(source, "solution.cpp")
@@ -113,11 +132,12 @@ class CodeActionTest(unittest.TestCase):
                 "severity": 2, "code": "-Wimplicit-function-declaration", "message": "implicit"}]
         span = raw[0]["range"]
         def action(uri, rng, text, title="fix"):
-            return {"title": title, "arguments": [{"changes": {uri: [{"range": rng, "newText": text}]}}]}
+            return {"title": title, "command": "clangd.applyFix",
+                    "arguments": [{"changes": {uri: [{"range": rng, "newText": text}]}}]}
         external = action("file:///usr/include/stdio.h", span, "x")
         modern = action(document.uri, {"start": document.position(0), "end": document.position(0)},
                         "#include <optional>\n")
-        overlapping = {"title": "dup", "arguments": [{"changes": {document.uri: [
+        overlapping = {"title": "dup", "command": "clangd.applyFix", "arguments": [{"changes": {document.uri: [
             {"range": span, "newText": "a"}, {"range": span, "newText": "b"}]}}]}
         ok = action(document.uri, {"start": document.position(0), "end": document.position(0)},
                     "#include <stdio.h>\n", "include")

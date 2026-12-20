@@ -329,7 +329,9 @@ class NativeDocument:
 
     def code_actions(self, raw_items, responses, allowed_headers):
         converted = self.diagnostics(raw_items)
-        eof = len("\n".join(self.lines).encode("utf-16-le")) // 2
+        text = "\n".join(self.lines)
+        eof = utf16(text)
+        crlf = "\r\n" in text and "\n" not in text.replace("\r\n", "")
         unclosed = any(item["code"] == "expected" and item["from"] == item["to"] == eof
                        and "Expected '}'" in item["message"] for item in converted)
         actions, seen = [], set()
@@ -349,7 +351,7 @@ class NativeDocument:
                 continue
             offered_any = False
             for position, action in enumerate(offered or []):
-                parsed = self.parse_action(action, allowed_headers)
+                parsed = self.parse_action(action, allowed_headers, crlf)
                 if parsed is None:
                     continue
                 # Inserting ';' at the EOF of an unclosed block cannot close it;
@@ -367,9 +369,12 @@ class NativeDocument:
                 if len(actions) >= MAX_RESULTS:
                     return actions
             if not offered_any:
-                derived = self.derived_action(diagnostic, allowed_headers)
+                derived = self.derived_action(diagnostic, allowed_headers, text, eof, unclosed)
                 if derived is not None:
                     title, edits = derived
+                    if crlf:
+                        for edit in edits:
+                            edit["insert"] = edit["insert"].replace("\n", "\r\n")
                     key = (title, tuple((edit["from"], edit["to"], edit["insert"]) for edit in edits))
                     if key not in seen:
                         seen.add(key)
@@ -377,76 +382,86 @@ class NativeDocument:
                                         "diagnostic": diagnostic, "edits": edits})
         return actions
 
-    def derived_action(self, diagnostic, allowed_headers):
+    def derived_action(self, diagnostic, allowed_headers, text, eof, unclosed):
         """Conservative fixes derived from the diagnostic itself, used only
         when clangd offers no action for that diagnostic."""
         code = diagnostic["code"] or ""
         if diagnostic["severity"] == "error" and code.startswith("expected_semi"):
-            eof = len("\n".join(self.lines).encode("utf-16-le")) // 2
-            if diagnostic["from"] == eof and code == "expected_semi_after_stmt":
-                text = "\n".join(self.lines)
-                # At the EOF of an unclosed block a ';' cannot close it.
-                if "{" in text and text.count("{") > text.count("}"):
-                    return None
+            if diagnostic["from"] == eof and unclosed:
+                return None
             return "Insertar ';'", [{"from": diagnostic["from"], "to": diagnostic["from"], "insert": ";"}]
         if code == "unused-includes":
-            text = "\n".join(self.lines)
-            end = diagnostic["to"] + (1 if text[diagnostic["to"]:diagnostic["to"] + 1] == "\n" else 0)
+            suffix = text.encode("utf-16-le")[2 * diagnostic["to"]:].decode("utf-16-le")
+            end = diagnostic["to"] + (2 if suffix.startswith("\r\n") else int(suffix.startswith("\n")))
             return "Eliminar la cabecera sin usar", [{"from": diagnostic["from"], "to": end, "insert": ""}]
         if code == "expected" and diagnostic["from"] == diagnostic["to"]:
-            text = "\n".join(self.lines)
-            if diagnostic["from"] == len(text.encode("utf-16-le")) // 2:
+            if diagnostic["from"] == eof:
                 for token in ("}", ")", "]"):
                     if f"Expected '{token}'" in diagnostic["message"]:
                         return f"Insertar '{token}' al final", [
                             {"from": diagnostic["from"], "to": diagnostic["to"], "insert": token}]
         if code == "undeclared_var_use" and self.filename.endswith(".cpp"):
-            text = "\n".join(self.lines)
-            if text[diagnostic["from"]:diagnostic["to"]] == "std":
-                match = re.match(r"::([A-Za-z_]\w*)", text[diagnostic["to"]:diagnostic["to"] + 64])
+            encoded = text.encode("utf-16-le")
+            if encoded[2 * diagnostic["from"]:2 * diagnostic["to"]].decode("utf-16-le") == "std":
+                match = re.match(r"::([A-Za-z_]\w*)", encoded[2 * diagnostic["to"]:].decode("utf-16-le"))
                 if match and (header := STD_HEADERS.get(match.group(1))) and header in allowed_headers:
                     if f"#include <{header}>" not in text:
                         return (f"Include <{header}> for std::{match.group(1)}",
                                 [{"from": 0, "to": 0, "insert": f"#include <{header}>\n"}])
         return None
 
-    def parse_action(self, action, allowed_headers):
+    def parse_action(self, action, allowed_headers, crlf):
         if not isinstance(action, dict):
             return None
         title = action.get("title")
-        if not isinstance(title, str) or not title.strip():
+        if (not isinstance(title, str) or not title.strip() or action.get("disabled")
+                or action.get("kind") not in (None, "quickfix")):
             return None
         edit = action.get("edit")
+        if isinstance(edit, dict) and action.get("command") is not None:
+            return None
         if not isinstance(edit, dict):
             arguments = action.get("arguments")
-            if isinstance(arguments, list) and arguments and isinstance(arguments[0], dict):
+            if (action.get("command") == "clangd.applyFix" and isinstance(arguments, list)
+                    and len(arguments) == 1 and isinstance(arguments[0], dict)):
                 edit = arguments[0]
             else:
                 return None
         grouped = []
-        if isinstance(edit.get("changes"), dict):
+        if set(edit) == {"changes"} and isinstance(edit["changes"], dict):
             grouped = list(edit["changes"].items())
-        elif isinstance(edit.get("documentChanges"), list):
-            grouped = [((entry.get("textDocument") or {}).get("uri"), entry.get("edits") or [])
-                       for entry in edit["documentChanges"] if isinstance(entry, dict)]
+        elif set(edit) == {"documentChanges"} and isinstance(edit["documentChanges"], list):
+            for entry in edit["documentChanges"]:
+                if not isinstance(entry, dict) or set(entry) != {"textDocument", "edits"}:
+                    return None
+                target = entry["textDocument"]
+                if not isinstance(target, dict) or target.get("version") not in (None, 1):
+                    return None
+                grouped.append((target.get("uri"), entry["edits"]))
         edits = []
         for uri, items in grouped:
             if uri != self.uri or not isinstance(items, list):
                 return None
             for item in items:
                 text = item.get("newText") if isinstance(item, dict) else None
-                if not isinstance(text, str) or len(text) > 512:
+                if not isinstance(text, str) or len(text) > 512 or "\0" in text or lone_carriage_return(text):
                     return None
-                if any(name not in allowed_headers for name in re.findall(r"#include\s*<([^>\n]+)>", text)):
-                    return None
+                if re.search(r"(?m)^[ \t]*#[ \t]*include\b", text):
+                    include = INCLUDE_EDIT.fullmatch(text.replace("\r\n", "\n"))
+                    if not include or include[1] not in allowed_headers:
+                        return None
                 try:
                     span = self.range(item["range"])
                     for point in (item["range"]["start"], item["range"]["end"]):
-                        line = self.lines[point["line"]].encode("utf-16-le")
-                        line[:2 * point["character"]].decode("utf-16-le")
+                        line = self.lines[point["line"]].removesuffix("\r").encode("utf-16-le")
+                        end = 2 * point["character"]
+                        if end > len(line):
+                            return None
+                        line[:end].decode("utf-16-le")
                 except (ValueError, KeyError, TypeError, UnicodeDecodeError):
                     return None
-                edits.append({**span, "insert": text})
+                text = text.replace("\r\n", "\n")
+                edits.append({**span, "insert": text.replace("\n", "\r\n") if crlf else text})
         if not edits or len(edits) > 8:
             return None
         edits.sort(key=lambda item: item["from"])

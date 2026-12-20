@@ -932,6 +932,18 @@ class EditorAnalysis:
         if operation == "hover":
             return document.hover(response, offset, diagnostic["params"]["diagnostics"])
         locations = document.navigation(operation, response, invalid)
+        if language == "CPP" and locations and operation in {
+                "definition", "declaration", "references", "documentHighlight"}:
+            constructor = EditorAnalysis.constructor_target(pipe, document, locations, offset, invalid)
+            if constructor is not None:
+                # On a declaration clangd toggles to the out-of-line body.
+                if operation == "declaration":
+                    return [{"from": constructor["from"], "to": constructor["to"]}]
+                # Ask clangd at the resolved overload, not at the type spelling.
+                params["position"] = document.position(constructor["from"])
+                pipe.send("textDocument/" + method, params, 5)
+                result = pipe.until(lambda message: message.get("id") == 5).get("result")
+                return document.navigation(operation, result, invalid)
         if operation == "typeDefinition" and len(locations) == 1 and locations[0]["from"] != offset:
             # A second semantic lookup can resolve a typedef to its underlying
             # named type. Keep the alias when that lookup has no local target.
@@ -942,3 +954,29 @@ class EditorAnalysis:
             if len(resolved) == 1:
                 return resolved
         return locations
+
+    @staticmethod
+    def constructor_target(pipe, document, locations, offset, invalid):
+        """A functional cast can point at the class. Require reverse semantic evidence."""
+        target = {"uri": document.uri}
+        if not hasattr(document, "constructors"):
+            pipe.send("textDocument/documentSymbol", {"textDocument": target}, 3)
+            tree = pipe.until(lambda message: message.get("id") == 3).get("result")
+            document.constructors = [s for s in document.symbols(tree) if s["kind"] == 9 and "parent" in s]
+        destinations = {location["from"] for location in locations}
+        candidates = [s for s in document.constructors if s["parent"] in destinations]
+        if len(candidates) > 12:
+            return None
+        matching = []
+        for symbol in candidates:
+            if symbol["from"] <= offset <= symbol["to"]:
+                return None
+            pipe.send("textDocument/references", {
+                "textDocument": target, "position": document.position(symbol["from"]),
+                "context": {"includeDeclaration": False},
+            }, 4)
+            result = pipe.until(lambda message: message.get("id") == 4).get("result")
+            uses = document.navigation("references", result, invalid)
+            if any(item["from"] <= offset < item["to"] for item in uses):
+                matching.append(symbol)
+        return matching[0] if len(matching) == 1 else None

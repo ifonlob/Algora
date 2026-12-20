@@ -679,6 +679,10 @@ public class JavaAnalysis {
         List<?> definition(Element element) {
             TreePath path = trees.getPath(element);
             if (path == null || path.getCompilationUnit() != unit) return List.of();
+            if (element.getKind() == ElementKind.CONSTRUCTOR && end(path.getLeaf()) < 0
+                    && elements.getOrigin(element) == Elements.Origin.MANDATED) {
+                return definition(element.getEnclosingElement());
+            }
             Token name = nameToken(path.getLeaf(), element);
             return name == null ? List.of() : List.of(range(name));
         }

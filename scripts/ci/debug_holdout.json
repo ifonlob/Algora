@@ -1,0 +1,6 @@
+[
+  {"id":"call","language":"JAVA","code":"public class solution {\n static int twice(int a){\n  return a+a;\n }\n public static void main(String[] args){\n  int answer=twice(21);\n  System.out.println(answer);\n }\n}","steps":[["into",3,{"a":"21"},["twice","main"]],["out",6],["continue","DONE"]],"stdout":"42\n"},
+  {"id":"tree","language":"CPP","code":"struct Node { int key; Node *next; };\nint main(){\n Node leaf={8,nullptr};\n Node root={4,&leaf};\n root.key++;\n return 0;\n}","breakpoints":{"5":"root.key < 5"},"steps":[["continue",5,{"root.next[0].key":"8"}],["continue","DONE"]]},
+  {"id":"stack","language":"C","code":"int down(int x){\n if(!x) return 0;\n return down(x-1);\n}\nint main(void){\n return down(2);\n}","breakpoints":{"2":"x == 0"},"steps":[["continue",2,{"x":"0"},["down","down","down","main"]],["continue","DONE"]]},
+  {"id":"collection","language":"JAVA","code":"import java.util.ArrayList;\npublic class solution {\n public static void main(String[] a){\n  ArrayList<Integer> xs=new ArrayList<Integer>();\n  xs.add(15);\n  System.out.println(xs.size());\n }\n}","breakpoints":{"6":""},"steps":[["continue",6,{"xs[0]":"15"}],["continue","DONE"]],"stdout":"1\n"}
+]

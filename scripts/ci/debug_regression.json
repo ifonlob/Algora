@@ -1,0 +1,7 @@
+[
+  {"id":"stdio","language":"C","code":"#include <stdio.h>\r\nint main(void){\r\n int x=0;\r\n scanf(\"%d\",&x);\r\n fprintf(stderr,\"é\");\r\n printf(\"%d\",x);\r\n return 0;\r\n}","stdin":"42\n","breakpoints":{"5":""},"steps":[["continue",5,{"x":"42"}],["continue","DONE"]],"stdout":"42","stderr":"é"},
+  {"id":"unicode","language":"JAVA","code":"public class solution {\r\n public static void main(String[] args){\r\n  String café=\"😀\";\r\n  System.out.println(café);\r\n }\r\n}","breakpoints":{"4":""},"steps":[["continue",4,{"café":"😀"}],["continue","DONE"]],"stdout":"😀\n"},
+  {"id":"exception","language":"JAVA","code":"public class solution {\n public static void main(String[] args){\n  int n=0;\n  System.out.println(1/n);\n }\n}","steps":[["continue",4,{"n":"0"},["main"],"exception"],["continue","RUNTIME_ERROR"]]},
+  {"id":"syntax","language":"CPP","code":"int main(){int = ;}","initial":"COMPILE_ERROR"},
+  {"id":"cppio","language":"CPP","code":"#include <iostream>\nint main(){\n int a;\n std::cin>>a;\n std::cerr<<a;\n return 0;\n}","stdin":"-2","steps":[["continue","DONE"]],"stderr":"-2"}
+]

@@ -192,7 +192,7 @@
   {
     "language": "C",
     "id": "struct-type",
-    "source": "#define «@STEP»(x) ((x)+1)\nint f(){return STEP(3);}",
+    "source": "struct «@Point»{int x;}; struct «Point» make(void){struct «Point» p; return p;}",
     "name": "Coord",
     "kind": "class",
     "prepare": "editable",
@@ -232,7 +232,7 @@
   {
     "language": "C",
     "id": "macro",
-    "source": " #define «@STEP»(x) ((x)+1)\nint f(){return STEP(3);}",
+    "source": "#define «@STEP»(x) ((x)+1)\nint f(){return STEP(3);}",
     "name": "NEXT",
     "kind": "macro",
     "prepare": "not-editable",
@@ -262,7 +262,7 @@
   {
     "language": "CPP",
     "id": "template-type",
-    "source": "template<class «@T»> struct A{«T» «value»;}; int f(A<int> x){return x.«value»;}",
+    "source": "template<class «@T»> struct A{«T» value;}; int f(A<int> x){return x.value;}",
     "name": "Value",
     "kind": "typeParameter",
     "prepare": "editable",

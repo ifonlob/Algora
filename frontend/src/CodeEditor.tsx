@@ -1,6 +1,6 @@
 import { use, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import CodeMirror, { EditorState, EditorView } from '@uiw/react-codemirror';
-import type { ViewUpdate } from '@uiw/react-codemirror';
+import type { Text, ViewUpdate } from '@uiw/react-codemirror';
 import { closeCompletion, startCompletion } from '@codemirror/autocomplete';
 import { editorOperations } from './editorAssistance';
 import type { EditorMode, EditorOperation } from './editorAssistance';
@@ -8,6 +8,9 @@ import { applyProposal, editorIntelligence, jumpToRange } from './editorIntellig
 import type { Assistance } from './editorIntelligence';
 import type { DiagnosticReport } from './editorDiagnostics';
 import EditorOutline, { EditorBreadcrumbs } from './EditorOutline';
+import EditorRename from './EditorRename';
+import { applyRename } from './editorRefactoring';
+import type { PrepareRename, RenameEdit } from './editorRefactoring';
 import { navigate, navigationHistory, setNavigationMarks, traverseHistory } from './editorNavigation';
 import type { NavigationRange, OutlineReport } from './editorNavigation';
 import EditorProblems from './EditorProblems';
@@ -39,6 +42,11 @@ const spanish = EditorState.phrases.of({
 const standardOperations = ['completion', 'diagnostics', 'codeaction'] as const;
 const contextOperations = ['definition', 'declaration', 'typeDefinition', 'references', 'documentHighlight'] as const;
 
+type RenameSession = {
+  doc: Text; offset: number; preparation: PrepareRename; busy: boolean; error?: string;
+  preview?: { name: string; edits: RenameEdit[] };
+};
+
 export default function CodeEditor({ language, code, theme, font, disabled, mode, automatic, parameters, active, onChange }: {
   language: Language; code: string; theme: 'light' | 'dark'; font: number; disabled: boolean; onChange: (code: string) => void;
   mode: EditorMode; automatic: boolean; parameters: boolean; active: boolean;
@@ -53,6 +61,7 @@ export default function CodeEditor({ language, code, theme, font, disabled, mode
   const [outlineOpen, setOutlineOpen] = useState(false);
   const [outline, setOutline] = useState<OutlineReport>({ kind: 'idle' });
   const [navigationMenuOpen, setNavigationMenuOpen] = useState(false);
+  const [renameSession, setRenameSession] = useState<RenameSession>();
   const [position, setPosition] = useState(0);
   const [history, setHistory] = useState({ back: false, forward: false });
   const editor = useRef<EditorView>(null);
@@ -68,7 +77,8 @@ export default function CodeEditor({ language, code, theme, font, disabled, mode
   const action = availableOperations.some(key => key === operation) ? operation : 'completion';
   const intelligence = useMemo(() => editorIntelligence(language, effectiveMode, automatic, parameters, showAssistance,
     setDiagnostics, () => setProblemsOpen(true), setQuickFixReport, () => setQuickFixesOpen(true),
-    setOutline, () => setNavigationMenuOpen(true)),
+    setOutline, () => setNavigationMenuOpen(true),
+    prepared => setRenameSession({ ...prepared, busy: false })),
     [language, effectiveMode, automatic, parameters]);
   const extensions = useMemo(() => [
     syntax,
@@ -76,7 +86,7 @@ export default function CodeEditor({ language, code, theme, font, disabled, mode
     EditorView.contentAttributes.of({
       'aria-label': `Código ${languages[language].label}`, spellcheck: 'false',
       ...(effectiveMode !== 'off' ? { 'aria-keyshortcuts': effectiveMode === 'full'
-        ? 'Control+Space Control+Shift+Space Alt+PageUp Alt+PageDown Alt+Shift+H Alt+Shift+D Control+. F8 F12 Shift+F12 Shift+F10 Alt+ArrowLeft Alt+ArrowRight'
+        ? 'Control+Space Control+Shift+Space Alt+PageUp Alt+PageDown Alt+Shift+H Alt+Shift+D Control+. F8 F2 F12 Shift+F12 Shift+F10 Alt+ArrowLeft Alt+ArrowRight'
         : semantic ? 'Control+Space Alt+Shift+D Control+. F8' : 'Control+Space' } : {}),
     }),
     EditorView.lineWrapping,
@@ -91,6 +101,7 @@ export default function CodeEditor({ language, code, theme, font, disabled, mode
     setOutlineOpen(false);
     setOutline({ kind: 'idle' });
     setNavigationMenuOpen(false);
+    setRenameSession(undefined);
     setHistory({ back: false, forward: false });
   }, [intelligence]);
   useEffect(() => {
@@ -183,6 +194,40 @@ export default function CodeEditor({ language, code, theme, font, disabled, mode
     editor.current?.focus();
   }
 
+  async function previewRename(name: string) {
+    const view = editor.current;
+    if (!view || !renameSession || renameSession.busy) return;
+    const session = renameSession;
+    setRenameSession({ ...session, busy: true, error: undefined, preview: undefined });
+    const outcome = await intelligence.rename(view, session.doc, session.offset, name);
+    if (outcome.kind === 'ready') {
+      setRenameSession({ ...session, busy: false, error: undefined, preview: outcome });
+    } else if (outcome.kind === 'stale') {
+      setRenameSession({ ...session, busy: false, preview: undefined, error: 'El código cambió. Solicita otra vez el renombrado.' });
+    } else if (outcome.kind === 'rejected') {
+      setRenameSession({ ...session, busy: false, preview: undefined, error: outcome.reason });
+    } else {
+      setRenameSession({ ...session, busy: false, preview: undefined, error: 'El servicio de renombrado no está disponible.' });
+    }
+  }
+
+  function cancelRename() {
+    if (editor.current) intelligence.cancelRename(editor.current);
+    setRenameSession(undefined);
+    editor.current?.focus();
+  }
+
+  function applyPreparedRename() {
+    const view = editor.current;
+    if (!view || !renameSession?.preview) return;
+    if (applyRename(view, renameSession.doc, renameSession.preview.edits)) {
+      setRenameSession(undefined);
+      showAssistance(undefined);
+    } else {
+      setRenameSession({ ...renameSession, busy: false, error: 'El código cambió. Solicita otra vez el renombrado.' });
+    }
+  }
+
   return <div className="editor-with-assistance">
     {effectiveMode !== 'off' && <>
       <div className="editor-assistance-bar actions wrap">
@@ -239,11 +284,25 @@ export default function CodeEditor({ language, code, theme, font, disabled, mode
               void intelligence.query(view, operation, operation !== 'references' && operation !== 'documentHighlight');
             }
           }}>{editorOperations[operation]}</button>)}
+        <button type="button" className="button compact" onClick={() => {
+          const view = editor.current;
+          setNavigationMenuOpen(false);
+          if (view) {
+            view.focus();
+            void intelligence.query(view, 'prepareRename');
+          }
+        }}>Renombrar símbolo (F2)</button>
       </section>}
       {effectiveMode === 'full' && outlineOpen && <EditorOutline report={outline} go={locateSymbol}
         refresh={openOutline} close={closeOutline} />}
       {effectiveMode === 'full' && outline.kind === 'ready' && <EditorBreadcrumbs symbols={outline.symbols}
         offset={position} go={locateSymbol} />}
+      {effectiveMode === 'full' && renameSession && <EditorRename key={`${renameSession.preparation.from}:${renameSession.preparation.to}`}
+        language={language} doc={renameSession.doc} preparation={renameSession.preparation}
+        preview={renameSession.preview} busy={renameSession.busy} error={renameSession.error}
+        onCancel={cancelRename} onPreview={name => void previewRename(name)}
+        onBack={() => setRenameSession(session => session ? { ...session, preview: undefined, error: undefined } : session)}
+        onApply={applyPreparedRename} />}
       {semantic && problemsOpen && <EditorProblems report={diagnostics} refresh={consultProblems} close={closeProblems}
         quickFix={() => consultQuickFixes()}
         cancel={() => { if (editor.current) intelligence.cancelDiagnostics(editor.current); }}

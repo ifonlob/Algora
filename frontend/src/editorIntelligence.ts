@@ -14,6 +14,8 @@ import { editorDiagnostics, readDiagnostics } from './editorDiagnostics';
 import type { DiagnosticReport } from './editorDiagnostics';
 import { editorHover } from './editorHover';
 import { readCodeActions } from './editorQuickFix';
+import { readPrepareRename, readRename } from './editorRefactoring';
+import type { PrepareRename, RenameOutcome } from './editorRefactoring';
 import type { QuickFixReport } from './editorQuickFix';
 import { dismissSignature, moveSignature, readSignatureHelp, setSignature, signatureAnchor, signatureState } from './editorSignatures';
 import type { Language } from './types';
@@ -168,16 +170,20 @@ function symbolInfo(item: Record<string, unknown>): SymbolInfo | undefined {
   };
 }
 
-function analyzePayload(language: Language, code: string, offset: number, operation: EditorOperation, signal: AbortSignal) {
-  return api<unknown>('/editor/analyze', { method: 'POST', data: { language, code, offset, operation }, signal });
+function analyzePayload(language: Language, code: string, offset: number,
+  operation: EditorOperation | 'rename', signal: AbortSignal, name?: string) {
+  return api<unknown>('/editor/analyze', {
+    method: 'POST', data: name === undefined ? { language, code, offset, operation }
+      : { language, code, offset, operation, name }, signal,
+  });
 }
 
 async function navigationPayload(language: Language, code: string, offset: number,
-  operation: NavigationOperation | 'documentSymbol', signal: AbortSignal) {
+  operation: NavigationOperation | 'documentSymbol' | 'prepareRename' | 'rename', signal: AbortSignal, name?: string) {
   for (const delay of [150, 300, 600, 900, 1200]) {
     signal.throwIfAborted();
     try {
-      return await analyzePayload(language, code, offset, operation, signal);
+      return await analyzePayload(language, code, offset, operation, signal, name);
     } catch (error) {
       if (!(error instanceof ApiError) || error.status !== 429 || signal.aborted) throw error;
     }
@@ -193,7 +199,7 @@ async function navigationPayload(language: Language, code: string, offset: numbe
     });
   }
   signal.throwIfAborted();
-  return analyzePayload(language, code, offset, operation, signal);
+  return analyzePayload(language, code, offset, operation, signal, name);
 }
 
 async function analyze(language: Language, code: string, offset: number, operation: EditorOperation, signal: AbortSignal) {
@@ -260,7 +266,8 @@ export function jumpToRange(view: EditorView, range: Range) {
 export function editorIntelligence(language: Language, mode: EditorMode, automatic: boolean, parameters: boolean,
   show: (result?: Assistance) => void, report: (result: DiagnosticReport) => void, openProblems: () => void,
   quickfixReport: (result: QuickFixReport) => void, openQuickFixes: () => void,
-  outlineReport: (result: OutlineReport) => void, openNavigationMenu: () => void) {
+  outlineReport: (result: OutlineReport) => void, openNavigationMenu: () => void,
+  openRename: (prepared: { doc: Text; offset: number; preparation: PrepareRename }) => void) {
   const enabled = mode !== 'off';
   const semantic = mode === 'standard' || mode === 'full';
   let suspendedUntil = 0;
@@ -273,7 +280,7 @@ export function editorIntelligence(language: Language, mode: EditorMode, automat
 
   const requests = ViewPlugin.fromClass(class {
     private interactive?: AbortController;
-    navigationRunning?: Promise<void>;
+    navigationRunning?: Promise<unknown>;
     private outline?: Extract<OutlineReport, { kind: 'ready' }>;
     private queryingOutline = false;
     private signatureTimer?: number;
@@ -423,7 +430,101 @@ export function editorIntelligence(language: Language, mode: EditorMode, automat
         }
         return;
       }
+      if (operation === 'prepareRename') {
+        await this.queryPrepareRename();
+        return;
+      }
       await this.queryNavigation(operation, jump);
+    }
+
+    private async queryPrepareRename() {
+      const { doc, selection } = this.view.state;
+      const snapshot = { doc, offset: selection.main.head };
+      const code = doc.toString();
+      if (exceedsSourceLimit(code)) {
+        show({ kind: 'status', message: sourceTooLarge });
+        return;
+      }
+      const controller = new AbortController();
+      closeCompletion(this.view);
+      this.interactive?.abort();
+      const previous = this.navigationRunning;
+      const fixes = this.quickFixRunning;
+      const completion = completionRequest;
+      this.interactive = controller;
+      show({ kind: 'status', message: 'Preparando el renombrado…', pending: true });
+      this.navigationRunning = (async () => {
+        try {
+          await previous;
+          await fixes;
+          await completion?.catch(() => undefined);
+          await this.signatureRunning;
+          await hover.running(this.view);
+          await diagnostics.running(this.view);
+          if (controller.signal.aborted) return;
+          const payload = await navigationPayload(language, code, snapshot.offset, 'prepareRename', controller.signal);
+          if (controller.signal.aborted || this.view.state.doc !== doc || !matches(this.view, snapshot)) return;
+          suspendedUntil = 0;
+          const preparation = readPrepareRename(payload, code);
+          if (!preparation) {
+            show({ kind: 'status', message: 'No se encontró un símbolo renombrable en el cursor.' });
+          } else if (!preparation.editable) {
+            show({ kind: 'status', message: preparation.reason ?? 'Este símbolo no admite renombrado seguro.' });
+          } else {
+            show();
+            openRename({ doc, offset: snapshot.offset, preparation });
+          }
+        } catch (error) {
+          if (controller.signal.aborted || this.view.state.doc !== doc) return;
+          show({ kind: 'status', message: error instanceof ApiError && error.status === 429 ? busy : unavailable });
+        } finally {
+          if (this.interactive === controller) {
+            this.interactive = undefined;
+            this.navigationRunning = undefined;
+          }
+        }
+      })();
+      await this.navigationRunning;
+    }
+
+    async queryRename(doc: Text, offset: number, name: string): Promise<RenameOutcome> {
+      if (this.view.state.doc !== doc) return { kind: 'stale' };
+      const code = doc.toString();
+      if (exceedsSourceLimit(code)) return { kind: 'rejected', reason: sourceTooLarge };
+      const controller = new AbortController();
+      const previous = this.navigationRunning;
+      const fixes = this.quickFixRunning;
+      const completion = completionRequest;
+      this.interactive?.abort();
+      this.interactive = controller;
+      this.navigationRunning = (async () => {
+        try {
+          await previous;
+          await fixes;
+          await completion?.catch(() => undefined);
+          await this.signatureRunning;
+          await hover.running(this.view);
+          await diagnostics.running(this.view);
+          if (controller.signal.aborted || this.view.state.doc !== doc) return { kind: 'stale' } as RenameOutcome;
+          const payload = await navigationPayload(language, code, offset, 'rename', controller.signal, name);
+          if (controller.signal.aborted || this.view.state.doc !== doc) return { kind: 'stale' } as RenameOutcome;
+          return readRename(payload, code, name);
+        } catch (error) {
+          if (controller.signal.aborted || this.view.state.doc !== doc) return { kind: 'stale' } as RenameOutcome;
+          return error instanceof ApiError && error.status === 429
+            ? { kind: 'rejected', reason: busy } : { kind: 'unavailable' };
+        } finally {
+          if (this.interactive === controller) {
+            this.interactive = undefined;
+            this.navigationRunning = undefined;
+          }
+        }
+      })();
+      return this.navigationRunning as Promise<RenameOutcome>;
+    }
+
+    cancelRename() {
+      this.interactive?.abort();
     }
 
     private async queryNavigation(operation: NavigationOperation | 'documentSymbol', jump: boolean) {
@@ -682,6 +783,7 @@ export function editorIntelligence(language: Language, mode: EditorMode, automat
           },
         }),
         Prec.high(keymap.of([
+          { key: 'F2', run(view) { void view.plugin(requests)?.query('prepareRename'); return true; } },
           { key: 'F12', run(view) { void view.plugin(requests)?.query('definition', true); return true; } },
           { key: 'Shift-F12', run(view) { void view.plugin(requests)?.query('references'); return true; } },
           { key: 'Shift-F10', run() { openNavigationMenu(); return true; } },
@@ -731,6 +833,9 @@ export function editorIntelligence(language: Language, mode: EditorMode, automat
     ] : [],
     query: (view: EditorView, operation: Exclude<EditorOperation, 'completion'>, jump?: boolean) =>
       view.plugin(requests)?.query(operation, jump),
+    rename: (view: EditorView, doc: Text, offset: number, name: string) =>
+      view.plugin(requests)?.queryRename(doc, offset, name) ?? Promise.resolve({ kind: 'unavailable' } as RenameOutcome),
+    cancelRename: (view: EditorView) => view.plugin(requests)?.cancelRename(),
     cancelDiagnostics: (view: EditorView) => diagnostics.cancel(view),
     cancelQuickFixes: (view: EditorView) => view.plugin(requests)?.cancelCodeActions(),
     dismiss: (view: EditorView) => {

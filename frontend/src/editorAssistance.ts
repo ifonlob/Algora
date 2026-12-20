@@ -22,6 +22,7 @@ export const editorOperations = {
   references: 'Referencias',
   documentHighlight: 'Resaltar referencias',
   documentSymbol: 'Símbolos del documento',
+  prepareRename: 'Renombrar símbolo',
   codeaction: 'Correcciones',
 } as const;
 

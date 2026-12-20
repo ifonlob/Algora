@@ -648,3 +648,68 @@ análisis en el mismo usuario; el corpus mide además la repetición inmediata
 de cada consulta, que no equivale por sí sola a arrancar en frío. Orca
 requiere Chromium de Playwright, `xdotool`, Xvfb (`ORCA_XVFB` si no está en `PATH`) y
 una sesión D-Bus de prueba.
+
+## Renombrado semántico (Rename Symbol)
+
+El modo Completo ofrece **Renombrar símbolo** con `F2`, el menú contextual
+(`Mayús+F10`) y el selector de asistencia. Primero se ejecuta
+`prepareRename`: el panel muestra el nombre actual y valida el nuevo nombre
+en el cliente y otra vez en el servidor. La confirmación pide `rename` y
+solo entonces muestra cada ubicación (línea, columna y texto anterior y
+nuevo). Cancelar descarta la petición pendiente; aplicar usa una única
+transacción de CodeMirror contra la instantánea exacta consultada, por lo
+que puede deshacerse y rehacerse con el historial del editor. Si el texto
+cambia antes de aplicar, la vista previa se descarta.
+
+| Categoría | Java | C / C++ | Condiciones |
+|---|---|---|---|
+| Variable local y parámetro | Sí | Sí | La declaración y todas las referencias deben estar acreditadas en el documento. |
+| Campo y constante de enumeración | Sí | Campo sí; enumerador sí | Miembros homónimos en otros tipos no se incluyen. |
+| Método / función | Sí | Sí | En Java se renombra la familia completa de sobreescrituras locales; si una raíz está fuera del documento se rechaza. En C++ se incluye la jerarquía que devuelve clangd. |
+| Clase, estructura, unión, enumeración, alias y `typedef` | Sí | Sí | Incluye constructores Java/C++ asociados al tipo. Renombrar directamente un constructor se rechaza y remite a renombrar el tipo. |
+| Parámetro de tipo / plantilla | Sí | Sí | Solo el parámetro acreditado por el motor. |
+| Macro, espacio de nombres, símbolo externo o símbolo ambiguo | No | No | `prepareRename` lo explica y `rename` no devuelve ediciones. |
+| Componentes de `record` Java | No | — | Accesores y componentes tienen semántica generada por el compilador. |
+
+Java utiliza el `Element` de JavacTask y el conjunto de `references` sin
+coincidencias textuales. C y C++ utilizan `prepareRename`, `hover`,
+`definition`/`declaration` y `rename` de clangd sobre una única URI por
+instantánea; cualquier `WorkspaceEdit` con otro documento se rechaza entero.
+El límite de navegación sigue siendo 80: con más referencias acreditadas se
+puede preparar el símbolo, pero la aplicación se rechaza sin editar nada.
+
+Antes de devolver ediciones, el servidor construye el candidato y lo vuelve
+a analizar. Java exige cero errores nuevos y que el conjunto renombrado en
+el candidato coincida exactamente con las ediciones previstas. En C/C++ se
+abre el candidato como segundo documento aislado, se exigen cero errores y
+se comprueba con un renombrado centinela que el conjunto semántico es un
+punto fijo exacto. Esto detecta capturas por sombreado y colisiones que
+compilan pero cambian la resolución. El código con errores, referencias
+ambiguas o destinos no acreditados no se renombra. La compatibilidad es
+local al perfil público de ¡Acepta el reto!; no es equivalencia exacta con
+el servidor del juez.
+
+### Extract Variable, Extract Method, Inline Variable e imports: investigados, no acreditados
+
+No se ofrecen en la interfaz. Extraer una variable o un método puede alterar
+orden de evaluación, efectos secundarios, capturas, `return`, excepciones y
+macros; inlinear puede duplicar una expresión con efectos o cambiar cuándo
+se evalúa; organizar imports en este editor de un solo archivo no tiene una
+operación semántica acreditada en JavacTask y podría eliminar imports usados
+solo en posiciones no visibles para una comprobación textual. Clangd expone
+acciones `refactor.*`/`source.organizeImports` en otros contextos, pero
+nuestro contrato actual solo acepta Quick Fixes y ningún candidato superó el
+criterio de equivalencia observable exigible aquí sin un análisis de flujo
+adicional. Se rechazan por diseño, no por paridad entre lenguajes.
+
+Reproducción:
+
+```sh
+python3 scripts/ci/eval_refactoring.py --port 25392 --json refactor.json
+python3 scripts/ci/profile_refactoring.py --port 25392 --json refactor-recursos.json
+python3 scripts/ci/verify_refactoring.py --port 25392
+(cd frontend && npm run test:e2e -- tests/editor-refactoring.spec.ts)
+```
+
+Los corpus `editor_refactoring*.json` se congelaron antes de implementar el
+renombrado. Sus hashes se conservan en la evidencia de la certificación.

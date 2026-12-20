@@ -204,6 +204,14 @@ Cambiar de lenguaje o cerrar la pestaña no autoriza a descartar cambios pendien
 
 ## 12. F-010 — Ejecución local y perfiles
 
+**Depuración opcional (#102, F-004/F-008).** Sobre una copia de la fuente y
+la entrada seleccionada o personalizada, ofrecer pausa, pasos, continuación,
+reinicio, parada, puntos condicionales, pila, datos, cambios y salidas.
+La línea indica dónde se detiene el motor. Las vigilancias solo leen la
+instantánea. No persiste intentos ni evidencia de aprendizaje. Exigir el mismo
+aislamiento, caducidad, descarte de respuestas obsoletas, retirada comprobada
+y degradación independiente por lenguaje. [Contrato y oráculos](docs/depurador.md).
+
 **BASE.** Ejecutor Python separado con Bubblewrap y cgroups v2. Compilación y ejecución aisladas, límites de tiempo, memoria, procesos y salida, sin acceso de los programas a la red del anfitrión. Perfiles de Java, C y C++ anunciados tras pruebas reales. Estados de cola, compilación, ejecución, finalización, cancelación y fallo. Diagnóstico original disponible.
 
 **NORMA.** Cada ejecución identifica código exacto, lenguaje, pruebas y versiones, comparador, perfil y resultados. El usuario puede seguir editando o cambiar de reto sin modificar la asociación. Distinguir fallo de compilación, fallo de ejecución, discrepancia, límite confirmado, resultado indeterminado e infraestructura. No clasificar automáticamente cualquier señal de terminación como MLE/TLE. Cancelación y fallo deben terminar el trabajo y limpiar recursos. Evitar duplicados por reintentos cuando sea viable; limitar concurrencia y tamaño de trabajos. Si el aislamiento no está disponible, no ejecutar fuera de él.

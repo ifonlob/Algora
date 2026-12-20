@@ -20,6 +20,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from editor_analysis import EditorAnalysis, OPERATIONS, lone_carriage_return, utf16
+from debug_session import Debugger
 
 SOURCE_LIMIT = 65536
 OUTPUT_LIMIT = 65536
@@ -178,24 +179,47 @@ class Sandbox:
             except (OSError, ValueError, subprocess.SubprocessError) as error:
                 LOG.warning("perfil=%s estado=NO_DISPONIBLE causa=%s", language, type(error).__name__)
 
-    def command(self, work, unit, language):
+    def command(self, work, unit, language, *, debug=False):
+        mounts = self.mounts[language]
+        script = SCRIPT
+        guard = []
+        if debug:
+            if (work.parent != Path(os.environ["XDG_RUNTIME_DIR"]) / "retolab-runner"
+                    or not re.fullmatch(r"job-(?:[0-9]+-)?[a-f0-9-]{36}-debug", work.name)
+                    or os.path.lexists(work)):
+                raise ValueError("Directorio de depuración no disponible")
+            guard = ["-p", f"RuntimeDirectory=retolab-runner/{work.name}",
+                     "-p", "RuntimeDirectoryMode=0700", "-p", "RuntimeDirectoryPreserve=no",
+                     "/usr/bin/python3", "-I", "-S", str(SCRIPT.with_name("debug_guard.py"))]
+            script = SCRIPT.with_name("debug.sh")
+            if language == "JAVA":
+                mounts = ["--ro-bind", str(self.jdk), "/jdk",
+                          "--ro-bind-try", str(self.config), str(self.config),
+                          "--ro-bind", str(SCRIPT.with_name("Debug.java")), "/adapter/Debug.java"]
+            else:
+                python = f"/usr/lib/python{sys.version_info.major}.{sys.version_info.minor}"
+                mounts = [*mounts, "--ro-bind", "/usr/bin/gdb", "/usr/bin/gdb",
+                          "--ro-bind", "/usr/share/gdb/python", "/usr/share/gdb/python",
+                          "--ro-bind", python, python, "--setenv", "PYTHONSAFEPATH", "1",
+                          "--ro-bind", str(SCRIPT.with_name("debug_gdb.py")), "/adapter/debug_gdb.py"]
         return [
             "systemd-run", "--user", "--quiet", "--wait", "--pipe", "--collect",
             "--service-type=exec", "--unit=" + unit,
             "-p", "WorkingDirectory=/", "-p", "NoNewPrivileges=yes",
             "-p", f"MemoryMax={MEMORY_MIB}M", "-p", "MemorySwapMax=0",
             "-p", "OOMPolicy=kill", "-p", f"TasksMax={TASK_LIMIT}",
-            "-p", "CPUQuota=100%", "-p", "RuntimeMaxSec=13s", "-p", "TimeoutStopSec=1s",
+            "-p", "CPUQuota=100%", "-p", f"RuntimeMaxSec={305 if debug else 13}s", "-p", "TimeoutStopSec=1s",
             "-p", "KillMode=control-group", "-p", "LimitCORE=0", "-p", "LimitFSIZE=4M",
+            *guard,
             "/usr/bin/bwrap", "--unshare-user", "--unshare-all", "--disable-userns",
             "--assert-userns-disabled", "--cap-drop", "ALL", "--new-session", "--die-with-parent",
             "--clearenv", "--setenv", "LANG", "C.UTF-8", "--setenv", "HOME", "/tmp",
             "--ro-bind", str(self.lib), f"/lib/{TRIPLET}",
             "--ro-bind", "/lib64", "/lib64",
-            *self.mounts[language],
+            *mounts,
             "--ro-bind", "/usr/bin/dash", "/bin/sh",
             "--ro-bind", "/usr/bin/cat", "/bin/cat",
-            "--ro-bind", str(SCRIPT), "/sandbox.sh",
+            "--ro-bind", str(script), "/sandbox.sh",
             "--ro-bind", str(work), "/inputs",
             "--proc", "/proc", "--dev", "/dev",
             "--size", "16777216", "--tmpfs", "/tmp",
@@ -205,11 +229,55 @@ class Sandbox:
         ]
 
     @staticmethod
-    def stop(unit, process):
+    def debug_limits(group):
         try:
-            subprocess.run(
+            quota, period = map(int, (group / "cpu.max").read_text().split())
+            return (0 < quota <= period
+                    and int((group / "memory.max").read_text()) == MEMORY_MIB * 1024**2
+                    and int((group / "memory.swap.max").read_text()) == 0
+                    and int((group / "pids.max").read_text()) == TASK_LIMIT)
+        except (OSError, ValueError):
+            return False
+
+    def allow_debug(self, unit, process, work, filename, code, stdin):
+        deadline = time.monotonic() + 2
+        while process.poll() is None and time.monotonic() < deadline:
+            group = self.accounting(unit)
+            if group and group.name == unit and group.resolve().is_relative_to("/sys/fs/cgroup") and work.is_dir():
+                if self.debug_limits(group) and not work.is_symlink() and not work.stat().st_mode & 0o077:
+                    # Never create the directory ourselves: systemd must own it before
+                    # the first byte of source or input is materialized.
+                    for name, data in ((filename, code), ("stdin", stdin)):
+                        with (work / name).open("xb") as target:
+                            target.write(data.encode())
+                    process.stdin.write(b"GO\n")
+                    process.stdin.flush()
+                    return
+                break
+            time.sleep(.025)
+        raise OSError("No se confirmaron los límites del depurador")
+
+    @staticmethod
+    def stop(unit, process, *, verify=False):
+        try:
+            if verify:
+                # Do not race a launch that has not yet registered its transient unit.
+                deadline = time.monotonic() + 1
+                while process.poll() is None and not Sandbox.accounting(unit):
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError()
+                    time.sleep(.025)
+            stopped = subprocess.run(
                 ["systemctl", "--user", "stop", unit], capture_output=True, timeout=3, check=False,
             )
+            if verify:
+                # --collect can unload a normally exited unit between show and stop (exit 5).
+                if stopped.returncode not in (0, 5):
+                    raise OSError("Falló la parada del depurador")
+                state = subprocess.check_output(["systemctl", "--user", "show", unit, "-p", "ActiveState",
+                                                 "--value"], timeout=1, text=True).strip()
+                if state not in {"inactive", "failed"}:
+                    raise OSError("No se pudo confirmar la retirada de la unidad")
         finally:
             if process.poll() is None:
                 process.kill()
@@ -369,6 +437,11 @@ class Runner:
                 job.thread.join(timeout=8)
 
 
+class RunnerServer(ThreadingHTTPServer):
+    def service_actions(self):
+        self.debugger.reap()
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "AlgoraRunner"
 
@@ -397,6 +470,15 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, runner.sandbox.profiles)
         if method == "POST" and self.path == "/editor/analyze":
             return self.analyze()
+        if method == "POST" and self.path == "/debug":
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if not 0 < length <= 800000:
+                    return self.reply(413, {})
+                query = json.loads(self.rfile.read(length))
+            except (ValueError, RecursionError):
+                return self.reply(400, {})
+            return self.reply(*self.server.debugger.handle(query))
         match = UUID_PATH.fullmatch(self.path)
         if not match:
             return self.reply(404, {})
@@ -495,7 +577,7 @@ def main(artifact_root: Path | None = None):
 
     try:
         sandbox = Sandbox(artifact_root)
-        with ThreadingHTTPServer(("127.0.0.1", port), Handler) as server, \
+        with RunnerServer(("127.0.0.1", port), Handler) as server, \
                 (sandbox.runtime / f"runner-{port}.lock").open("a") as lock:
             sandbox.recover(port, lock.fileno())
             sandbox.verify()
@@ -505,6 +587,12 @@ def main(artifact_root: Path | None = None):
             server.authorization = ("Bearer " + token).encode()
             server.runner = Runner(sandbox)
             server.analyzer = EditorAnalysis(sandbox)
+            server.debugger = Debugger(sandbox)
+            # A custom artifact root (isolated ordinary-job tests) is outside the
+            # user manager's RuntimeDirectory tree. Never fall back to manual creation.
+            probes = PROBES if sandbox.runtime == Path(os.environ["XDG_RUNTIME_DIR"]) / "retolab-runner" else {}
+            debug_profiles = threading.Thread(target=server.debugger.verify, args=(probes,), daemon=True)
+            debug_profiles.start()
             signal.signal(signal.SIGTERM, terminate)
             message = f"Ejecutor privado disponible en 127.0.0.1:{port}."
             LOG.info("%s", message)
@@ -515,6 +603,8 @@ def main(artifact_root: Path | None = None):
             except KeyboardInterrupt:
                 server.runner.stop()
             finally:
+                server.debugger.close()
+                debug_profiles.join(timeout=6)
                 with server.analyzer.slot:
                     server.analyzer.close()
     except (OSError, RuntimeError, subprocess.SubprocessError) as error:

@@ -10,6 +10,8 @@ import type { DiagnosticReport } from './editorDiagnostics';
 import EditorOutline, { EditorBreadcrumbs } from './EditorOutline';
 import EditorRename from './EditorRename';
 import EditorJudge from './EditorJudge';
+import EditorDebug from './EditorDebug';
+import { debugGutter } from './editorDebug';
 import type { JudgeReport } from './editorJudge';
 import { applyRename } from './editorRefactoring';
 import type { PrepareRename, RenameEdit } from './editorRefactoring';
@@ -20,7 +22,7 @@ import EditorQuickFixes from './EditorQuickFixes';
 import { applyCodeAction } from './editorQuickFix';
 import type { QuickFixReport } from './editorQuickFix';
 import { languages } from './languages';
-import type { Language } from './types';
+import type { Language, TestCase } from './types';
 
 type Syntax = ReturnType<typeof import('@codemirror/lang-java').java>;
 let javaSyntax: Promise<Syntax> | undefined;
@@ -49,9 +51,9 @@ type RenameSession = {
   preview?: { name: string; edits: RenameEdit[] };
 };
 
-export default function CodeEditor({ language, code, theme, font, disabled, mode, automatic, parameters, active, onChange }: {
+export default function CodeEditor({ language, code, theme, font, disabled, mode, automatic, parameters, active, onChange, sample }: {
   language: Language; code: string; theme: 'light' | 'dark'; font: number; disabled: boolean; onChange: (code: string) => void;
-  mode: EditorMode; automatic: boolean; parameters: boolean; active: boolean;
+  mode: EditorMode; automatic: boolean; parameters: boolean; active: boolean; sample?: TestCase;
 }) {
   const syntax = use(syntaxFor(language));
   const [operation, setOperation] = useState<EditorOperation>('completion');
@@ -69,6 +71,22 @@ export default function CodeEditor({ language, code, theme, font, disabled, mode
   const [position, setPosition] = useState(0);
   const [history, setHistory] = useState({ back: false, forward: false });
   const editor = useRef<EditorView>(null);
+  const [debugOpen, setDebugOpen] = useState(false);
+  const [points, setPoints] = useState<Record<number, string>>({});
+  const togglePoint = useCallback((line: number) => setPoints(previous => {
+    const next = { ...previous };
+    if (line in next) delete next[line];
+    else if (Object.keys(next).length < 32) next[line] = '';
+    return next;
+  }), []);
+  useEffect(() => { setPoints({}); }, [code]);
+  function closeDebug() {
+    setDebugOpen(false);
+    editor.current?.focus();
+  }
+  const showDebug = debugOpen && !disabled;
+  const debugButton = !disabled && active && <button type="button" className="button compact toggle"
+    aria-expanded={showDebug} onClick={() => showDebug ? closeDebug() : setDebugOpen(true)}>Depurar</button>;
   const review = useRef<HTMLHeadingElement>(null);
   const firstNavigationCommand = useRef<HTMLButtonElement>(null);
   const outlineToggle = useRef<HTMLButtonElement>(null);
@@ -96,8 +114,9 @@ export default function CodeEditor({ language, code, theme, font, disabled, mode
     }),
     EditorView.lineWrapping,
     EditorView.theme({ '&': { fontSize: `${font}px` } }),
+    ...(showDebug ? debugGutter(togglePoint) : []),
     ...intelligence.extensions,
-  ], [font, language, syntax, effectiveMode, semantic, intelligence]);
+  ], [font, language, syntax, effectiveMode, semantic, intelligence, showDebug, togglePoint]);
   useEffect(() => {
     showAssistance(undefined);
     setDiagnostics({ kind: 'idle' });
@@ -247,6 +266,7 @@ export default function CodeEditor({ language, code, theme, font, disabled, mode
   }
 
   return <div className="editor-with-assistance">
+    {effectiveMode === 'off' && debugButton && <div className="editor-assistance-bar actions">{debugButton}</div>}
     {effectiveMode !== 'off' && <>
       <div className="editor-assistance-bar actions wrap">
         {effectiveMode === 'basic' ?
@@ -285,6 +305,7 @@ export default function CodeEditor({ language, code, theme, font, disabled, mode
           <button type="button" className="button compact" disabled={!history.forward}
             onClick={() => { if (editor.current) traverseHistory(editor.current, 'forward'); }}>Adelante</button>
         </>}
+        {debugButton}
         <span className="muted" role="status">{assistance?.kind === 'status' ? assistance.message : (
           assistance?.kind === 'locations' ? `${assistance.locations.length} ubicaciones` : ''
         )}</span>
@@ -419,5 +440,8 @@ export default function CodeEditor({ language, code, theme, font, disabled, mode
       onUpdate={editorUpdated}
       onChange={sourceChanged}
     />
+    {showDebug && <EditorDebug language={language} code={code} sample={sample} view={editor} points={points}
+      toggle={togglePoint} condition={(line, value) => setPoints(prev => ({ ...prev, [line]: value }))}
+      close={closeDebug}/>}
   </div>;
 }

@@ -164,7 +164,7 @@ select[data-level] option:disabled { color: var(--muted); }
 }
 .button:not(:disabled):hover, .icon-button:not(:disabled):hover, .text-button:not(:disabled):hover { background: var(--inset); border-color: var(--focus); }
 .button.primary { border-color: var(--primary); background: var(--primary); color: var(--on-primary); }
-.button.primary:not(:disabled):hover { border-color: var(--primary-hover); background: var(--primary-hover); }
+.button.primary:not(:disabled, [aria-disabled=true]):hover { border-color: var(--primary-hover); background: var(--primary-hover); }
 .button.danger { background: var(--danger-bg); color: var(--danger); border-color: var(--danger); }
 .button.compact { padding: .23rem .52rem; min-height: 33px; }
 .button.toggle[aria-pressed='true'], .icon-button[aria-pressed='true'] { background: var(--tint); color: var(--link); border-color: var(--focus); }
@@ -373,6 +373,31 @@ tbody td { color: var(--muted); }
 .editor-language { display: flex; align-items: center; gap: .45rem; }
 .editor-language select { width: auto; padding-block: .4rem; }
 .editor-area { height: var(--editor-height); }
+.editor-area:has(.debug-panel) { height: auto; }
+.editor-area:has(.debug-panel) .editor { flex: none; height: var(--editor-height); }
+.editor .cm-debug-gutter { width: 1.35rem; cursor: pointer; color: var(--danger); }
+.editor .cm-debug-gutter .cm-gutterElement { text-align: center; }
+.editor .cm-debug-gutter .cm-gutterElement:hover { background: var(--tint); }
+.editor .cm-line.cm-debug-current { background: var(--tint); box-shadow: inset 4px 0 var(--link); }
+.editor .cm-line.cm-debug-frame { outline: 1px dashed var(--link); outline-offset: -1px; }
+.debug-panel { border-top: 2px solid var(--link); font-size: var(--small); overflow-wrap: anywhere; }
+.debug-controls, .debug-body { padding: .6rem .8rem; }
+.debug-controls .button[aria-disabled=true] { color: var(--muted); background: var(--inset); cursor: not-allowed; }
+.debug-controls h3, .debug-body h4 { margin: 0; font-size: .9rem; }
+.debug-panel [role="status"] { margin: 0; padding: .4rem .8rem; background: var(--tint); color: var(--link); font-weight: 650; }
+.debug-body { display: grid; grid-template-columns: minmax(0,1fr); gap: .55rem; max-height: 39vh; overflow: auto; }
+.debug-body input { width: min(16rem, 100%); }
+.debug-body input[type="number"] { width: 5rem; }
+.debug-body pre { white-space: pre-wrap; max-height: 9rem; overflow: auto; }
+.debug-scopes { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(13rem,100%),1fr)); gap: .5rem; border-bottom: 1px solid var(--line); padding-bottom: .45rem; }
+.debug-scopes button { display: block; max-width: 85%; margin-block: .2rem; }
+.debug-tree { font: .85rem/1.6 var(--mono); margin: .25rem 0; padding: 0; list-style: none; }
+.debug-tree .debug-tree { padding-left: 1rem; border-left: 1px solid var(--control-line); }
+.debug-tree .debug-cells { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(7rem, 100%), 1fr)); gap: .25rem; }
+.debug-cells > li { padding: .2rem .35rem; border: 1px solid var(--line); background: var(--inset); }
+.debug-cells b { color: var(--link); }
+.debug-tree summary { padding: 0; }
+.debug-tree mark { color: var(--link); background: var(--tint); margin-left: .5rem; }
 .editor-with-assistance { display: flex; flex-direction: column; height: 100%; }
 .editor-with-assistance > .editor { flex: 1; min-height: 0; }
 .editor-assistance-bar, .editor-assistance-result {

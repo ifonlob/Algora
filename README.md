@@ -61,6 +61,7 @@ Algora es una aplicación local y privada para practicar problemas reales de **[
 ### Práctica diaria, sin fricción
 
 - **Catálogo ampliable** con búsqueda y filtros de concepto y dificultad. Las fichas descubiertas no necesariamente tienen una muestra disponible. Los filtros se conservan al volver del editor.
+- **[Depurador local](docs/depurador.md)**. En el editor, pulsa **Depurar**, elige una prueba o escribe una entrada, marca líneas en el margen e inicia. Inspecciona la pila, expande variables y vigila expresiones como `a[i]`. Esc vuelve al editor. Esta ejecución no cuenta como intento.
 - **Editor CodeMirror 6** con resaltado para Java, C y C++, plantilla automática por esquema de entrada (contador, centinela, EOF, caso único…) y plantillas manuales con previsualización. Cada lenguaje conserva **su propio borrador**.
 - **Historial de revisiones**: nombra alternativas, compara, restaura como revisión nueva y descarga el código exacto.
 - **Notas personales**, enunciado privado autorizado, favoritos y valoración propia sobre la estimación didáctica.
@@ -149,6 +150,8 @@ Backend modular (catálogo, práctica, tutor y aprendizaje separados por contrat
 ### Para ejecutar soluciones
 
 Usuario sin privilegios con sesión de systemd y cgroups v2, Bubblewrap, `/usr/bin/dash` y las bibliotecas de Debian/Ubuntu x86-64. Para Java, OpenJDK 17 o un JDK 7 completo configurado; para C/C++, GCC, G++, binutils y cabeceras (`build-essential` en Debian/Ubuntu).
+
+La depuración requiere además GDB con Python para C/C++ o el JDK 17 completo con JDI para Java, incluso si las ejecuciones normales usan JDK 7. Las sondas de cada motor se ejecutan dentro de la caja al iniciar el runner.
 
 ## 6. Arranque local
 

@@ -407,7 +407,7 @@ function WorkbenchInner({ detail, refresh, importJob, pollImport, id, workspace,
               disabled={restoring || applying} onClick={() => draft.recover(item)}>Recuperar copia de {timestamp(new Date(item.at).toISOString())}</button>)}
           </details>}
           <div className="editor-area"><Suspense fallback={<LoadState text="Cargando editor…"/>}>
-             <CodeEditor key={language} language={language} code={draft.code} theme={display.theme} font={display.font}
+             <CodeEditor key={language} language={language} code={draft.code} theme={display.theme} font={display.font} sample={selected}
                mode={display.editorMode} automatic={display.editorAutomatic} parameters={display.editorParameters}
                active={!compact || mobile === 'code'}
                disabled={restoring || applying || previewReview} onChange={draft.edit}/>

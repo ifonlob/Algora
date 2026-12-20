@@ -827,7 +827,12 @@ class EditorAnalysis:
                     f"{operation} {offset} {len(data)} {name.encode().hex() if name else ''}\n"
                 pipe.write(header.encode() + data)
                 return pipe.line()
-            return self.native(pipe, language, operation, code, offset, name)
+            result = self.native(pipe, language, operation, code, offset, name)
+            if operation == "rename":
+                # The fixed-point check may open a candidate with the same USRs.
+                # didClose does not remove its symbols from clangd's dynamic index.
+                self.close(deadline)
+            return result
         except (OSError, ValueError, subprocess.SubprocessError):
             self.close(deadline + 1)
             raise

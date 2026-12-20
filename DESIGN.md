@@ -217,6 +217,13 @@ Junto a «Ejecutar muestras» («Ejecutar» en móvil), mostrar «Enviar al juez
 
 Distinguir ejecutar muestras, ejecutar entrada personalizada, cancelar y exportar según lo que exista. No etiquetar una ejecución local como envío oficial. Documentar atajos reales y no interceptar los del navegador o tecnologías de asistencia sin una razón clara.
 
+**Depurar** abre un panel bajo el código y lleva el foco a su título. La línea
+de pausa se anuncia con motivo y función; la selección de pila permite consultar
+el llamador. El formulario de línea ofrece la misma acción que el margen.
+Expansores nativos, cambios con texto, controles con foco estable, pestañas
+móviles sin desmontar la sesión y Esc para volver al editor. Mostrar la entrada
+usada junto a los resultados aunque cambie la prueba del próximo inicio.
+
 ### Pruebas y resultados
 
 Mostrar qué revisión se ejecutó y su lenguaje. Separar entrada, salida esperada, salida obtenida, stderr y diagnóstico del compilador. Permitir copiar sin alterar datos. Mostrar primera discrepancia y caracteres invisibles si la comparación los necesita.

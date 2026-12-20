@@ -72,6 +72,18 @@ class SandboxRunner implements CodeRunner {
         }
     }
 
+    byte[] debug(String body) throws IOException, InterruptedException {
+        var response = send("POST", "/debug", body, 8);
+        return switch (response.statusCode()) {
+            case 200 -> response.body();
+            case 400 -> throw Api.invalid("Revisa la línea o condición del punto de pausa.");
+            case 404 -> throw Api.missing("La sesión de depuración ya no está disponible.");
+            case 409 -> throw Api.conflict("La sesión ha avanzado. Consulta el estado actual.");
+            case 429 -> throw Api.busy("Hay otra depuración en curso. Inténtalo al terminar.");
+            default -> throw new IOException("Depurador no disponible");
+        };
+    }
+
     byte[] analyzeEditor(String body) throws IOException, InterruptedException {
         var response = send("POST", "/editor/analyze", body, 9);
         if (response.statusCode() == 429) throw Api.busy("El análisis del editor está ocupado. Vuelve a intentarlo.");

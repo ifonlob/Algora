@@ -38,6 +38,8 @@ OpenJDK 17 y las herramientas GCC/G++ de Debian/Ubuntu (`build-essential`).
 El paquete incluye la web compilada: no requiere Node ni Maven para arrancar.
 El análisis semántico de C/C++ requiere instalar clangd aparte; consulta
 `docs/editor-semantico.md` en el paquete. Java usa el OpenJDK 17 local.
+La [depuración](depurador.md) requiere GDB con Python en C/C++ y el JDK
+17 completo en Java. El paquete contiene los adaptadores, no los motores.
 
 ```bash
 # En el directorio con el tar.gz y SHA256SUMS obtenidos de una fuente de confianza:

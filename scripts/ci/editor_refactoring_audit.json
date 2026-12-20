@@ -22,7 +22,7 @@
   {
     "language": "JAVA",
     "id": "varargs-param",
-    "source": "class X{int f(int «@v»... xs){return «v»[0]+xs.length;}}",
+    "source": "class X{int f(int «@v»...){return «v».length;}}",
     "name": "values",
     "kind": "parameter",
     "prepare": "editable",

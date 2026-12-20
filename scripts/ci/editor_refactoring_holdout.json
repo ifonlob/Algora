@@ -12,7 +12,7 @@
   {
     "language": "JAVA",
     "id": "enum-type",
-    "source": "class X{enum «@Color»{RED} «Color» f(){return Color.RED;}}",
+    "source": "class X{enum «@Color»{RED} «Color» f(){return «Color».RED;}}",
     "name": "Shade",
     "kind": "class",
     "prepare": "editable",

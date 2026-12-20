@@ -6,6 +6,9 @@ import type { EditorMode, EditorOperation } from './editorAssistance';
 import { applyProposal, editorIntelligence, jumpToRange } from './editorIntelligence';
 import type { Assistance } from './editorIntelligence';
 import type { DiagnosticReport } from './editorDiagnostics';
+import EditorOutline, { EditorBreadcrumbs } from './EditorOutline';
+import { navigate, navigationHistory, setNavigationMarks, traverseHistory } from './editorNavigation';
+import type { NavigationRange, OutlineReport } from './editorNavigation';
 import EditorProblems from './EditorProblems';
 import EditorQuickFixes from './EditorQuickFixes';
 import { applyCodeAction } from './editorQuickFix';
@@ -33,6 +36,7 @@ const spanish = EditorState.phrases.of({
 });
 
 const standardOperations = ['completion', 'diagnostics', 'codeaction'] as const;
+const contextOperations = ['definition', 'declaration', 'typeDefinition', 'references', 'documentHighlight'] as const;
 
 export default function CodeEditor({ language, code, theme, font, disabled, mode, automatic, parameters, active, onChange }: {
   language: Language; code: string; theme: 'light' | 'dark'; font: number; disabled: boolean; onChange: (code: string) => void;
@@ -45,8 +49,15 @@ export default function CodeEditor({ language, code, theme, font, disabled, mode
   const [diagnostics, setDiagnostics] = useState<DiagnosticReport>({ kind: 'idle' });
   const [quickFixesOpen, setQuickFixesOpen] = useState(false);
   const [quickFixReport, setQuickFixReport] = useState<QuickFixReport>({ kind: 'idle' });
+  const [outlineOpen, setOutlineOpen] = useState(false);
+  const [outline, setOutline] = useState<OutlineReport>({ kind: 'idle' });
+  const [navigationMenuOpen, setNavigationMenuOpen] = useState(false);
+  const [position, setPosition] = useState(0);
+  const [history, setHistory] = useState({ back: false, forward: false });
   const editor = useRef<EditorView>(null);
   const review = useRef<HTMLHeadingElement>(null);
+  const firstNavigationCommand = useRef<HTMLButtonElement>(null);
+  const outlineToggle = useRef<HTMLButtonElement>(null);
   const effectiveMode = active && !disabled ? mode : 'off';
   // CodeMirror stores one logical unit per line break. Preserve the draft's
   // CRLF convention at the storage boundary, without sending stale offsets.
@@ -55,7 +66,8 @@ export default function CodeEditor({ language, code, theme, font, disabled, mode
   const availableOperations = effectiveMode === 'full' ? Object.keys(editorOperations) as EditorOperation[] : standardOperations;
   const action = availableOperations.some(key => key === operation) ? operation : 'completion';
   const intelligence = useMemo(() => editorIntelligence(language, effectiveMode, automatic, parameters, showAssistance,
-    setDiagnostics, () => setProblemsOpen(true), setQuickFixReport, () => setQuickFixesOpen(true)),
+    setDiagnostics, () => setProblemsOpen(true), setQuickFixReport, () => setQuickFixesOpen(true),
+    setOutline, () => setNavigationMenuOpen(true)),
     [language, effectiveMode, automatic, parameters]);
   const extensions = useMemo(() => [
     syntax,
@@ -63,7 +75,7 @@ export default function CodeEditor({ language, code, theme, font, disabled, mode
     EditorView.contentAttributes.of({
       'aria-label': `Código ${languages[language].label}`, spellcheck: 'false',
       ...(effectiveMode !== 'off' ? { 'aria-keyshortcuts': effectiveMode === 'full'
-        ? 'Control+Space Control+Shift+Space Alt+PageUp Alt+PageDown Alt+Shift+H Alt+Shift+D Control+. F8'
+        ? 'Control+Space Control+Shift+Space Alt+PageUp Alt+PageDown Alt+Shift+H Alt+Shift+D Control+. F8 F12 Shift+F12 Shift+F10 Alt+ArrowLeft Alt+ArrowRight'
         : semantic ? 'Control+Space Alt+Shift+D Control+. F8' : 'Control+Space' } : {}),
     }),
     EditorView.lineWrapping,
@@ -75,10 +87,15 @@ export default function CodeEditor({ language, code, theme, font, disabled, mode
     setDiagnostics({ kind: 'idle' });
     setQuickFixReport({ kind: 'idle' });
     setQuickFixesOpen(false);
+    setOutlineOpen(false);
+    setOutline({ kind: 'idle' });
+    setNavigationMenuOpen(false);
+    setHistory({ back: false, forward: false });
   }, [intelligence]);
   useEffect(() => {
-    if (assistance?.kind === 'review') review.current?.focus();
+    if (assistance?.kind === 'review' || assistance?.kind === 'locations') review.current?.focus();
   }, [assistance]);
+  useEffect(() => { if (navigationMenuOpen) firstNavigationCommand.current?.focus(); }, [navigationMenuOpen]);
 
   function invoke() {
     const view = editor.current;
@@ -87,6 +104,8 @@ export default function CodeEditor({ language, code, theme, font, disabled, mode
     if (action === 'completion' || effectiveMode === 'basic') {
       view.focus();
       startCompletion(view);
+    } else if (action === 'documentSymbol') {
+      openOutline();
     } else {
       void intelligence.query(view, action);
     }
@@ -97,15 +116,27 @@ export default function CodeEditor({ language, code, theme, font, disabled, mode
     if (!view) return;
     closeCompletion(view);
     intelligence.dismiss(view);
+    if (effectiveMode === 'full') view.dispatch({ effects: setNavigationMarks.of([]) });
     view.focus();
   }
 
-  function locationButton(from: number, to: number) {
-    const line = editor.current?.state.doc.lineAt(from);
+  function locationButton(assistance: Extract<Assistance, { kind: 'locations' }>, { from, to }: NavigationRange) {
+    const line = assistance.doc.lineAt(from);
     return <button type="button" className="button compact" onClick={() => {
       const view = editor.current;
-      if (view) jumpToRange(view, { from, to });
-    }}>Línea {line?.number}, columna {line ? from - line.from + 1 : 1}</button>;
+      if (view) navigate(view, assistance.doc, { from, to });
+    }}>Línea {line.number}, columna {from - line.from + 1}</button>;
+  }
+
+  function openOutline() {
+    setOutlineOpen(true);
+    const view = editor.current;
+    if (view) void intelligence.query(view, 'documentSymbol');
+  }
+
+  function locateSymbol(symbol: NavigationRange) {
+    const view = editor.current;
+    if (view && outline.kind === 'ready') navigate(view, outline.doc, symbol);
   }
 
   function consultProblems() {
@@ -152,12 +183,48 @@ export default function CodeEditor({ language, code, theme, font, disabled, mode
             else if (quickFixReport.kind === 'ready' || quickFixReport.kind === 'pending') setQuickFixesOpen(true);
             else consultQuickFixes();
           }}>Correcciones{quickFixReport.kind === 'ready' ? ` (${quickFixReport.actions.length})` : ''}</button>}
+        {effectiveMode === 'full' && <>
+          <button type="button" className="button compact" ref={outlineToggle} aria-expanded={outlineOpen}
+            onClick={() => { if (outlineOpen) setOutlineOpen(false); else openOutline(); }}>Estructura</button>
+          <button type="button" className="button compact" aria-expanded={navigationMenuOpen}
+            onClick={() => setNavigationMenuOpen(!navigationMenuOpen)}>Navegación</button>
+          <button type="button" className="button compact" disabled={!history.back}
+            onClick={() => { if (editor.current) traverseHistory(editor.current, 'back'); }}>Atrás</button>
+          <button type="button" className="button compact" disabled={!history.forward}
+            onClick={() => { if (editor.current) traverseHistory(editor.current, 'forward'); }}>Adelante</button>
+        </>}
         <span className="muted" role="status">{assistance?.kind === 'status' ? assistance.message : (
           assistance?.kind === 'locations' ? `${assistance.locations.length} ubicaciones` : ''
         )}</span>
         {assistance?.kind === 'status' && assistance.pending &&
           <button type="button" className="button compact" onClick={dismiss}>Cancelar consulta</button>}
       </div>
+      {effectiveMode === 'full' && navigationMenuOpen && <section className="editor-assistance-result actions wrap"
+        aria-label="Menú de navegación" onKeyDown={event => {
+          if (event.key === 'Escape') {
+            event.preventDefault();
+            setNavigationMenuOpen(false);
+            editor.current?.focus();
+          }
+        }}>
+        {contextOperations.map((operation, index) => <button key={operation} type="button" className="button compact"
+          ref={index === 0 ? firstNavigationCommand : undefined} onClick={() => {
+            const view = editor.current;
+            setNavigationMenuOpen(false);
+            if (view) {
+              view.focus();
+              void intelligence.query(view, operation, operation !== 'references' && operation !== 'documentHighlight');
+            }
+          }}>{editorOperations[operation]}</button>)}
+      </section>}
+      {effectiveMode === 'full' && outlineOpen && <EditorOutline report={outline} go={locateSymbol}
+        refresh={openOutline} close={() => {
+          setOutlineOpen(false);
+          if (outline.kind === 'pending' && editor.current) intelligence.dismiss(editor.current);
+          outlineToggle.current?.focus();
+        }} />}
+      {effectiveMode === 'full' && outline.kind === 'ready' && <EditorBreadcrumbs symbols={outline.symbols}
+        offset={position} go={locateSymbol} />}
       {semantic && problemsOpen && <EditorProblems report={diagnostics} refresh={consultProblems} close={closeProblems}
         quickFix={() => consultQuickFixes()}
         cancel={() => { if (editor.current) intelligence.cancelDiagnostics(editor.current); }}
@@ -195,7 +262,7 @@ export default function CodeEditor({ language, code, theme, font, disabled, mode
           }
         }}>
         <div className="actions wrap">
-          <h3 ref={review} tabIndex={assistance.kind === 'review' ? -1 : undefined}>{assistance.kind === 'review'
+          <h3 ref={review} tabIndex={-1}>{assistance.kind === 'review'
             ? 'Revisar sugerencia' : editorOperations[assistance.operation]}</h3>
           <button type="button" className="button compact" onClick={dismiss}>{assistance.kind === 'review' ? 'Descartar' : 'Cerrar'}</button>
         </div>
@@ -217,7 +284,9 @@ export default function CodeEditor({ language, code, theme, font, disabled, mode
           }}>Aplicar cambios</button>
         </>}
         {assistance.kind === 'locations' && (assistance.locations.length ?
-          <ul>{assistance.locations.map(({ from, to }, index) => <li key={index}>{locationButton(from, to)}</li>)}</ul> :
+          <ul>{assistance.locations.map(location => <li key={`${location.from}:${location.to}`}>
+            {locationButton(assistance, location)}
+          </li>)}</ul> :
           <p>No se encontraron ubicaciones en este archivo.</p>)}
       </section>}
     </>}
@@ -230,6 +299,14 @@ export default function CodeEditor({ language, code, theme, font, disabled, mode
       extensions={extensions}
       basicSetup={{ foldGutter: false, highlightActiveLine: true, lineNumbers: true, autocompletion: false, lintKeymap: false }}
       onCreateEditor={view => { editor.current = view; }}
+      onUpdate={update => {
+        if (effectiveMode !== 'full') return;
+        if (update.selectionSet || update.docChanged) setPosition(update.state.selection.main.head);
+        const next = update.state.field(navigationHistory, false);
+        if (next && next !== update.startState.field(navigationHistory, false)) {
+          setHistory({ back: !!next.back.length, forward: !!next.forward.length });
+        }
+      }}
       onChange={value => onChange(crlf ? value.replaceAll('\n', '\r\n') : value)}
     />
   </div>;

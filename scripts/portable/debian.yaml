@@ -1,0 +1,24 @@
+minimumLimaVersion: 2.0.0
+images:
+- location: https://cloud.debian.org/images/cloud/trixie/20261130-2678/debian-13-genericcloud-amd64-20261130-2678.qcow2
+  arch: x86_64
+  digest: sha512:f5bb8e84eb2b99de53f38b2cfaad68364bdcebace3007235c367678f03b628d18b09fc20ee214c25c85a6f3e6eb4cdb68fce9978337e8939ca1f35d76ecf8407
+- location: https://cloud.debian.org/images/cloud/trixie/20261130-2678/debian-13-genericcloud-arm64-20261130-2678.qcow2
+  arch: aarch64
+  digest: sha512:8254d49dc756d25f7b0f4cf867eeef535882603734e8db258670da42e29cc58dc0c0b72792ae4be26a64aa75d9be80c608cba7e5928822f36394ea2b5ae7a050
+cpus: 4
+memory: 6GiB
+disk: 32GiB
+mounts: []
+containerd:
+  system: false
+  user: false
+ssh:
+  forwardAgent: false
+propagateProxyEnv: false
+portForwards:
+- guestPort: 18741
+  hostIP: 127.0.0.1
+  hostPort: 18741
+- guestPortRange: [1, 65535]
+  ignore: true

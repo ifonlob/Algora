@@ -74,7 +74,7 @@ export default function EditorOutline({ report, go, refresh, close }: {
     </div>
     <p className="muted" role="status">{report.kind === 'pending' ? 'Buscando símbolos del documento…'
       : report.kind === 'unavailable' ? 'No se pudo consultar la estructura.'
-      : report.kind === 'idle' ? 'El documento cambió. Vuelve a buscar símbolos.'
+      : report.kind !== 'ready' ? 'El documento cambió. Vuelve a buscar símbolos.'
       : report.symbols.length === 80 ? 'Se muestran los primeros 80 símbolos. Puede haber más.'
       : report.symbols.length ? `Símbolos encontrados: ${report.symbols.length}.`
       : 'No se encontraron símbolos en este archivo.'}</p>

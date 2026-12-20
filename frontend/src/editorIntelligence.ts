@@ -274,8 +274,6 @@ export function editorIntelligence(language: Language, mode: EditorMode, automat
   const enabled = mode !== 'off';
   const semantic = mode === 'standard' || mode === 'full';
   let suspendedUntil = 0;
-  let pendingCompletions = 0;
-  let completionRequest: Promise<unknown> | undefined;
   const deferAutomatic = (error: unknown) => {
     // Dar margen al servicio tras un fallo; las consultas explícitas siguen disponibles.
     suspendedUntil = Date.now() + (error instanceof ApiError && error.status === 503 ? 10_000 : 5_000);
@@ -283,7 +281,6 @@ export function editorIntelligence(language: Language, mode: EditorMode, automat
 
   const requests = ViewPlugin.fromClass(class {
     private interactive?: AbortController;
-    navigationRunning?: Promise<unknown>;
     private outline?: Extract<OutlineReport, { kind: 'ready' }>;
     private queryingOutline = false;
     private signatureTimer?: number;
@@ -293,10 +290,8 @@ export function editorIntelligence(language: Language, mode: EditorMode, automat
     private dismissedOpen?: number;
     private manualOpen?: number;
     private quickFixController?: AbortController;
-    quickFixRunning?: Promise<void>;
     private quickFixDoc?: Text;
     private judgeController?: AbortController;
-    judgeRunning?: Promise<void>;
     private judgeDoc?: Text;
 
     constructor(readonly view: EditorView) {}
@@ -350,15 +345,10 @@ export function editorIntelligence(language: Language, mode: EditorMode, automat
       window.clearTimeout(this.signatureTimer);
     }
 
-    busyForDiagnostics(): boolean {
-      return !!(pendingCompletions || this.signatureRunning || this.signatureTimer || this.interactive
-        || this.quickFixRunning || this.judgeRunning || hover.running(this.view));
-    }
-
     async queryCodeActions() {
       if (this.view.state.readOnly || !semantic) return;
       openQuickFixes();
-      if (this.quickFixRunning) return;
+      if (this.quickFixController) return;
       const { doc } = this.view.state;
       const code = doc.toString();
       if (exceedsSourceLimit(code)) {
@@ -369,38 +359,28 @@ export function editorIntelligence(language: Language, mode: EditorMode, automat
       this.quickFixController = controller;
       this.quickFixDoc = doc;
       quickfixReport({ kind: 'pending' });
-      const navigation = this.navigationRunning;
-      this.quickFixRunning = (async () => {
-        try {
-          await hover.running(this.view);
-          await diagnostics.running(this.view);
-          await this.signatureRunning;
-          await completionRequest?.catch(() => undefined);
-          await navigation;
-          if (controller.signal.aborted || this.view.state.doc !== doc) {
-            if (this.quickFixController === controller) quickfixReport({ kind: 'idle' });
-            return;
-          }
-          const payload = await analyzePayload(language, code, 0, 'codeaction', controller.signal);
-          const actions = readCodeActions(payload, code);
-          if (controller.signal.aborted || this.view.state.doc !== doc) {
-            if (this.quickFixController === controller) quickfixReport({ kind: 'idle' });
-            return;
-          }
-          quickfixReport({ kind: 'ready', doc, actions });
-        } catch (error) {
-          if (controller.signal.aborted || this.view.state.doc !== doc) return;
-          quickfixReport({ kind: 'unavailable', message: error instanceof ApiError && error.status === 429
-            ? 'El analizador está ocupado. Vuelve a consultar.'
-            : 'No se pudieron buscar correcciones para esta versión.' });
-        } finally {
-          if (this.quickFixController === controller) {
-            this.quickFixController = undefined;
-            this.quickFixRunning = undefined;
-          }
+      try {
+        if (controller.signal.aborted || this.view.state.doc !== doc) {
+          if (this.quickFixController === controller) quickfixReport({ kind: 'idle' });
+          return;
         }
-      })();
-      await this.quickFixRunning;
+        const payload = await analyzePayload(language, code, 0, 'codeaction', controller.signal);
+        const actions = readCodeActions(payload, code);
+        if (controller.signal.aborted || this.view.state.doc !== doc) {
+          if (this.quickFixController === controller) quickfixReport({ kind: 'idle' });
+          return;
+        }
+        quickfixReport({ kind: 'ready', doc, actions });
+      } catch (error) {
+        if (controller.signal.aborted || this.view.state.doc !== doc) return;
+        quickfixReport({ kind: 'unavailable', message: error instanceof ApiError && error.status === 429
+          ? 'El analizador está ocupado. Vuelve a consultar.'
+          : 'No se pudieron buscar correcciones para esta versión.' });
+      } finally {
+        if (this.quickFixController === controller) {
+          this.quickFixController = undefined;
+        }
+      }
     }
 
     cancelCodeActions() {
@@ -411,7 +391,7 @@ export function editorIntelligence(language: Language, mode: EditorMode, automat
     async queryJudge() {
       if (this.view.state.readOnly || !semantic) return;
       openJudge();
-      if (this.judgeRunning) return;
+      if (this.judgeController) return;
       const { doc } = this.view.state;
       const code = doc.toString();
       if (exceedsSourceLimit(code)) {
@@ -422,38 +402,27 @@ export function editorIntelligence(language: Language, mode: EditorMode, automat
       this.judgeController = controller;
       this.judgeDoc = doc;
       judgeReport({ kind: 'pending' });
-      const navigation = this.navigationRunning;
-      this.judgeRunning = (async () => {
-        try {
-          await hover.running(this.view);
-          await diagnostics.running(this.view);
-          await this.signatureRunning;
-          await completionRequest?.catch(() => undefined);
-          await navigation;
-          await this.quickFixRunning;
-          if (controller.signal.aborted || this.view.state.doc !== doc) {
-            if (this.judgeController === controller) judgeReport({ kind: 'idle' });
-            return;
-          }
-          const payload = await navigationPayload(language, code, 0, 'judge', controller.signal);
-          if (controller.signal.aborted || this.view.state.doc !== doc) return;
-          const findings = readJudgeFindings(payload, code);
-          judgeReport(findings === undefined
-            ? { kind: 'unavailable', message: 'No se pudieron comprobar las restricciones del juez.' }
-            : { kind: 'ready', doc, findings });
-        } catch (error) {
-          if (controller.signal.aborted || this.view.state.doc !== doc) return;
-          judgeReport({ kind: 'unavailable', message: error instanceof ApiError && error.status === 429
-            ? 'El analizador está ocupado. Vuelve a consultar.'
-            : 'No se pudieron comprobar las restricciones del juez.' });
-        } finally {
-          if (this.judgeController === controller) {
-            this.judgeController = undefined;
-            this.judgeRunning = undefined;
-          }
+      try {
+        if (controller.signal.aborted || this.view.state.doc !== doc) {
+          if (this.judgeController === controller) judgeReport({ kind: 'idle' });
+          return;
         }
-      })();
-      await this.judgeRunning;
+        const payload = await navigationPayload(language, code, 0, 'judge', controller.signal);
+        if (controller.signal.aborted || this.view.state.doc !== doc) return;
+        const findings = readJudgeFindings(payload, code);
+        judgeReport(findings === undefined
+          ? { kind: 'unavailable', message: 'No se pudieron comprobar las restricciones del juez.' }
+          : { kind: 'ready', doc, findings });
+      } catch (error) {
+        if (controller.signal.aborted || this.view.state.doc !== doc) return;
+        judgeReport({ kind: 'unavailable', message: error instanceof ApiError && error.status === 429
+          ? 'El analizador está ocupado. Vuelve a consultar.'
+          : 'No se pudieron comprobar las restricciones del juez.' });
+      } finally {
+        if (this.judgeController === controller) {
+          this.judgeController = undefined;
+        }
+      }
     }
 
     cancelJudge() {
@@ -516,43 +485,30 @@ export function editorIntelligence(language: Language, mode: EditorMode, automat
       const controller = new AbortController();
       closeCompletion(this.view);
       this.interactive?.abort();
-      const previous = this.navigationRunning;
-      const fixes = this.quickFixRunning;
-      const completion = completionRequest;
       this.interactive = controller;
       show({ kind: 'status', message: 'Preparando el renombrado…', pending: true });
-      this.navigationRunning = (async () => {
-        try {
-          await previous;
-          await fixes;
-          await completion?.catch(() => undefined);
-          await this.signatureRunning;
-          await hover.running(this.view);
-          await diagnostics.running(this.view);
-          if (controller.signal.aborted) return;
-          const payload = await navigationPayload(language, code, snapshot.offset, 'prepareRename', controller.signal);
-          if (controller.signal.aborted || this.view.state.doc !== doc || !matches(this.view, snapshot)) return;
-          suspendedUntil = 0;
-          const preparation = readPrepareRename(payload, code);
-          if (!preparation) {
-            show({ kind: 'status', message: 'No se encontró un símbolo renombrable en el cursor.' });
-          } else if (!preparation.editable) {
-            show({ kind: 'status', message: preparation.reason ?? 'Este símbolo no admite renombrado seguro.' });
-          } else {
-            show();
-            openRename({ doc, offset: snapshot.offset, preparation });
-          }
-        } catch (error) {
-          if (controller.signal.aborted || this.view.state.doc !== doc) return;
-          show({ kind: 'status', message: error instanceof ApiError && error.status === 429 ? busy : unavailable });
-        } finally {
-          if (this.interactive === controller) {
-            this.interactive = undefined;
-            this.navigationRunning = undefined;
-          }
+      try {
+        if (controller.signal.aborted) return;
+        const payload = await navigationPayload(language, code, snapshot.offset, 'prepareRename', controller.signal);
+        if (controller.signal.aborted || this.view.state.doc !== doc || !matches(this.view, snapshot)) return;
+        suspendedUntil = 0;
+        const preparation = readPrepareRename(payload, code);
+        if (!preparation) {
+          show({ kind: 'status', message: 'No se encontró un símbolo renombrable en el cursor.' });
+        } else if (!preparation.editable) {
+          show({ kind: 'status', message: preparation.reason ?? 'Este símbolo no admite renombrado seguro.' });
+        } else {
+          show();
+          openRename({ doc, offset: snapshot.offset, preparation });
         }
-      })();
-      await this.navigationRunning;
+      } catch (error) {
+        if (controller.signal.aborted || this.view.state.doc !== doc) return;
+        show({ kind: 'status', message: error instanceof ApiError && error.status === 429 ? busy : unavailable });
+      } finally {
+        if (this.interactive === controller) {
+          this.interactive = undefined;
+        }
+      }
     }
 
     async queryRename(doc: Text, offset: number, name: string): Promise<RenameOutcome> {
@@ -560,35 +516,22 @@ export function editorIntelligence(language: Language, mode: EditorMode, automat
       const code = doc.toString();
       if (exceedsSourceLimit(code)) return { kind: 'rejected', reason: sourceTooLarge };
       const controller = new AbortController();
-      const previous = this.navigationRunning;
-      const fixes = this.quickFixRunning;
-      const completion = completionRequest;
       this.interactive?.abort();
       this.interactive = controller;
-      this.navigationRunning = (async () => {
-        try {
-          await previous;
-          await fixes;
-          await completion?.catch(() => undefined);
-          await this.signatureRunning;
-          await hover.running(this.view);
-          await diagnostics.running(this.view);
-          if (controller.signal.aborted || this.view.state.doc !== doc) return { kind: 'stale' } as RenameOutcome;
-          const payload = await navigationPayload(language, code, offset, 'rename', controller.signal, name);
-          if (controller.signal.aborted || this.view.state.doc !== doc) return { kind: 'stale' } as RenameOutcome;
-          return readRename(payload, code, name);
-        } catch (error) {
-          if (controller.signal.aborted || this.view.state.doc !== doc) return { kind: 'stale' } as RenameOutcome;
-          return error instanceof ApiError && error.status === 429
-            ? { kind: 'rejected', reason: busy } : { kind: 'unavailable' };
-        } finally {
-          if (this.interactive === controller) {
-            this.interactive = undefined;
-            this.navigationRunning = undefined;
-          }
+      try {
+        if (controller.signal.aborted || this.view.state.doc !== doc) return { kind: 'stale' };
+        const payload = await navigationPayload(language, code, offset, 'rename', controller.signal, name);
+        if (controller.signal.aborted || this.view.state.doc !== doc) return { kind: 'stale' };
+        return readRename(payload, code, name);
+      } catch (error) {
+        if (controller.signal.aborted || this.view.state.doc !== doc) return { kind: 'stale' };
+        return error instanceof ApiError && error.status === 429
+          ? { kind: 'rejected', reason: busy } : { kind: 'unavailable' };
+      } finally {
+        if (this.interactive === controller) {
+          this.interactive = undefined;
         }
-      })();
-      return this.navigationRunning as Promise<RenameOutcome>;
+      }
     }
 
     cancelRename() {
@@ -612,55 +555,42 @@ export function editorIntelligence(language: Language, mode: EditorMode, automat
       const controller = new AbortController();
       closeCompletion(this.view);
       this.interactive?.abort();
-      const previous = this.navigationRunning;
-      const fixes = this.quickFixRunning;
-      const completion = completionRequest;
       this.interactive = controller;
       if (this.queryingOutline && !outline) outlineReport({ kind: 'idle' });
       this.queryingOutline = outline;
       if (outline) outlineReport({ kind: 'pending' });
       else show({ kind: 'status', message: 'Consultando el análisis del editor…', pending: true });
-      this.navigationRunning = (async () => {
-        try {
-          await previous;
-          await fixes;
-          await completion?.catch(() => undefined);
-          await this.signatureRunning;
-          await hover.running(this.view);
-          await diagnostics.running(this.view);
-          if (controller.signal.aborted) return;
-          const payload = await navigationPayload(language, code, outline ? 0 : snapshot.offset, operation, controller.signal);
-          if (controller.signal.aborted || this.view.state.doc !== doc || !outline && !matches(this.view, snapshot)) return;
-          suspendedUntil = 0;
-          if (outline) {
-            this.outline = { kind: 'ready', doc, symbols: readOutline(payload, code) };
-            outlineReport(this.outline);
-          } else {
-            const locations = readNavigation(payload, code);
-            if (operation === 'references' || operation === 'documentHighlight') {
-              this.view.dispatch({ effects: setNavigationMarks.of(locations) });
-            }
-            if (jump && locations.length === 1) {
-              navigate(this.view, doc, locations[0]);
-              show();
-            } else {
-              show({ kind: 'locations', operation, locations, doc });
-            }
+      try {
+        if (controller.signal.aborted) return;
+        const payload = await navigationPayload(language, code, outline ? 0 : snapshot.offset, operation, controller.signal);
+        if (controller.signal.aborted || this.view.state.doc !== doc || !outline && !matches(this.view, snapshot)) return;
+        suspendedUntil = 0;
+        if (outline) {
+          this.outline = { kind: 'ready', doc, symbols: readOutline(payload, code) };
+          outlineReport(this.outline);
+        } else {
+          const locations = readNavigation(payload, code);
+          if (operation === 'references' || operation === 'documentHighlight') {
+            this.view.dispatch({ effects: setNavigationMarks.of(locations) });
           }
-        } catch (error) {
-          if (controller.signal.aborted) return;
-          deferAutomatic(error);
-          if (outline) outlineReport({ kind: 'unavailable' });
-          else show({ kind: 'status', message: error instanceof ApiError && error.status === 429 ? busy : unavailable });
-        } finally {
-          if (this.interactive === controller) {
-            this.interactive = undefined;
-            this.navigationRunning = undefined;
-            this.queryingOutline = false;
+          if (jump && locations.length === 1) {
+            navigate(this.view, doc, locations[0]);
+            show();
+          } else {
+            show({ kind: 'locations', operation, locations, doc });
           }
         }
-      })();
-      await this.navigationRunning;
+      } catch (error) {
+        if (controller.signal.aborted) return;
+        deferAutomatic(error);
+        if (outline) outlineReport({ kind: 'unavailable' });
+        else show({ kind: 'status', message: error instanceof ApiError && error.status === 429 ? busy : unavailable });
+      } finally {
+        if (this.interactive === controller) {
+          this.interactive = undefined;
+          this.queryingOutline = false;
+        }
+      }
     }
 
     private scheduleSignature(open: number, explicit: boolean, delay = 180, retries = 0) {
@@ -669,8 +599,7 @@ export function editorIntelligence(language: Language, mode: EditorMode, automat
         this.signatureTimer = undefined;
         if ((!explicit && (!this.view.hasFocus || Date.now() < suspendedUntil)) ||
             signatureAnchor(this.view.state) !== open || this.dismissedOpen === open) return;
-        if (this.signatureRunning || pendingCompletions || this.interactive || this.quickFixRunning
-            || diagnostics.running(this.view) || hover.running(this.view)) {
+        if (this.signatureRunning) {
           this.scheduleSignature(open, explicit, 120, retries);
           return;
         }
@@ -727,11 +656,6 @@ export function editorIntelligence(language: Language, mode: EditorMode, automat
       return true;
     }
 
-    busyForHover(): boolean {
-      return !!(pendingCompletions || this.interactive || diagnostics.running(this.view) || this.signatureRunning
-        || this.signatureTimer || this.quickFixRunning);
-    }
-
     dismiss() {
       this.interactive?.abort();
       if (this.queryingOutline) outlineReport({ kind: 'idle' });
@@ -739,14 +663,14 @@ export function editorIntelligence(language: Language, mode: EditorMode, automat
     }
   });
 
-  const hover = editorHover(automatic, view => view.plugin(requests)?.busyForHover() ?? false,
+  const hover = editorHover(automatic,
     (code, offset, signal) => {
       if (exceedsSourceLimit(code)) return Promise.reject(new Error(sourceTooLarge));
       return analyzePayload(language, code, offset, 'hover', signal);
     },
     (message, pending) => show(message ? { kind: 'status', message, pending } : undefined));
 
-  const diagnostics = editorDiagnostics(automatic, view => view.plugin(requests)?.busyForDiagnostics() ?? false,
+  const diagnostics = editorDiagnostics(automatic,
     async (code, signal) => {
       if (exceedsSourceLimit(code)) throw new RangeError(sourceTooLarge);
       return readDiagnostics(await analyzePayload(language, code, 0, 'diagnostics', signal), code);
@@ -772,19 +696,8 @@ export function editorIntelligence(language: Language, mode: EditorMode, automat
       if (explicit) show({ kind: 'status', message: sourceTooLarge });
       return fallback;
     }
-    pendingCompletions++;
     try {
-      await view.plugin(requests)?.signatureRunning;
-      await hover.running(view);
-      await diagnostics.running(view);
-      await view.plugin(requests)?.quickFixRunning;
-      await view.plugin(requests)?.navigationRunning;
-      if (context.aborted || controller.signal.aborted || !matches(view, snapshot)) return null;
-      const request = analyze(language, code, pos, 'completion', controller.signal);
-      completionRequest = request;
-      const items = await request.finally(() => {
-        if (completionRequest === request) completionRequest = undefined;
-      });
+      const items = await analyze(language, code, pos, 'completion', controller.signal);
       if (context.aborted || controller.signal.aborted || !matches(view, snapshot)) return null;
       suspendedUntil = 0;
       const options = items.flatMap((item): Completion[] => {
@@ -819,8 +732,6 @@ export function editorIntelligence(language: Language, mode: EditorMode, automat
       show({ kind: 'status', message: error instanceof ApiError && error.status === 429
         ? busy : 'Análisis no disponible. Puedes usar los fragmentos básicos y volver a intentarlo.' });
       return fallback;
-    } finally {
-      pendingCompletions--;
     }
   }
 

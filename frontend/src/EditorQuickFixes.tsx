@@ -33,7 +33,8 @@ export default function EditorQuickFixes({ report, locate, apply, close, refresh
     <p className="muted" role="status">{report.kind === 'pending' ? 'Buscando correcciones seguras…'
       : report.kind === 'unavailable' ? report.message
       : report.kind === 'idle' ? 'Todavía no se han buscado correcciones.'
-      : actions.length ? `${actions.length} correcciones disponibles. Revisa el cambio antes de aplicarlo.`
+      : actions.length === 1 ? '1 corrección disponible. Revisa el cambio antes de aplicarlo.'
+      : actions.length ? `${actions.length} correcciones disponibles. Revisa los cambios antes de aplicarlos.`
       : 'No hay correcciones seguras para estos diagnósticos.'}</p>
     {rejected && <p role="alert">El código cambió desde que se propuso la corrección. Solicítala de nuevo.</p>}
     {report.kind === 'pending' &&

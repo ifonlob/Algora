@@ -787,7 +787,8 @@ class EditorAnalysis:
                 "--setenv", "LD_LIBRARY_PATH", "/jdk/lib",
                 "--ro-bind", str(JAVA_SOURCE), "/JavaAnalysis.java",
                 "--remount-ro", "/", "--", "/jdk/bin/java", "-Xmx192m",
-                "-XX:+UseSerialGC", "-XX:ActiveProcessorCount=1", "/JavaAnalysis.java",
+                "-XX:+UseSerialGC", "-XX:ActiveProcessorCount=1",
+                "-XX:TieredStopAtLevel=1", "-XX:CICompilerCount=1", "/JavaAnalysis.java",
             ]
         else:
             if self.clangd is None:

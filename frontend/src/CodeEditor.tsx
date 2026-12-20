@@ -9,6 +9,8 @@ import type { Assistance } from './editorIntelligence';
 import type { DiagnosticReport } from './editorDiagnostics';
 import EditorOutline, { EditorBreadcrumbs } from './EditorOutline';
 import EditorRename from './EditorRename';
+import EditorJudge from './EditorJudge';
+import type { JudgeReport } from './editorJudge';
 import { applyRename } from './editorRefactoring';
 import type { PrepareRename, RenameEdit } from './editorRefactoring';
 import { navigate, navigationHistory, setNavigationMarks, traverseHistory } from './editorNavigation';
@@ -62,6 +64,8 @@ export default function CodeEditor({ language, code, theme, font, disabled, mode
   const [outline, setOutline] = useState<OutlineReport>({ kind: 'idle' });
   const [navigationMenuOpen, setNavigationMenuOpen] = useState(false);
   const [renameSession, setRenameSession] = useState<RenameSession>();
+  const [judgeOpen, setJudgeOpen] = useState(false);
+  const [judgeState, setJudgeState] = useState<JudgeReport>({ kind: 'idle' });
   const [position, setPosition] = useState(0);
   const [history, setHistory] = useState({ back: false, forward: false });
   const editor = useRef<EditorView>(null);
@@ -78,7 +82,8 @@ export default function CodeEditor({ language, code, theme, font, disabled, mode
   const intelligence = useMemo(() => editorIntelligence(language, effectiveMode, automatic, parameters, showAssistance,
     setDiagnostics, () => setProblemsOpen(true), setQuickFixReport, () => setQuickFixesOpen(true),
     setOutline, () => setNavigationMenuOpen(true),
-    prepared => setRenameSession({ ...prepared, busy: false })),
+    prepared => setRenameSession({ ...prepared, busy: false }),
+    setJudgeState, () => setJudgeOpen(true)),
     [language, effectiveMode, automatic, parameters]);
   const extensions = useMemo(() => [
     syntax,
@@ -102,6 +107,8 @@ export default function CodeEditor({ language, code, theme, font, disabled, mode
     setOutline({ kind: 'idle' });
     setNavigationMenuOpen(false);
     setRenameSession(undefined);
+    setJudgeOpen(false);
+    setJudgeState({ kind: 'idle' });
     setHistory({ back: false, forward: false });
   }, [intelligence]);
   useEffect(() => {
@@ -194,6 +201,17 @@ export default function CodeEditor({ language, code, theme, font, disabled, mode
     editor.current?.focus();
   }
 
+  function consultJudge() {
+    const view = editor.current;
+    if (view) void intelligence.query(view, 'judge');
+  }
+
+  function closeJudge() {
+    setJudgeOpen(false);
+    if (editor.current && judgeState.kind === 'pending') intelligence.cancelJudge(editor.current);
+    editor.current?.focus();
+  }
+
   async function previewRename(name: string) {
     const view = editor.current;
     if (!view || !renameSession || renameSession.busy) return;
@@ -251,6 +269,12 @@ export default function CodeEditor({ language, code, theme, font, disabled, mode
             else if (quickFixReport.kind === 'ready' || quickFixReport.kind === 'pending') setQuickFixesOpen(true);
             else consultQuickFixes();
           }}>Correcciones{quickFixReport.kind === 'ready' ? ` (${quickFixReport.actions.length})` : ''}</button>}
+        {semantic && <button type="button" className="button compact" aria-expanded={judgeOpen}
+          onClick={() => {
+            if (judgeOpen) closeJudge();
+            else if (judgeState.kind === 'ready' || judgeState.kind === 'pending') setJudgeOpen(true);
+            else consultJudge();
+          }}>Juez{judgeState.kind === 'ready' ? ` (${judgeState.findings.length})` : ''}</button>}
         {effectiveMode === 'full' && <>
           <button type="button" className="button compact" ref={outlineToggle} aria-expanded={outlineOpen}
             onClick={outlineOpen ? closeOutline : openOutline}>Estructura</button>
@@ -331,6 +355,19 @@ export default function CodeEditor({ language, code, theme, font, disabled, mode
           const applied = applyCodeAction(view, quickFixReport.doc, action);
           if (applied) setQuickFixesOpen(false);
           return applied;
+        }} />}
+      {semantic && judgeOpen && <EditorJudge report={judgeState} refresh={consultJudge} close={closeJudge}
+        cancel={() => { if (editor.current) intelligence.cancelJudge(editor.current); }}
+        locate={({ from }) => {
+          if (judgeState.kind !== 'ready') return 'Ir al hallazgo';
+          const line = judgeState.doc.lineAt(from);
+          return `Línea ${line.number}, columna ${from - line.from + 1}`;
+        }}
+        go={range => {
+          const view = editor.current;
+          if (view && judgeState.kind === 'ready' && view.state.doc === judgeState.doc) {
+            jumpToRange(view, range);
+          }
         }} />}
       {assistance && assistance.kind !== 'status' && <section className="editor-assistance-result" aria-label="Resultado de asistencia" tabIndex={0}
         onKeyDown={event => {

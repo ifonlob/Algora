@@ -1,5 +1,8 @@
 # Análisis semántico local
 
+La [consolidación #104](consolidacion-editor.md) recoge la planificación por
+pestaña, los límites vigentes y la comparación reproducible posterior a #103.
+
 ## Decisión y alcance
 
 Incremento M3 · F-004, NF-004, NF-005; E2E-02 y E2E-10. El análisis opera

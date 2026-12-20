@@ -1,0 +1,109 @@
+[
+  {
+    "language": "JAVA",
+    "id": "dead-branch-file",
+    "source": "class X{void f(){if(false){Object o=new java.io.«File»(\"x\");}}}",
+    "findings": [
+      {
+        "rule": "JUDGE-JAVA-FILE",
+        "severity": "error"
+      }
+    ]
+  },
+  {
+    "language": "JAVA",
+    "id": "static-import-sleep",
+    "source": "import static java.lang.Thread.sleep; class X{void f()throws Exception{«sleep»(1);}}",
+    "findings": [
+      {
+        "rule": "JUDGE-JAVA-THREAD",
+        "severity": "error"
+      }
+    ]
+  },
+  {
+    "language": "JAVA",
+    "id": "local-thread-shadow",
+    "source": "class Thread{static void sleep(int i){}} class X{void f(){Thread.sleep(1);}}",
+    "findings": []
+  },
+  {
+    "language": "CPP",
+    "id": "macro-system-unverifiable",
+    "source": "#include <stdlib.h>\n#define RUN system(\"x\")\nint main(){RUN;return 0;}",
+    "findings": []
+  },
+  {
+    "language": "CPP",
+    "id": "using-namespace-cin-sync",
+    "source": "#include <iostream>\nusing namespace std; int main(){cin.«sync»();return 0;}",
+    "findings": [
+      {
+        "rule": "JUDGE-CPP-CIN-SYNC",
+        "severity": "error"
+      }
+    ]
+  },
+  {
+    "language": "CPP",
+    "id": "stdio-remove",
+    "source": "#include <cstdio>\nint main(){std::«remove»(\"a\");return 0;}",
+    "findings": [
+      {
+        "rule": "JUDGE-C-FILE",
+        "severity": "error"
+      }
+    ]
+  },
+  {
+    "language": "JAVA",
+    "id": "banned-in-string",
+    "source": "public class solution{public static void main(String[] args){String s=\"Thread.sleep(1) new File(x)\";}}",
+    "findings": []
+  },
+  {
+    "language": "C",
+    "id": "main2-not-main",
+    "source": "«int» main2; int f(void){return main2;}",
+    "findings": [
+      {
+        "rule": "JUDGE-C-ENTRY",
+        "severity": "error"
+      }
+    ]
+  },
+  {
+    "language": "CPP",
+    "id": "endl-using",
+    "source": "using namespace std; int main(){cout<<«endl»;return 0;}",
+    "findings": [
+      {
+        "rule": "JUDGE-CPP-ENDL",
+        "severity": "warning"
+      }
+    ]
+  },
+  {
+    "language": "JAVA",
+    "id": "thread-via-subclass-ctor",
+    "source": "class T extends «Thread»{T(){super();}}",
+    "findings": [
+      {
+        "rule": "JUDGE-JAVA-THREAD",
+        "severity": "error"
+      }
+    ]
+  },
+  {
+    "language": "CPP",
+    "id": "shadowed-cin",
+    "source": "struct S{void sync(){}}; int main(){S cin;cin.sync();return 0;}",
+    "findings": []
+  },
+  {
+    "language": "JAVA",
+    "id": "file-type-only",
+    "source": "class X{java.io.File f;}",
+    "findings": []
+  }
+]

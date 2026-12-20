@@ -21,6 +21,9 @@ expresan objetivos y criterios de decisión, no fechas de entrega.
 
 ## Editor
 
+- **#102 · M3/M7:** [depuración interactiva local](docs/depurador.md) en Java, C y C++.
+  Incremento posterior a 1.0.0. Verificar los motores, el aislamiento, los
+  estados observados y la accesibilidad antes de aprobar la entrega.
 - **R-311 — en curso:** análisis semántico local en Java, C y C++. Mantener
   F-004, NF-004 y NF-005; verificar E2E-02/E2E-10, compatibilidad de perfiles,
   privacidad, cancelación y degradación sin afectar el cuaderno. Véase

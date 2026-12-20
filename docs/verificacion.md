@@ -4,6 +4,9 @@ Esta guía separa las comprobaciones locales, la integración con PostgreSQL y C
 
 ## Comprobaciones locales y CI
 
+Para #102, consulta los [oráculos, medidas y comprobaciones del depurador](depurador.md).
+Las sondas con GDB/JDI, las pruebas de caída y Orca requieren un host Linux compatible.
+
 En Linux, usa Git, Bash, JDK 21, Node 24, Python 3.10+ y Docker operativo para las pruebas Maven que levantan PostgreSQL 17 con Testcontainers. El compilador Java del sandbox es independiente del JDK del backend.
 
 ```bash

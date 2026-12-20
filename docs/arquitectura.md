@@ -217,6 +217,12 @@ límites, autenticación y conservación antes de transmitir código.
 
 ## Reinicio de trabajos y registros operativos
 
+`POST /api/v1/debug` es un contrato efímero independiente de los trabajos
+persistentes. El backend valida y reenvía a `POST /debug` del runner privado.
+La [decisión de depuración](depurador.md) detalla protocolo, plazos específicos
+(unidad de hasta 305 s), cancelación y recuperación. No existe reanudación
+de estas sesiones desde la base del cuaderno.
+
 Se admite un backend por base del cuaderno. Después de Flyway y antes de que
 arranquen los consumidores de cola:
 
@@ -235,7 +241,7 @@ Tras una terminación abrupta, verifica o detiene las unidades asociadas antes d
 eliminar esos temporales; si no puede hacerlo de forma segura, no ofrece
 ejecución. No elimina carpetas de otros puertos ni temporales legados sin
 atribución. Si solo reinicia el backend, una caja ya aceptada conserva su plazo
-independiente de 13 segundos.
+independiente de 13 segundos para ejecución ordinaria.
 
 Los eventos de trabajo registran identificadores, estados y metadatos de
 operación (por ejemplo duración y lenguaje del intento), sin código, entradas,

@@ -469,6 +469,11 @@ Consulta [la política de reinicio y registros](docs/arquitectura.md#reinicio-de
 
 Medir antes de introducir caché, colas persistentes o virtualización. Línea base: tiempos de arranque y apertura de reto, búsqueda, guardado, ejecución por perfil, importación y tutor. Registrar equipo, versiones, número de fichas, estado de caché y concurrencia. Priorizar el camino del editor y persistencia frente a tareas de fondo. Limitar tamaño de diagnósticos, entradas y respuestas; conservar información suficiente para depurar y marcar truncamiento.
 
+La [depuración interactiva](docs/depurador.md) tiene un cupo propio en el runner.
+Cada motor se ejecuta en la caja de su sesión, con control de recursos verificado
+antes de compilar. El navegador recibe valores copiados y una capacidad efímera;
+la aplicación no ofrece consola nativa ni conexión a un proceso existente.
+
 Paginación con orden determinista; evitar consultas por fila si generan cuellos de botella. Cargar detalles cuando sean necesarios. Las métricas de runner se interpretan con sus límites y no se usan como medición automática de dificultad. No usar rendimiento como excusa para omitir validación, aislamiento o copias.
 
 ## 17. Estrategia de pruebas

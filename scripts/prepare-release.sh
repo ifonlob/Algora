@@ -33,7 +33,7 @@ git archive "$commit" -- backend/{pom.xml,mvnw,.mvn/wrapper/maven-wrapper.proper
     frontend/{package.json,package-lock.json,index.html,tsconfig.json,vite.config.ts,public/algora.svg} \
     'frontend/src/*.ts' 'frontend/src/*.tsx' 'frontend/src/*.css' \
     runner/{server.py,sandbox.sh,editor_analysis.py,JavaAnalysis.java,debug_session.py,debug_guard.py,debug_gdb.py,debug.sh,Debug.java} scripts/start-release.sh \
-    docs/{distribucion.md,editor-semantico.md,depurador.md,THIRD-PARTY-NOTICES.md} \
+    docs/{distribucion.md,editor-semantico.md,consolidacion-editor.md,depurador.md,THIRD-PARTY-NOTICES.md} \
     .env.example compose.yaml LICENSE CHANGELOG.md | tar -xf - -C "$tmp"
 [[ -z $(find "$tmp" -type l -print -quit) ]] || die "Entrada de compilación enlazada."
 (cd "$tmp/backend" && ./mvnw -B -Dmaven.test.skip=true -Dproject.build.outputTimestamp="$epoch" package)
@@ -51,7 +51,7 @@ shopt -s nullglob
 assets=("$tmp/frontend/dist/assets/"*.{js,css,woff2,woff})
 [[ ${#assets[@]} -gt 0 ]] || die "El frontend no generó recursos."
 install -m 644 "${assets[@]}" "$pkg/frontend/assets/"
-for file in docs/distribucion.md docs/editor-semantico.md docs/depurador.md docs/THIRD-PARTY-NOTICES.md scripts/start-release.sh; do
+for file in docs/{distribucion.md,editor-semantico.md,consolidacion-editor.md,depurador.md,THIRD-PARTY-NOTICES.md} scripts/start-release.sh; do
     install -m 644 "$tmp/$file" "$pkg/$file"
 done
 # Licencias de las fuentes OFL redistribuidas en assets (exigidas por la OFL 1.1).

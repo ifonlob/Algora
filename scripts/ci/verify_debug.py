@@ -13,7 +13,7 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 import uuid
 
-from eval_debug import launch, oracle, wait
+from eval_debug import launch, oracle, run, wait
 
 
 def eventually(check, timeout=20):
@@ -148,6 +148,15 @@ def concurrent(fixture, token, stopped):
 
 
 def check(fixture):
+    for language in ("JAVA", "C", "CPP"):
+        java = language == "JAVA"
+        code = (("public class solution { static " if java else "") +
+                "int f(int x){\n x++;\n return x;\n}\n" +
+                ("public static void main(String[] args){" if java else "int main(){") +
+                "\n int y=f(5);\n y++;\n" + ("}}" if java else " return 0;\n}"))
+        run(dict(language=language, code=code, breakpoints={"2": "x == 8"},
+                 steps=[["over", 7, {"y": "6"}, ["main"], "step"]]), fixture.send)
+        print(language, "Step Over did not enter guarded callee")
     spin = next(c for c in oracle("adversarial") if c["id"] == "spin")
     token, paused = fixture.begin(spin)
     group = fixture.group()

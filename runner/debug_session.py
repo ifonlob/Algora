@@ -268,7 +268,10 @@ class Session:
                         if self.pending != "pause":
                             self.turn += 1
                             self.sent = self.pending
-                        command = " ".join([self.pending, str(self.turn), *map(str, self.points)]) + "\n"
+                        # Explicit steps have a single destination policy. A breakpoint in a
+                        # callee must not turn Step Over into Step Into (even with a false guard).
+                        lines = self.points if self.pending == "continue" else ()
+                        command = " ".join([self.pending, str(self.turn), *map(str, lines)]) + "\n"
                         require(os.write(proc.stdin.fileno(), command.encode("ascii")) == len(command))
                         self.pending = None
                 if not selector.select(.025):
@@ -321,10 +324,10 @@ class Session:
         frames = snapshot(event["frames"], self.lines)
         require(frames)
         if kind == "breakpoint":
-            require(frames[0]["line"] in self.points)
+            require(self.sent == "continue" and frames[0]["line"] in self.points)
         self.pending = None
         self.output = output
-        if kind == "breakpoint" and self.state != "PAUSING" and self.sent == "continue":
+        if kind == "breakpoint" and self.state != "PAUSING":
             cond = self.points.get(frames[0]["line"])
             if cond:
                 try:

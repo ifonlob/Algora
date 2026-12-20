@@ -14,10 +14,23 @@ class NativeDocumentTest(unittest.TestCase):
     def test_external_definition_is_not_exposed(self):
         document = NativeDocument("printf", "solution.c")
         span = {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 6}}
-        self.assertEqual(document.locations([
+        self.assertEqual(document.navigation("definition", [
             {"uri": "file:///usr/include/stdio.h", "range": span},
             {"uri": document.uri, "range": span},
-        ]), [{"from": 0, "to": 6}])
+        ], []), [{"from": 0, "to": 6}])
+
+    def test_navigation_links_are_deduplicated_and_strictly_utf16(self):
+        document = NativeDocument("/*😀*/\r\nitem", "solution.cpp")
+
+        def span(line, start, end):
+            return {"start": {"line": line, "character": start}, "end": {"line": line, "character": end}}
+
+        self.assertEqual(document.navigation("references", [
+            {"targetUri": document.uri, "targetSelectionRange": span(1, 0, 4), "targetRange": span(1, 0, 0)},
+            {"uri": document.uri, "range": span(1, 0, 4)},
+            {"uri": document.uri, "range": span(0, 2, 3)},
+            {"uri": document.uri, "range": span(0, 6, 7)},
+        ], []), [{"from": 8, "to": 12}])
 
     def test_inverted_and_out_of_bounds_edits_are_rejected(self):
         document = NativeDocument("word", "solution.c")

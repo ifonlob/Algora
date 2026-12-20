@@ -4,7 +4,12 @@ import { nextDiagnostic } from '@codemirror/lint';
 import { EditorSelection, EditorView, keymap, Prec, StateEffect, StateField, ViewPlugin } from '@uiw/react-codemirror';
 import type { Text, ViewUpdate } from '@uiw/react-codemirror';
 import { api, ApiError } from './api';
-import type { EditorMode, EditorOperation } from './editorAssistance';
+import type { EditorMode, EditorOperation, NavigationOperation } from './editorAssistance';
+import {
+  navigate, navigationEvent, navigationHistory, navigationMarks, readNavigation, readOutline,
+  setNavigationMarks, traverseHistory,
+} from './editorNavigation';
+import type { OutlineReport } from './editorNavigation';
 import { editorDiagnostics, readDiagnostics } from './editorDiagnostics';
 import type { DiagnosticReport } from './editorDiagnostics';
 import { editorHover } from './editorHover';
@@ -21,7 +26,7 @@ type Proposal = Snapshot & { label: string; main: Edit; changes: Edit[] };
 
 export type Assistance =
   | { kind: 'status'; message: string; pending?: true }
-  | { kind: 'locations'; operation: 'definition' | 'references'; locations: Range[] }
+  | { kind: 'locations'; operation: NavigationOperation; locations: Range[]; doc: Text }
   | { kind: 'review'; proposal: Proposal };
 
 const unavailable = 'El análisis del editor no está disponible. Puedes volver a solicitarlo.';
@@ -29,7 +34,6 @@ const busy = 'El análisis del editor está ocupado. Vuelve a intentarlo.';
 const sourceLimit = 64 * 1024;
 const sourceTooLarge = 'El análisis admite hasta 64 KiB de código. Puedes seguir editando o usar los fragmentos básicos.';
 const encoder = new TextEncoder();
-const navigationEvent = 'select.editor-assistance';
 
 const snippets = {
   JAVA: snippetCompletion('System.out.println(${valor});', { label: 'println', detail: 'Imprimir una línea', type: 'text' }),
@@ -168,6 +172,30 @@ function analyzePayload(language: Language, code: string, offset: number, operat
   return api<unknown>('/editor/analyze', { method: 'POST', data: { language, code, offset, operation }, signal });
 }
 
+async function navigationPayload(language: Language, code: string, offset: number,
+  operation: NavigationOperation | 'documentSymbol', signal: AbortSignal) {
+  for (const delay of [150, 300, 600, 900, 1200]) {
+    signal.throwIfAborted();
+    try {
+      return await analyzePayload(language, code, offset, operation, signal);
+    } catch (error) {
+      if (!(error instanceof ApiError) || error.status !== 429 || signal.aborted) throw error;
+    }
+    // Aborting a client request may leave the editor's server-side turn busy.
+    await new Promise<void>(resolve => {
+      const resume = () => {
+        window.clearTimeout(timer);
+        signal.removeEventListener('abort', resume);
+        resolve();
+      };
+      const timer = window.setTimeout(resume, delay);
+      signal.addEventListener('abort', resume, { once: true });
+    });
+  }
+  signal.throwIfAborted();
+  return analyzePayload(language, code, offset, operation, signal);
+}
+
 async function analyze(language: Language, code: string, offset: number, operation: EditorOperation, signal: AbortSignal) {
   const payload = await analyzePayload(language, code, offset, operation, signal);
   if (!Array.isArray(payload)) throw new Error('Respuesta de análisis inválida');
@@ -231,7 +259,8 @@ export function jumpToRange(view: EditorView, range: Range) {
 
 export function editorIntelligence(language: Language, mode: EditorMode, automatic: boolean, parameters: boolean,
   show: (result?: Assistance) => void, report: (result: DiagnosticReport) => void, openProblems: () => void,
-  quickfixReport: (result: QuickFixReport) => void, openQuickFixes: () => void) {
+  quickfixReport: (result: QuickFixReport) => void, openQuickFixes: () => void,
+  outlineReport: (result: OutlineReport) => void, openNavigationMenu: () => void) {
   const enabled = mode !== 'off';
   const semantic = mode === 'standard' || mode === 'full';
   let suspendedUntil = 0;
@@ -244,6 +273,9 @@ export function editorIntelligence(language: Language, mode: EditorMode, automat
 
   const requests = ViewPlugin.fromClass(class {
     private interactive?: AbortController;
+    navigationRunning?: Promise<void>;
+    private outline?: Extract<OutlineReport, { kind: 'ready' }>;
+    private queryingOutline = false;
     private signatureTimer?: number;
     private signatureController?: AbortController;
     signatureRunning?: Promise<void>;
@@ -257,13 +289,18 @@ export function editorIntelligence(language: Language, mode: EditorMode, automat
     constructor(readonly view: EditorView) {}
 
     update(update: ViewUpdate) {
+      if (update.docChanged) {
+        this.outline = undefined;
+        outlineReport({ kind: 'idle' });
+      }
       if (update.docChanged && this.quickFixDoc) {
         this.quickFixDoc = undefined;
         this.cancelCodeActions();
       }
       if (update.docChanged || !update.startState.selection.eq(update.state.selection)) {
-        this.interactive?.abort();
-        if (update.docChanged || !update.transactions.some(transaction => transaction.isUserEvent(navigationEvent))) show();
+        if (update.docChanged || !this.queryingOutline) this.interactive?.abort();
+        if (update.docChanged || !this.queryingOutline &&
+            !update.transactions.some(transaction => transaction.isUserEvent(navigationEvent))) show();
         if (mode === 'full') {
           this.signatureVersion++;
           window.clearTimeout(this.signatureTimer);
@@ -314,12 +351,14 @@ export function editorIntelligence(language: Language, mode: EditorMode, automat
       this.quickFixController = controller;
       this.quickFixDoc = doc;
       quickfixReport({ kind: 'pending' });
+      const navigation = this.navigationRunning;
       this.quickFixRunning = (async () => {
         try {
           await hover.running(this.view);
           await diagnostics.running(this.view);
           await this.signatureRunning;
           await completionRequest?.catch(() => undefined);
+          await navigation;
           if (controller.signal.aborted || this.view.state.doc !== doc) {
             if (this.quickFixController === controller) quickfixReport({ kind: 'idle' });
             return;
@@ -351,7 +390,7 @@ export function editorIntelligence(language: Language, mode: EditorMode, automat
       quickfixReport({ kind: 'idle' });
     }
 
-    async query(operation: Exclude<EditorOperation, 'completion'>) {
+    async query(operation: Exclude<EditorOperation, 'completion'>, jump: boolean = false) {
       if (this.view.state.readOnly || !semantic ||
           (mode !== 'full' && operation !== 'diagnostics' && operation !== 'codeaction')) return;
       if (operation === 'diagnostics') {
@@ -384,35 +423,75 @@ export function editorIntelligence(language: Language, mode: EditorMode, automat
         }
         return;
       }
+      await this.queryNavigation(operation, jump);
+    }
+
+    private async queryNavigation(operation: NavigationOperation | 'documentSymbol', jump: boolean) {
       const { doc, selection } = this.view.state;
       const snapshot = { doc, offset: selection.main.head };
       const code = doc.toString();
+      const outline = operation === 'documentSymbol';
+      if (outline && this.outline?.doc === doc) {
+        outlineReport(this.outline);
+        return;
+      }
       if (exceedsSourceLimit(code)) {
-        show({ kind: 'status', message: sourceTooLarge });
+        if (outline) outlineReport({ kind: 'unavailable' });
+        else show({ kind: 'status', message: sourceTooLarge });
         return;
       }
       const controller = new AbortController();
       closeCompletion(this.view);
       this.interactive?.abort();
+      const previous = this.navigationRunning;
+      const fixes = this.quickFixRunning;
+      const completion = completionRequest;
       this.interactive = controller;
-      show({ kind: 'status', message: 'Consultando el análisis del editor…', pending: true });
-      try {
-        await hover.running(this.view);
-        await diagnostics.running(this.view);
-        await this.quickFixRunning;
-        if (controller.signal.aborted) return;
-        const items = await analyze(language, code, snapshot.offset, operation, controller.signal);
-        if (controller.signal.aborted || !matches(this.view, snapshot)) return;
-        suspendedUntil = 0;
-        const locations = items.map(item => rangeOf(item, code)).filter(value => value !== undefined);
-        show({ kind: 'locations', operation, locations });
-      } catch (error) {
-        if (controller.signal.aborted) return;
-        deferAutomatic(error);
-        show({ kind: 'status', message: error instanceof ApiError && error.status === 429 ? busy : unavailable });
-      } finally {
-        if (this.interactive === controller) this.interactive = undefined;
-      }
+      if (this.queryingOutline && !outline) outlineReport({ kind: 'idle' });
+      this.queryingOutline = outline;
+      if (outline) outlineReport({ kind: 'pending' });
+      else show({ kind: 'status', message: 'Consultando el análisis del editor…', pending: true });
+      this.navigationRunning = (async () => {
+        try {
+          await previous;
+          await fixes;
+          await completion?.catch(() => undefined);
+          await this.signatureRunning;
+          await hover.running(this.view);
+          await diagnostics.running(this.view);
+          if (controller.signal.aborted) return;
+          const payload = await navigationPayload(language, code, outline ? 0 : snapshot.offset, operation, controller.signal);
+          if (controller.signal.aborted || this.view.state.doc !== doc || !outline && !matches(this.view, snapshot)) return;
+          suspendedUntil = 0;
+          if (outline) {
+            this.outline = { kind: 'ready', doc, symbols: readOutline(payload, code) };
+            outlineReport(this.outline);
+          } else {
+            const locations = readNavigation(payload, code);
+            if (operation === 'references' || operation === 'documentHighlight') {
+              this.view.dispatch({ effects: setNavigationMarks.of(locations) });
+            }
+            if (jump && locations.length === 1) {
+              navigate(this.view, doc, locations[0]);
+              show();
+            } else {
+              show({ kind: 'locations', operation, locations, doc });
+            }
+          }
+        } catch (error) {
+          if (controller.signal.aborted) return;
+          deferAutomatic(error);
+          if (outline) outlineReport({ kind: 'unavailable' });
+          else show({ kind: 'status', message: error instanceof ApiError && error.status === 429 ? busy : unavailable });
+        } finally {
+          if (this.interactive === controller) {
+            this.interactive = undefined;
+            this.navigationRunning = undefined;
+            this.queryingOutline = false;
+          }
+        }
+      })();
+      await this.navigationRunning;
     }
 
     private scheduleSignature(open: number, explicit: boolean, delay = 180, retries = 0) {
@@ -486,6 +565,7 @@ export function editorIntelligence(language: Language, mode: EditorMode, automat
 
     dismiss() {
       this.interactive?.abort();
+      if (this.queryingOutline) outlineReport({ kind: 'idle' });
       show();
     }
   });
@@ -529,6 +609,7 @@ export function editorIntelligence(language: Language, mode: EditorMode, automat
       await hover.running(view);
       await diagnostics.running(view);
       await view.plugin(requests)?.quickFixRunning;
+      await view.plugin(requests)?.navigationRunning;
       if (context.aborted || controller.signal.aborted || !matches(view, snapshot)) return null;
       const request = analyze(language, code, pos, 'completion', controller.signal);
       completionRequest = request;
@@ -580,7 +661,33 @@ export function editorIntelligence(language: Language, mode: EditorMode, automat
       requests,
       ...(mode === 'full' ? [
         signatureState,
+        navigationHistory,
+        navigationMarks,
         ...hover.extensions,
+        EditorView.domEventHandlers({
+          mousedown(event, view) {
+            if (event.button !== 0 || !(event.ctrlKey || event.metaKey) || view.state.readOnly) return false;
+            const position = view.posAtCoords({ x: event.clientX, y: event.clientY });
+            if (position === null) return false;
+            view.dispatch({ selection: EditorSelection.cursor(position) });
+            void view.plugin(requests)?.query('definition', true);
+            return true;
+          },
+          contextmenu(event, view) {
+            if (view.state.readOnly || event.shiftKey) return false;
+            const position = view.posAtCoords({ x: event.clientX, y: event.clientY });
+            if (position !== null) view.dispatch({ selection: EditorSelection.cursor(position) });
+            openNavigationMenu();
+            return true;
+          },
+        }),
+        Prec.high(keymap.of([
+          { key: 'F12', run(view) { void view.plugin(requests)?.query('definition', true); return true; } },
+          { key: 'Shift-F12', run(view) { void view.plugin(requests)?.query('references'); return true; } },
+          { key: 'Shift-F10', run() { openNavigationMenu(); return true; } },
+          { key: 'Alt-ArrowLeft', run: view => traverseHistory(view, 'back') },
+          { key: 'Alt-ArrowRight', run: view => traverseHistory(view, 'forward') },
+        ])),
         // Autocomplete also binds Escape at the highest precedence, even
         // while a request is pending and no dropdown has appeared yet.
         Prec.highest(keymap.of([{ key: 'Escape', run(view) {
@@ -622,7 +729,8 @@ export function editorIntelligence(language: Language, mode: EditorMode, automat
         } }, { key: 'F8', run: nextDiagnostic }])),
       ] : []),
     ] : [],
-    query: (view: EditorView, operation: Exclude<EditorOperation, 'completion'>) => view.plugin(requests)?.query(operation),
+    query: (view: EditorView, operation: Exclude<EditorOperation, 'completion'>, jump?: boolean) =>
+      view.plugin(requests)?.query(operation, jump),
     cancelDiagnostics: (view: EditorView) => diagnostics.cancel(view),
     cancelQuickFixes: (view: EditorView) => view.plugin(requests)?.cancelCodeActions(),
     dismiss: (view: EditorView) => {

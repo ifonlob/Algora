@@ -1,0 +1,20 @@
+[
+  ["JAVA","type-variable-crlf","class A<T> {\r\n  T café;\r\n  T f(){ /*😀*/ return café; }\r\n}",[
+    ["typeDefinition","café",1,[["T",0]]],["definition","café",1,[["café",0]]],["documentHighlight","café",1,[["café",0],["café",1]]]
+  ]],
+  ["JAVA","jdk-and-comment","class A { String text; void f(){ /* text */ text.trim(); } }",[
+    ["definition","trim",0,[]],["typeDefinition","text",2,[]],["references","text",1,[]]
+  ]],
+  ["C","library-and-incomplete","#include <stdio.h>\nint total; int f(void){ printf(\"%d\", total); return total;\n",[
+    ["definition","printf",0,[]],["declaration","printf",0,[]],["definition","total",2,[["total",0]]]
+  ]],
+  ["C","local-type-and-write","typedef struct Entry { int key; } Entry; int f(void){Entry item; item.key=1; return item.key;}",[
+    ["typeDefinition","item",2,[["Entry",0]]],["documentHighlight","key",2,[["key",0],["key",1],["key",2]]]
+  ]],
+  ["CPP","inherited","struct Parent { int count; }; struct Child : Parent { int f(){return count;} };",[
+    ["definition","count",1,[["count",0]]],["references","count",1,[["count",0],["count",1]]]
+  ]],
+  ["CPP","dependent-and-library","#include <vector>\ntemplate<class T> int f(T value){return value.missing();} std::vector<int> items;",[
+    ["definition","missing",0,[]],["references","missing",0,[]],["typeDefinition","items",0,[]]
+  ]]
+]

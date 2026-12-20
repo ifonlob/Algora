@@ -30,24 +30,26 @@ public class JavaAnalysis {
     private static final int DIAGNOSTICS = 60;
     private static final int SIGNATURES = 12;
     private static final int REFERENCES = 80;
-    private static final Set<String> OPERATIONS =
-            Set.of("completion", "diagnostics", "hover", "signature", "definition", "references", "codeaction");
+    private static final Set<String> OPERATIONS = Set.of("completion", "diagnostics", "hover", "signature", "codeaction");
+    private static final Set<String> NAVIGATION = Set.of("definition", "declaration", "typeDefinition",
+            "references", "documentHighlight", "documentSymbol");
     // Índice de nombres de las firmas de Java 7 del JDK aislado.
     private static volatile Map<String, List<String>> CLASS_INDEX;
 
     public static void main(String[] args) throws Exception {
-        try (var out = new OutputStreamWriter(System.out, StandardCharsets.UTF_8)) {
+        try (var out = new OutputStreamWriter(System.out, StandardCharsets.UTF_8);
+             var navigation = new NavigationSession()) {
             if (args.length == 0) {
-                serve(new BufferedInputStream(System.in), out);
+                serve(new BufferedInputStream(System.in), out, navigation);
             } else if (args.length == 2) {
-                out.write(response(request(args[0], args[1], System.in.readNBytes(SOURCE_BYTES + 1))));
+                out.write(response(request(args[0], args[1], System.in.readNBytes(SOURCE_BYTES + 1), navigation)));
             } else {
                 out.write("[]\n");
             }
         }
     }
 
-    private static void serve(InputStream in, Writer out) throws Exception {
+    private static void serve(InputStream in, Writer out, NavigationSession navigation) throws Exception {
         while (true) {
             // Read only the header, then precisely the advertised UTF-8 bytes.
             var header = new StringBuilder();
@@ -62,7 +64,7 @@ public class JavaAnalysis {
             if (length < 0 || length > SOURCE_BYTES) return;
             byte[] bytes = in.readNBytes(length);
             if (bytes.length != length) return;
-            out.write(response(request(fields[0], fields[1], bytes)));
+            out.write(response(request(fields[0], fields[1], bytes, navigation)));
             out.flush();
         }
     }
@@ -75,16 +77,21 @@ public class JavaAnalysis {
         }
     }
 
-    private static Object request(String operation, String offsetText, byte[] bytes) throws Exception {
-        if (bytes.length > SOURCE_BYTES || !OPERATIONS.contains(operation)) return List.of();
+    private static Object request(String operation, String offsetText, byte[] bytes, NavigationSession navigation)
+            throws Exception {
+        boolean navigates = NAVIGATION.contains(operation);
+        if (bytes.length > SOURCE_BYTES || !navigates && !OPERATIONS.contains(operation)) return List.of();
         String source = new String(bytes, StandardCharsets.UTF_8);
         int offset = integer(offsetText);
         if (offset < 0 || offset > source.length()
                 || offset < source.length() && Character.isLowSurrogate(source.charAt(offset))) return List.of();
         try {
+            if (navigates) return navigation.query(operation, source, offset);
+            navigation.close();
             return run(operation, new Source(source), offset);
         } catch (IllegalArgumentException | IllegalStateException ex) {
             // javac can reject a recovered tree while it is being queried.
+            navigation.close();
             return operation.equals("signature") ? signatureHelp(List.of()) : List.of();
         }
     }
@@ -102,14 +109,44 @@ public class JavaAnalysis {
             if (operation.equals("codeaction")) return analysis.quickFixes(compiler, manager);
             if (analysis.unit == null) return List.of();
             Site selected = analysis.siteAt(offset);
-            if (selected == null) return List.of();
+            return selected != null && offset < selected.name.to && !analysis.ambiguousAt(selected.name)
+                    ? List.of(describe(analysis, selected)) : List.of();
+        }
+    }
+
+    private static final class NavigationSession implements AutoCloseable {
+        private StandardJavaFileManager manager;
+        private Analysis analysis;
+
+        List<?> query(String operation, String source, int offset) throws Exception {
+            if (analysis == null || !analysis.source.text.equals(source)) {
+                close();
+                var compiler = ToolProvider.getSystemJavaCompiler();
+                manager = compiler.getStandardFileManager(null, Locale.ROOT, StandardCharsets.UTF_8);
+                analysis = new Analysis(compiler, manager, source);
+            }
+            if (analysis.unit == null) return List.of();
+            if (operation.equals("documentSymbol")) return analysis.documentSymbols();
+            Site selected = analysis.siteAt(offset);
+            if (selected == null || analysis.ambiguousAt(selected.name)) return List.of();
             return switch (operation) {
-                case "hover" -> offset < selected.name.to && !analysis.ambiguousAt(selected.name)
-                        ? List.of(describe(analysis, selected)) : List.of();
-                case "definition" -> analysis.definition(selected.element);
-                case "references" -> analysis.references(selected.element);
+                case "definition", "declaration" -> analysis.definition(selected.element);
+                case "typeDefinition" -> analysis.typeDefinition(selected);
+                case "references", "documentHighlight" -> analysis.references(selected.element,
+                        operation.equals("documentHighlight"));
                 default -> List.of();
             };
+        }
+
+        @Override public void close() throws IOException {
+            analysis = null;
+            if (manager != null) {
+                try {
+                    manager.close();
+                } finally {
+                    manager = null;
+                }
+            }
         }
     }
 
@@ -635,25 +672,80 @@ public class JavaAnalysis {
 
         boolean ambiguousAt(Token token) {
             return messages.stream().anyMatch(diagnostic -> diagnostic.getCode().equals("compiler.err.ref.ambiguous")
-                    && diagnostic.getStartPosition() < token.to && token.from < diagnostic.getEndPosition());
+                    && diagnostic.getStartPosition() < token.to
+                    && token.from < Math.max(diagnostic.getStartPosition() + 1, diagnostic.getEndPosition()));
         }
 
         List<?> definition(Element element) {
             TreePath path = trees.getPath(element);
             if (path == null || path.getCompilationUnit() != unit) return List.of();
+            if (element.getKind() == ElementKind.CONSTRUCTOR && end(path.getLeaf()) < 0
+                    && elements.getOrigin(element) == Elements.Origin.MANDATED) {
+                return definition(element.getEnclosingElement());
+            }
             Token name = nameToken(path.getLeaf(), element);
             return name == null ? List.of() : List.of(range(name));
         }
 
-        List<?> references(Element element) {
-            var ranges = new LinkedHashMap<Integer, Map<String, Object>>();
+        List<?> typeDefinition(Site site) {
+            TypeMirror type = trees.getTypeMirror(site.path);
+            if (site.element.getKind() == ElementKind.CONSTRUCTOR) {
+                type = site.element.getEnclosingElement().asType();
+            } else if (type instanceof ExecutableType method) {
+                type = method.getReturnType();
+            }
+            while (type instanceof ArrayType array) type = array.getComponentType();
+            return type == null || type.getKind() == TypeKind.ERROR || types.asElement(type) == null
+                    ? List.of() : definition(types.asElement(type));
+        }
+
+        List<?> references(Element element, boolean highlight) {
+            var ranges = new TreeMap<Integer, Map<String, Object>>();
             scanSites(site -> {
-                if (element.equals(site.element) && ranges.size() < REFERENCES
-                        && !ranges.containsKey(site.name.from) && accessibleReference(site.path, element)) {
-                    ranges.putIfAbsent(site.name.from, range(site.name));
+                if (element.equals(site.element) && ranges.size() <= REFERENCES
+                        && !ambiguousAt(site.name) && accessibleReference(site.path, element)) {
+                    var item = range(site.name);
+                    if (highlight) item.put("kind", "text");
+                    ranges.putIfAbsent(site.name.from, item);
                 }
             });
-            return new ArrayList<>(ranges.values());
+            return ranges.size() > REFERENCES ? List.of() : new ArrayList<>(ranges.values());
+        }
+
+        List<?> documentSymbols() {
+            var result = new ArrayList<Map<String, Object>>();
+            var parents = new IdentityHashMap<Tree, Integer>();
+            scanSites(site -> {
+                var leaf = site.path.getLeaf();
+                if (result.size() >= REFERENCES || !(leaf instanceof ClassTree
+                        || leaf instanceof MethodTree || leaf instanceof VariableTree)) return;
+                int kind = switch (site.element.getKind()) {
+                    case CLASS -> 5;
+                    case INTERFACE, ANNOTATION_TYPE -> 11;
+                    case ENUM -> 10;
+                    case ENUM_CONSTANT -> 22;
+                    case METHOD -> 6;
+                    case CONSTRUCTOR -> 9;
+                    case FIELD -> 8;
+                    default -> 0;
+                };
+                int from = start(leaf), to = end(leaf);
+                if (kind == 0 || from < 0 || from > site.name.from || to < site.name.to) return;
+                var item = range(site.name);
+                item.put("start", from);
+                item.put("end", to);
+                item.put("name", symbolName(site.element));
+                item.put("kind", kind);
+                for (var path = site.path.getParentPath(); path != null; path = path.getParentPath()) {
+                    Integer parent = parents.get(path.getLeaf());
+                    if (parent == null) continue;
+                    item.put("parent", parent);
+                    break;
+                }
+                parents.put(leaf, site.name.from);
+                result.add(item);
+            });
+            return result;
         }
 
         void scanSites(java.util.function.Consumer<Site> collect) {

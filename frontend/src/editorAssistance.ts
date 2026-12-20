@@ -17,8 +17,13 @@ export const editorOperations = {
   hover: 'Documentación',
   signature: 'Firma',
   definition: 'Definición',
+  declaration: 'Declaración',
+  typeDefinition: 'Definición del tipo',
   references: 'Referencias',
+  documentHighlight: 'Resaltar referencias',
+  documentSymbol: 'Símbolos del documento',
   codeaction: 'Correcciones',
 } as const;
 
 export type EditorOperation = keyof typeof editorOperations;
+export type NavigationOperation = 'definition' | 'declaration' | 'typeDefinition' | 'references' | 'documentHighlight';

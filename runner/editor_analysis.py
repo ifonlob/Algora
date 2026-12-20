@@ -12,7 +12,8 @@ import time
 import uuid
 
 
-OPERATIONS = frozenset({"completion", "diagnostics", "hover", "signature", "definition", "references", "codeaction"})
+NAVIGATION = frozenset({"definition", "declaration", "typeDefinition", "references", "documentHighlight", "documentSymbol"})
+OPERATIONS = NAVIGATION | {"completion", "diagnostics", "hover", "signature", "codeaction"}
 NATIVE = {"C": ("solution.c", "c", "c17"), "CPP": ("solution.cpp", "cpp", "c++11")}
 MAX_OUTPUT = 512 * 1024
 MAX_RESULTS = 80
@@ -470,15 +471,73 @@ class NativeDocument:
                 return None
         return title.strip()[:200], edits
 
-    def locations(self, response):
-        locations = [response] if isinstance(response, dict) else response or []
-        found = []
-        for location in locations[:MAX_RESULTS]:
-            if location.get("uri") == self.uri:
-                try:
-                    found.append(self.range(location["range"]))
-                except (ValueError, KeyError):
+    def navigation_range(self, span):
+        for key in ("start", "end"):
+            point = span[key]
+            line, column = point["line"], point["character"]
+            if type(line) is not int or type(column) is not int or not 0 <= line < len(self.lines):
+                raise ValueError("Posición de navegación inválida")
+            text = self.lines[line].removesuffix("\r").encode("utf-16-le")
+            if not 0 <= column * 2 <= len(text):
+                raise ValueError("Columna de navegación inválida")
+            text[:column * 2].decode("utf-16-le")
+        return self.range(span)
+
+    def unresolved_navigation_ranges(self, diagnostics):
+        for item in diagnostics:
+            code = item.get("code", "")
+            if isinstance(code, str) and (code.startswith(("ovl_ambiguous", "ovl_no_", "undeclared_"))
+                                          or code == "-Wimplicit-function-declaration"):
+                yield self.navigation_range(item["range"])
+
+    def navigation(self, operation, response, invalid):
+        if operation == "documentSymbol":
+            return self.symbols(response)
+        locations = [response] if isinstance(response, dict) else response if isinstance(response, list) else []
+        found = {}
+        for location in locations:
+            try:
+                if operation == "documentHighlight":
+                    span = location["range"]
+                elif location.get("targetUri") == self.uri:
+                    span = location["targetSelectionRange"]
+                elif location.get("uri") == self.uri:
+                    span = location["range"]
+                else:
                     continue
+                area = self.navigation_range(span)
+                start, end = area["from"], area["to"]
+                if start == end or any(item["from"] < end and start < item["to"] for item in invalid):
+                    continue
+                if operation == "documentHighlight":
+                    area["kind"] = {2: "read", 3: "write"}.get(location.get("kind"), "text")
+                found[start, end] = area
+            except (ValueError, KeyError, TypeError, AttributeError):
+                continue
+        # A partial reference set silently misrepresents what was found.
+        return [found[key] for key in sorted(found)] if len(found) <= MAX_RESULTS else []
+
+    def symbols(self, response):
+        found = []
+        pending = [(item, None) for item in reversed(response)] if isinstance(response, list) else []
+        while pending and len(found) < MAX_RESULTS:
+            try:
+                item, parent = pending.pop()
+                area = self.navigation_range(item["range"])
+                name = item["name"]
+                selection = self.navigation_range(item["selectionRange"])
+                if (not isinstance(name, str) or not 0 < len(name) <= 240
+                        or not area["from"] <= selection["from"] < selection["to"] <= area["to"]):
+                    continue
+                symbol = {**selection, "start": area["from"], "end": area["to"],
+                          "name": name, "kind": item["kind"]}
+                if parent is not None:
+                    symbol["parent"] = parent
+                found.append(symbol)
+                if isinstance(item.get("children"), list):
+                    pending.extend((child, selection["from"]) for child in reversed(item["children"]))
+            except (ValueError, KeyError, TypeError):
+                continue
         return found
 
 
@@ -674,13 +733,16 @@ class EditorAnalysis:
 
     def run(self, language, operation, code, offset):
         deadline = time.monotonic() + TIMEOUT
+        # Clangd retains symbols from closed documents in its dynamic index.
+        # A navigation worker may therefore see only one source snapshot.
+        snapshot = code if language in NATIVE and operation in NAVIGATION else None
         if self.idle is not None:
             self.idle.cancel()
         try:
             if (self.worker is None or self.worker[0] != language or self.worker[2].process.poll() is not None
-                    or time.monotonic() - self.worker[3] > 60):
+                    or time.monotonic() - self.worker[3] > 60 or self.worker[4] != snapshot):
                 self.close(deadline)
-                self.start(language, deadline)
+                self.start(language, deadline, snapshot)
             else:
                 self.worker[2].reset(deadline)
             pipe = self.worker[2]
@@ -708,7 +770,7 @@ class EditorAnalysis:
             self.idle.cancel()
             self.idle = None
         if self.worker is not None:
-            _, unit, pipe, _ = self.worker
+            _, unit, pipe, _, _ = self.worker
             self.worker = None
             try:
                 if pipe.process.poll() is None:
@@ -727,17 +789,18 @@ class EditorAnalysis:
                 pipe.process.stdin.close()
                 pipe.process.stdout.close()
 
-    def start(self, language, deadline):
+    def start(self, language, deadline, snapshot):
         if time.monotonic() >= deadline:
             raise TimeoutError("Plazo agotado al cambiar de analizador")
         unit = f"retolab-editor-{uuid.uuid4()}.service"
         process = subprocess.Popen(self.command(unit, language), stdin=subprocess.PIPE,
                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         pipe = AnalysisPipe(process, deadline)
-        self.worker = language, unit, pipe, time.monotonic()
+        self.worker = language, unit, pipe, time.monotonic(), snapshot
         self.verify_limits(unit, process, pipe.deadline)
         if language != "JAVA":
-            self.initialize_native(pipe, language)
+            pipe.navigation_document = None
+            self.initialize_native(pipe, language, warmup=snapshot is None)
 
     def verify_limits(self, unit, process, deadline):
         while process.poll() is None and time.monotonic() < deadline:
@@ -757,15 +820,20 @@ class EditorAnalysis:
         raise ValueError("Límites de análisis no activos")
 
     @staticmethod
-    def initialize_native(pipe, language):
+    def initialize_native(pipe, language, warmup=True):
         _, _, standard = NATIVE[language]
         pipe.send("initialize", {
-            "rootUri": "file:///work", "capabilities": {"general": {"positionEncodings": ["utf-16"]}},
+            "rootUri": "file:///work", "capabilities": {
+                "general": {"positionEncodings": ["utf-16"]},
+                "textDocument": {"documentSymbol": {"hierarchicalDocumentSymbolSupport": True}},
+            },
             "initializationOptions": {"fallbackFlags": [f"-std={standard}", "-xc++" if language == "CPP" else "-xc"]},
         }, 1)
         if "result" not in pipe.until(lambda message: message.get("id") == 1):
             raise ValueError("No se pudo iniciar clangd")
         pipe.send("initialized", {})
+        if not warmup:
+            return
         # Calienta el índice de la biblioteca estándar: sin esto, las primeras
         # consultas en frío pierden símbolos de cabeceras y de `std::`.
         if language == "CPP":
@@ -793,13 +861,19 @@ class EditorAnalysis:
     @staticmethod
     def native(pipe, language, operation, code, offset):
         filename, language_id, _ = NATIVE[language]
-        document = NativeDocument(code, filename)
+        navigation = operation in NAVIGATION
+        if navigation and pipe.navigation_document is not None:
+            document, diagnostic = pipe.navigation_document
+        else:
+            document = NativeDocument(code, filename)
+            pipe.send("textDocument/didOpen", {"textDocument": {
+                "uri": document.uri, "languageId": language_id, "version": 1, "text": code,
+            }})
+            diagnostic = pipe.until(lambda message: message.get("method") == "textDocument/publishDiagnostics"
+                                    and message["params"].get("uri") == document.uri)
+            if navigation:
+                pipe.navigation_document = document, diagnostic
         target = {"uri": document.uri}
-        pipe.send("textDocument/didOpen", {"textDocument": {
-            **target, "languageId": language_id, "version": 1, "text": code,
-        }})
-        diagnostic = pipe.until(lambda message: message.get("method") == "textDocument/publishDiagnostics"
-                                and message["params"].get("uri") == document.uri)
         if operation == "diagnostics":
             pipe.send("textDocument/didClose", {"textDocument": target})
             return document.diagnostics(diagnostic["params"]["diagnostics"])
@@ -819,7 +893,14 @@ class EditorAnalysis:
             allowed = C17_HEADERS if language == "C" else CPP11_HEADERS
             return document.code_actions(raw_items, responses, allowed)
         method = {"signature": "signatureHelp"}.get(operation, operation)
-        params = {"textDocument": target, "position": document.position(offset)}
+        invalid = []
+        if navigation and operation != "documentSymbol":
+            invalid = list(document.unresolved_navigation_ranges(diagnostic["params"]["diagnostics"]))
+            if any(item["from"] <= offset < item["to"] for item in invalid):
+                return []
+        params = {"textDocument": target}
+        if operation != "documentSymbol":
+            params["position"] = document.position(offset)
         if operation == "references":
             params["context"] = {"includeDeclaration": True}
         # En frío, el índice de la biblioteca estándar puede no estar listo en la
@@ -831,7 +912,8 @@ class EditorAnalysis:
             if operation != "completion" or items:
                 break
             time.sleep(.3)
-        pipe.send("textDocument/didClose", {"textDocument": target})
+        if not navigation:
+            pipe.send("textDocument/didClose", {"textDocument": target})
         if operation == "completion":
             return document.completion(response, C17_HEADERS if language == "C" else CPP11_HEADERS)
         if operation == "signature":
@@ -849,4 +931,52 @@ class EditorAnalysis:
             return signature_help(response, implicit_names)
         if operation == "hover":
             return document.hover(response, offset, diagnostic["params"]["diagnostics"])
-        return document.locations(response)
+        locations = document.navigation(operation, response, invalid)
+        if language == "CPP" and locations and operation in {
+                "definition", "declaration", "references", "documentHighlight"}:
+            constructor = EditorAnalysis.constructor_target(pipe, document, locations, offset, invalid)
+            if constructor is not None:
+                # On a declaration clangd toggles to the out-of-line body.
+                if operation == "declaration":
+                    return [{"from": constructor["from"], "to": constructor["to"]}]
+                # Ask clangd at the resolved overload, not at the type spelling.
+                params["position"] = document.position(constructor["from"])
+                pipe.send("textDocument/" + method, params, 5)
+                result = pipe.until(lambda message: message.get("id") == 5).get("result")
+                return document.navigation(operation, result, invalid)
+        if operation == "typeDefinition" and len(locations) == 1 and locations[0]["from"] != offset:
+            # A second semantic lookup can resolve a typedef to its underlying
+            # named type. Keep the alias when that lookup has no local target.
+            params["position"] = document.position(locations[0]["from"])
+            pipe.send("textDocument/typeDefinition", params, 3)
+            underlying = pipe.until(lambda message: message.get("id") == 3).get("result")
+            resolved = document.navigation(operation, underlying, invalid)
+            if len(resolved) == 1:
+                return resolved
+        return locations
+
+    @staticmethod
+    def constructor_target(pipe, document, locations, offset, invalid):
+        """A functional cast can point at the class. Require reverse semantic evidence."""
+        target = {"uri": document.uri}
+        if not hasattr(document, "constructors"):
+            pipe.send("textDocument/documentSymbol", {"textDocument": target}, 3)
+            tree = pipe.until(lambda message: message.get("id") == 3).get("result")
+            document.constructors = [s for s in document.symbols(tree) if s["kind"] == 9 and "parent" in s]
+        destinations = {location["from"] for location in locations}
+        candidates = [s for s in document.constructors if s["parent"] in destinations]
+        if len(candidates) > 12:
+            return None
+        matching = []
+        for symbol in candidates:
+            if symbol["from"] <= offset <= symbol["to"]:
+                return None
+            pipe.send("textDocument/references", {
+                "textDocument": target, "position": document.position(symbol["from"]),
+                "context": {"includeDeclaration": False},
+            }, 4)
+            result = pipe.until(lambda message: message.get("id") == 4).get("result")
+            uses = document.navigation("references", result, invalid)
+            if any(item["from"] <= offset < item["to"] for item in uses):
+                matching.append(symbol)
+        return matching[0] if len(matching) == 1 else None

@@ -10,6 +10,11 @@ export default function EditorJudge({ report, locate, go, close, refresh, cancel
   const heading = useRef<HTMLHeadingElement>(null);
   const panelId = useId();
   useEffect(() => { heading.current?.focus(); }, []);
+  useEffect(() => {
+    if (report.kind !== 'ready') return;
+    const active = document.activeElement;
+    if (!active || active === document.body || active === heading.current) heading.current?.focus();
+  }, [report.kind]);
   const findings = report.kind === 'ready' ? report.findings : [];
   const incompatible = findings.filter(finding => finding.category === 'incompatible').length;
   const recommendations = findings.length - incompatible;

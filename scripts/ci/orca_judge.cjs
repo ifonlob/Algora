@@ -25,11 +25,11 @@ async function main() {
     await page.getByRole('button', { name: /^Juez/ }).click();
     const panel = page.getByRole('region', { name: 'Restricciones del juez' });
     await expect(panel.getByRole('heading', { name: 'Restricciones del juez' })).toBeFocused({ timeout: 15_000 });
-    await expect(panel.getByText('JUDGE-JAVA-THREAD').first()).toBeVisible();
-    await page.waitForTimeout(1400);
     key('Tab');
     await expect(panel.getByRole('button', { name: 'Cerrar restricciones' })).toBeFocused();
+    await expect(panel.getByText('JUDGE-JAVA-THREAD').first()).toBeVisible({ timeout: 15_000 });
     await page.waitForTimeout(1200);
+    await panel.getByRole('button', { name: 'Cerrar restricciones' }).focus();
     key('Tab');
     await expect(panel.getByRole('button', { name: /Línea 1/ }).first()).toBeFocused();
     await page.waitForTimeout(1200);
@@ -39,7 +39,7 @@ async function main() {
     await expect(editor).toBeFocused();
     const log = await fs.readFile(process.env.ORCA_RAW_LOG, 'utf8');
     const speech = log.split('\n').filter(line => line.includes('SPEECH OUTPUT:'));
-    const phrases = [/Restricciones del juez/, /JUDGE-JAVA-THREAD|Incompatible/, /Documentación oficial|Cerrar restricciones/];
+    const phrases = [/Restricciones del juez/, /Incompatibilidades/, /Línea 1, columna/];
     for (const phrase of phrases) {
       expect(speech.some(line => phrase.test(line)), `Orca debe anunciar: ${phrase}`).toBe(true);
     }

@@ -141,6 +141,18 @@ class SignatureHelpTest(unittest.TestCase):
 
 
 class CodeActionTest(unittest.TestCase):
+    def test_equivalent_standard_header_fix_has_same_title_with_or_without_clangd_offer(self):
+        document = NativeDocument("int f(){ std::map<int,int> m; }", "solution.cpp")
+        raw = {"range": {"start": document.position(9), "end": document.position(12)},
+               "severity": 1, "code": "undeclared_var_use", "message": "Use of undeclared identifier 'std'"}
+        start = document.position(0)
+        offer = {"title": "Apply fix: Include <map> for symbol std::map",
+                 "edit": {"changes": {document.uri: [
+                     {"range": {"start": start, "end": start}, "newText": "#include <map>\n"}]}}}
+        fallback = document.code_actions([raw], [(raw, [])], CPP11_HEADERS)
+        self.assertEqual(fallback[0]["title"], "Include <map> for std::map")
+        self.assertEqual(document.code_actions([raw], [(raw, [offer])], CPP11_HEADERS), fallback)
+
     def test_workspace_edits_reject_resource_changes_stale_versions_and_split_boundaries(self):
         document = NativeDocument("/*😀*/\r\nvalue\r\n", "solution.cpp")
         start = {"line": 1, "character": 0}

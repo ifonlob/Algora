@@ -426,6 +426,10 @@ class NativeDocument:
                                and item["message"].startswith(primary[:80])), None)
             if diagnostic is None:
                 continue
+            derived = self.derived_action(diagnostic, allowed_headers, text, eof, unclosed)
+            if derived is not None and crlf:
+                for edit in derived[1]:
+                    edit["insert"] = edit["insert"].replace("\n", "\r\n")
             offered_any = False
             for position, action in enumerate(offered or []):
                 parsed = self.parse_action(action, allowed_headers, crlf)
@@ -437,6 +441,11 @@ class NativeDocument:
                     continue
                 offered_any = True
                 title, edits = parsed
+                # clangd's index may supply this fix after the fallback has
+                # already offered it. Preserve the existing label for the same edit.
+                if (title == "Apply fix: Include <map> for symbol std::map" and derived
+                        and derived[0] == "Include <map> for std::map" and edits == derived[1]):
+                    title = derived[0]
                 key = (title, tuple((edit["from"], edit["to"], edit["insert"]) for edit in edits))
                 if key in seen:
                     continue
@@ -445,23 +454,17 @@ class NativeDocument:
                                 "diagnostic": diagnostic, "edits": edits})
                 if len(actions) >= MAX_RESULTS:
                     return actions
-            if not offered_any:
-                derived = self.derived_action(diagnostic, allowed_headers, text, eof, unclosed)
-                if derived is not None:
-                    title, edits = derived
-                    if crlf:
-                        for edit in edits:
-                            edit["insert"] = edit["insert"].replace("\n", "\r\n")
-                    key = (title, tuple((edit["from"], edit["to"], edit["insert"]) for edit in edits))
-                    if key not in seen:
-                        seen.add(key)
-                        actions.append({"title": title, "preferred": True,
-                                        "diagnostic": diagnostic, "edits": edits})
+            if not offered_any and derived is not None:
+                title, edits = derived
+                key = (title, tuple((edit["from"], edit["to"], edit["insert"]) for edit in edits))
+                if key not in seen:
+                    seen.add(key)
+                    actions.append({"title": title, "preferred": True,
+                                    "diagnostic": diagnostic, "edits": edits})
         return actions
 
     def derived_action(self, diagnostic, allowed_headers, text, eof, unclosed):
-        """Conservative fixes derived from the diagnostic itself, used only
-        when clangd offers no action for that diagnostic."""
+        """Conservative fixes derived from the diagnostic itself."""
         code = diagnostic["code"] or ""
         if diagnostic["severity"] == "error" and code.startswith("expected_semi"):
             if diagnostic["from"] == eof and unclosed:

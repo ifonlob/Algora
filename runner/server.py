@@ -174,6 +174,11 @@ class Sandbox:
         # Debian y Ubuntu pueden instalar los programas internos separados de las bibliotecas de GCC.
         programs = f"/usr/libexec/gcc/{self.triplet}/{major}"
         mounts.extend(("--ro-bind-try", programs, programs))
+        # En Debian, <asm/types.h> (vía <linux/types.h>) solo se encuentra en el
+        # directorio multiarch de cabeceras; se monta explícitamente tras /usr/include.
+        multiarch_include = Path("/usr/include") / self.triplet
+        if multiarch_include.is_dir():
+            mounts.extend(("--ro-bind", str(multiarch_include), str(multiarch_include)))
         library = " -lm" if language == "C" else ""
         return (f"{driver} {version} · -std={standard} -O2{library} "
                 f"· aproximada (versión oficial no publicada)"), mounts

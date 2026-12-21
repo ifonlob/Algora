@@ -109,7 +109,7 @@ def vm(dest, launch):
                 "cat /var/lib/algora/runner.log",
                 "curl -s http://127.0.0.1:18741/api/v1/services; echo",
                 "ls -la /usr/bin/gcc /usr/bin/as /usr/bin/ld /lib64 /usr/lib/gcc/*/* /opt/algora/jdk/bin/javac; ls -la /usr/lib/llvm-19/bin/clangd /usr/lib/llvm-19/lib/clang/*/include 2>&1 | head -20",
-                "runuser -u algora -- bash -ec 'printf \"#include <iostream>\\nint main(){std::cout<<6;}\" | g++ -std=c++11 -x c++ - -o /tmp/probe-cpp && /tmp/probe-cpp; echo; ls /usr/libexec/gcc/x86_64-linux-gnu/*/cc1plus /usr/include/c++/*/iostream 2>&1'",
+                "runuser -u algora -- bash -ec 'printf \"#include <iostream>\\nint main(){std::cout<<6;}\" | g++ -std=c++11 -x c++ - -o /tmp/probe-cpp && /tmp/probe-cpp; echo; ls -la /usr/include/x86_64-linux-gnu /usr/include/x86_64-linux-gnu/asm/types.h; readlink -f /usr/include/x86_64-linux-gnu/asm/types.h; g++ -E -v -x c++ /dev/null 2>&1 | sed -n \"/#include <...>/,/End of search/p\"'",
                 "runuser -u algora -- env PATH=/usr/bin:/bin XDG_RUNTIME_DIR=/run/user/$(id -u algora) "
                 "RETOLAB_SANDBOX_JDK=/opt/algora/jdk RETOLAB_CLANGD_HOME=/usr/lib/llvm-19 python3 /opt/algora/current/runner/server.py --check",
             ):

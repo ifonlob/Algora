@@ -2,6 +2,10 @@ import { expect, test } from '@playwright/test';
 import type { Page, Route } from '@playwright/test';
 import { pointAtSymbol } from './editor-pointer';
 
+// CodeMirror Mod- es Ctrl en Windows/Linux y Cmd en macOS; Ctrl-Space sí es Ctrl en los tres.
+const MOD = process.platform === 'darwin' ? 'Meta' : 'Control';
+const REDO = process.platform === 'darwin' ? 'Meta+Shift+z' : 'Control+y';
+
 const code = '// 🧪\npri';
 const documentation = '<strong>Documentación sintética</strong>';
 const completion = { label: 'printfSintetico', from: code.indexOf('pri'), to: code.length,
@@ -49,7 +53,7 @@ async function open(page: Page, mode: 'off' | 'basic' | 'standard' | 'full', aut
   await page.goto('/#/reto/991');
   if ((page.viewportSize()?.width ?? 0) <= 680) await page.getByRole('tab', { name: 'Editor' }).click();
   const editor = page.getByRole('textbox', { name: 'Código Java' });
-  await editor.press('Control+End');
+  await editor.press(`${MOD}+End`);
   return editor;
 }
 
@@ -70,7 +74,7 @@ test('solicita y aplica una sugerencia con posiciones UTF-16 y documentación li
   await expect(page.getByText(documentation, { exact: true })).toBeVisible();
   await editor.press('Tab');
   await expect(editor).toContainText('printfSintetico');
-  await editor.press('Control+z');
+  await editor.press(`${MOD}+z`);
   await expect(editor).toHaveText(code, { useInnerText: true });
 });
 
@@ -98,7 +102,7 @@ test('rechaza rangos superpuestos y exige revisar las ediciones adicionales ante
   await page.getByRole('button', { name: 'Aplicar cambios' }).press('Enter');
   await expect(editor).toContainText('// importación sintética');
   await expect(editor).toContainText('printfSintetico');
-  await editor.press('Control+z');
+  await editor.press(`${MOD}+z`);
   await expect(editor).toHaveText(code, { useInnerText: true });
 });
 
@@ -446,7 +450,7 @@ test('no sugiere dentro de comentarios ni de cadenas', { tag: '@sin-runner' }, a
   });
   const editor = await open(page, 'standard', true);
   await editor.fill('class solution { /* s.su */ String t = "s.su"; }');
-  await editor.press('Control+Home');
+  await editor.press(`${MOD}+Home`);
   for (let i = 0; i < 25; i++) await editor.press('ArrowRight');
   await editor.press('Control+Space');
   await page.waitForTimeout(400);
@@ -465,7 +469,7 @@ test('navega por argumentos editables y respeta una llamada existente', { tag: '
   await page.getByRole('checkbox', { name: /Insertar argumentos editables/ }).check();
   await page.goto('/#/reto/991');
   const editor = page.getByRole('textbox', { name: 'Código Java' });
-  await editor.press('Control+End');
+  await editor.press(`${MOD}+End`);
   await editor.press('Control+Space');
   await expect(page.getByRole('option', { name: /printfSintetico/ })).toBeVisible();
   await editor.press('Enter');
@@ -478,17 +482,17 @@ test('navega por argumentos editables y respeta una llamada existente', { tag: '
   await expect(editor).toContainText('printfSintetico(uno, segundo)');
   await page.keyboard.press('Tab');
   await expect.poll(() => page.evaluate(() => getSelection()?.toString())).toBe('segundo');
-  await editor.press('Control+z');
-  await editor.press('Control+z');
+  await editor.press(`${MOD}+z`);
+  await editor.press(`${MOD}+z`);
   await expect(editor).not.toContainText('printfSintetico');
-  await editor.press('Control+y');
-  await editor.press('Control+y');
+  await editor.press(REDO);
+  await editor.press(REDO);
   await expect(editor).toContainText('printfSintetico(uno, segundo)');
   await page.keyboard.press('Tab');
   await expect.poll(() => editor.innerText()).toContain('\n  printfSintetico(uno, segundo)');
 
   await editor.fill('pri /* comentario */ (1, 2)');
-  await editor.press('Control+Home');
+  await editor.press(`${MOD}+Home`);
   await editor.press('ArrowRight');
   await editor.press('ArrowRight');
   await editor.press('ArrowRight');
@@ -507,14 +511,14 @@ test('Escape cancela los placeholders y Tab vuelve a indentar', { tag: '@sin-run
   await page.getByRole('checkbox', { name: /Insertar argumentos editables/ }).check();
   await page.goto('/#/reto/991');
   const editor = page.getByRole('textbox', { name: 'Código Java' });
-  await editor.press('Control+End');
+  await editor.press(`${MOD}+End`);
   await editor.press('Control+Space');
   await expect(page.getByRole('option', { name: /printfSintetico/ })).toBeVisible();
   await editor.press('Enter');
   await expect.poll(() => page.evaluate(() => getSelection()?.toString())).toBe('primero');
   await editor.press('Escape');
   await expect.poll(() => page.evaluate(() => getSelection()?.toString())).toBe('');
-  await editor.press('Control+Home');
+  await editor.press(`${MOD}+Home`);
   await editor.press('Tab');
   await expect.poll(() => editor.evaluate(element => /^\s+\/\//.test(element.textContent ?? ''))).toBe(true);
 });
@@ -546,7 +550,7 @@ test('mantiene el editor accesible en móvil y usa el analizador del lenguaje se
   await open(page, 'standard');
   await page.getByLabel('Lenguaje').selectOption('CPP');
   const editor = page.getByRole('textbox', { name: 'Código C++', exact: true });
-  await editor.press('Control+End');
+  await editor.press(`${MOD}+End`);
   await query(page, 'diagnostics');
   await expect(page.getByText('No se encontraron diagnósticos.')).toBeVisible();
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');

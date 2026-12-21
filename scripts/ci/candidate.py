@@ -104,7 +104,16 @@ def vm(dest, launch):
         control("uninstall")
     except Exception:
         if lima.exists():
-            subprocess.run([*guest, "journalctl", "--no-pager", "-u", "algora", "-n", "25"], env=env, timeout=30)
+            for diagnostic in (
+                "journalctl --no-pager -u algora -n 300",
+                "cat /var/lib/algora/runner.log",
+                "curl -s http://127.0.0.1:18741/api/v1/services; echo",
+                "ls -la /usr/bin/gcc /usr/bin/as /usr/bin/ld /lib64 /usr/lib/gcc/*/* /opt/algora/jdk/bin/javac; ls -la /usr/lib/llvm-19/bin/clangd /usr/lib/llvm-19/lib/clang/*/include 2>&1 | head -20",
+                "runuser -u algora -- env PATH=/usr/bin:/bin XDG_RUNTIME_DIR=/run/user/$(id -u algora) "
+                "RETOLAB_SANDBOX_JDK=/opt/algora/jdk RETOLAB_CLANGD_HOME=/usr/lib/llvm-19 python3 /opt/algora/current/runner/server.py --check",
+            ):
+                print(f"--- diagnóstico: {diagnostic}", flush=True)
+                subprocess.run([*guest, "bash", "-ec", diagnostic], env=env, timeout=90)
         raise
 
 

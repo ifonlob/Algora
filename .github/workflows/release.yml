@@ -111,9 +111,13 @@ jobs:
           python scripts/ci/candidate.py host
 
   vm:
-    name: Debian 13 en KVM · ejecución real
+    name: Invitado real (${{ matrix.os }})
     needs: paquete
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15-intel, macos-15, windows-11-arm]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -123,13 +127,47 @@ jobs:
         with:
           name: algora-distribucion
           path: entrega
-      - name: Habilitar KVM solo para el usuario de la VM efímera
+      - name: Comprobar capacidad de virtualización del anfitrión
+        id: hypervisor
+        shell: bash
+        run: |
+          case "$RUNNER_OS" in
+            Linux)
+              uname -a
+              if [[ -c /dev/kvm ]]; then
+                echo 'ready=true' >> "$GITHUB_OUTPUT"
+              elif [[ $RUNNER_ARCH == X64 ]]; then
+                echo 'KVM ausente en la plataforma de referencia' >&2
+                exit 1
+              else
+                echo 'Sin /dev/kvm: no se acredita un invitado ARM64.' | tee -a "$GITHUB_STEP_SUMMARY"
+              fi ;;
+            macOS)
+              sw_vers
+              if [[ $(sysctl -n kern.hv_support 2>/dev/null || true) == 1 ]]; then
+                echo 'ready=true' >> "$GITHUB_OUTPUT"
+              else
+                echo 'Sin hipervisor disponible en este runner macOS: Lima no se ejecutó.' | tee -a "$GITHUB_STEP_SUMMARY"
+              fi ;;
+            Windows)
+              powershell -NoProfile -Command 'Get-CimInstance Win32_OperatingSystem | Select-Object Caption,BuildNumber,OSArchitecture; Get-CimInstance Win32_Processor | Select-Object VirtualizationFirmwareEnabled,SecondLevelAddressTranslationExtensions'
+              if powershell -NoProfile -Command '$p=Get-CimInstance Win32_Processor; if (!$p.VirtualizationFirmwareEnabled -or !$p.SecondLevelAddressTranslationExtensions) { exit 1 }; wsl.exe --status; exit $LASTEXITCODE'; then
+                echo 'ready=true' >> "$GITHUB_OUTPUT"
+              else
+                echo 'No se confirmó virtualización y WSL en Windows 11 ARM64: no se ejecutó la instalación.' | tee -a "$GITHUB_STEP_SUMMARY"
+              fi ;;
+          esac
+      - name: Preparar KVM solo para el usuario del runner efímero
+        if: runner.os == 'Linux' && steps.hypervisor.outputs.ready == 'true'
         run: |
           # Only Ubuntu supplies these packages. Ignore unrelated vendor feeds on the image.
           sources=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
+          packages=(qemu-system-x86 ovmf)
+          if [[ $RUNNER_ARCH == ARM64 ]]; then packages=(qemu-system-arm qemu-efi-aarch64); fi
           sudo apt-get "${sources[@]}" update -qq
-          sudo apt-get "${sources[@]}" install -y --no-install-recommends qemu-system-x86 qemu-utils ovmf acl
+          sudo apt-get "${sources[@]}" install -y --no-install-recommends "${packages[@]}" qemu-utils acl
           sudo setfacl -m "u:$(id -un):rw" /dev/kvm
-          sudo chmod 666 /dev/kvm
       - name: Instalar y comprobar con motores reales
-        run: python3 scripts/ci/candidate.py vm
+        if: steps.hypervisor.outputs.ready == 'true'
+        shell: bash
+        run: python scripts/ci/candidate.py vm

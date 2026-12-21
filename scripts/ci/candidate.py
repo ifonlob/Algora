@@ -2,6 +2,7 @@
 import argparse
 from functools import partial
 import hashlib
+import http.client
 import http.server
 import json
 import os
@@ -20,8 +21,8 @@ def extract(folder, dest):
     system = platform.system()
     arch = platform.machine().lower()
     os_name = {"Linux": "linux", "Darwin": "macos", "Windows": "windows"}[system]
-    if system == "Windows" and arch == "amd64":
-        arch = "x64"
+    if system == "Windows":
+        arch = {"amd64": "x64", "aarch64": "arm64"}.get(arch, arch)
     print(platform.platform(), arch, flush=True)
     archive, = folder.glob(f"*-{os_name}-{arch}.zip")
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
@@ -58,31 +59,64 @@ def browser(dest, launch):
             server.shutdown()
 
 
-def vm(dest, launch):
-    if os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted":
-        raise SystemExit("VM test requires a fresh GitHub-hosted runner")
-    assert not (Path.home() / ".algora").exists()
+def vm(dest, launch, disposable, upgrade_dest):
+    hosted = os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
+    if not hosted and not disposable:
+        raise SystemExit("Use --disposable only on a fresh machine/account dedicated to certification")
+    system = platform.system()
+    if system != "Windows" and (Path.home() / ".algora").exists():
+        raise SystemExit("Refusing to use an existing .algora directory")
+    if system == "Windows":
+        wsl = Path(os.environ["SystemRoot"]) / "System32/wsl.exe"
+        distros = subprocess.run([wsl, "--list", "--quiet"], capture_output=True)
+        if b"Algora-Debian-1" in distros.stdout.replace(b"\0", b""):
+            raise SystemExit("Refusing to use an existing Algora WSL distribution")
     env = dict(os.environ, LIMA_HOME=str(Path.home() / ".algora/lima"))
     lima = Path.home() / ".algora/tools/2.3.1/bin/limactl"
     opener = build_opener(ProxyHandler({}))
 
-    def get(path):
-        with opener.open(f"http://127.0.0.1:18741/api/v1/{path}", timeout=15) as response:
-            return json.load(response)
-
-    def control(action):
+    def control(action, package=dest):
         # La ACL sobre /dev/kvm del runner alojado puede no persistir toda la
         # ejecución; se reaplica antes de cada acción en este host efímero.
-        if not os.access("/dev/kvm", os.R_OK | os.W_OK):
-            subprocess.run(["sudo", "setfacl", "-m", f"u:{os.environ.get('USER', 'runner')}:rw", "/dev/kvm"],
-                           check=False)
-        subprocess.run([*launch, action], cwd=dest, check=True, env=env)
+        if hosted and system == "Linux" and not os.access("/dev/kvm", os.R_OK | os.W_OK):
+            user = subprocess.check_output(["id", "-un"], text=True).strip()
+            subprocess.run(["sudo", "setfacl", "-m", f"u:{user}:rw", "/dev/kvm"], check=True)
+        subprocess.run([*launch, action], cwd=package, check=True, env=env)
 
-    guest = [lima, "shell", "--workdir", "/", "algora", "sudo", "-n"]
+    def request(path, method="GET", body=None, generation=None):
+        headers = {"Content-Type": "application/json", "X-RetoLab": "1"}
+        if generation:
+            headers["X-RetoLab-Workspace"] = generation
+        conn = http.client.HTTPConnection("127.0.0.1", 18741, timeout=15)
+        try:
+            conn.request(method, f"/api/v1/{path}", json.dumps(body) if body is not None else None, headers)
+            response = conn.getresponse()
+            assert 200 <= response.status < 300, (path, response.status)
+            return json.load(response)
+        finally:
+            conn.close()
+
+    def offline():
+        try:
+            with opener.open("http://127.0.0.1:18741/api/v1/workspace", timeout=3):
+                raise AssertionError("The host port still serves the workspace")
+        except OSError as error:
+            if not isinstance(getattr(error, "reason", error), ConnectionRefusedError):
+                raise
+
+    offline()
+    guest = ([wsl, "-d", "Algora-Debian-1", "-u", "root", "--cd", "/", "--exec"] if system == "Windows"
+             else [lima, "shell", "--workdir", "/", "algora", "sudo", "-n"])
     try:
         control("install")
-        generation = get("workspace")["generation"]
-        assert generation and get("services")["runner"]["available"]
+        generation = request("workspace")["generation"]
+        assert generation and set(request("services")["runner"]["profiles"]) == {"JAVA", "C", "CPP"}
+        code = "// certificación ñ 🌲\r\n"
+        for language in ("JAVA", "C", "CPP"):
+            request(f"problems/116/draft?language={language}", "PUT",
+                    {"code": code, "language": language, "version": None}, generation)
+        before = request("backup")["tables"]["draft"]
+        assert len(before) == 3 and all("certificación ñ 🌲" in draft["code"] for draft in before)
         for suite, args in [("verify_editor", []), ("verify_navigation", ["--generation", generation]),
                             ("eval_debug", [])]:
             subprocess.run([sys.executable, f"scripts/ci/{suite}.py", "--port", "18741", *args], check=True)
@@ -92,8 +126,13 @@ def vm(dest, launch):
             subprocess.run([*guest, "bash", "-ec", """
                 set -eu
                 dir=$(mktemp -d)
+                trap 'rm -rf -- "$dir"' EXIT
                 cd "$dir"
                 tar -xf -
+                uname -a
+                cat /etc/os-release
+                dpkg-query -W bubblewrap clangd-19 gcc g++ gdb postgresql-17
+                if [[ $(uname -m) != "$1" ]]; then exit 1; fi
                 ln -s /opt/algora/current/runner runner
                 chmod 755 "$dir"
                 uid=$(id -u algora)
@@ -102,13 +141,26 @@ def vm(dest, launch):
                     DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$uid/bus \
                     RETOLAB_SANDBOX_JDK=/opt/algora/jdk python3 scripts/ci/verify_runner_$check.py
                 done
-            """], env=env, stdin=tests, check=True)
+            """, "certify", "aarch64" if platform.machine().lower() in {"arm64", "aarch64"} else "x86_64"],
+                           env=env, stdin=tests, check=True)
         control("stop")
-        control("update")
-        assert get("workspace")["generation"] == generation
-        control("uninstall")
+        offline()
+        control("start")
+        assert request("workspace")["generation"] == generation
+        control("update", upgrade_dest or dest)
+        assert request("workspace")["generation"] == generation
+        assert request("backup")["tables"]["draft"] == before
+        print("Persistencia: misma generación y tres borradores Unicode/CRLF después de reiniciar y actualizar.",
+              flush=True)
+        control("uninstall", upgrade_dest or dest)
+        offline()
+        control("install", upgrade_dest or dest)
+        assert request("workspace")["generation"] == generation and request("backup")["tables"]["draft"] == before
+        control("uninstall", upgrade_dest or dest)
+        offline()
+        print("Desinstalación: puerto cerrado; reinstalación conserva el cuaderno.", flush=True)
     except Exception:
-        if lima.exists():
+        if system == "Windows" or lima.exists():
             for diagnostic in (
                 "journalctl --no-pager -u algora -n 300",
                 "cat /var/lib/algora/runner.log",
@@ -119,7 +171,10 @@ def vm(dest, launch):
                 "RETOLAB_SANDBOX_JDK=/opt/algora/jdk RETOLAB_CLANGD_HOME=/usr/lib/llvm-19 python3 /opt/algora/current/runner/server.py --check",
             ):
                 print(f"--- diagnóstico: {diagnostic}", flush=True)
-                subprocess.run([*guest, "bash", "-ec", diagnostic], env=env, timeout=90)
+                try:
+                    subprocess.run([*guest, "bash", "-ec", diagnostic], env=env, timeout=30)
+                except subprocess.TimeoutExpired:
+                    print("Diagnóstico sin respuesta", file=sys.stderr)
         raise
 
 
@@ -127,8 +182,21 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("mode", choices=["host", "vm"])
     parser.add_argument("--folder", type=Path, default=Path("entrega/candidatos"))
+    parser.add_argument("--disposable", action="store_true", help="Confirm a fresh dedicated test host/account")
+    parser.add_argument("--upgrade-from", type=Path, help="Candidate folder to install before updating to --folder")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="Algora edición ñ ") as work:
         directory = Path(work)
         command = extract(args.folder, directory)
-        (vm if args.mode == "vm" else browser)(directory, command)
+        if args.mode == "host":
+            browser(directory, command)
+        elif args.upgrade_from:
+            with tempfile.TemporaryDirectory(prefix="Algora anterior ñ ") as old:
+                previous = Path(old)
+                extract(args.upgrade_from, previous)
+                if (previous / "algora.tar.gz").read_bytes() == (directory / "algora.tar.gz").read_bytes():
+                    parser.error("--upgrade-from must contain a distinct package")
+                vm(previous, command, args.disposable, directory)
+        else:
+            print("Actualización: reinstalación de la misma versión; no acredita cambio de versión.", flush=True)
+            vm(directory, command, args.disposable, None)

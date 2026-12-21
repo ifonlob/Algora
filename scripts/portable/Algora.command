@@ -35,7 +35,7 @@ if [[ ! -x $lima ]]; then
     verify "$tmp/lima.tgz" '@LIMA@'
     tar -xzf "$tmp/lima.tgz" -C "$base"
 fi
-if [[ $action == stop ]]; then exec "$lima" stop algora; fi
+if [[ $action == stop ]]; then exec "$lima" stop --yes algora; fi
 if [[ ! -e $LIMA_HOME/algora/lima.yaml ]]; then
     [[ $action == install ]] || die "Primero instala Algora."
     "$lima" start --tty=false --mount-none --name=algora ./debian.yaml
@@ -48,7 +48,7 @@ if [[ $action == install || $action == update ]]; then
         guest bash -ec 'd=$(mktemp -d); trap "rm -rf -- $d" EXIT; cd "$d"; tar -xf -; bash install.sh'
 elif [[ $action == uninstall ]]; then
     guest /opt/algora/control uninstall
-    exec "$lima" stop algora
+    exec "$lima" stop --yes algora
 fi
 if [[ $action == start ]]; then guest /opt/algora/control start; fi
 generation=$(guest /opt/algora/control generation)

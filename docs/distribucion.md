@@ -11,10 +11,10 @@ Java con JDK 17 y `--release 7`, y C/C++ con GCC de Debian.
 |---|---|---|---|
 | Ubuntu 25.10 x86-64 | linux-x86_64 | Aplicación y motores nativos, web del ZIP | VM local: equipo sin KVM |
 | Ubuntu 24.04 x86-64 | linux-x86_64 | **VM Debian 13 real en KVM**: instalación, editor, navegación, depurador, aislamiento/perfiles/cancelación en el invitado, parada, actualización y desinstalación ([ejecución](https://github.com/ifonlob/Algora/actions/runs/50832514230/job/156883568598)) | — |
-| Ubuntu 24.04 ARM64 | linux-aarch64 | Lanzador y web sintética en CI | Paridad en KVM (invitado ARM64) |
-| Windows 11 x64 y ARM64 | windows-x64, windows-arm64 | Web sintética en Windows Server 2025 x64 solamente | Ambos equipos con WSL 2 |
+| Ubuntu 24.04 ARM64 | linux-aarch64 | Lanzador y web sintética en CI | El runner alojado no expuso `/dev/kvm`; falta un invitado ARM64 operativo |
+| Windows 11 x64 y ARM64 | windows-x64, windows-arm64 | Web sintética en Windows Server 2025 x64. `windows-11-arm` arrancó Windows 11 Enterprise ARM64, build 26200, pero no confirmó WSL 2 | Ambos equipos con WSL 2 |
 | macOS Intel y Apple Silicon | macos-x86_64, macos-arm64 | Lanzador y web sintética (Chromium) en ambos perfiles de CI | VM Lima en ambos equipos |
-| Debian, Fedora y Arch | linux-x86_64, linux-aarch64 | Empaquetado | Instalación y ejecución en cada anfitrión |
+| Debian, Fedora, Arch y Pop!_OS | linux-x86_64, linux-aarch64 | Empaquetado | Instalación y ejecución en cada anfitrión y arquitectura disponible |
 
 Referencias: [CI inicial](https://github.com/ifonlob/Algora/actions/runs/50672615188)
 y [distribución inicial](https://github.com/ifonlob/Algora/actions/runs/50672615204).
@@ -23,6 +23,77 @@ funcionen. Debian como invitado acredita el invitado en KVM x86-64, no Debian
 como anfitrión ni la arquitectura ARM64. En la VM verificada, el perfil C++
 requería montar las cabeceras UAPI del kernel (`/usr/lib/linux`): en Debian,
 `/usr/include/x86_64-linux-gnu/asm/types.h` enlaza a esa ruta.
+
+### Reproducir la certificación en equipos dedicados
+
+Usa una cuenta nueva en un equipo o VM desechable y el commit exacto indicado
+por la PR. No debe existir `~/.algora` ni la distribución `Algora-Debian-1`;
+el puerto de loopback 18741 debe estar libre. Descarga `algora-distribucion`
+del workflow del commit y verifica ambos manifiestos. Se necesita Python
+3.12+, `tar` y los requisitos de `LEEME.txt`. El arnés comprueba el SHA-256
+antes de extraer el ZIP en una ruta con espacios y Unicode.
+
+| Sistema que se quiere acreditar | Requisito que debe verificarse en el equipo |
+|---|---|
+| Windows 11 x64 y ARM64 | Anotar edición, build, arquitectura y `wsl --version`; comprobar WSL 2 funcionando. En VM requiere virtualización anidada del proveedor, no solo el binario `wsl.exe`. Confirmar `wsl --list --verbose` durante la prueba y que la aplicación responde tras salir del lanzador. |
+| macOS Intel y Apple Silicon | Anotar `sw_vers`, `uname -m`, `sysctl kern.hv_support` y ejecutar el ZIP de la CPU real. Para Apple Silicon usar un Mac físico o un Mac dedicado con acceso real a Virtualization.framework. |
+| Debian, Fedora, Arch, Ubuntu y Pop!_OS | Anotar `/etc/os-release`, `uname -m` y `uname -r`. Instalar QEMU de la arquitectura nativa y su firmware UEFI, comprobar lectura/escritura de `/dev/kvm` como el usuario que ejecutará el lanzador. Un contenedor de esa distribución no sustituye al anfitrión. |
+| Invitado Linux ARM64 | Ejecutar en ARM64 con hipervisor funcional. El arnés registra las versiones de Debian y de las herramientas dentro del invitado y exige que `uname -m` sea `aarch64`. |
+
+```text
+python scripts/ci/candidate.py vm --disposable --folder entrega/candidatos --frozen
+python scripts/ci/candidate.py vm --disposable --upgrade-from entrega-anterior/candidatos --folder entrega/candidatos --frozen
+```
+
+Los dos comandos son escenarios alternativos: usa una cuenta/equipo nuevo
+para cada uno. Con `--upgrade-from` se exige un ZIP anterior con contenido
+distinto. El arnés instala desde cero, usa los servicios reales, verifica
+compilación y ejecución Java/C/C++, depuración JDI/GDB, aislamiento, cuotas y
+cancelación. Comprueba tres borradores con Unicode y CRLF, cierre del puerto
+al parar, reanudación, actualización y conservación del cuaderno al
+reinstalar tras desinstalar. Guarda la salida, el SHA-256 del ZIP y el commit.
+En la actualización entre versiones conserva ambos artefactos, registra el
+contenido de `readlink /opt/algora/current` antes y después y verifica el
+historial con datos sintéticos. La reinstalación del mismo ZIP no acredita
+migraciones o recuperación de una actualización fallida.
+
+`--frozen` reejecuta las diez suites contra el backend del invitado y exige
+las huellas de las 2.078 observaciones de #105 en
+`scripts/ci/editor-105-fingerprints.json`. Las huellas se derivaron de los
+informes comprobados con `verified-27eedf4.sha256`; excluyen solo la duración
+de respuestas. No se regeneran a partir del candidato. Si alguna suite
+difiere, conserva el informe y la versión de clangd/JDK/GCC: ni el éxito de
+las sondas cortas ni un puerto disponible bastan para declarar paridad.
+
+En un equipo designado para certificar, complementa el arnés con:
+
+- Una sesión real por lenguaje desde el navegador: autocompletado, firmas,
+  Hover, diagnósticos, Quick Fixes, navegación, renombrado, reglas del juez y
+  depurador con breakpoint, inspección, paso y continuación. Compila y ejecuta
+  un ejercicio con entradas y salidas Unicode y código con CRLF.
+- Registra una sesión con observación adaptativa y resultado oficial, conserva
+  la exportación y verifica la persistencia tras reiniciar y tras actualizar.
+  En un segundo invitado desechable, provoca un arranque fallido con un paquete
+  de prueba distinto y comprueba la recuperación de versión y datos. Conserva
+  los registros y clasifica cualquier divergencia como pendiente.
+
+GitHub solo ofrece [estas imágenes estándar](https://docs.github.com/en/actions/reference/runners/github-hosted-runners):
+Windows x64 es Windows Server; existe `windows-11-arm` pero la capacidad
+WSL 2 se comprueba por separado. GitHub documenta que macOS arm64 alojado no
+admite virtualización anidada. En Linux ARM64, el job debe tener `/dev/kvm`;
+si el paso de instalación se omite, el job verde acredita solo esa detección.
+No hay runners propios registrados en el repositorio. La alternativa es
+ejecutar el arnés manualmente o registrar runners efímeros dedicados por
+sistema/arquitectura (Windows 11 y Mac físicos o máquinas dedicadas,
+y Linux con KVM). En un repositorio público, ejecuta únicamente revisiones
+ya revisadas en dichos equipos; no les asignes automáticamente PR ajenas.
+Docker no reproduce el hipervisor ni el SO anfitrión; QEMU sin aceleración
+serviría para diagnosticar un invitado, sin acreditar el lanzador soportado
+ni las cuotas y tiempos de la configuración KVM.
+
+Primeras sondas alojadas: [Ubuntu ARM64 sin KVM](https://github.com/ifonlob/Algora/actions/runs/50838068182/job/156902928172),
+[macOS Apple Silicon sin hipervisor](https://github.com/ifonlob/Algora/actions/runs/50838068182/job/156902928239)
+y [Windows 11 ARM64 sin confirmación de WSL](https://github.com/ifonlob/Algora/actions/runs/50838068182/job/156902928268).
 
 ### Instalación experimental y recuperación
 

@@ -150,8 +150,8 @@ jobs:
                 echo 'Sin hipervisor disponible en este runner macOS: Lima no se ejecutó.' | tee -a "$GITHUB_STEP_SUMMARY"
               fi ;;
             Windows)
-              powershell -NoProfile -Command 'Get-CimInstance Win32_OperatingSystem | Select-Object Caption,BuildNumber,OSArchitecture; Get-CimInstance Win32_Processor | Select-Object VirtualizationFirmwareEnabled,SecondLevelAddressTranslationExtensions'
-              if powershell -NoProfile -Command '$p=Get-CimInstance Win32_Processor; if (!$p.VirtualizationFirmwareEnabled -or !$p.SecondLevelAddressTranslationExtensions) { exit 1 }; wsl.exe --status; exit $LASTEXITCODE'; then
+              powershell -NoProfile -Command 'Get-CimInstance Win32_OperatingSystem | Select-Object Caption,BuildNumber,OSArchitecture | Format-List; Get-CimInstance Win32_Processor | Select-Object VirtualizationFirmwareEnabled,SecondLevelAddressTranslationExtensions | Format-List; Get-WindowsOptionalFeature -Online -FeatureName VirtualMachinePlatform | Select-Object FeatureName,State'
+              if powershell -NoProfile -Command 'wsl.exe --status; $status=$LASTEXITCODE; Write-Host "WSL status exit: $status"; $feature=Get-WindowsOptionalFeature -Online -FeatureName VirtualMachinePlatform; if ($status -ne 0 -or $feature.State -ne "Enabled") { exit 1 }'; then
                 echo 'ready=true' >> "$GITHUB_OUTPUT"
               else
                 echo 'No se confirmó virtualización y WSL en Windows 11 ARM64: no se ejecutó la instalación.' | tee -a "$GITHUB_STEP_SUMMARY"
@@ -170,4 +170,4 @@ jobs:
       - name: Instalar y comprobar con motores reales
         if: steps.hypervisor.outputs.ready == 'true'
         shell: bash
-        run: python scripts/ci/candidate.py vm
+        run: python scripts/ci/candidate.py vm --frozen

@@ -13,7 +13,8 @@ Java con JDK 17 y `--release 7`, y C/C++ con GCC de Debian.
 | Ubuntu 24.04 x86-64 | linux-x86_64 | **VM Debian 13 real en KVM**: instalación, editor, navegación, depurador, aislamiento/perfiles/cancelación en el invitado, parada, actualización y desinstalación ([ejecución](https://github.com/ifonlob/Algora/actions/runs/50832514230/job/156883568598)) | — |
 | Ubuntu 24.04 ARM64 | linux-aarch64 | Lanzador y web sintética en CI | El runner alojado no expuso `/dev/kvm`; falta un invitado ARM64 operativo |
 | Windows 11 x64 y ARM64 | windows-x64, windows-arm64 | Web sintética en Windows Server 2025 x64. `windows-11-arm` arrancó Windows 11 Enterprise ARM64, build 26200, pero no confirmó WSL 2 | Ambos equipos con WSL 2 |
-| macOS Intel y Apple Silicon | macos-x86_64, macos-arm64 | Lanzador y web sintética (Chromium) en ambos perfiles de CI | VM Lima en ambos equipos |
+| macOS Intel | macos-x86_64 | Lima arrancó Debian 13, instaló el candidato y abrió los tres perfiles. La sonda semántica Java devolvió HTTP 503 por timeout | Suite real completa en un Mac con capacidad suficiente |
+| macOS Apple Silicon | macos-arm64 | Lanzador y web sintética (Chromium); el runner alojado no expuso el hipervisor | VM Lima en un Mac con virtualización |
 | Debian, Fedora, Arch y Pop!_OS | linux-x86_64, linux-aarch64 | Empaquetado | Instalación y ejecución en cada anfitrión y arquitectura disponible |
 
 Referencias: [CI inicial](https://github.com/ifonlob/Algora/actions/runs/50672615188)
@@ -64,6 +65,8 @@ informes comprobados con `verified-27eedf4.sha256`; excluyen solo la duración
 de respuestas. No se regeneran a partir del candidato. Si alguna suite
 difiere, conserva el informe y la versión de clangd/JDK/GCC: ni el éxito de
 las sondas cortas ni un puerto disponible bastan para declarar paridad.
+Los informes se guardan en `evidencia-candidato` (o en `--reports`), y en CI
+se adjuntan por anfitrión.
 
 En un equipo designado para certificar, complementa el arnés con:
 
@@ -94,6 +97,8 @@ ni las cuotas y tiempos de la configuración KVM.
 Primeras sondas alojadas: [Ubuntu ARM64 sin KVM](https://github.com/ifonlob/Algora/actions/runs/50838068182/job/156902928172),
 [macOS Apple Silicon sin hipervisor](https://github.com/ifonlob/Algora/actions/runs/50838068182/job/156902928239)
 y [Windows 11 ARM64 sin confirmación de WSL](https://github.com/ifonlob/Algora/actions/runs/50838068182/job/156902928268).
+En [macOS Intel](https://github.com/ifonlob/Algora/actions/runs/50838068182/job/156902928037)
+no se ampliaron los plazos del runner para dar por válida la respuesta Java.
 
 ### Instalación experimental y recuperación
 

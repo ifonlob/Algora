@@ -171,3 +171,10 @@ jobs:
         if: steps.hypervisor.outputs.ready == 'true'
         shell: bash
         run: python scripts/ci/candidate.py vm --frozen
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always() && steps.hypervisor.outputs.ready == 'true'
+        with:
+          name: corpus-${{ matrix.os }}
+          path: evidencia-candidato/frozen/
+          if-no-files-found: ignore
+          retention-days: 7

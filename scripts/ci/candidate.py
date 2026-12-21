@@ -59,7 +59,7 @@ def browser(dest, launch):
             server.shutdown()
 
 
-def vm(dest, launch, disposable, upgrade_dest, frozen):
+def vm(dest, launch, disposable, upgrade_dest, reports):
     hosted = os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
     if not hosted and not disposable:
         raise SystemExit("Use --disposable only on a fresh machine/account dedicated to certification")
@@ -167,21 +167,24 @@ def vm(dest, launch, disposable, upgrade_dest, frozen):
         assert request("workspace")["generation"] == generation and request("backup")["tables"]["draft"] == before
         print("Desinstalación: puerto cerrado; reinstalación conserva el cuaderno.", flush=True)
         parity = 0
-        if frozen:
-            with tempfile.TemporaryFile() as tests:
+        if reports:
+            reports.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryFile() as tests, (reports / "frozen.tar").open("xb") as results:
                 subprocess.run(["tar", "-cf", "-", "scripts/ci"], stdout=tests, check=True)
                 tests.seek(0)
                 parity = subprocess.run([*guest, "bash", "-ec", """
                     dir=$(mktemp -d)
-                    trap 'rm -rf -- "$dir"' EXIT
+                    trap 'tar -cf - -C "$dir/results" .; rm -rf -- "$dir"' EXIT
                     cd "$dir"
                     tar -xf -
                     chmod 755 "$dir"
                     install -d -o algora results
                     runuser -u algora -- env LANG=C.UTF-8 RETOLAB_SANDBOX_JDK=/opt/algora/jdk \\
                       python3 scripts/ci/compare_editor.py --portable-guest --port 18741 \\
-                      --fingerprints scripts/ci/editor-105-fingerprints.json --output results/frozen
-                """], env=env, stdin=tests).returncode
+                      --fingerprints scripts/ci/editor-105-fingerprints.json --output results/frozen >&2
+                """], env=env, stdin=tests, stdout=results).returncode
+            with tarfile.open(reports / "frozen.tar") as archive:
+                archive.extractall(reports, filter="data")
         control("uninstall", upgrade_dest or dest)
         offline()
         if parity:
@@ -212,7 +215,10 @@ if __name__ == "__main__":
     parser.add_argument("--disposable", action="store_true", help="Confirm a fresh dedicated test host/account")
     parser.add_argument("--upgrade-from", type=Path, help="Candidate folder to install before updating to --folder")
     parser.add_argument("--frozen", action="store_true", help="Require exact parity of the 2,078 observations in the guest")
+    parser.add_argument("--reports", type=Path, default=Path("evidencia-candidato"),
+                        help="Directory for synthetic corpus reports when using --frozen")
     args = parser.parse_args()
+    reports = args.reports if args.frozen else None
     with tempfile.TemporaryDirectory(prefix="Algora edición ñ ") as work:
         directory = Path(work)
         command = extract(args.folder, directory)
@@ -224,7 +230,7 @@ if __name__ == "__main__":
                 extract(args.upgrade_from, previous)
                 if (previous / "algora.tar.gz").read_bytes() == (directory / "algora.tar.gz").read_bytes():
                     parser.error("--upgrade-from must contain a distinct package")
-                vm(previous, command, args.disposable, directory, args.frozen)
+                vm(previous, command, args.disposable, directory, reports)
         else:
             print("Actualización: reinstalación de la misma versión; no acredita cambio de versión.", flush=True)
-            vm(directory, command, args.disposable, None, args.frozen)
+            vm(directory, command, args.disposable, None, reports)

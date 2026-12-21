@@ -71,6 +71,11 @@ def vm(dest, launch):
             return json.load(response)
 
     def control(action):
+        # La ACL sobre /dev/kvm del runner alojado puede no persistir toda la
+        # ejecución; se reaplica antes de cada acción en este host efímero.
+        if not os.access("/dev/kvm", os.R_OK | os.W_OK):
+            subprocess.run(["sudo", "setfacl", "-m", f"u:{os.environ.get('USER', 'runner')}:rw", "/dev/kvm"],
+                           check=False)
         subprocess.run([*launch, action], cwd=dest, check=True, env=env)
 
     guest = [lima, "shell", "--workdir", "/", "algora", "sudo", "-n"]

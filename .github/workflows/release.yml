@@ -130,5 +130,6 @@ jobs:
           sudo apt-get "${sources[@]}" update -qq
           sudo apt-get "${sources[@]}" install -y --no-install-recommends qemu-system-x86 qemu-utils ovmf acl
           sudo setfacl -m "u:$(id -un):rw" /dev/kvm
+          sudo chmod 666 /dev/kvm
       - name: Instalar y comprobar con motores reales
         run: python3 scripts/ci/candidate.py vm

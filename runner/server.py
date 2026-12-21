@@ -168,24 +168,23 @@ class Sandbox:
             raise ValueError("Versión de GCC no reconocida.")
         major = version.split(".")[0]
         mounts = ["--setenv", "PATH", "/usr/bin:/bin"]
-        for path in (binary, "/usr/bin/as", "/usr/bin/ld", "/usr/include", str(self.lib),
+        for path in (binary, "/usr/bin/as", "/usr/bin/ld", str(self.lib),
                      f"/usr/lib/gcc/{self.triplet}/{major}"):
             mounts.extend(("--ro-bind", path, path))
         # Debian y Ubuntu pueden instalar los programas internos separados de las bibliotecas de GCC.
         programs = f"/usr/libexec/gcc/{self.triplet}/{major}"
         mounts.extend(("--ro-bind-try", programs, programs))
-        # En Debian, <asm/types.h> (vía <linux/types.h>) solo se encuentra en el
-        # directorio multiarch de cabeceras; se monta explícitamente tras /usr/include.
-        multiarch_include = Path("/usr/include") / self.triplet
-        if multiarch_include.is_dir():
-            mounts.extend(("--ro-bind", str(multiarch_include), str(multiarch_include)))
-        # En Debian, asm/*.h enlaza a las cabeceras UAPI de /usr/lib/linux.
-        kernel_headers = Path("/usr/lib/linux")
-        if kernel_headers.is_dir():
-            mounts.extend(("--ro-bind", str(kernel_headers), str(kernel_headers)))
         library = " -lm" if language == "C" else ""
         return (f"{driver} {version} · -std={standard} -O2{library} "
-                f"· aproximada (versión oficial no publicada)"), mounts
+                f"· aproximada (versión oficial no publicada)"), mounts + self.native_headers()
+
+    def native_headers(self):
+        mounts = ["--ro-bind", "/usr/include", "/usr/include"]
+        # Debian's multiarch asm/*.h headers link to the Linux UAPI tree.
+        for path in (Path("/usr/include") / self.triplet, Path("/usr/lib/linux/uapi")):
+            if path.is_dir():
+                mounts.extend(("--ro-bind", str(path), str(path)))
+        return mounts
 
     def verify(self):
         for language, code in PROBES.items():

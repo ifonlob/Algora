@@ -803,7 +803,7 @@ class EditorAnalysis:
             command += [
                 "--ro-bind", str(self.clangd / "bin/clangd"), "/tool/bin/clangd",
                 "--ro-bind", str(resources[0]), "/tool/resource/include",
-                "--ro-bind", "/usr/include", "/usr/include",
+                *self.sandbox.native_headers(),
                 "--ro-bind", f"/usr/lib/gcc/{self.sandbox.triplet}", f"/usr/lib/gcc/{self.sandbox.triplet}",
                 "--remount-ro", "/", "--", "/tool/bin/clangd", "-j=1",
                 "--resource-dir=/tool/resource", "--enable-config=false", "--background-index=false",

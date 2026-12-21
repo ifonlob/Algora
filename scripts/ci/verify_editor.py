@@ -61,6 +61,8 @@ def main():
     assert analyze("CPP", "completion", "void f(){ std::| }"), "std:: vacío en frío"
     completion("CPP", "#include <vec|", "vector>")
     completion("CPP", "#include <opti|", excluded="optional>")
+    headers = analyze("CPP", "diagnostics", "#include <linux/types.h>\n__u32 value = 0;|")
+    assert not [item for item in headers if item["severity"] == "error"], headers
     for header, prefix, excluded in (
         ("memory", "make_uni", "make_unique"), ("numeric", "gc", "gcd"),
         ("optional", "opt", "optional"), ("ranges", "ran", "ranges"),

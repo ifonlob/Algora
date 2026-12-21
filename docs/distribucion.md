@@ -70,6 +70,9 @@ difiere, conserva el informe y la versión de clangd/JDK/GCC: ni el éxito de
 las sondas cortas ni un puerto disponible bastan para declarar paridad.
 Los informes se guardan en `evidencia-candidato` (o en `--reports`), y en CI
 se adjuntan por anfitrión.
+Durante esa prueba, el invitado desechable crea un enlace temporal desde la
+ruta fija del evaluador histórico al JDK 17 nativo del invitado. El evaluador
+conserva su hash; el enlace se retira al terminar.
 
 En un equipo designado para certificar, complementa el arnés con:
 

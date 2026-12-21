@@ -201,12 +201,15 @@ def vm(dest, launch, disposable, upgrade_dest, reports):
                 tests.seek(0)
                 parity = subprocess.run([*guest, "bash", "-ec", """
                     dir=$(mktemp -d)
-                    trap 'tar -cf - -C "$dir/results" .; rm -rf -- "$dir"' EXIT
+                    legacy=/usr/lib/jvm/java-17-openjdk-amd64
+                    if [[ -e "$legacy" || -L "$legacy" ]]; then exit 2; fi
+                    ln -s /opt/algora/jdk "$legacy"
+                    trap 'tar -cf - -C "$dir/results" .; rm -- "$legacy"; rm -rf -- "$dir"' EXIT
                     cd "$dir"
                     tar -xf -
                     chmod 755 "$dir"
                     install -d -o algora results
-                    runuser -u algora -- env LANG=C.UTF-8 RETOLAB_SANDBOX_JDK=/opt/algora/jdk \\
+                    runuser -u algora -- env LANG=C.UTF-8 \\
                       python3 scripts/ci/compare_editor.py --portable-guest --port 18741 \\
                       --fingerprints scripts/ci/editor-105-fingerprints.json --output results/frozen >&2
                 """], env=env, stdin=tests, stdout=results).returncode

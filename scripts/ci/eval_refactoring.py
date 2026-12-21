@@ -8,7 +8,6 @@ with «...».  The response is never used to build the expected candidate.
 import argparse
 import hashlib
 import json
-import os
 from pathlib import Path
 import re
 import subprocess
@@ -78,9 +77,10 @@ def compile_run(language, code):
         if language == "JAVA":
             source = path / "Main.java"
             source.write_text(code)
-            jdk = Path(os.environ.get("RETOLAB_SANDBOX_JDK", "/usr/lib/jvm/java-17-openjdk-amd64"))
-            subprocess.run([jdk / "bin/javac", str(source)], check=True, capture_output=True, timeout=20)
-            result = subprocess.run([jdk / "bin/java", "-cp", directory, "Main"], capture_output=True, timeout=10)
+            javac = "/usr/lib/jvm/java-17-openjdk-amd64/bin/javac"
+            java = "/usr/lib/jvm/java-17-openjdk-amd64/bin/java"
+            subprocess.run([javac, str(source)], check=True, capture_output=True, timeout=20)
+            result = subprocess.run([java, "-cp", directory, "Main"], capture_output=True, timeout=10)
         elif language == "C":
             source = path / "solution.c"
             source.write_text(code)

@@ -7,18 +7,22 @@ estable. El candidato añade los nueve servicios del editor enumerados en el
 CHANGELOG. La compatibilidad con el juez es aproximada: el invitado compila
 Java con JDK 17 y `--release 7`, y C/C++ con GCC de Debian.
 
-| Anfitrión | Paquete ZIP | Evidencia inicial | Pendiente |
+| Anfitrión | Paquete ZIP | Evidencia | Pendiente |
 |---|---|---|---|
-| Ubuntu 25.10 x86-64 | linux-x86_64 | Aplicación y motores nativos, web del ZIP | VM: equipo sin KVM |
-| Ubuntu 24.04 x86-64 y ARM64 | linux-x86_64, linux-aarch64 | Lanzador y web sintética en CI | Paridad en KVM |
+| Ubuntu 25.10 x86-64 | linux-x86_64 | Aplicación y motores nativos, web del ZIP | VM local: equipo sin KVM |
+| Ubuntu 24.04 x86-64 | linux-x86_64 | **VM Debian 13 real en KVM**: instalación, editor, navegación, depurador, aislamiento/perfiles/cancelación en el invitado, parada, actualización y desinstalación ([ejecución](https://github.com/ifonlob/Algora/actions/runs/50832514230/job/156883568598)) | — |
+| Ubuntu 24.04 ARM64 | linux-aarch64 | Lanzador y web sintética en CI | Paridad en KVM (invitado ARM64) |
 | Windows 11 x64 y ARM64 | windows-x64, windows-arm64 | Web sintética en Windows Server 2025 x64 solamente | Ambos equipos con WSL 2 |
-| macOS Intel y Apple Silicon | macos-x86_64, macos-arm64 | Empaquetado | Web y VM en ambos equipos |
+| macOS Intel y Apple Silicon | macos-x86_64, macos-arm64 | Lanzador y web sintética (Chromium) en ambos perfiles de CI | VM Lima en ambos equipos |
 | Debian, Fedora y Arch | linux-x86_64, linux-aarch64 | Empaquetado | Instalación y ejecución en cada anfitrión |
 
 Referencias: [CI inicial](https://github.com/ifonlob/Algora/actions/runs/50672615188)
 y [distribución inicial](https://github.com/ifonlob/Algora/actions/runs/50672615204).
 `doctor` y Chromium con respuestas simuladas no demuestran que los compiladores
-funcionen. Debian como invitado tampoco acredita Debian como anfitrión.
+funcionen. Debian como invitado acredita el invitado en KVM x86-64, no Debian
+como anfitrión ni la arquitectura ARM64. En la VM verificada, el perfil C++
+requería montar las cabeceras UAPI del kernel (`/usr/lib/linux`): en Debian,
+`/usr/include/x86_64-linux-gnu/asm/types.h` enlaza a esa ruta.
 
 ### Instalación experimental y recuperación
 

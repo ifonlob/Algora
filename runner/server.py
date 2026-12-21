@@ -187,7 +187,8 @@ class Sandbox:
                     raise ValueError(f"{probe['outcome']}: {probe['stderr']}")
                 self.profiles[language] = self.profile(language, compiler)
             except (OSError, ValueError, subprocess.SubprocessError) as error:
-                LOG.warning("perfil=%s estado=NO_DISPONIBLE causa=%s", language, type(error).__name__)
+                LOG.warning("perfil=%s estado=NO_DISPONIBLE causa=%s detalle=%s",
+                            language, type(error).__name__, str(error).replace("\n", " ")[:400])
 
     def command(self, work, unit, language, *, debug=False):
         mounts = self.mounts[language]

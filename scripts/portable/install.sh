@@ -35,12 +35,22 @@ loginctl enable-linger algora
 systemctl start "user@$uid.service" postgresql@17-main.service
 if [[ ! -f /etc/algora.env ]]; then
     password=$(python3 -c 'import secrets; print(secrets.token_hex(32))')
+    (umask 077; printf 'RETOLAB_DB_PASSWORD=%s\nRETOLAB_LOAD_SAMPLES=true\n' "$password" > /etc/algora.env.new)
+    mv /etc/algora.env.new /etc/algora.env
+fi
+if [[ ! -f $base/db-ready ]]; then
+    password=$(sed -n 's/^RETOLAB_DB_PASSWORD=//p' /etc/algora.env)
+    [[ $password =~ ^[0-9a-f]{64}$ ]]
     (cd / && runuser -u postgres -- psql -X -v ON_ERROR_STOP=1 <<SQL
-CREATE ROLE algora LOGIN PASSWORD '$password';
-CREATE DATABASE algora OWNER algora;
+SELECT 'CREATE ROLE algora LOGIN PASSWORD ''$password''' WHERE NOT EXISTS
+  (SELECT FROM pg_roles WHERE rolname='algora') \gexec
+SELECT 'CREATE DATABASE algora OWNER algora' WHERE NOT EXISTS
+  (SELECT FROM pg_database WHERE datname='algora') \gexec
 SQL
     )
-    (umask 077; printf 'RETOLAB_DB_PASSWORD=%s\nRETOLAB_LOAD_SAMPLES=true\n' "$password" > /etc/algora.env)
+    [[ $(PGPASSWORD="$password" psql -X -h 127.0.0.1 -U algora -d algora -Atc \
+        "select pg_get_userbyid(datdba) from pg_database where datname=current_database()") == algora ]]
+    touch "$base/db-ready"
 fi
 if [[ ! -d $base/$jdk ]]; then
     curl --proto '=https' --proto-redir '=https' -fLsS -o jdk.tar.gz \
@@ -55,15 +65,40 @@ tar -xzf algora.tar.gz --no-same-owner --strip-components=1 -C app
 (cd app && sha256sum -c --strict SHA256SUMS >/dev/null)
 chmod -R a+rX app
 if [[ ! -d $base/$sha ]]; then mv app "$base/$sha"; fi
+unit=/etc/systemd/system/algora.service
+rollback() {
+    local status=$?
+    trap - EXIT
+    systemctl stop algora.service || true
+    ln -sfn "$prior" "$base/current"
+    ln -sfn "$prior_jdk" "$base/jdk"
+    install -m 755 old-control "$base/control"
+    install -m 644 old-unit "$unit"
+    systemctl daemon-reload
+    "$base/control" start
+    echo "No se pudo actualizar; se recuperó la instalación anterior." >&2
+    exit "$status"
+}
 if [[ -L $base/current ]]; then
+    prior=$(readlink "$base/current")
+    prior_jdk=$(readlink "$base/jdk")
+    [[ $prior =~ ^[a-f0-9]{64}$ && $prior_jdk =~ ^[a-f0-9]{64}$ ]]
+    cp "$base/control" old-control
+    cp "$unit" old-unit
+    trap rollback EXIT
     systemctl stop algora.service
-    (umask 077; cd / && runuser -u postgres -- pg_dump -Fc algora > "$base/backup-$(date +%s%N).dump")
-    ln -sfn "$(readlink "$base/current")" "$base/previous"
+    if [[ $prior != "$sha" ]]; then
+        backup="$base/backup-$(date +%s%N).dump"
+        (umask 077; cd / && runuser -u postgres -- pg_dump -Fc algora > "$backup.part")
+        pg_restore --list "$backup.part" >/dev/null
+        mv "$backup.part" "$backup"
+        ln -sfn "$prior" "$base/previous"
+    fi
 fi
 ln -sfn "$sha" "$base/current"
 ln -sfn "$jdk" "$base/jdk"
 install -m 755 run.sh "$base/control"
-cat >/etc/systemd/system/algora.service <<EOF
+cat >"$unit" <<EOF
 [Unit]
 After=postgresql@17-main.service user@$uid.service
 Requires=postgresql@17-main.service user@$uid.service
@@ -79,3 +114,5 @@ UMask=0077
 NoNewPrivileges=true
 EOF
 systemctl daemon-reload
+"$base/control" start
+trap - EXIT

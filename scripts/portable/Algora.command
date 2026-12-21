@@ -50,8 +50,11 @@ elif [[ $action == uninstall ]]; then
     guest /opt/algora/control uninstall
     exec "$lima" stop algora
 fi
-guest /opt/algora/control start
-curl --noproxy '*' -fsS --retry 20 --retry-connrefused -o /dev/null http://127.0.0.1:18741/api/v1/workspace
+if [[ $action == start ]]; then guest /opt/algora/control start; fi
+generation=$(guest /opt/algora/control generation)
+[[ $generation =~ ^[0-9a-f-]{36}$ ]] || die 'Generación no válida.'
+workspace=$(curl --noproxy '*' -fsS --max-time 10 --retry 5 --retry-connrefused http://127.0.0.1:18741/api/v1/workspace)
+[[ $workspace == *"\"generation\":\"$generation\""* ]] || die 'El puerto 18741 pertenece a otra instancia.'
 echo 'Abre http://127.0.0.1:18741'
 if [[ $system == Darwin ]]; then open http://127.0.0.1:18741
 elif [[ -n ${DISPLAY:-}${WAYLAND_DISPLAY:-} ]]; then xdg-open http://127.0.0.1:18741; fi

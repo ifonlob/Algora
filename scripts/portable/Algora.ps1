@@ -52,7 +52,11 @@ if ($Action -eq 'install' -or $Action -eq 'update') {
     $target.WaitForExit()
     if ($source.ExitCode -or $target.ExitCode) { throw 'Falló la instalación en Debian.' }
 }
-Invoke-Wsl -d $name -u root --cd / --exec /opt/algora/control start
+if ($Action -eq 'start') { Invoke-Wsl -d $name -u root --cd / --exec /opt/algora/control start }
+$generation = Invoke-Wsl -d $name -u root --cd / --exec /opt/algora/control generation
 $url = 'http://127.0.0.1:18741'
-Invoke-RestMethod "$url/api/v1/workspace" -TimeoutSec 10 | Out-Null
+$workspace = Invoke-RestMethod "$url/api/v1/workspace" -TimeoutSec 10
+if (!$generation -or $workspace.generation -ne $generation.Trim()) { throw 'El puerto 18741 pertenece a otra instancia.' }
+# WSL may shut down when the last client exits, even with systemd services.
+Start-Process -FilePath $wsl -WindowStyle Hidden -ArgumentList "-d $name -u algora --cd / --exec flock -n /var/lib/algora/session.lock sleep infinity"
 Start-Process $url

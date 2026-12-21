@@ -39,9 +39,10 @@ export LANG=C.UTF-8 RETOLAB_API_PORT=18741 RETOLAB_RUNNER_PORT=18742 RETOLAB_DB_
 export RETOLAB_JDBC_URL=jdbc:postgresql://127.0.0.1:5432/algora
 export RETOLAB_RUNNER_TOKEN
 RETOLAB_RUNNER_TOKEN=$(python3 -c 'import secrets; print(secrets.token_hex(32))')
+[[ -x $RETOLAB_CLANGD_HOME/bin/clangd ]]
 env -i PATH=/usr/bin:/bin XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" DBUS_SESSION_BUS_ADDRESS="$DBUS_SESSION_BUS_ADDRESS" \
     RETOLAB_RUNNER_PORT="$RETOLAB_RUNNER_PORT" RETOLAB_RUNNER_TOKEN="$RETOLAB_RUNNER_TOKEN" \
-    RETOLAB_SANDBOX_JDK=/opt/algora/jdk RETOLAB_CLANGD_HOME=/usr/lib/llvm-19 \
+    RETOLAB_SANDBOX_JDK=/opt/algora/jdk RETOLAB_CLANGD_HOME="$RETOLAB_CLANGD_HOME" \
     RETOLAB_RUNNER_LOG=/var/lib/algora/runner.log python3 runner/server.py &
 runner=$!
 LOGGING_FILE_NAME=/var/lib/algora/backend.log java -jar backend/algora.jar \

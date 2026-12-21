@@ -148,8 +148,10 @@ tareas; ambos con una CPU y sin swap. Una ABI desconocida debe fallar.
 Los ZIP se construyen determinísticamente a partir del mismo tarball con
 `python3 scripts/portable/package.py ARCHIVO.tar.gz DESTINO_NUEVO`.
 Dos compilaciones de `cf78036` dieron los mismos siete SHA-256. Esto no fija
-el estado futuro de APT ni de la distribución descargada por WSL. El invitado
-usa clangd 19; las métricas locales con clangd 20.1.8 no son extrapolables.
+el estado futuro de APT ni de la distribución descargada por WSL. El primer
+invitado usó clangd 19. El candidato x86-64 comprueba el SHA-256 del ZIP
+oficial clangd 20.1.8 usado en #105; ARM64 conserva clangd 19 de Debian
+hasta acreditar su variante. Las métricas locales no se extrapolan a la VM.
 
 ### Medidas locales del candidato inicial
 

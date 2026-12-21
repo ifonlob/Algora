@@ -24,8 +24,13 @@ fi
 export DEBIAN_FRONTEND=noninteractive
 umask 022
 apt-get update
+if [[ $arch == x64 ]]; then
+    clangd_packages=(unzip)
+else
+    clangd_packages=(clangd-19 libclang-common-19-dev)
+fi
 apt-get install -y --no-install-recommends ca-certificates curl python3 bubblewrap dbus-user-session \
-    openjdk-21-jre-headless build-essential gdb clangd-19 libclang-common-19-dev postgresql-17
+    openjdk-21-jre-headless build-essential gdb postgresql-17 "${clangd_packages[@]}"
 if ! id algora >/dev/null 2>&1; then
     useradd --create-home --home-dir /var/lib/algora --shell /bin/bash algora
 fi
@@ -59,6 +64,19 @@ if [[ ! -d $base/$jdk ]]; then
     mkdir jdk
     tar -xzf jdk.tar.gz --no-same-owner --strip-components=1 -C jdk
     mv jdk "$base/$jdk"
+fi
+clangd=98493005e2c7532e69827987d909c46295e2ee997a48228606e7777547994490
+clangd_home=/usr/lib/llvm-19
+if [[ $arch == x64 ]]; then
+    clangd_home="$base/$clangd"
+    if [[ ! -d $clangd_home ]]; then
+        curl --proto '=https' --proto-redir '=https' -fLsS -o clangd.zip \
+            https://github.com/clangd/clangd/releases/download/20.1.8/clangd-linux-20.1.8.zip
+        echo "$clangd  clangd.zip" | sha256sum --check --strict -
+        unzip -q clangd.zip
+        test -x clangd_20.1.8/bin/clangd
+        mv clangd_20.1.8 "$clangd_home"
+    fi
 fi
 mkdir app
 tar -xzf algora.tar.gz --no-same-owner --strip-components=1 -C app
@@ -106,6 +124,7 @@ Requires=postgresql@17-main.service user@$uid.service
 User=algora
 WorkingDirectory=/opt/algora/current
 Environment=XDG_RUNTIME_DIR=/run/user/$uid DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$uid/bus
+Environment=RETOLAB_CLANGD_HOME=$clangd_home
 EnvironmentFile=/etc/algora.env
 ExecStart=/opt/algora/control serve
 KillMode=control-group

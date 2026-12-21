@@ -176,7 +176,11 @@ def vm(dest, launch, disposable, upgrade_dest, reports):
                 tar -xf -
                 uname -a
                 cat /etc/os-release
-                dpkg-query -W bubblewrap clangd-19 gcc g++ gdb postgresql-17
+                dpkg-query -W bubblewrap gcc g++ gdb postgresql-17
+                if [[ -x /usr/lib/llvm-19/bin/clangd ]]; then /usr/lib/llvm-19/bin/clangd --version; fi
+                for clangd in /opt/algora/*/bin/clangd; do
+                  if [[ -x $clangd ]]; then "$clangd" --version; fi
+                done
                 if [[ $(uname -m) != "$1" ]]; then exit 1; fi
                 ln -s /opt/algora/current/runner runner
                 chmod 755 "$dir"

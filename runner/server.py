@@ -179,6 +179,10 @@ class Sandbox:
         multiarch_include = Path("/usr/include") / self.triplet
         if multiarch_include.is_dir():
             mounts.extend(("--ro-bind", str(multiarch_include), str(multiarch_include)))
+        # En Debian, asm/*.h enlaza a las cabeceras UAPI de /usr/lib/linux.
+        kernel_headers = Path("/usr/lib/linux")
+        if kernel_headers.is_dir():
+            mounts.extend(("--ro-bind", str(kernel_headers), str(kernel_headers)))
         library = " -lm" if language == "C" else ""
         return (f"{driver} {version} · -std={standard} -O2{library} "
                 f"· aproximada (versión oficial no publicada)"), mounts

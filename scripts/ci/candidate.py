@@ -59,6 +59,27 @@ def browser(dest, launch):
             server.shutdown()
 
 
+def failed_upgrade(guest, env, package):
+    """Force the installer past activation, then fail its health check."""
+    with tempfile.TemporaryFile() as tests, tempfile.TemporaryDirectory() as work:
+        control = Path(work) / "run.sh"
+        control.write_text("#!/bin/bash\necho 'Algora: fallo de activación de prueba' >&2\nexit 42\n", encoding="utf-8")
+        with tarfile.open(fileobj=tests, mode="w") as archive:
+            for file in ("install.sh", "algora.tar.gz"):
+                archive.add(package / file, arcname=file)
+            archive.add(control, arcname="run.sh")
+        tests.seek(0)
+        result = subprocess.run([*guest, "bash", "-ec", """
+            d=$(mktemp -d)
+            trap 'rm -rf -- "$d"' EXIT
+            cd "$d"
+            tar -xf -
+            bash install.sh
+        """], env=env, stdin=tests, capture_output=True)
+    diagnostic = result.stderr.decode(errors="replace")
+    assert result.returncode == 42 and "se recuperó la instalación anterior" in diagnostic, diagnostic
+
+
 def vm(dest, launch, disposable, upgrade_dest, reports):
     hosted = os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
     if not hosted and not disposable:
@@ -125,6 +146,22 @@ def vm(dest, launch, disposable, upgrade_dest, reports):
                     {"code": code, "language": language, "version": None}, generation)
         before = request("backup")["tables"]["draft"]
         assert len(before) == 3 and all("certificación ñ 🌲" in draft["code"] for draft in before)
+        control("stop")
+        offline()
+        control("start")
+        assert request("workspace")["generation"] == generation
+        if upgrade_dest:
+            failed_upgrade(guest, env, upgrade_dest)
+            installed(dest)
+            assert request("workspace")["generation"] == generation and request("backup")["tables"]["draft"] == before
+            print("Fallo inducido de activación: versión anterior, generación y borradores recuperados.", flush=True)
+        control("update", upgrade_dest or dest)
+        installed(upgrade_dest or dest)
+        assert request("workspace")["generation"] == generation
+        assert request("backup")["tables"]["draft"] == before
+        print("Persistencia: misma generación y tres borradores Unicode/CRLF después de reiniciar y actualizar.",
+              flush=True)
+
         for suite, args in [("verify_editor", []), ("verify_navigation", ["--generation", generation]),
                             ("eval_debug", [])]:
             subprocess.run([sys.executable, f"scripts/ci/{suite}.py", "--port", "18741", *args], check=True)
@@ -151,16 +188,6 @@ def vm(dest, launch, disposable, upgrade_dest, reports):
                 done
             """, "certify", "aarch64" if platform.machine().lower() in {"arm64", "aarch64"} else "x86_64"],
                            env=env, stdin=tests, check=True)
-        control("stop")
-        offline()
-        control("start")
-        assert request("workspace")["generation"] == generation
-        control("update", upgrade_dest or dest)
-        installed(upgrade_dest or dest)
-        assert request("workspace")["generation"] == generation
-        assert request("backup")["tables"]["draft"] == before
-        print("Persistencia: misma generación y tres borradores Unicode/CRLF después de reiniciar y actualizar.",
-              flush=True)
         control("uninstall", upgrade_dest or dest)
         offline()
         control("install", upgrade_dest or dest)

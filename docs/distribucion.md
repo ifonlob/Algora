@@ -53,10 +53,13 @@ compilación y ejecución Java/C/C++, depuración JDI/GDB, aislamiento, cuotas y
 cancelación. Comprueba tres borradores con Unicode y CRLF, cierre del puerto
 al parar, reanudación, actualización y conservación del cuaderno al
 reinstalar tras desinstalar. Guarda la salida, el SHA-256 del ZIP y el commit.
-En la actualización entre versiones conserva ambos artefactos, registra el
-contenido de `readlink /opt/algora/current` antes y después y verifica el
-historial con datos sintéticos. La reinstalación del mismo ZIP no acredita
-migraciones o recuperación de una actualización fallida.
+En la actualización entre versiones, el arnés verifica el hash del paquete
+activo antes y después. Provoca un fallo de activación en el invitado
+desechable con el segundo paquete y exige que el instalador recupere el
+primero y los datos testigo; luego instala el segundo paquete intacto.
+Este fallo ocurre antes de migrar la base, por lo que no acredita la
+recuperación después de una migración incompatible. Reinstalar el mismo ZIP
+tampoco acredita cambios de versión.
 
 `--frozen` reejecuta las diez suites contra el backend del invitado y exige
 las huellas de las 2.078 observaciones de #105 en
@@ -76,9 +79,7 @@ En un equipo designado para certificar, complementa el arnés con:
   un ejercicio con entradas y salidas Unicode y código con CRLF.
 - Registra una sesión con observación adaptativa y resultado oficial, conserva
   la exportación y verifica la persistencia tras reiniciar y tras actualizar.
-  En un segundo invitado desechable, provoca un arranque fallido con un paquete
-  de prueba distinto y comprueba la recuperación de versión y datos. Conserva
-  los registros y clasifica cualquier divergencia como pendiente.
+  Conserva los registros y clasifica cualquier divergencia como pendiente.
 
 GitHub solo ofrece [estas imágenes estándar](https://docs.github.com/en/actions/reference/runners/github-hosted-runners):
 Windows x64 es Windows Server; existe `windows-11-arm` pero la capacidad

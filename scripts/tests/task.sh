@@ -69,6 +69,16 @@ git commit -qm 'fix: prueba'
 test -f "$tmp/edited"
 test "$(git rev-parse HEAD)" = "$(git rev-parse origin/fix/prueba)"
 gate='{"name":"CI Gate","workflowName":"Algora CI","conclusion":"SUCCESS"}'
+# shellcheck disable=SC2016 # El literal debe coincidir exactamente con el nombre del job en GitHub.
+guest_skip='{"name":"Invitado real (${{ matrix.os }})","workflowName":"Preparar distribución","status":"COMPLETED","conclusion":"SKIPPED"}'
+# shellcheck disable=SC2016 # El literal debe coincidir exactamente con el nombre del job en GitHub.
+guest_fail='{"name":"Invitado real (${{ matrix.os }})","workflowName":"Preparar distribución","status":"COMPLETED","conclusion":"FAILURE"}'
+# shellcheck disable=SC2016 # El literal debe coincidir exactamente con el nombre del job en GitHub.
+guest_cancel='{"name":"Invitado real (${{ matrix.os }})","workflowName":"Preparar distribución","status":"COMPLETED","conclusion":"CANCELLED"}'
+# shellcheck disable=SC2016 # El literal debe coincidir exactamente con el nombre del job en GitHub.
+guest_pending='{"name":"Invitado real (${{ matrix.os }})","workflowName":"Preparar distribución","status":"IN_PROGRESS","conclusion":""}'
+guest_expanded_skip='{"name":"Invitado real (ubuntu-24.04)","workflowName":"Preparar distribución","status":"COMPLETED","conclusion":"SKIPPED"}'
+backend_skip='{"name":"Backend CI","workflowName":"Algora CI","status":"COMPLETED","conclusion":"SKIPPED"}'
 meta() {
     jq -n --arg head "$1" --argjson checks "$2" \
         '{headRefOid:$head,statusCheckRollup:$checks,isDraft:true,mergeStateStatus:"DRAFT"}' > "$tmp/meta"
@@ -76,11 +86,13 @@ meta() {
 head=$(git rev-parse HEAD)
 meta obsolete "[$gate]"
 reject "$cli" ready
-for results in '[]' "[$gate,$gate]" "[${gate/SUCCESS/FAILURE}]" "[${gate/SUCCESS/CANCELLED}]"; do
+for results in '[]' "[$gate,$gate]" "[${gate/SUCCESS/FAILURE}]" "[${gate/SUCCESS/CANCELLED}]" \
+    "[${gate/SUCCESS/SKIPPED}]" "[$gate,$backend_skip]" "[$gate,$guest_expanded_skip]" \
+    "[$gate,$guest_fail]" "[$gate,$guest_cancel]" "[$gate,$guest_pending]"; do
     meta "$head" "$results"
     reject "$cli" ready
 done
-meta "$head" "[$gate]"
+meta "$head" "[$gate,$guest_skip]"
 test ! -e "$tmp/ready"
 "$cli" ready
 test -e "$tmp/ready"

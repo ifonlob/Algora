@@ -1,20 +1,11 @@
-Algora 1.1.0 · candidato experimental para @SYSTEM@ @ARCH@
+Algora 1.1.0 · @SYSTEM@ @ARCH@ · soporte del ZIP: Ubuntu 24.04 LTS x86-64
 
 Verifica el archivo ZIP con SHA256SUMS antes de extraerlo en una carpeta
 privada. Necesitas conexión durante la instalación, 6 GiB para la máquina
 virtual y hasta 32 GiB de disco. Usa una cuenta normal. No uses sudo en
 el anfitrión. No abras el puerto 18741 en el cortafuegos.
 
-Windows 11: instala o actualiza WSL 2 desde Microsoft Store. Si falta la
-característica de Windows, ejecuta wsl --install --no-distribution en una
-terminal de administrador y reinicia. Abre Algora.cmd. Requiere una versión
-de WSL con --name, --no-launch y systemd. Si la directiva de PowerShell
-bloquea el script, no desactives la protección. No reutilices una distribución
-llamada Algora-Debian-1. Este paquete no modifica la distribución personal.
-
-macOS: se requiere Virtualization.framework y las herramientas de línea de
-comandos. Abre Algora.command o usa bash Algora.command en la carpeta.
-Linux: instala QEMU con firmware UEFI, curl, tar y OpenSSH; comprueba el
+Ubuntu: instala qemu-system-x86, qemu-utils, ovmf, curl, tar y openssh-client; comprueba el
 acceso a /dev/kvm. Ejecuta bash Algora.command. Se descarga Lima 2.3.1
 con verificación SHA-256. No se monta el directorio personal dentro de la VM.
 

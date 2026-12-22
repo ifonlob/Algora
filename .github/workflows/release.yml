@@ -35,6 +35,10 @@ on:
         description: Versión SemVer (por ejemplo, 1.2.0-rc.1)
         required: true
         type: string
+      frozen:
+        description: Repetir además el corpus completo de certificación
+        type: boolean
+        default: true
   push:
     tags: ['v[0-9]*']
 
@@ -67,26 +71,11 @@ jobs:
           python3 scripts/tests/portable.py
           shellcheck --severity=warning scripts/portable/*.sh scripts/portable/Algora.command
           scripts/prepare-release.sh "$VERSION" "$RUNNER_TEMP/entrega"
-          python3 scripts/portable/package.py "$RUNNER_TEMP"/entrega/algora-*.tar.gz "$RUNNER_TEMP/entrega/candidatos"
-          (cd "$RUNNER_TEMP/entrega/candidatos" && sha256sum -c SHA256SUMS)
+          python3 scripts/portable/package.py "$RUNNER_TEMP"/entrega/algora-*.tar.gz "$RUNNER_TEMP/candidatos"
           cd "$RUNNER_TEMP/entrega"
+          cp "$RUNNER_TEMP"/candidatos/*-linux-x86_64.zip .
+          grep -- '-linux-x86_64.zip$' "$RUNNER_TEMP/candidatos/SHA256SUMS" >> SHA256SUMS
           sha256sum -c SHA256SUMS
-      - name: Preparar el primer candidato certificado como origen de actualización
-        if: github.head_ref == 'release/v1.1.0'
-        run: |
-          git worktree add --detach "$RUNNER_TEMP/base-algora" f961d3948bc87551a690ee428fd3f2ab83d4d1ef
-          base="$RUNNER_TEMP/base-algora"
-          "$base/scripts/prepare-release.sh" 1.1.0-rc.61 "$RUNNER_TEMP/origen"
-          python3 "$base/scripts/portable/package.py" "$RUNNER_TEMP/origen/algora-1.1.0-rc.61.tar.gz" "$RUNNER_TEMP/origen/candidatos"
-          mkdir "$RUNNER_TEMP/origen-x64"
-          cp "$RUNNER_TEMP"/origen/candidatos/{*linux-x86_64.zip,SHA256SUMS} "$RUNNER_TEMP/origen-x64/"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: github.head_ref == 'release/v1.1.0'
-        with:
-          name: algora-origen-actualizacion
-          path: ${{ runner.temp }}/origen-x64/
-          if-no-files-found: error
-          retention-days: 7
       - name: Comprobar el manifiesto interno del candidato
         run: |
           mkdir "$RUNNER_TEMP/prueba"
@@ -106,7 +95,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-2025, macos-15, macos-15-intel, ubuntu-24.04, ubuntu-24.04-arm]
+        os: [ubuntu-24.04]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
@@ -126,15 +115,16 @@ jobs:
         run: |
           npm --prefix frontend ci --no-fund --no-audit
           (cd frontend && npx playwright install chromium)
-          python scripts/ci/candidate.py host
+          python scripts/ci/candidate.py host --folder entrega
 
   vm:
+    if: github.event_name == 'workflow_dispatch'
     name: Invitado real (${{ matrix.os }})
     needs: paquete
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15-intel, macos-15, windows-11-arm]
+        os: [ubuntu-24.04]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 35
     steps:
@@ -145,62 +135,34 @@ jobs:
         with:
           name: algora-distribucion
           path: entrega
-      - name: Comprobar capacidad de virtualización del anfitrión
-        id: hypervisor
-        shell: bash
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Preparar KVM solo en el anfitrión efímero
         run: |
-          case "$RUNNER_OS" in
-            Linux)
-              uname -a
-              if [[ -c /dev/kvm ]]; then
-                echo 'ready=true' >> "$GITHUB_OUTPUT"
-              elif [[ $RUNNER_ARCH == X64 ]]; then
-                echo 'KVM ausente en la plataforma de referencia' >&2
-                exit 1
-              else
-                echo 'Sin /dev/kvm: no se acredita un invitado ARM64.' | tee -a "$GITHUB_STEP_SUMMARY"
-              fi ;;
-            macOS)
-              sw_vers
-              if [[ $(sysctl -n kern.hv_support 2>/dev/null || true) == 1 ]]; then
-                echo 'ready=true' >> "$GITHUB_OUTPUT"
-              else
-                echo 'Sin hipervisor disponible en este runner macOS: Lima no se ejecutó.' | tee -a "$GITHUB_STEP_SUMMARY"
-              fi ;;
-            Windows)
-              powershell -NoProfile -Command 'Get-CimInstance Win32_OperatingSystem | Select-Object Caption,BuildNumber,OSArchitecture | Format-List; Get-CimInstance Win32_Processor | Select-Object VirtualizationFirmwareEnabled,SecondLevelAddressTranslationExtensions | Format-List; Get-WindowsOptionalFeature -Online -FeatureName VirtualMachinePlatform | Select-Object FeatureName,State'
-              if powershell -NoProfile -Command 'wsl.exe --status; $status=$LASTEXITCODE; Write-Host "WSL status exit: $status"; $feature=Get-WindowsOptionalFeature -Online -FeatureName VirtualMachinePlatform; if ($status -ne 0 -or $feature.State -ne "Enabled") { exit 1 }'; then
-                echo 'ready=true' >> "$GITHUB_OUTPUT"
-              else
-                echo 'No se confirmó virtualización y WSL en Windows 11 ARM64: no se ejecutó la instalación.' | tee -a "$GITHUB_STEP_SUMMARY"
-              fi ;;
-          esac
-      - name: Preparar KVM solo para el usuario del runner efímero
-        if: runner.os == 'Linux' && steps.hypervisor.outputs.ready == 'true'
-        run: |
-          # Only Ubuntu supplies these packages. Ignore unrelated vendor feeds on the image.
+          test -c /dev/kvm
+          uname -a
+          cat /etc/os-release
           sources=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
-          packages=(qemu-system-x86 ovmf)
-          if [[ $RUNNER_ARCH == ARM64 ]]; then packages=(qemu-system-arm qemu-efi-aarch64); fi
           sudo apt-get "${sources[@]}" update -qq
-          sudo apt-get "${sources[@]}" install -y --no-install-recommends "${packages[@]}" qemu-utils acl
+          sudo apt-get "${sources[@]}" install -y --no-install-recommends qemu-system-x86 ovmf qemu-utils acl
           sudo setfacl -m "u:$(id -un):rw" /dev/kvm
-      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53
-        if: github.head_ref == 'release/v1.1.0' && matrix.os == 'ubuntu-24.04'
-        with:
-          name: algora-origen-actualizacion
-          path: origen
-      - name: Instalar y comprobar con motores reales
-        if: steps.hypervisor.outputs.ready == 'true'
-        shell: bash
+          npm --prefix frontend ci --no-fund --no-audit
+          (cd frontend && npx playwright install chromium)
+      - name: Instalar el ZIP y verificar motores, AC, migración y rollback
+        env:
+          FROZEN: ${{ inputs.frozen }}
         run: |
-          upgrade=()
-          if [[ -d origen ]]; then upgrade=(--upgrade-from origen); fi
-          python scripts/ci/candidate.py vm --frozen "${upgrade[@]}"
+          curl -fsSL https://github.com/ifonlob/Algora/releases/download/v1.0.0/algora-1.0.0.tar.gz -o old.tar.gz
+          echo '51e23c5ce3db90a148184a649792a92dc996b98179acc1ad71661968a9d21dc9  old.tar.gz' | sha256sum -c -
+          extra=()
+          if [[ $FROZEN == true ]]; then extra=(--frozen); fi
+          python scripts/ci/candidate.py vm --folder entrega --legacy old.tar.gz "${extra[@]}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: always() && steps.hypervisor.outputs.ready == 'true'
+        if: always() && inputs.frozen
         with:
-          name: corpus-${{ matrix.os }}
+          name: corpus-ubuntu-24.04
           path: evidencia-candidato/frozen/
-          if-no-files-found: ignore
+          if-no-files-found: error
           retention-days: 7

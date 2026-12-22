@@ -26,6 +26,7 @@ def extract(folder, dest):
     print(platform.platform(), arch, flush=True)
     archive, = folder.glob(f"*-{os_name}-{arch}.zip")
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+    print(archive.name, "SHA-256", digest, flush=True)
     assert f"{digest}  {archive.name}" in (folder / "SHA256SUMS").read_text().splitlines()
     with zipfile.ZipFile(archive) as package:
         package.extractall(dest)
@@ -80,11 +81,50 @@ def failed_upgrade(guest, env, package):
     assert result.returncode == 42 and "se recuperó la instalación anterior" in diagnostic, diagnostic
 
 
-def vm(dest, launch, disposable, upgrade_dest, reports):
+def certify_x64(guest, env, request, control, package, old, generation):
+    subprocess.run([*guest, "bash", "-ec",
+                    "systemctl is-active algora postgresql@17-main; java -version; /opt/algora/jdk/bin/javac -version; "
+                    "python3 -V; uname -a; test -c /dev/kvm && echo nested-kvm || echo no-nested-kvm"],
+                   env=env, check=True)
+    with tempfile.TemporaryFile() as tests:
+        with tarfile.open(fileobj=tests, mode="w") as archive:
+            archive.add(old, arcname="old.tar.gz")
+            archive.add("scripts/ci/upgrade.py", arcname="upgrade.py")
+            archive.add(package / "algora.tar.gz", arcname="new.tar.gz")
+        tests.seek(0)
+        subprocess.run([*guest, "runuser", "-u", "algora", "--", "bash", "-ec", """
+            d=$(mktemp -d)
+            trap 'rm -rf -- "$d"' EXIT
+            cd "$d"
+            tar -xf -
+            python3 upgrade.py old.tar.gz new.tar.gz --guest
+        """], env=env, stdin=tests, check=True, timeout=360)
+    with tempfile.TemporaryDirectory() as output:
+        subprocess.run(["node", "node_modules/@playwright/test/cli.js", "test", "confirm-ac.spec.ts",
+                        "--forbid-only", "--retries=0", "--reporter=list", f"--output={output}"],
+                       cwd="frontend", env=dict(env, RETOLAB_E2E_URL="http://127.0.0.1:18741",
+                                                ALGORA_E2E_GENERATION=generation), check=True, timeout=480)
+    def snapshot():
+        return (request("problems/595/official"), request("learning-observations?problemId=595"),
+                request("learning/elo/shadow")["counts"])
+    before = snapshot()
+    assert before[0] and before[1] and before[2]["applied"] > 0
+    control("stop", package)
+    control("start", package)
+    assert request("workspace")["generation"] == generation and snapshot() == before
+    print("AC y observaciones conservados tras reinicio del invitado", flush=True)
+
+
+def vm(dest, launch, disposable, upgrade_dest, reports, legacy=None):
     hosted = os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
     if not hosted and not disposable:
         raise SystemExit("Use --disposable only on a fresh machine/account dedicated to certification")
     system = platform.system()
+    if legacy:
+        if platform.machine() != "x86_64" or system != "Linux":
+            raise SystemExit("Require Linux x86_64")
+        print(platform.freedesktop_os_release(), flush=True)
+        subprocess.run(["qemu-system-x86_64", "--version"], check=True)
     if system != "Windows" and (Path.home() / ".algora").exists():
         raise SystemExit("Refusing to use an existing .algora directory")
     if system == "Windows":
@@ -192,10 +232,16 @@ def vm(dest, launch, disposable, upgrade_dest, reports):
                 done
             """, "certify", "aarch64" if platform.machine().lower() in {"arm64", "aarch64"} else "x86_64"],
                            env=env, stdin=tests, check=True)
+        if legacy:
+            certify_x64(guest, env, request, control, upgrade_dest or dest, legacy, generation)
+            before = request("backup")["tables"]["draft"]
+            learned = request("learning-observations?problemId=595")
         control("uninstall", upgrade_dest or dest)
         offline()
         control("install", upgrade_dest or dest)
         assert request("workspace")["generation"] == generation and request("backup")["tables"]["draft"] == before
+        if legacy:
+            assert request("learning-observations?problemId=595") == learned
         print("Desinstalación: puerto cerrado; reinstalación conserva el cuaderno.", flush=True)
         parity = 0
         if reports:
@@ -248,10 +294,15 @@ if __name__ == "__main__":
     parser.add_argument("--folder", type=Path, default=Path("entrega/candidatos"))
     parser.add_argument("--disposable", action="store_true", help="Confirm a fresh dedicated test host/account")
     parser.add_argument("--upgrade-from", type=Path, help="Candidate folder to install before updating to --folder")
+    parser.add_argument("--legacy", type=Path, help="Full x64 checks including the official v1.0.0 tarball")
     parser.add_argument("--frozen", action="store_true", help="Require exact parity of the 2,078 observations in the guest")
     parser.add_argument("--reports", type=Path, default=Path("evidencia-candidato"),
                         help="Directory for synthetic corpus reports when using --frozen")
     args = parser.parse_args()
+    if not __debug__ or (args.legacy and (args.mode != "vm" or not args.legacy.is_file())):
+        parser.error("Enable assertions; --legacy requires vm and a v1.0.0 archive")
+    if args.legacy and not args.frozen:
+        print("Validación dirigida del paquete; no repite el corpus histórico.", flush=True)
     reports = args.reports if args.frozen else None
     with tempfile.TemporaryDirectory(prefix="Algora edición ñ ") as work:
         directory = Path(work)
@@ -264,7 +315,7 @@ if __name__ == "__main__":
                 extract(args.upgrade_from, previous)
                 if (previous / "algora.tar.gz").read_bytes() == (directory / "algora.tar.gz").read_bytes():
                     parser.error("--upgrade-from must contain a distinct package")
-                vm(previous, command, args.disposable, directory, reports)
+                vm(previous, command, args.disposable, directory, reports, args.legacy)
         else:
             print("Actualización: reinstalación de la misma versión; no acredita cambio de versión.", flush=True)
-            vm(directory, command, args.disposable, None, reports)
+            vm(directory, command, args.disposable, None, reports, args.legacy)

@@ -2,7 +2,7 @@
 
 ## Objetivo de esta sección
 
-Documentar cómo preparar Algora desde la release publicada y desde el código fuente, usando exactamente los archivos y scripts reales del repositorio. Se distinguen la versión publicada (v1.0.0) del desarrollo actual en la rama `develop`.
+Documentar cómo preparar Algora desde la release publicada y desde el código fuente, usando exactamente los archivos y scripts reales del repositorio. Se distinguen la versión publicada (v1.1.0) del desarrollo actual en la rama `develop`.
 
 ## Requisitos previos
 
@@ -29,18 +29,20 @@ Usuario sin privilegios con sesión de systemd y cgroups v2, Bubblewrap, `/usr/b
 
 Además de lo anterior: JDK 21+ (no solo el runtime), Git, Node.js 22.12 o posterior de la serie 22 (o 24+) y npm. No es necesario instalar Maven: el wrapper `mvnw` descarga y verifica la ZIP fijada.
 
-## Instalación desde la release v1.0.0
+## Instalación nativa desde la release v1.1.0
 
-Descargar `algora-1.0.0.tar.gz` y `SHA256SUMS` de la [release oficial](https://github.com/ifonlob/Algora/releases/tag/v1.0.0). El paquete incluye la web compilada: no se necesita Node ni Maven para arrancarlo.
+Para el ZIP de Ubuntu 24.04 LTS x64, consulta la [guía de distribución](distribucion.md). Los pasos siguientes corresponden al tarball en Ubuntu 25.10 x64.
+
+Descargar `algora-1.1.0.tar.gz` y `SHA256SUMS` de la [release oficial](https://github.com/ifonlob/Algora/releases/tag/v1.1.0). El paquete incluye la web compilada: no se necesita Node ni Maven para arrancarlo.
 
 ### Paso 1. Verificar e extraer
 
 Desde el directorio de descarga:
 
 ```bash
-sha256sum -c SHA256SUMS
-mkdir instalacion && tar -xzf algora-1.0.0.tar.gz -C instalacion
-cd instalacion/algora-1.0.0
+grep '  algora-1.1.0.tar.gz$' SHA256SUMS | sha256sum -c -
+mkdir instalacion && tar -xzf algora-1.1.0.tar.gz -C instalacion
+cd instalacion/algora-1.1.0
 sha256sum -c SHA256SUMS
 install -m 600 .env.example .env
 ```
@@ -81,7 +83,7 @@ Exportar la copia privada del cuaderno desde Ajustes y conservar el `.env` apart
 Clonar la etiqueta publicada o la rama de desarrollo:
 
 ```bash
-git clone --branch v1.0.0 https://github.com/ifonlob/Algora.git
+git clone --branch v1.1.0 https://github.com/ifonlob/Algora.git
 cd Algora
 install -m 600 .env.example .env
 ```

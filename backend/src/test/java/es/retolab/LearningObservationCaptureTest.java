@@ -19,7 +19,12 @@ import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.transaction.support.TransactionTemplate;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -40,6 +45,7 @@ class LearningObservationCaptureTest {
     private static Practice practice;
     private static Learning learning;
     private static Backup backup;
+    private static MockMvc mvc;
 
     private static final String REFLECTION = "Reflexión sintética suficientemente larga para el cierre.";
     private static final String CODE = "// solucion sintetica";
@@ -62,6 +68,8 @@ class LearningObservationCaptureTest {
         practice = new Practice(dbWrapper);
         learning = new Learning(dbWrapper, new Catalog(dbWrapper, practice), practice);
         backup = new Backup(dbWrapper, learning);
+        mvc = MockMvcBuilders.standaloneSetup(new WorkspaceApi(new Catalog(dbWrapper, practice), practice,
+                null, null, learning, null, null, null, null, null, null, null, null, null, null, null, null)).build();
     }
 
     @AfterAll
@@ -699,6 +707,113 @@ class LearningObservationCaptureTest {
         assertThat(new BktShadow(dbWrapper).readState("Bucles").observations()).isZero();
     }
 
+    // Issue #108: confirmar el AC por la API (como hace JudgeActions con la
+    // sesión vinculada) debe cerrar la sesión en la misma operación y
+    // capturar una única oportunidad: sin cierre manual posterior no hay
+    // BKT/Elo y el reto sigue abierto en el Inicio.
+    @Test
+    void confirmingAcThroughApiClosesLinkedSessionAndCapturesExactlyOnce() throws Exception {
+        var fixture = reviewedFixture(601201, "6".repeat(64));
+        UUID sessionId = startSession(fixture.problemId(), false);
+        UUID revisionA = milestone(fixture, CODE);
+        UUID operation = UUID.randomUUID();
+        String body = """
+                {"revisionId":"%s","verdict":"AC","date":"%s","reference":"Confirmación manual desde el editor",\
+                "clientOperationId":"%s","sessionId":"%s"}
+                """.formatted(revisionA, java.time.LocalDate.now(java.time.ZoneOffset.UTC), operation, sessionId);
+
+        var result = mvc.perform(post("/api/v1/problems/{id}/official", fixture.problemId())
+                        .header(Api.WORKSPACE, currentGeneration())
+                        .contentType("application/json").content(body))
+                .andExpect(status().isCreated())
+                .andReturn();
+        String officialId = new ObjectMapper().readTree(result.getResponse().getContentAsString()).path("id").asText();
+
+        // La sesión queda cerrada y ya no es la activa del dashboard.
+        assertThat(jdbc.queryForObject("SELECT finished_at IS NOT NULL FROM practice_session WHERE id=?",
+                Boolean.class, sessionId)).isTrue();
+        assertThat(learning.dashboard().active()).isNull();
+        // Una sola observación INCLUDED con el testigo oficial.
+        assertThat(observations(fixture.problemId())).singleElement().satisfies(row -> {
+            assertThat(row.decision()).isEqualTo("INCLUDED");
+            assertThat(row.category()).isEqualTo("ASSISTED_SOLVED");
+            assertThat(row.autonomous()).isFalse();
+            assertThat(row.evidence()).hasSize(1);
+            assertThat(row.evidence().get(0).path("officialId").asText()).isEqualTo(officialId);
+            assertThat(row.evidence().get(0).path("outcome").asText()).isEqualTo("AC");
+        });
+        // BKT y Elo se actualizan exactamente una vez.
+        assertThat(new BktShadow(dbWrapper).readState("Bucles").observations()).isEqualTo(1);
+        assertThat(new EloShadow(dbWrapper, new Catalog(dbWrapper, practice)).shadow().counts().applied()).isOne();
+
+        // Reintento idempotente con la misma operación: misma fila, sin duplicar
+        // oficial, observación ni actualizaciones adaptativas.
+        mvc.perform(post("/api/v1/problems/{id}/official", fixture.problemId())
+                        .header(Api.WORKSPACE, currentGeneration())
+                        .contentType("application/json").content(body))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.id").value(officialId));
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM official_result WHERE problem_id=?",
+                Integer.class, fixture.problemId())).isOne();
+        assertThat(observations(fixture.problemId())).hasSize(1);
+        assertThat(new BktShadow(dbWrapper).readState("Bucles").observations()).isEqualTo(1);
+        assertThat(new EloShadow(dbWrapper, new Catalog(dbWrapper, practice)).shadow().counts().applied()).isOne();
+    }
+
+    // #108 (recuperación): un AC vinculado registrado cuando confirmar aún no
+    // cerraba la sesión deja la sesión abierta; la recuperación la cierra una
+    // sola vez con la revisión aceptada y es idempotente.
+    @Test
+    void recoveryClosesOpenSessionWithPreviouslyDeclaredAcExactlyOnce() {
+        var fixture = reviewedFixture(601202, "6".repeat(63) + "a");
+        UUID sessionId = startSession(fixture.problemId(), false);
+        UUID revisionA = milestone(fixture, CODE);
+        // Alta directa (comportamiento histórico): registrada pero sin cierre.
+        declareViaApi(fixture.problemId(), revisionA, Practice.Verdict.AC, sessionId, UUID.randomUUID());
+        assertThat(learning.dashboard().active()).isNotNull();
+
+        assertThat(learning.recoverConfirmedAcSessions(currentGeneration())).containsExactly(sessionId);
+        assertThat(jdbc.queryForObject("SELECT finished_at IS NOT NULL FROM practice_session WHERE id=?",
+                Boolean.class, sessionId)).isTrue();
+        assertThat(observations(fixture.problemId())).singleElement().satisfies(row -> {
+            assertThat(row.decision()).isEqualTo("INCLUDED");
+            assertThat(row.category()).isEqualTo("ASSISTED_SOLVED");
+        });
+        assertThat(new BktShadow(dbWrapper).readState("Bucles").observations()).isEqualTo(1);
+
+        assertThat(learning.recoverConfirmedAcSessions(currentGeneration())).isEmpty();
+        assertThat(observations(fixture.problemId())).hasSize(1);
+        assertThat(new BktShadow(dbWrapper).readState("Bucles").observations()).isEqualTo(1);
+        assertThat(new EloShadow(dbWrapper, new Catalog(dbWrapper, practice)).shadow().counts().applied()).isOne();
+    }
+
+    // #108: un AC declarado durante una pausa se conserva pero no cierra ni
+    // cuenta tras reanudar (semántica de pausas intacta).
+    @Test
+    void acDeclaredDuringPauseThroughApiDoesNotCloseSession() throws Exception {
+        var fixture = reviewedFixture(601203, "6".repeat(63) + "b");
+        var generation = currentGeneration();
+        UUID sessionId = startSession(fixture.problemId(), false);
+        UUID revisionA = milestone(fixture, CODE);
+        learning.pauseSession(sessionId, generation);
+        String body = """
+                {"revisionId":"%s","verdict":"AC","date":"%s","reference":"Confirmación manual desde el editor",\
+                "clientOperationId":"%s","sessionId":"%s"}
+                """.formatted(revisionA, java.time.LocalDate.now(java.time.ZoneOffset.UTC),
+                UUID.randomUUID(), sessionId);
+        mvc.perform(post("/api/v1/problems/{id}/official", fixture.problemId())
+                        .header(Api.WORKSPACE, generation).contentType("application/json").content(body))
+                .andExpect(status().isCreated());
+        assertThat(jdbc.queryForObject("SELECT finished_at IS NULL AND paused_at IS NOT NULL FROM practice_session WHERE id=?",
+                Boolean.class, sessionId)).isTrue();
+
+        learning.resumeSession(sessionId, generation);
+        closeSession(sessionId, true, CODE);
+        assertThat(observations(fixture.problemId())).singleElement().satisfies(row ->
+                assertThat(row.decision()).isEqualTo("EXCLUDED"));
+        assertThat(new BktShadow(dbWrapper).readState("Bucles").observations()).isZero();
+    }
+
     @Test
     void officialAcForAnotherRevisionDoesNotCount() {
         var fixture = reviewedFixture(601056, "2".repeat(63) + "e");
@@ -804,6 +919,9 @@ class LearningObservationCaptureTest {
         assertThat(legacy.clientOperationId()).isNull();
         assertThat(legacy.sessionId()).isNull();
         assertThat(legacy.correctsId()).isNull();
+        assertThat(legacy.reflection()).isNull();
+        assertThat(legacy.autonomous()).isNull();
+        assertThat(legacy.scheduleReview()).isNull();
         assertThat(legacy.revisionId()).isEqualTo(revisionId);
 
         UUID operation = UUID.randomUUID();
@@ -816,6 +934,17 @@ class LearningObservationCaptureTest {
         assertThat(current.clientOperationId()).isEqualTo(operation);
         assertThat(current.sessionId()).isEqualTo(session);
         assertThat(current.correctsId()).isEqualTo(corrects);
+        assertThat(current.reflection()).isNull();
+        assertThat(current.autonomous()).isNull();
+        assertThat(current.scheduleReview()).isNull();
+
+        var closing = mapper.readValue("""
+                {"revisionId":"%s","verdict":"AC","date":"2026-12-15","reference":"referencia sintética",
+                 "reflection":"reflexión de cierre","autonomous":true,"scheduleReview":false}
+                """.formatted(revisionId), Practice.Declare.class);
+        assertThat(closing.reflection()).isEqualTo("reflexión de cierre");
+        assertThat(closing.autonomous()).isTrue();
+        assertThat(closing.scheduleReview()).isFalse();
     }
 
     @Test

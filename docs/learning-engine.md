@@ -1087,6 +1087,23 @@ nunca coincidía por UUID con la revisión de la sesión. El contrato
   solo espacios cierra **sin revisión** (observación `EXCLUDED`
   `sin_revision`) y nunca recupera un borrador descartado por el usuario.
   Los repasos siguen exigiendo código no blanco.
+- **Confirmación que cierra (#108).** La API ya no deja la sesión abierta
+  tras registrar el AC: un AC **nuevo** con `session_id` de una sesión abierta
+  y no pausada la cierra en la misma transacción que el alta
+  (`Learning.declareOfficial`), con la revisión de cierre llevando el código
+  exacto enviado al juez. La captura (y por tanto BKT/Elo) ocurre una sola
+  vez en ese cierre; un reintento idempotente no duplica oficial, observación
+  ni actualizaciones. Reflexión, autonomía declarada (`autonomous`) y
+  programación del repaso (`scheduleReview`) viajan en la propia declaración
+  desde el diálogo de confirmación: sin esos campos valen `""`/`false`/`false`
+  (un AC nunca convierte por sí solo la sesión en autónoma, y FSRS no se
+  alimenta sin valoración de repaso declarada, R-604). Un AC declarado en
+  pausa, tras el cierre o sin vínculo se conserva sin cerrar ni reescribir
+  nada. `Practice.declare` directo conserva el comportamiento histórico de
+  solo registrar. Recuperación de estados anteriores: `POST
+  /learning/recover-confirmed-ac` cierra una sola vez las sesiones aún
+  abiertas con AC vinculado ya registrado (sin autonomía ni repaso) y es
+  idempotente; las observaciones ya cerradas no se reescriben.
 - **Copias.** `official_result` viaja como fila completa en la copia v5
   (incluye las columnas V15); las copias v1–v5 anteriores a V15 restauran
   con esas columnas a `NULL`. La validación de restauración solo añade lo

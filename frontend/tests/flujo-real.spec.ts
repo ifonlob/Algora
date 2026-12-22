@@ -81,23 +81,22 @@ public class solution {
   await page.reload();
   await button('Confirmar AC').click();
   await expect(page.getByText(/Revisión anterior ·/)).toBeVisible();
+  // #108: la confirmación del AC cierra la sesión en la misma operación; la
+  // declaración de cierre (reflexión/autonomía) va en el propio diálogo.
+  await page.getByRole('dialog').getByLabel(/Reflexión \(opcional\)/).fill('He practicado la lectura y la repetición del saludo.');
+  await page.getByRole('dialog').getByLabel(/Puedo volver a explicar/).check();
   const response = page.waitForResponse(r => r.url().endsWith('/official') && r.request().method() === 'POST');
   await button('Sí, registrar AC de hoy').click();
   const official = await response;
   const payload = official.request().postDataJSON();
-  expect(payload).toMatchObject({ revisionId: sent.id, sessionId: a.id, verdict: 'AC' });
+  expect(payload).toMatchObject({ revisionId: sent.id, sessionId: a.id, verdict: 'AC', autonomous: true, scheduleReview: false });
   expect(payload.clientOperationId).toBeTruthy();
   await expect(page.getByText(/Aceptación del juez \(AC\) registrada/)).toBeVisible();
+  await expect.poll(async () => (await get('/dashboard')).active).toBeNull();
+  await expect(page.getByText('Terminar sesión y reflexionar')).toHaveCount(0);
   const retry = await request.post(official.url(), { headers: { 'X-RetoLab': '1', 'X-RetoLab-Workspace': generation! }, data: payload });
   expect((await retry.json()).id).toBe((await official.json()).id);
   expect(await get('/problems/116/official')).toHaveLength(1);
-  await change(code);
-  await page.getByText('Terminar sesión y reflexionar').click();
-  await page.getByPlaceholder(/Qué aprendí/).fill('He practicado la lectura y la repetición del saludo.');
-  await page.getByLabel(/Puedo volver a explicar/).check();
-  await page.getByLabel('Programar el próximo repaso').uncheck();
-  await button('Cerrar sesión').click();
-  await expect.poll(async () => (await get('/dashboard')).active).toBeNull();
   const observations = await get('/learning-observations?problemId=116');
   expect(observations).toHaveLength(1);
   expect(observations[0]).toMatchObject({ sessionId: a.id, decision: 'INCLUDED', category: 'AUTONOMOUS_SOLVED' });
@@ -197,11 +196,10 @@ test('AC sin ejecución local: un único testigo, sin inferir autonomía ni recu
   await quick.click();
   await page.getByRole('button', { name: 'Sí, registrar AC de hoy' }).click();
   await expect(page.getByText('AC · Declarado por mí')).toBeVisible();
-  await page.getByText('Terminar sesión y reflexionar').click();
-  await expect(page.getByLabel(/Puedo volver a explicar/)).not.toBeChecked();
-  await page.getByLabel('Programar el próximo repaso').uncheck();
-  await page.getByRole('button', { name: 'Cerrar sesión' }).click();
+  // #108: sin declaración en el diálogo, la sesión se cierra como asistida y
+  // sin programar repaso; ya no hay cierre manual posterior.
   await expect.poll(async () => (await get('/dashboard')).active).toBeNull();
+  await expect(page.getByText('Terminar sesión y reflexionar')).toHaveCount(0);
   const [official] = await get('/problems/635/official');
   expect(await get('/learning-observations?problemId=635')).toMatchObject([{
     sessionId: session.id, category: 'ASSISTED_SOLVED', autonomous: false, decision: 'INCLUDED',

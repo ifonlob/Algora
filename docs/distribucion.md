@@ -10,10 +10,10 @@ Java con JDK 17 y `--release 7`, y C/C++ con GCC de Debian.
 | Anfitrión | Paquete ZIP | Evidencia | Pendiente |
 |---|---|---|---|
 | Ubuntu 25.10 x86-64 | linux-x86_64 | Aplicación y motores nativos, web del ZIP | VM local: equipo sin KVM |
-| Ubuntu 24.04 x86-64 | linux-x86_64 | **VM Debian 13 real en KVM**: instalación, editor, navegación, depurador, aislamiento/perfiles/cancelación en el invitado, parada, actualización y desinstalación ([ejecución](https://github.com/ifonlob/Algora/actions/runs/50832514230/job/156883568598)) | — |
+| Ubuntu 24.04 x86-64 | linux-x86_64 | **VM Debian 13 real en KVM**: instalación, editor, navegación, depurador, aislamiento/perfiles/cancelación, parada, actualización y desinstalación | Un 503 intermitente; falta AC y aprendizaje integral en el paquete |
 | Ubuntu 24.04 ARM64 | linux-aarch64 | Lanzador y web sintética en CI | El runner alojado no expuso `/dev/kvm`; falta un invitado ARM64 operativo |
 | Windows 11 x64 y ARM64 | windows-x64, windows-arm64 | Web sintética en Windows Server 2025 x64. `windows-11-arm` arrancó Windows 11 Enterprise ARM64, build 26200, pero no confirmó WSL 2 | Ambos equipos con WSL 2 |
-| macOS Intel | macos-x86_64 | Lima arrancó Debian 13 e instaló el candidato. La sonda Java fue intermitente: pasó en una asignación y en otras agotó el plazo de compilación de 8 s bajo cuota de 1 CPU en el runner compartido (también un HTTP 503 del worker semántico). El arranque reintenta una vez la sonda ante `TIME_LIMIT`, sin cambiar plazos ni cuotas | Suite real completa en un Mac con capacidad suficiente |
+| macOS Intel | macos-x86_64 | Debian arrancó con Lima/VZ; timeout de sonda y HTTP 503 en autocompletado Java | Diagnóstico y suite real en Mac dedicado |
 | macOS Apple Silicon | macos-arm64 | Lanzador y web sintética (Chromium); el runner alojado no expuso el hipervisor | VM Lima en un Mac con virtualización |
 | Debian, Fedora, Arch y Pop!_OS | linux-x86_64, linux-aarch64 | Empaquetado | Instalación y ejecución en cada anfitrión y arquitectura disponible |
 
@@ -25,24 +25,81 @@ como anfitrión ni la arquitectura ARM64. En la VM verificada, el perfil C++
 requería montar las cabeceras UAPI del kernel (`/usr/lib/linux`): en Debian,
 `/usr/include/x86_64-linux-gnu/asm/types.h` enlaza a esa ruta.
 
-### Timeout Java en macOS Intel: análisis (bloqueado por infraestructura)
+### Evidencia funcional: `8477abc` (rc.71)
 
-Hechos demostrados en los registros: el invitado arranca con VZ (macOS 15.8.3,
-`kern.hv_support=1`); C y C++ superan sus sondas en las mismas ejecuciones; la
-sonda Java agota el plazo de compilación de 8 s (`runner/server.py`, cuota
-`CPUQuota=100%`) en dos intentos consecutivos en 5 de 6 asignaciones del
-runner compartido `macos-15-intel`, y pasó en una. El fallo es intermitente
-entre asignaciones, no determinista del código.
+Incluye `2b81ecf` por `45349fb`. Frente a `224e08a` cambian el registro de
+`wallMs`, la comparación y la documentación. [CI verde](https://github.com/ifonlob/Algora/actions/runs/51077463693);
+distribución bloqueada. Recuento de observaciones sin `ms`, `pms`, `rms`,
+no identidad binaria de archivos. Se comprobaron 35 hashes y 78 evidencias históricas.
 
-No hay evidencia recogida de OOM (sin muertes por memoria en los registros),
-ni de throttling (nadie midió `cpu.stat`). La explicación compatible es un
-arranque en frío de javac bajo cuota de 1 CPU en un runner compartido lento;
-que el segundo intento también agote el plazo apunta más a CPU que a caché
-fría, pero sin medición de CPU no se puede afirmar. Por eso no se amplían
-plazos ni cuotas: el arranque reintenta la sonda una vez ante `TIME_LIMIT` y
-ahora registra `wallMs`. Queda **bloqueado** hasta disponer de un Mac Intel
-dedicado (los runners propios registrados son 0); repetir asignaciones hasta
-obtener una favorable no acredita la plataforma.
+| Informes | Literales / 2.078 | Equivalentes / 2.078 | Resultado |
+|---|---:|---:|---|
+| Ubuntu 25.10 nativo rc.68 | 2.078 | 2.078 | PostgreSQL desechable; migración y restauración desde 1.0.0, depurador 22/22 y R-101–103 |
+| [KVM 224e08a](https://github.com/ifonlob/Algora/actions/runs/51068237465/artifacts/17553120169) | 2.074 | 2.078 | Cuatro notas de `std::cout` |
+| [KVM 8477abc, intento 1](https://github.com/ifonlob/Algora/actions/runs/51077464180/artifacts/17557385238) | 2.073 | 2.077 | Además, índice 109 `no-namespace-member` caliente: HTTP 503, `exact=false`. Causa sin determinar. |
+| [KVM 8477abc, intento 2](https://github.com/ifonlob/Algora/actions/runs/51077464180/artifacts/17558059018) | 2.074 | 2.078 | Misma versión; 109 devuelve HTTP 200 y `[]`. |
+
+El tarball identifica el merge de prueba `999a73eef10b746a8d307ad63c0a48839ada68d3`,
+con árbol `200aa155cff2b412054b36347d44f7f2a26f2935` idéntico a `8477abc`.
+Los SHA-256 de los ZIP de informes, en orden de intento, son
+`243e9fb4c13340ba248bb4e4e42dc53be369df6a6f65f6bb3b81f3501820b922` y
+`fae9ff682617e89a56bc821888b6a8657fe8b92b37f51afc206d455623597315`.
+
+**503: indisponibilidad puntual del servicio, causa interna indeterminada.**
+En ambos intentos la consulta fría respondió 200; en caliente pasó de 503
+(21,20 ms) a 200 (19,51 ms). `eval_quickfix.py` descarta el cuerpo de error
+y `EditorApi` agrupa errores de transporte y respuestas no válidas en 503.
+No hay traza del runner que permita atribuirlo a la VM o a clangd. No cambió
+la ruta de análisis entre `224e08a` y `8477abc`.
+Reproducción dirigida en Ubuntu 25.10 con el tarball rc.71, clangd 20.1.8
+y PostgreSQL desechable: cinco pasadas de `ambiguity`, `no-namespace-member`
+y `valid-shadow` en orden. Por caso: diagnóstico Java de cambio de motor
+de `eval_quickfix.py`, luego dos pares `codeaction`/`diagnostics` C++,
+offset 0. Las 75 peticiones respondieron 200; las diez acciones del caso
+objetivo devolvieron `[]` como exige el holdout. No hay regresión reproducible
+ni evidencia para cambiar el servicio o suavizar la evaluación.
+
+El [job KVM](https://github.com/ifonlob/Algora/actions/runs/51077464180/job/157714227537)
+aprobó depuración 22/22, R-101–103, recuperación tras fallo de activación,
+actualización y reinstalación. El evaluador rechazó la suite completa (1.954
+contadas por CI); el recuento anterior incluye sus 124 filas. Los 49 tests
+de `LearningObservationCaptureTest` pasaron con Testcontainers tras el merge;
+no sustituyen AC y aprendizaje de extremo a extremo en cada paquete.
+
+SHA-256 del [artefacto rc.71](https://github.com/ifonlob/Algora/actions/runs/51077464180/artifacts/17555600742):
+`b510f433cc4de0eac5cc572272cbb1846c02595b8cbf7551f67298d447a61553`.
+Ambos `SHA256SUMS` comprobados:
+
+```text
+74f7b95d473cd8e726526ee15532fcde2157ace0e0330ca29214b17acee4d287  algora-1.1.0-rc.71.tar.gz
+06acdc680c449f045e3f8b79d15bea49e26eaa4340588f6d0139c363645bef66  algora-1.1.0-rc.71-macos-x86_64.zip
+6a8e6a05d5bb32525c0545e5aeaa0f0d1fa9e01cb139c3e87b46de307886af4a  algora-1.1.0-rc.71-windows-x64.zip
+7d5e3d6524bbea23967f218eb7f08205e8ff5a5b8e3425e399928cd98a849b60  algora-1.1.0-rc.71-linux-aarch64.zip
+a4797d6118d1149d09db679f196331d9891b1d78cd602e4c3a3e10d301924e0f  algora-1.1.0-rc.71-macos-arm64.zip
+ea2cc7233dc22e655a3592a37a6d72fb873e76d3ccccd9e37ed908b2502fcaec  algora-1.1.0-rc.71-linux-x86_64.zip
+f387bfa9517598f498e1f6534c70f1ffaf6fa1aeb4ac1afa4584872dcc3684ef  algora-1.1.0-rc.71-windows-arm64.zip
+```
+
+### Timeout Java en macOS Intel: causa sin determinar
+
+[macOS 15.8.3, Lima/VZ](https://github.com/ifonlob/Algora/actions/runs/51077464180/job/157714227353):
+14:17:57 `REINTENTO_SONDA causa=TIME_LIMIT wallMs=8342`; 14:18:15 ejecutor
+disponible; 14:20:01 `editor=JAVA ... causa=TimeoutError`, HTTP 503 en
+`verify_editor.py:37` (autocompletado). Son dos operaciones distintas.
+`capture` mide hasta después de la limpieza y reinicia el reloj al recibir
+`RUNNING`. Es compatible con el plazo de compilación (8 s frente a 2,5 s de
+ejecución), pero el log no incluye `phase` ni aísla el tiempo de javac.
+
+`CPUQuota=100%` es un techo, no CPU efectiva. No se midieron throttling,
+presión de memoria, OOM, I/O ni coste de VZ. JVM fría, contención e incluso
+un defecto del worker siguen siendo hipótesis. Bloqueado sin Mac dedicado.
+Para discriminar, registrar en una pareja prefijada frío/caliente fase,
+tiempos monotónicos de lanzamiento, javac, JVM, petición y limpieza; antes
+de destruir cada cgroup guardar deltas de `cpu.stat` (`usage_usec`/tiempo
+real, `nr_throttled`, `throttled_usec`), `memory.peak`, `memory.events`,
+`io.stat` y presión del invitado y anfitrión. Separar worker y sonda.
+Conservar ambos resultados con las mismas cuotas y plazos. No hay arreglo
+de rendimiento demostrado ni base para atribuir el fallo al hipervisor.
 
 ### Reproducir la certificación en equipos dedicados
 
@@ -61,13 +118,20 @@ antes de extraer el ZIP en una ruta con espacios y Unicode.
 | Invitado Linux ARM64 | Ejecutar en ARM64 con hipervisor funcional. El arnés registra las versiones de Debian y de las herramientas dentro del invitado y exige que `uname -m` sea `aarch64`. |
 
 ```text
+gh run download 51077464180 -n algora-distribucion -D entrega
 python scripts/ci/candidate.py vm --disposable --folder entrega/candidatos --frozen
+gh run download 51077464180 -n algora-origen-actualizacion -D entrega-anterior/candidatos
 python scripts/ci/candidate.py vm --disposable --upgrade-from entrega-anterior/candidatos --folder entrega/candidatos --frozen
 ```
 
 Los dos comandos son escenarios alternativos: usa una cuenta/equipo nuevo
 para cada uno. Con `--upgrade-from` se exige un ZIP anterior con contenido
-distinto. El arnés instala desde cero, usa los servicios reales, verifica
+distinto. El artefacto de origen solo incluye Linux x86-64. Para las demás
+plataformas extrae un paquete anterior completo en `entrega-anterior` con
+el ZIP nativo y su manifiesto en `candidatos/` (por ejemplo, descarga
+`algora-distribucion` de la ejecución `51068237465` y verifica su SHA-256
+`2f3122c2890c2e0375269edcfcc28f10b9250d2627f67e213739fd64e7f3bf87`).
+El arnés instala desde cero, usa los servicios reales, verifica
 compilación y ejecución Java/C/C++, depuración JDI/GDB, aislamiento, cuotas y
 cancelación. Comprueba tres borradores con Unicode y CRLF, cierre del puerto
 al parar, reanudación, actualización y conservación del cuaderno al
@@ -83,19 +147,15 @@ tampoco acredita cambios de versión.
 `--frozen` reejecuta las diez suites contra el backend del invitado y exige
 las huellas de las 2.078 observaciones de #105 en
 `scripts/ci/editor-105-fingerprints.json`. Las huellas se derivaron de los
-informes comprobados con `verified-27eedf4.sha256`; excluyen solo la duración
-de respuestas y la ruta/línea de la nota «declared here» de libstdc++ en los
-diagnósticos, que depende de la versión mayor de GCC del anfitrión (4
-observaciones de Quick Fixes): no existe GCC 15 en los repositorios de
-Debian 13 y esa nota no forma parte del contrato. La normalización solo
-sustituye los segmentos de versión mayor y la posición línea:columna de las
-rutas `/usr/lib/gcc/...`; conserva triplet, `../` y el nombre de la cabecera.
-Auditada adversarialmente: cambiar la versión GCC, la línea o la columna
-iguala la huella, pero cambiar la cabecera declarada, cualquier otro texto
-del mensaje, la inserción, el rango, la severidad, el título o el código la
-hacen distinta. Es equivalencia normalizada, no igualdad literal. No se
-regeneran a partir
-del candidato. Si alguna suite
+informes comprobados con `verified-27eedf4.sha256`. No regenerar desde el candidato.
+En `8477abc` la regex sobre JSON igualaba incluso inserciones `/usr/lib/gcc/14/x`
+y `/usr/lib/gcc/15/x`. La corrección restaura la huella estricta de #105
+y solo convierte el mensaje completo de clangd GCC 14 `iostream:63:18` al de
+GCC 15 `iostream:65:18` en `actions[0].diagnostic.message` de los índices
+56/57 y 78/79 (`cout-namespace`, `crlf-cout`), con una única acción C++.
+No se sustituyen columnas, otras rutas ni ediciones. Contrastar los JSON con
+`python scripts/ci/audit_editor.py RUTA_CERT_105 evidencia-candidato/frozen`.
+Este control independiente incluye las suites fallidas. Si alguna suite
 difiere, conserva el informe y la versión de clangd/JDK/GCC: ni el éxito de
 las sondas cortas ni un puerto disponible bastan para declarar paridad.
 Los informes se guardan en `evidencia-candidato` (o en `--reports`), y en CI

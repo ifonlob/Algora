@@ -3,7 +3,6 @@
 import argparse
 import hashlib
 import json
-import re
 from pathlib import Path
 import subprocess
 import sys
@@ -23,14 +22,26 @@ SUITES = (
 )
 
 
-VOLATILE_TOOLCHAIN = re.compile(r"/usr/lib/gcc/\S+")
+COUT_CASES = {56: "cout-namespace", 57: "cout-namespace", 78: "crlf-cout", 79: "crlf-cout"}
+COUT_MESSAGE = (
+    "Use of undeclared identifier 'cout'; did you mean 'std::cout'? (fix available)\n\n"
+    "/usr/lib/gcc/x86_64-linux-gnu/{0}/../../../../include/c++/{0}/iostream:{1}:18:\n"
+    "note: 'std::cout' declared here"
+)
 
 
-def volatile_toolchain_replacement(match):
-    # Solo se borran los segmentos de versión mayor y la posición línea:columna;
-    # el triplet, los ../ y el nombre de la cabecera se conservan.
-    token = re.sub(r"(/\d+)(?=/)", "/<ver>", match.group(0))
-    return re.sub(r":\d+:\d+(?=:|$)", ":<línea>:<columna>", token)
+def canonical_row(index, row):
+    if (index not in COUT_CASES or row.get("case") != COUT_CASES[index]
+            or row.get("split") != "editor_quickfix" or row.get("language") != "CPP"
+            or len(row.get("actions") or []) != 1):
+        return row
+    action = row["actions"][0]
+    diagnostic = action.get("diagnostic") or {}
+    if diagnostic.get("message") != COUT_MESSAGE.format(14, 63):
+        return row
+    # Keep every other field intact; the fingerprint must match strict #105.
+    fixed = {**diagnostic, "message": COUT_MESSAGE.format(15, 65)}
+    return {**row, "actions": [{**action, "diagnostic": fixed}]}
 
 
 def observations(report):
@@ -39,19 +50,12 @@ def observations(report):
 
 
 def normalized_observations(report):
-    # La nota «declared here» de clangd incluye ruta y línea de la cabecera
-    # libstdc++ del GCC anfitrión (p. ej. .../c++/15/iostream:65:18 en #105,
-    # .../c++/14/iostream:63:18 en Debian). Solo ese fragmento se normaliza;
-    # el resto de la observación se compara byte a byte.
-    rows = []
-    for row in observations(report):
-        text = json.dumps(row, sort_keys=True, ensure_ascii=False)
-        rows.append(json.loads(VOLATILE_TOOLCHAIN.sub(volatile_toolchain_replacement, text)))
-    return rows
+    return [canonical_row(i, row) for i, row in enumerate(observations(report))]
 
 
-def fingerprint(report):
-    normalized = {"sha256": report["sha256"], "observations": normalized_observations(report)}
+def fingerprint(report, *, strict=False):
+    rows = observations(report) if strict else normalized_observations(report)
+    normalized = {"sha256": report["sha256"], "observations": rows}
     return hashlib.sha256(json.dumps(normalized, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
@@ -72,7 +76,7 @@ def main():
         parser.error("--allow-rank-gains requires the full JSON reference reports")
     fingerprints = json.loads(args.fingerprints.read_bytes()) if args.fingerprints else None
     args.output.mkdir()
-    total = gains = 0
+    total = gains = normalized_count = 0
     failures = []
     for name, script, count, flags in SUITES:
         dest = args.output / f"{name}.json"
@@ -91,7 +95,9 @@ def main():
                 print(f"{name}: frozen fingerprint mismatch ({fingerprint(candidate)}); see {dest}", flush=True)
                 continue
             total += count
-            print(f"{name}: {count}/{count} identical to #105", flush=True)
+            changed = sum(a != b for a, b in zip(observations(candidate), normalized_observations(candidate)))
+            normalized_count += changed
+            print(f"{name}: {count - changed}/{count} identical to #105; normalized only: {changed}", flush=True)
             continue
         baseline = json.loads((args.reference / dest.name).read_bytes())
         if not baseline["sha256"] or baseline["sha256"] != candidate["sha256"]:
@@ -111,7 +117,8 @@ def main():
                 raise ValueError(f"{name}: mismatch at {index}")
         total += matched
         print(f"{name}: hashes OK, {matched}/{count} identical", flush=True)
-    print(f"Identical: {total}; rank gains: {gains}; compared: {total + gains}")
+    print(f"Identical: {total - normalized_count}; normalized only: {normalized_count}; "
+          f"rank gains: {gains}; compared: {total + gains}")
     if failures:
         raise SystemExit("Failed suites: " + ", ".join(failures))
 

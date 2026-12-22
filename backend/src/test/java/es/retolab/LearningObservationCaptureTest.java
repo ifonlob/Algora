@@ -1608,4 +1608,48 @@ class LearningObservationCaptureTest {
                 new Practice.Declare(revisionA, Practice.Verdict.AC, today, "Libre", null, null, null));
         assertThat(free1.id()).isNotEqualTo(free2.id());
     }
+
+    // T03 (A+2): la recuperación administrativa no debe cerrar una sesión reanudada
+    // cuyo AC vinculado fue declarado durante una pausa previa; sí recupera un AC
+    // posterior activo o legado sin pausa bloqueante.
+    @Test
+    void recoveryExcludesAcDeclaredDuringPreviousPauseButRecoversEligibleAc() {
+        var fixture = reviewedFixture(601404, "8".repeat(63) + "d");
+        UUID generation = currentGeneration();
+        UUID sessionId = startSession(fixture.problemId(), false);
+        UUID revisionA = milestone(fixture, CODE);
+
+        learning.pauseSession(sessionId, generation);
+        declareViaApi(fixture.problemId(), revisionA, Practice.Verdict.AC, sessionId, UUID.randomUUID());
+        learning.resumeSession(sessionId, generation);
+
+        assertThat(learning.recoverConfirmedAcSessions(generation)).isEmpty();
+        assertThat(jdbc.queryForObject("SELECT finished_at IS NULL FROM practice_session WHERE id=?",
+                Boolean.class, sessionId)).isTrue();
+        assertThat(observations(fixture.problemId())).isEmpty();
+        assertThat(new BktShadow(dbWrapper).readState("Bucles").observations()).isZero();
+        assertThat(new EloShadow(dbWrapper, new Catalog(dbWrapper, practice)).shadow().counts().applied()).isZero();
+
+        // Varias pausas: un AC posterior declarado con la sesión activa sí se recupera una vez.
+        learning.pauseSession(sessionId, generation);
+        learning.resumeSession(sessionId, generation);
+        UUID eligibleAc = declareViaApi(fixture.problemId(), revisionA, Practice.Verdict.AC, sessionId, UUID.randomUUID()).id();
+        assertThat(learning.recoverConfirmedAcSessions(generation)).containsExactly(sessionId);
+        assertThat(learning.recoverConfirmedAcSessions(generation)).isEmpty();
+        assertThat(observations(fixture.problemId())).singleElement().satisfies(row -> {
+            assertThat(row.decision()).isEqualTo("INCLUDED");
+            assertThat(row.evidence().get(0).path("officialId").asText()).isEqualTo(eligibleAc.toString());
+        });
+        assertThat(new BktShadow(dbWrapper).readState("Bucles").observations()).isOne();
+
+        // Caso legado (declared_at NULL) sin pausa bloqueante sí se recupera una vez.
+        UUID legacySession = startSession(fixture.problemId(), false);
+        UUID legacyAc = jdbc.queryForObject("""
+                INSERT INTO official_result(problem_id,revision_id,verdict,submitted_on,reference,declared_at,session_id)
+                VALUES (?,?, 'AC', CURRENT_DATE, 'Legado pre-V15', NULL, ?) RETURNING id
+                """, UUID.class, fixture.problemId(), revisionA, legacySession);
+        assertThat(legacyAc).isNotNull();
+        assertThat(learning.recoverConfirmedAcSessions(generation)).containsExactly(legacySession);
+        assertThat(learning.recoverConfirmedAcSessions(generation)).isEmpty();
+    }
 }

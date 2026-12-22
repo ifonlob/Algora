@@ -498,16 +498,30 @@ class Learning {
     List<UUID> recoverConfirmedAcSessions(UUID generation) {
         return db.write(generation, () -> {
             var candidates = db.sql.query("""
-                    SELECT DISTINCT ON (s.id) s.id AS session_id, o.revision_id AS revision_id
+                    SELECT DISTINCT ON (s.id) s.id AS session_id, o.id AS official_id, o.revision_id AS revision_id
                     FROM practice_session s
                     JOIN official_result o ON o.session_id=s.id AND o.problem_id=s.problem_id AND o.verdict='AC'
+                    JOIN revision r ON r.problem_id=o.problem_id AND r.id=o.revision_id
                     WHERE s.finished_at IS NULL AND s.paused_at IS NULL
+                      AND (s.paused_periods @> o.declared_at) IS NOT TRUE
+                      AND r.code ~ '[^[:space:]]'
                     ORDER BY s.id, o.declared_at NULLS LAST, o.id
                     """, (row, n) -> new AcCandidate(row.getObject("session_id", UUID.class),
-                    row.getObject("revision_id", UUID.class)));
+                    row.getObject("official_id", UUID.class), row.getObject("revision_id", UUID.class)));
             var closed = new ArrayList<UUID>();
             for (var candidate : candidates) {
                 Session current = lockSession(candidate.sessionId());
+                if (current.finishedAt() != null || current.pausedAt() != null) continue;
+                boolean eligible = Boolean.TRUE.equals(db.sql.queryForObject("""
+                        SELECT EXISTS(
+                            SELECT 1 FROM practice_session s
+                            JOIN official_result o ON o.id=? AND o.session_id=s.id
+                                AND o.problem_id=s.problem_id AND o.verdict='AC'
+                            WHERE s.id=? AND s.finished_at IS NULL AND s.paused_at IS NULL
+                              AND (s.paused_periods @> o.declared_at) IS NOT TRUE
+                        )
+                        """, Boolean.class, candidate.officialId(), candidate.sessionId()));
+                if (!eligible) continue;
                 if (closeSessionWithSentRevision(current.problemId(), generation, candidate.sessionId(),
                         candidate.revisionId(), "", false, false)) {
                     closed.add(candidate.sessionId());
@@ -517,7 +531,7 @@ class Learning {
         });
     }
 
-    private record AcCandidate(UUID sessionId, UUID revisionId) {}
+    private record AcCandidate(UUID sessionId, UUID officialId, UUID revisionId) {}
 
     // R-601 (oportunidades-v2 desde fase 6): captura en modo sombra, misma transacción que el cierre.
     // No alimenta pedagogia-v1 ni el dashboard. Sin backfill: solo se invoca tras cerrar

@@ -13,7 +13,7 @@ Java con JDK 17 y `--release 7`, y C/C++ con GCC de Debian.
 | Ubuntu 24.04 x86-64 | linux-x86_64 | **VM Debian 13 real en KVM**: instalación, editor, navegación, depurador, aislamiento/perfiles/cancelación en el invitado, parada, actualización y desinstalación ([ejecución](https://github.com/ifonlob/Algora/actions/runs/50832514230/job/156883568598)) | — |
 | Ubuntu 24.04 ARM64 | linux-aarch64 | Lanzador y web sintética en CI | El runner alojado no expuso `/dev/kvm`; falta un invitado ARM64 operativo |
 | Windows 11 x64 y ARM64 | windows-x64, windows-arm64 | Web sintética en Windows Server 2025 x64. `windows-11-arm` arrancó Windows 11 Enterprise ARM64, build 26200, pero no confirmó WSL 2 | Ambos equipos con WSL 2 |
-| macOS Intel | macos-x86_64 | Lima arrancó Debian 13, instaló el candidato y abrió los tres perfiles. La sonda semántica Java devolvió HTTP 503 por timeout | Suite real completa en un Mac con capacidad suficiente |
+| macOS Intel | macos-x86_64 | Lima arrancó Debian 13 e instaló el candidato. La sonda Java fue intermitente: pasó en una asignación y en otra dos intentos agotaron el plazo de compilación de 8 s bajo cuota de 1 CPU en el runner compartido (también un HTTP 503 del worker semántico) | Suite real completa en un Mac con capacidad suficiente |
 | macOS Apple Silicon | macos-arm64 | Lanzador y web sintética (Chromium); el runner alojado no expuso el hipervisor | VM Lima en un Mac con virtualización |
 | Debian, Fedora, Arch y Pop!_OS | linux-x86_64, linux-aarch64 | Empaquetado | Instalación y ejecución en cada anfitrión y arquitectura disponible |
 
@@ -65,7 +65,11 @@ tampoco acredita cambios de versión.
 las huellas de las 2.078 observaciones de #105 en
 `scripts/ci/editor-105-fingerprints.json`. Las huellas se derivaron de los
 informes comprobados con `verified-27eedf4.sha256`; excluyen solo la duración
-de respuestas. No se regeneran a partir del candidato. Si alguna suite
+de respuestas y la ruta/línea de la nota «declared here» de libstdc++ en los
+diagnósticos, que depende de la versión mayor de GCC del anfitrión (4
+observaciones de Quick Fixes): no existe GCC 15 en los repositorios de
+Debian 13 y esa nota no forma parte del contrato. No se regeneran a partir
+del candidato. Si alguna suite
 difiere, conserva el informe y la versión de clangd/JDK/GCC: ni el éxito de
 las sondas cortas ni un puerto disponible bastan para declarar paridad.
 Los informes se guardan en `evidencia-candidato` (o en `--reports`), y en CI

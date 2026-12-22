@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -22,13 +23,28 @@ SUITES = (
 )
 
 
+VOLATILE_TOOLCHAIN = re.compile(r"/usr/lib/gcc/\S+?:\d+:\d+")
+
+
 def observations(report):
     return [{k: v for k, v in row.items() if k not in ("ms", "pms", "rms")}
             for row in report["observations"]]
 
 
+def normalized_observations(report):
+    # La nota «declared here» de clangd incluye ruta y línea de la cabecera
+    # libstdc++ del GCC anfitrión (p. ej. .../c++/15/iostream:65:18 en #105,
+    # .../c++/14/iostream:63:18 en Debian). Solo ese fragmento se normaliza;
+    # el resto de la observación se compara byte a byte.
+    rows = []
+    for row in observations(report):
+        text = json.dumps(row, sort_keys=True, ensure_ascii=False)
+        rows.append(json.loads(VOLATILE_TOOLCHAIN.sub("<ruta-gcc>", text)))
+    return rows
+
+
 def fingerprint(report):
-    normalized = {"sha256": report["sha256"], "observations": observations(report)}
+    normalized = {"sha256": report["sha256"], "observations": normalized_observations(report)}
     return hashlib.sha256(json.dumps(normalized, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 

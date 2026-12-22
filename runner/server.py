@@ -191,6 +191,12 @@ class Sandbox:
             try:
                 compiler, self.mounts[language] = self.tools(language)
                 probe = self.run(uuid.uuid4(), Job(), language, code, b"36\n" if language == "C" else b"5\n")
+                if probe["outcome"] == "TIME_LIMIT":
+                    # Un arranque en frío bajo carga puede exceder el plazo de
+                    # compilación sin que el motor esté roto; un solo reintento
+                    # acotado, sin cambiar plazos ni cuotas de los trabajos.
+                    LOG.warning("perfil=%s evento=REINTENTO_SONDA causa=TIME_LIMIT", language)
+                    probe = self.run(uuid.uuid4(), Job(), language, code, b"36\n" if language == "C" else b"5\n")
                 if probe["outcome"] != "OK" or probe["stdout"] != "6\n":
                     raise ValueError(f"{probe['outcome']}: {probe['stderr']}")
                 self.profiles[language] = self.profile(language, compiler)

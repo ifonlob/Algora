@@ -317,7 +317,7 @@ function WorkbenchInner({ detail, refresh, importJob, pollImport, id, workspace,
           <JudgeActions key={`${id}:${language}:${reviewSessionId ?? review}`} id={id} generation={workspace.generation}
             language={language} code={draft.code} sessionId={linkedSession}
             review={review} disabled={dashboard.loading || !!dashboard.error || restoring || applying || (review && !reviewSessionId)}
-            onOfficial={recentOfficial.reload}/>
+            onOfficial={() => { recentOfficial.reload(); dashboard.reload(); }}/>
         </div>
       </div>
     </header>
@@ -368,7 +368,8 @@ function WorkbenchInner({ detail, refresh, importJob, pollImport, id, workspace,
             <Notebook study={study} onSave={saveStudy} detail={detail} blind={display.blind} savingStudy={savingStudy}/>
           </Activity>
           {reading === 'history' && <History id={id} workspace={workspace} language={language} onRestore={restore} onRun={showRun}
-            draftCode={language => drafts[language].code} reviewMode={review} official={recentOfficial} sessionId={linkedSession}
+            draftCode={language => drafts[language].code} reviewMode={review}
+            official={{ ...recentOfficial, reload: () => { recentOfficial.reload(); dashboard.reload(); } }} sessionId={linkedSession}
             canRestore={language => !restoring && !applying && !['pending', 'saving', 'changed'].includes(drafts[language].state)}/>}
         </div>
       </section>

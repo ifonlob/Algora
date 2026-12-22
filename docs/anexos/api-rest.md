@@ -21,7 +21,8 @@ Los errores incluyen `code`, `detail` y `diagnosticId`. `409` indica desactualiz
 | `/problems/{id}/revisions` | GET | Lista de revisiones del reto |
 | `/restorations` | POST | Restaurar como revisión nueva |
 | `/tests` del problema | GET | Pruebas compartidas |
-| `/official` del problema | POST | Veredicto oficial declarado (vinculado a revisión) |
+| `/official` del problema | POST | Veredicto oficial declarado (vinculado a revisión); un AC nuevo con sesión abierta la cierra en la misma transacción (#108) |
+| `/learning/recover-confirmed-ac` | POST | Recuperación idempotente de sesiones abiertas con AC ya registrado (#108) |
 | `/problems/{id}/runs`, `/runs/{uuid}` | POST / GET / PUT | Encolar, consultar y cancelar ejecuciones |
 | `/problems/{id}/tutor`, `/tutor/{uuid}`, `/services` | POST / GET / PUT | Solicitar y leer consulta de tutor, cancelar, configuración de servicios |
 | `PUT /tutor/provider`, `DELETE /tutor/provider?version=…` | PUT / DELETE | Sustituir o retirar configuración temporal del tutor |

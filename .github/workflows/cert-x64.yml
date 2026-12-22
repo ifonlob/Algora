@@ -1,0 +1,66 @@
+name: Certificación x64 de Algora
+on:
+  pull_request:
+    branches: [release/v1.1.0]
+    paths: ['scripts/ci/candidate.py', 'scripts/ci/upgrade.py', '.github/workflows/cert-x64.yml']
+permissions:
+  contents: read
+jobs:
+  ubuntu:
+    if: github.head_ref == 'cert/x64-107' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/preparar-maven
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Preparar solo el anfitrión efímero
+        run: |
+          test -c /dev/kvm
+          cat /etc/os-release
+          uname -a
+          sources=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
+          sudo apt-get "${sources[@]}" update -qq
+          sudo apt-get "${sources[@]}" install -y --no-install-recommends qemu-system-x86 ovmf qemu-utils acl
+          sudo setfacl -m "u:$(id -un):rw" /dev/kvm
+          dpkg-query -W ovmf qemu-system-x86
+          npm --prefix frontend ci --no-fund --no-audit
+          (cd frontend && npx playwright install chromium)
+      - name: Fijar candidato y versiones anteriores
+        run: |
+          curl -fsSL https://github.com/ifonlob/Algora/releases/download/v1.0.0/algora-1.0.0.tar.gz -o old.tar.gz
+          echo '51e23c5ce3db90a148184a649792a92dc996b98179acc1ad71661968a9d21dc9  old.tar.gz' | sha256sum -c -
+          build() {
+            git worktree add --detach "$RUNNER_TEMP/src-$1" "$2"
+            "$RUNNER_TEMP/src-$1/scripts/prepare-release.sh" "1.1.0-rc.$1" "$PWD/$3"
+            python3 "$RUNNER_TEMP/src-$1/scripts/portable/package.py" "$3"/algora-*.tar.gz "$3/candidatos"
+            (cd "$3/candidatos" && sha256sum -c SHA256SUMS)
+          }
+          build 61 f961d3948bc87551a690ee428fd3f2ab83d4d1ef origen
+          build 72 f093ca7b624f6e36f3ac1bbffdd2e696d53a579c entrega
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: paquetes-x64
+          path: |
+            entrega/candidatos/*-linux-x86_64.zip
+            entrega/candidatos/*-windows-x64.zip
+            entrega/candidatos/SHA256SUMS
+            origen/candidatos/*-linux-x86_64.zip
+            origen/candidatos/*-windows-x64.zip
+            origen/candidatos/SHA256SUMS
+          if-no-files-found: error
+      - name: Debian 13 en KVM con motores reales
+        run: |
+          python3 scripts/ci/candidate.py vm --frozen --upgrade-from origen/candidatos --legacy old.tar.gz
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: corpus-x64
+          path: evidencia-candidato/frozen/
+          if-no-files-found: error

@@ -37,7 +37,8 @@ def backend(jar, container, password, database):
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         api = sock.getsockname()[1]
-    port = command("docker", "port", container, "5432/tcp").split(":")[1]
+    port = (command("docker", "port", container, "5432/tcp").split(":")[1]
+            if container else os.environ["PGPORT"])
     env = dict(LANG="C.UTF-8", PATH=os.environ["PATH"], HOME=str(jar.parent), RETOLAB_API_PORT=str(api),
                RETOLAB_JDBC_URL=f"jdbc:postgresql://127.0.0.1:{port}/{database}",
                RETOLAB_DB_USER="postgres", RETOLAB_DB_PASSWORD=password,
@@ -67,7 +68,8 @@ def backend(jar, container, password, database):
 
     try:
         wait(ready)
-        actual = command("docker", "exec", container, "psql", "-U", "postgres", "-d", database,
+        prefix = ["docker", "exec", container] if container else []
+        actual = command(*prefix, "psql", "-U", "postgres", "-d", database,
                          "-Atc", "select generation from workspace")
         assert actual == request("workspace")["generation"]
         yield request
@@ -91,10 +93,11 @@ def adaptive(api):
 
 
 def check(old, new, container, password):
-    wait(lambda: subprocess.call(["docker", "exec", container, "pg_isready", "-h", "127.0.0.1", "-U", "postgres"],
+    prefix = ["docker", "exec", container] if container else []
+    wait(lambda: subprocess.call([*prefix, "pg_isready", "-h", "127.0.0.1", "-U", "postgres"],
                                  stdout=subprocess.DEVNULL) == 0)
     for db in ("upgrade", "restore"):
-        command("docker", "exec", container, "createdb", "-U", "postgres", db)
+        command(*prefix, "createdb", "-U", "postgres", db)
     with backend(old, container, password, "upgrade") as api:
         ws = api("workspace")
         original = api("workspace/preferences", "PUT",
@@ -116,6 +119,10 @@ def check(old, new, container, password):
         assert before["tables"]["learning_observation"]
         model = adaptive(api)
         print("v1.0.0:", {k: len(v) for k, v in before["tables"].items() if v}, flush=True)
+    if not container:
+        dump = old.parent / "before.dump"
+        command("pg_dump", "-Fc", "-f", dump, "upgrade")
+        print("Backup PostgreSQL SHA-256:", hashlib.sha256(dump.read_bytes()).hexdigest())
     with backend(new, container, password, "upgrade") as api:
         assert api("workspace") == original
         compare(before, api("backup"))
@@ -128,6 +135,14 @@ def check(old, new, container, password):
         compare(before, api("backup"))
         assert adaptive(api) == model
         print("Importación en base vacía: generación renovada y contenido equivalente")
+    if not container:
+        command("createdb", "rollback")
+        command("pg_restore", "--exit-on-error", "-d", "rollback", dump)
+        with backend(old, container, password, "rollback") as api:
+            assert api("workspace") == original
+            compare(before, api("backup"))
+            assert adaptive(api) == model
+            print("Rollback: v1.0.0 sobre copia restaurada, generación, tablas y aprendizaje verificados")
 
 
 def compare(before, after):
@@ -139,12 +154,36 @@ def compare(before, after):
         assert normalized(rows) == normalized(after["tables"][name]), name
 
 
+def guest_check(old, new, secret):
+    # Separate from both the installed application's cluster and the host.
+    pg = Path("/usr/lib/postgresql/17/bin")
+    data = old.parent / "cluster"
+    password = old.parent / "password"
+    password.write_text(secret + "\n")
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = str(sock.getsockname()[1])
+    os.environ.update(PGHOST="127.0.0.1", PGPORT=port, PGUSER="postgres", PGPASSWORD=secret)
+    command(pg / "initdb", "-D", data, "-U", "postgres", "-A", "scram-sha-256",
+            "--pwfile", password, "--locale=C.UTF-8")
+    password.unlink()
+    command(pg / "pg_ctl", "-D", data, "-l", old.parent / "postgres.log",
+            "-o", f"-p {port} -h 127.0.0.1 -c unix_socket_directories=''", "-w", "start")
+    try:
+        check(old, new, None, secret)
+    finally:
+        command(pg / "pg_ctl", "-D", data, "-m", "fast", "-w", "stop")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("old", type=Path)
     parser.add_argument("new", type=Path)
+    parser.add_argument("--guest", action="store_true", help="Use a temporary PostgreSQL cluster in the disposable guest")
     args = parser.parse_args()
     assert hashlib.sha256(args.old.read_bytes()).hexdigest() == OLD
+    if not __debug__ or (args.guest and os.getuid() == 0):
+        raise SystemExit("Require assertions and a non-root disposable guest user")
     with tempfile.TemporaryDirectory(prefix="Algora actualización ñ ") as directory:
         jars = []
         for index, archive in enumerate((args.old, args.new)):
@@ -154,6 +193,9 @@ if __name__ == "__main__":
                 jar.write_bytes(tar.extractfile(item).read())
                 jars.append(jar)
         secret = secrets.token_hex(32)
+        if args.guest:
+            guest_check(*jars, secret)
+            raise SystemExit(0)
         container = command("docker", "run", "--rm", "-d", "--tmpfs", "/var/lib/postgresql/data",
                             "-e", f"POSTGRES_PASSWORD={secret}", "-p", "127.0.0.1::5432", POSTGRES)
         try:

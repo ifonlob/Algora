@@ -1,4 +1,19 @@
 import { expect, test } from '@playwright/test';
+import type { APIRequestContext } from '@playwright/test';
+
+// Aislamiento entre specs (#108): otra spec puede dejar una sesión activa
+// (p. ej. el repaso final de flujo-real). Se cierra por API antes de medir
+// líneas base; las aserciones posteriores son deltas, no absolutos de BD vacía.
+async function finishActiveSession(request: APIRequestContext) {
+  const dashboard = await (await request.get('/api/v1/dashboard')).json();
+  if (!dashboard.active) return;
+  const generation = (await (await request.get('/api/v1/workspace')).json()).generation;
+  const closed = await request.put(`/api/v1/sessions/${dashboard.active.id}`, {
+    headers: { 'X-RetoLab': '1', 'X-RetoLab-Workspace': generation },
+    data: { reflection: '', autonomous: false, scheduleReview: false, code: '// limpieza entre pruebas', language: 'JAVA' },
+  });
+  expect(closed.ok(), 'limpieza: cerrar la sesión activa heredada').toBeTruthy();
+}
 
 // Issue #108, contra una instancia desechable real (sin dobles de ruta salvo
 // el formulario externo del juez): confirmar el AC cierra la sesión vinculada
@@ -14,7 +29,9 @@ test('confirmar AC tras preparar el envío sin sesión: re-vincula, cierra y cap
   };
   const generation = (await get('/workspace')).generation;
   const headers = { 'X-RetoLab': '1', 'X-RetoLab-Workspace': generation };
-  expect(await get('/dashboard')).toMatchObject({ active: null });
+  await finishActiveSession(request);
+  const officialsBefore = (await get('/problems/595/official')).length as number;
+  const observationsBefore = (await get('/learning-observations?problemId=595')).length as number;
 
   // Clasificación revisada personal para que la captura sea elegible (BKT).
   const detail = await get('/problems/595');
@@ -65,10 +82,11 @@ test('confirmar AC tras preparar el envío sin sesión: re-vincula, cierra y cap
   await expect(page.getByText(/La sesión actual se ha cerrado/)).toBeVisible();
   await expect(page.getByText('Terminar sesión y reflexionar')).toHaveCount(0);
   await expect.poll(async () => (await get('/dashboard')).active).toBeNull();
-  expect(await get('/problems/595/official')).toHaveLength(1);
+  expect(await get('/problems/595/official')).toHaveLength(officialsBefore + 1);
   const observations = await get('/learning-observations?problemId=595');
-  expect(observations).toHaveLength(1);
-  expect(observations[0]).toMatchObject({ sessionId: session.id, decision: 'INCLUDED', category: 'ASSISTED_SOLVED' });
+  expect(observations).toHaveLength(observationsBefore + 1);
+  expect(observations.find((o: { sessionId: string }) => o.sessionId === session.id))
+    .toMatchObject({ sessionId: session.id, decision: 'INCLUDED', category: 'ASSISTED_SOLVED' });
   expect(await get('/problems/595')).toMatchObject({ study: { reviewAt: null } });
   await expect.poll(async () => ((await get('/learning/bkt/shadow')).states
     .find((s: { concept: string }) => s.concept === 'Bucles')?.observations ?? 0)).toBe(bktBefore + 1);
@@ -77,8 +95,8 @@ test('confirmar AC tras preparar el envío sin sesión: re-vincula, cierra y cap
   // Reintento idempotente: ni otro oficial ni otra observación/BKT.
   const retry = await request.post(officialResponse.url(), { headers, data: payload });
   expect((await retry.json()).id).toBe((await officialResponse.json()).id);
-  expect(await get('/problems/595/official')).toHaveLength(1);
-  expect(await get('/learning-observations?problemId=595')).toHaveLength(1);
+  expect(await get('/problems/595/official')).toHaveLength(officialsBefore + 1);
+  expect(await get('/learning-observations?problemId=595')).toHaveLength(observationsBefore + 1);
 
   // Persistencia tras recargar: sin sesión abierta y con el AC visible.
   await page.reload();
@@ -102,7 +120,8 @@ test('confirmación rápida desde Historial también cierra la sesión vinculada
     expect(response.ok()).toBeTruthy();
     return response.json();
   };
-  expect((await get('/dashboard')).active).toBeNull();
+  await finishActiveSession(request);
+  const observationsBefore = (await get('/learning-observations?problemId=595')).length as number;
   const bktBefore = ((await get('/learning/bkt/shadow')).states
     .find((s: { concept: string }) => s.concept === 'Bucles')?.observations ?? 0) as number;
 
@@ -126,8 +145,9 @@ test('confirmación rápida desde Historial también cierra la sesión vinculada
   await expect.poll(async () => (await get('/dashboard')).active).toBeNull();
   await expect(page.getByText('Terminar sesión y reflexionar')).toHaveCount(0);
   const observations = await get('/learning-observations?problemId=595');
-  expect(observations).toHaveLength(2);
-  expect(observations[1]).toMatchObject({ sessionId: session.id, decision: 'INCLUDED' });
+  expect(observations).toHaveLength(observationsBefore + 1);
+  expect(observations.find((o: { sessionId: string }) => o.sessionId === session.id))
+    .toMatchObject({ sessionId: session.id, decision: 'INCLUDED' });
   await expect.poll(async () => ((await get('/learning/bkt/shadow')).states
     .find((s: { concept: string }) => s.concept === 'Bucles')?.observations ?? 0)).toBe(bktBefore + 1);
 
@@ -136,6 +156,6 @@ test('confirmación rápida desde Historial también cierra la sesión vinculada
   const recovered = await request.post('/api/v1/learning/recover-confirmed-ac',
     { headers: { 'X-RetoLab': '1', 'X-RetoLab-Workspace': generation }, data: {} });
   expect(recovered.ok()).toBeTruthy();
-  expect(await recovered.json()).toEqual([]);
-  expect(await get('/learning-observations?problemId=595')).toHaveLength(2);
+  expect(await recovered.json()).not.toContain(session.id);
+  expect(await get('/learning-observations?problemId=595')).toHaveLength(observationsBefore + 1);
 });

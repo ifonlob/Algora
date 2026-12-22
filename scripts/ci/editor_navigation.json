@@ -1,0 +1,17 @@
+[
+  ["JAVA","generic-shadow","class Box<T>{ T value; T get(){return value;} } class Use { Box<String> box; void f(){ Box<Integer> box=null; box.get(); } }",[
+    ["definition","box",2,[["box",1]]],["declaration","get",1,[["get",0]]],["typeDefinition","box",2,[["Box",0]]],
+    ["references","box",2,[["box",1],["box",2]]],["documentHighlight","value",1,[["value",0],["value",1]]],
+    ["documentSymbol","",0,[["Box",0],["value",0],["get",0],["Use",0],["box",0],["f",0]]]
+  ]],
+  ["C","tag-and-prototype","struct Node { int item; }; int pick(int); int pick(int x){return x;} int main(void){struct Node node; return pick(node.item);}",[
+    ["definition","pick",2,[["pick",1]]],["declaration","pick",2,[["pick",0]]],["typeDefinition","node",1,[["Node",0]]],
+    ["references","pick",2,[["pick",0],["pick",1],["pick",2]]],["documentHighlight","item",1,[["item",0],["item",1]]],
+    ["documentSymbol","",0,[["Node",0],["item",0],["pick",0],["pick",1],["main",0]]]
+  ]],
+  ["CPP","template-overloads","template<class T> struct Box { T value; }; int pick(int); int pick(int x){return x;} int pick(long x){return 0;} int main(){Box<int> box; return pick(box.value);}",[
+    ["definition","pick",3,[["pick",1]]],["declaration","pick",3,[["pick",0]]],["typeDefinition","box",1,[["Box",0]]],
+    ["references","pick",3,[["pick",0],["pick",1],["pick",3]]],["documentHighlight","pick",3,[["pick",0],["pick",1],["pick",3]]],
+    ["documentSymbol","",0,[["Box",0],["value",0],["pick",0],["pick",1],["pick",2],["main",0]]]
+  ]]
+]

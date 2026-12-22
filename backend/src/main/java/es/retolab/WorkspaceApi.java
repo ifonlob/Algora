@@ -219,7 +219,15 @@ class WorkspaceApi {
     @PostMapping("/problems/{id}/official")
     @ResponseStatus(HttpStatus.CREATED)
     Practice.Official declare(@PathVariable int id, @RequestHeader(Api.WORKSPACE) UUID workspace,
-                              @Valid @RequestBody Practice.Declare request) { return practice.declare(id, workspace, request); }
+                              @Valid @RequestBody Practice.Declare request) { return learning.declareOfficial(id, workspace, request); }
+
+    // #108: recuperación idempotente de los AC confirmados antes de que la
+    // confirmación cerrara su sesión. Devuelve las sesiones cerradas por esta
+    // llamada; repetirla no devuelve ninguna ni duplica efectos.
+    @PostMapping("/learning/recover-confirmed-ac")
+    List<UUID> recoverConfirmedAc(@RequestHeader(Api.WORKSPACE) UUID workspace) {
+        return learning.recoverConfirmedAcSessions(workspace);
+    }
 
     @GetMapping("/problems/{id}/runs")
     List<Runs.Run> runs(@PathVariable int id, @RequestParam(defaultValue = "0") int page) {

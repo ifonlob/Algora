@@ -62,6 +62,37 @@ test('tabs y foco de teclado en práctica móvil', { tag: '@sin-runner' }, async
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });
 
+test('el editor conserva acceso por teclado al cambiar entre pestañas y paneles', { tag: '@sin-runner' }, async ({ page }) => {
+  await page.setViewportSize({ width: 680, height: 800 });
+  await page.goto('/#/reto/116');
+  await page.getByRole('tab', { name: 'Editor' }).click();
+  const code = page.getByRole('textbox', { name: 'Código Java' });
+  await expect(code).toBeVisible();
+  await page.setViewportSize({ width: 681, height: 800 });
+  // El contenido de CodeMirror puede ser más alto que la vista desplazable.
+  const panel = page.getByRole('region', { name: 'Editor Java' });
+  for (const [name, key] of [['Anchura del enunciado', 'ArrowRight'], ['Altura del editor', 'ArrowUp']]) {
+    const handle = page.getByRole('separator', { name });
+    await handle.focus();
+    const before = await panel.boundingBox();
+    await page.keyboard.press(key);
+    await expect(handle).toBeFocused();
+    const dimension = key === 'ArrowRight' ? 'width' : 'height';
+    await expect.poll(async () => (await panel.boundingBox())?.[dimension]).toBeLessThan(before![dimension]);
+  }
+  await code.focus();
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Tab');
+  await expect(page.getByRole('button', { name: 'Descargar', exact: true })).toBeFocused();
+  await page.setViewportSize({ width: 360, height: 800 });
+  await page.keyboard.press('Control+Home');
+  await expect(page.getByRole('tab', { name: 'Editor' })).toHaveAttribute('aria-selected', 'true');
+  for (const name of [/Ejecutar muestras/, /Enviar al juez/, /Confirmar AC/]) {
+    await expect(page.getByRole('button', { name })).toBeInViewport({ ratio: 1 });
+  }
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(360);
+});
+
 test('respalda y recupera una edición cuando el guardado queda sin conexión', { tag: '@sin-runner' }, async ({ page }) => {
   await page.goto('/#/reto/149');
   await page.route('**/api/v1/problems/149/draft', route =>

@@ -36,3 +36,7 @@ baterías privadas de pruebas.
 El paquete no contiene JDK, compiladores, bases de datos personales, copias
 del cuaderno, credenciales ni claves. Esas piezas las aporta la instalación
 local de cada usuario.
+- **clangd (LLVM)**: dependencia opcional externa, bajo
+  [Apache-2.0 con excepción LLVM](https://llvm.org/LICENSE.txt). No se
+  incluye en el paquete. El análisis Java usa las APIs de compilador del
+  OpenJDK 17 instalado; Algora no redistribuye el JDK.

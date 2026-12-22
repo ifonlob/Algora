@@ -1,0 +1,762 @@
+[
+  {
+    "language": "C",
+    "id": "limit-79",
+    "source": "#include <stdlib.h>\nint main(){«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");return 0;}",
+    "findings": [
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      }
+    ]
+  },
+  {
+    "language": "C",
+    "id": "limit-80",
+    "source": "#include <stdlib.h>\nint main(){«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");return 0;}",
+    "findings": [
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      },
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      }
+    ]
+  },
+  {
+    "language": "C",
+    "id": "limit-81",
+    "source": "#include <stdlib.h>\nint main(){«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");«system»(\"x\");return 0;}",
+    "findings": []
+  },
+  {
+    "language": "JAVA",
+    "id": "crlf-unicode",
+    "source": "public class solution{public static void main(String[] args){/*😀*/Object o=new java.io.«File»(\"x\");\r\n}}",
+    "findings": [
+      {
+        "rule": "JUDGE-JAVA-FILE",
+        "severity": "error"
+      }
+    ]
+  },
+  {
+    "language": "C",
+    "id": "crlf-unicode",
+    "source": "#include <stdlib.h>\r\nint main(){/*😀*/«system»(\"x\");return 0;}",
+    "findings": [
+      {
+        "rule": "JUDGE-C-PROCESS",
+        "severity": "error"
+      }
+    ]
+  },
+  {
+    "language": "CPP",
+    "id": "crlf-unicode",
+    "source": "#include <iostream>\r\nint main(){/*😀*/std::cin.«sync»();return 0;}",
+    "findings": [
+      {
+        "rule": "JUDGE-CPP-CIN-SYNC",
+        "severity": "error"
+      }
+    ]
+  },
+  {
+    "language": "JAVA",
+    "id": "unicode-valid",
+    "source": "public class solution{int café; public static void main(String[] args){}}",
+    "findings": []
+  },
+  {
+    "language": "C",
+    "id": "unicode-valid",
+    "source": "int café; int main(){return café;}",
+    "findings": []
+  },
+  {
+    "language": "JAVA",
+    "id": "comment-string-valid",
+    "source": "public class solution{/* Thread.sleep(1); new File(\"x\") */ public static void main(String[] args){System.out.println(\"system\");}}",
+    "findings": []
+  },
+  {
+    "language": "C",
+    "id": "comment-valid",
+    "source": "#include <stdio.h>\n/* system(\"x\"); fopen(\"y\",\"r\") */\nint main(){puts(\"system\");return 0;}",
+    "findings": []
+  },
+  {
+    "language": "C",
+    "id": "local-var-system",
+    "source": "int system=1; int main(){return system;}",
+    "findings": []
+  },
+  {
+    "language": "JAVA",
+    "id": "incomplete-suppressed",
+    "source": "class X{void f(){Object o=new java.io.File(\"x\");",
+    "findings": []
+  },
+  {
+    "language": "C",
+    "id": "incomplete-suppressed",
+    "source": "#include <stdlib.h>\nint main(){system(\"x\");return 0;",
+    "findings": []
+  },
+  {
+    "language": "C",
+    "id": "main-in-comment",
+    "source": "/* main */ «int» f(void){return 0;}",
+    "findings": [
+      {
+        "rule": "JUDGE-C-ENTRY",
+        "severity": "error"
+      }
+    ]
+  },
+  {
+    "language": "JAVA",
+    "id": "entry-varargs",
+    "source": "public class solution{public static void main(String... args){}}",
+    "findings": []
+  },
+  {
+    "language": "CPP",
+    "id": "sync-with-stdio-valid",
+    "source": "#include <iostream>\nint main(){std::ios::sync_with_stdio(false);return 0;}",
+    "findings": []
+  },
+  {
+    "language": "CPP",
+    "id": "local-mine-system",
+    "source": "namespace mine{int system(const char*s){return 0;}} int main(){return mine::system(\"x\");}",
+    "findings": []
+  }
+]

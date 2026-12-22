@@ -1,0 +1,8 @@
+{
+  "language": "JAVA",
+  "prefix": "class Sample { int twice(int n){return n+n;} int value(){return twice(",
+  "suffix": ");} }",
+  "burst": ["definition", "hover", "diagnostics", "definition", "references", "hover"],
+  "typingMs": [90, 75, 120, 80, 320, 70, 95, 140, 65, 480],
+  "rounds": 100
+}

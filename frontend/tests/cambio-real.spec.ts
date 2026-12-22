@@ -71,6 +71,7 @@ test('Inicio: cambiar de recomendación, recuperar y alternar sin reatribuir', a
   // Borrador de A conservado al suspender y reanudar.
   const editor = page.getByRole('textbox', { name: 'Código Java' });
   await goNav('Inicio');
+  await expect(page.getByRole('link', { name: 'Continuar o finalizar', exact: true })).toHaveAttribute('href', '#/reto/217?repaso=1');
   await button(a).click();
   await confirm();
   await expect(page).toHaveURL(/reto\/116$/);

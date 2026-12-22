@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useSessionSwitch } from './SessionSwitch';
 import type { FormEvent } from 'react';
-import { ArrowRight, CalendarDays, Download, LockKeyhole, Play, RotateCcw, Target, Upload } from 'lucide-react';
+import { ArrowRight, Download, Play, RotateCcw, Upload } from 'lucide-react';
 import { api, ApiError, download, message, useRemote } from './api';
 import { ImportCenter } from './CatalogScreen';
 import { archiveLocalBackups, archivedLocalBackups, clearStoredBackups, collectLocalBackups } from './draft';
@@ -10,7 +10,8 @@ import { languageIds, languages } from './languages';
 import type { Display } from './App';
 import { profileCompatibility } from './types';
 import type { Challenge, Coverage, Dashboard, HybridComparison, Language, Preferences, ReviewRating, Services, Session, Workspace } from './types';
-import { Chip, Empty, LoadState, Notice, ProblemLink, Title, timestamp } from './ui';
+import { editorMode, editorModes } from './editorAssistance';
+import { Chip, LoadState, Notice, ProblemLink, Title, timestamp } from './ui';
 
 type SettingsProps = { workspace: Workspace; onWorkspace: (workspace: Workspace) => void };
 
@@ -22,6 +23,26 @@ function BlindSkillsSummary({ dashboard }: { dashboard: Dashboard }) {
     ? 'Hay evidencia de práctica registrada en los últimos 60 días.'
     : 'Aún no hay evidencia de práctica registrada en los últimos 60 días.'}{' '}
     En el modo sin pistas no se identifican los conceptos ni sus niveles; desactívalo en Ajustes para ver este detalle.</p>;
+}
+
+function SkillEvidence({ skills }: Pick<Dashboard, 'skills'>) {
+  const practiced = skills.filter(skill => skill.practiced.length);
+  const pending = skills.filter(skill => !skill.practiced.length);
+  return <>
+    <p>Últimos 60 días · Solo cuentan los retos con clasificación revisada.</p>
+    {practiced.length ? <ul className="records skill-evidence">
+      {practiced.map(skill => <li key={skill.name}>
+        <div><strong>{skill.name}</strong><p>{skill.level}</p></div>
+        <div className="actions wrap"><span>Retos practicados</span>
+          {skill.practiced.map(id => <ProblemLink key={id} id={id}>#{id}</ProblemLink>)}
+        </div>
+      </li>)}
+    </ul> : <p>Sin datos suficientes para valorar habilidades. Practica un reto y revisa aquí la evidencia de tus intentos.</p>}
+    {pending.length > 0 && <details>
+      <summary>Habilidades sin práctica registrada ({pending.length})</summary>
+      <ul className="unpracticed">{pending.map(skill => <li key={skill.name}>{skill.name}</li>)}</ul>
+    </details>}
+  </>;
 }
 
 export function Progress({ workspace, onWorkspace, blind }: SettingsProps & { blind: boolean }) {
@@ -39,35 +60,40 @@ export function Progress({ workspace, onWorkspace, blind }: SettingsProps & { bl
     } catch (issue) { setError(message(issue)); }
   }
   return <>
-    <Title title="Progreso">Qué has practicado, qué puedes explicar y qué conviene comprobar en un repaso.</Title>
+    <Title title="Progreso" action={<a href="#/plan" className="inline-link">Elegir el próximo paso <ArrowRight size={16}/></a>}>
+      La actividad indica cuánto practicaste. Por sí sola no demuestra dominio.
+    </Title>
     {switching.controls}
     {dashboard && switching.suspendedList}
     {!dashboard ? <LoadState error={data.error} retry={data.reload}/> : <>
-      <section className="panel settings-panel">
+      <div className="learning-sheet">
+      <section>
         <h2>Resumen semanal</h2>
-        <p>En 7 días: {dashboard.week.executions} ejecuciones solicitadas, {dashboard.week.hints} consultas respondidas, {dashboard.week.reflections} reflexiones y {dashboard.week.reviews} repasos cerrados.</p>
-        <p>En {dashboard.week.corrections} reto(s), una revisión nueva superó una prueba que había fallado antes.</p>
-        <p>{dashboard.observations.length ? 'Estas señales se basan en diagnósticos repetidos. Verifica los intentos antes de atribuir una causa.'
-          : 'Aún no hay un patrón de fallos repetidos entre las revisiones recientes.'}</p>
-        <a href="#/plan" className="inline-link">Elegir el próximo paso <ArrowRight size={16}/></a>
+        <dl aria-label="Actividad de los últimos 7 días" className="practice-week">
+          <div><dt>Ejecuciones solicitadas</dt><dd>{dashboard.week.executions}</dd></div>
+          <div><dt>Consultas respondidas</dt><dd>{dashboard.week.hints}</dd></div>
+          <div><dt>Reflexiones</dt><dd>{dashboard.week.reflections}</dd></div>
+          <div><dt>Repasos cerrados</dt><dd>{dashboard.week.reviews}</dd></div>
+        </dl>
+        <p>{dashboard.week.corrections
+          ? <>En los últimos 7 días, una nueva revisión superó una prueba antes fallida en <strong>{dashboard.week.corrections} {dashboard.week.corrections === 1 ? 'reto' : 'retos'}</strong>.</>
+          : 'Sin correcciones registradas en 7 días. Se cuenta un reto cuando una nueva revisión supera una prueba antes fallida.'}</p>
       </section>
-      <section className="panel settings-panel">
+      <section>
         <h2>Habilidades</h2>
         {blind ? <BlindSkillsSummary dashboard={dashboard}/> : <>
-        <p>Se consideran los últimos 60 días. Los niveles más altos requieren varias prácticas, reflexiones y un repaso posterior.</p>
-        <div className="table-scroll"><table><thead><tr><th scope="col">Habilidad</th><th scope="col">Evidencia observada</th><th scope="col">Retos practicados</th></tr></thead>
-          <tbody>{dashboard.skills.map(skill => <tr key={skill.name}><th scope="row">{skill.name}</th><td>{skill.level}</td>
-            <td>{skill.practiced.length ? <div className="actions wrap">{skill.practiced.map(id => <ProblemLink key={id} id={id}>#{id}</ProblemLink>)}</div> : '—'}</td></tr>)}</tbody>
-        </table></div>
+        <SkillEvidence skills={dashboard.skills}/>
         <details><summary>Cómo se construyen los niveles</summary>
           <p>Una ejecución con resultado del estudiante permite observar práctica. La aplicación autónoma requiere dos retos distintos con una muestra pública o prueba adicional validada superada durante la sesión, junto con reflexión y autonomía declarada. La consolidación exige además evidencia en un repaso de uno de esos retos. El uso de pistas no resta progreso.</p>
         </details>
         </>}
       </section>
-      <section className="panel settings-panel">
+      <section>
         <h2>Observaciones recientes</h2>
         {error && <Notice error>{error}</Notice>}
-        {!dashboard.observations.length ? <Empty title="Evidencia insuficiente">Las observaciones aparecen con fallos en dos revisiones distintas en 30 días. Los fallos del servicio quedan fuera.</Empty> :
+        <p>{dashboard.observations.length ? 'Revisa los intentos de los últimos 30 días antes de atribuir una causa a los fallos repetidos.'
+          : 'Evidencia insuficiente. Una observación necesita fallos en dos revisiones distintas en 30 días. Los fallos del servicio quedan fuera.'}</p>
+        {dashboard.observations.length > 0 &&
           <ul className="records">{dashboard.observations.map(item => <li key={item.category}>
             <div><strong>{item.label}</strong><p>{item.frequency} revisiones · {item.confidence}</p>
               <div className="actions wrap">{item.attempts.map(attempt => <a className="inline-link" key={attempt.runId}
@@ -76,6 +102,7 @@ export function Progress({ workspace, onWorkspace, blind }: SettingsProps & { bl
           </li>)}</ul>}
       </section>
       {!blind && <AdaptiveComparison key={workspace.generation} workspace={workspace} switching={switching}/>}
+      </div>
     </>}
   </>;
 }
@@ -120,7 +147,7 @@ function AdaptiveComparison({ workspace, switching }: { workspace: Workspace;
     } catch (issue) { setError(message(issue)); }
     finally { setBusy(false); }
   }
-  return <section className="panel settings-panel">
+  return <section className="comparison">
     <h2>Comparación experimental</h2>
     {switching.controls}
     <p>Consulta aquí el motor configurado en tu plan y su referencia convencional. Comparar no cambia el progreso ni las fechas de repaso.</p>
@@ -212,16 +239,12 @@ export function Plan({ workspace, onWorkspace, blind }: SettingsProps & { blind:
   }
 
   return <>
-    <Title title="Plan de práctica">Define un objetivo alcanzable y vuelve a comprobar lo que recuerdas.</Title>
+    <Title title="Plan de práctica">Elige un reto. El tiempo previsto sirve para organizarte, no para evaluar tu nivel.</Title>
     {switching.controls}
     {switching.suspendedList}
-    <div className="two-col">
-      <section className="panel settings-panel">
-        <div className="section-heading"><span className="section-icon"><Target size={19}/></span><h2>Objetivo y tiempo</h2></div>
-        <PreferenceForm key={workspace.generation} workspace={workspace} onWorkspace={onWorkspace} blind={blind}/>
-      </section>
-      <section className="panel settings-panel">
-        <div className="section-heading"><span className="section-icon"><CalendarDays size={19}/></span><h2>Sesión de práctica</h2></div>
+    <div className="learning-sheet">
+      <section>
+        <h2>Sesión de práctica</h2>
         {active && <>
           <p><strong>Sesión abierta: #{active.problemId}</strong> · {active.minutes} min{active.review ? ' · Repaso' : ''}</p>
           {active.goal && <p>{active.goal}</p>}
@@ -231,27 +254,15 @@ export function Plan({ workspace, onWorkspace, blind }: SettingsProps & { blind:
           {active.review ? <p className="muted">Cierra el repaso desde su editor para registrar el código que practicaste.</p> :
             <SessionFinish key={active.id} session={active} workspace={workspace} onFinish={() => { dashboard.reload(); sessions.reload(); }}/>}
         </>}
-        <form className="stack" onSubmit={event => { event.preventDefault(); void start(); }}>
-          <p>Reserva {workspace.preferences.minutes} minutos. Puedes elegir cualquier reto de tu catálogo.</p>
+        <form className="start-session" onSubmit={event => { event.preventDefault(); void start(); }}>
           <label>ID del reto<input type="number" min={100} max={999999} required value={problemId} placeholder="595" onChange={e => setProblemId(e.target.value)}/></label>
+          <p><strong>{workspace.preferences.minutes} min</strong> previstos · <a href="#/catalogo">Consultar catálogo</a></p>
           <label className="check"><input type="checkbox" checked={review} onChange={e => setReview(e.target.checked)}/> Empezar como repaso, con el código anterior oculto</label>
           <button className="button primary" disabled={working || switching.busy || !dashboard.value}><Play size={16}/> Iniciar sesión</button>
           {error && <Notice error>{error}</Notice>}
         </form>
       </section>
-    </div>
-    <section className="panel settings-panel">
-      <h2>Rutas por tema</h2>
-      {blind ? <p>En el modo sin pistas no se muestran las rutas por tema. Puedes explorar cualquier reto desde el
-        catálogo; desactiva el modo sin pistas en Ajustes para ver las rutas por tema.</p> : <>
-      <p>El tema aporta orientación conceptual. Las rutas usan las categorías oficiales y las etiquetas revisadas.</p>
-      {!coverage.value ? <LoadState error={coverage.error} retry={coverage.reload}/> : (coverage.value.concepts ?? []).length ? (
-        <div className="topic-links">{coverage.value.concepts.map(concept => <a className="button" key={concept}
-          href={`#/catalogo?tema=${encodeURIComponent(concept)}`}>{concept} <ArrowRight size={14}/></a>)}</div>
-      ) : <p>Aún no hay retos con conceptos revisados.</p>}
-      </>}
-    </section>
-    <section className="panel settings-panel">
+    <section>
       <h2>Repasos pendientes</h2>
       {reviewError && <Notice error>{reviewError}</Notice>}
       {!dashboard.value ? <LoadState error={dashboard.error} retry={dashboard.reload}/> :
@@ -262,9 +273,24 @@ export function Plan({ workspace, onWorkspace, blind }: SettingsProps & { blind:
             <span>#{item.id} · {item.title}{startingReviewId === item.id ? ' · Iniciando…' : ''}</span><RotateCcw size={16}/>
           </button></li>)}</ul>
           {dashboard.value.reviews.length > 12 && <p className="muted">Y {dashboard.value.reviews.length - 12} más vencidos: encuéntralos en el catálogo.</p>}</> :
-          <Empty title="No hay repasos vencidos">Marca un reto para repasar o programa la fecha al terminar una sesión.</Empty>}
+          <p><strong>No hay repasos vencidos</strong>. Puedes programar el próximo al terminar una sesión.</p>}
     </section>
-    <section className="panel settings-panel">
+    <section>
+      <h2>Objetivo y tiempo</h2>
+      <PreferenceForm key={workspace.generation} workspace={workspace} onWorkspace={onWorkspace} blind={blind}/>
+    </section>
+    <section>
+      <h2>Rutas por tema</h2>
+      {blind ? <p>En el modo sin pistas no se muestran las rutas por tema. Puedes explorar cualquier reto desde el
+        catálogo; desactiva el modo sin pistas en Ajustes para ver las rutas por tema.</p> : <>
+      <p>El tema puede darte pistas sobre el algoritmo. Las rutas usan las categorías oficiales y las etiquetas revisadas.</p>
+      {!coverage.value ? <LoadState error={coverage.error} retry={coverage.reload}/> : (coverage.value.concepts ?? []).length ? (
+        <ul className="study-routes">{coverage.value.concepts.map(concept => <li key={concept}><a
+          href={`#/catalogo?tema=${encodeURIComponent(concept)}`}>{concept} <ArrowRight size={14}/></a></li>)}</ul>
+      ) : <p>Aún no hay retos con conceptos revisados.</p>}
+      </>}
+    </section>
+    <section>
       <h2>Sesiones recientes</h2>
       {!sessions.value ? <LoadState error={sessions.error} retry={sessions.reload}/> :
         closedSessions.length ? <ul className="records">{closedSessions.map(s =>
@@ -272,6 +298,7 @@ export function Plan({ workspace, onWorkspace, blind }: SettingsProps & { blind:
             <p>{timestamp(s.finishedAt!)} · {s.minutes} minutos previstos</p>{s.reflection && <p className="preserve">{s.reflection}</p>}</div></li>)}</ul>
           : <p>Aún no hay sesiones cerradas.</p>}
     </section>
+    </div>
   </>;
 }
 
@@ -348,7 +375,9 @@ function PreferenceForm({ workspace, onWorkspace, blind }: SettingsProps & { bli
       <label>Intervalos de repaso (días)<input required pattern="[0-9, ]+" value={intervals} onChange={e => setIntervals(e.target.value)}/></label>
     </div>
     {blind ? <p className="muted">Tus conceptos guardados no se muestran mientras dure el modo sin pistas.</p> :
-    <fieldset><legend>Conceptos que quiero practicar</legend><div className="checks">
+    <fieldset><legend>Conceptos que quiero practicar</legend>
+      <p className="muted" role="status">{values.concepts.length} de 10 seleccionados</p>
+      <div className="checks">
       {workspace.skills.map(skill => <label className="check" key={skill}><input type="checkbox" checked={values.concepts.includes(skill)}
         disabled={values.concepts.length >= 10 && !values.concepts.includes(skill)} onChange={e => setValues({
           ...values, concepts: e.target.checked ? [...values.concepts, skill] : values.concepts.filter(item => item !== skill),
@@ -359,7 +388,7 @@ function PreferenceForm({ workspace, onWorkspace, blind }: SettingsProps & { bli
         <option value="hibrido-v2">Motor adaptativo (híbrido experimental)</option>
         <option value="recomendaciones-v2">Convencional por reglas</option>
       </select>
-      <span className="muted">El híbrido es la opción predeterminada; el convencional queda como referencia y respaldo. Sus estimaciones están sin calibrar y puede sugerir con señales incompletas.</span>
+      <span className="muted">El híbrido usa estimaciones sin calibrar y puede sugerir con datos incompletos. El convencional sirve de referencia y respaldo.</span>
     </label>
     <button className="button primary" disabled={saving}>Guardar plan</button>
     {status && <Notice error={status.error}>{status.text}</Notice>}
@@ -413,12 +442,13 @@ function TutorSettings({ workspace, onWorkspace, ai, reloadServices, loading }: 
     void changeProvider(values);
   }
 
-  return <section className="panel settings-panel" aria-labelledby="tutor-settings">
+  return <section aria-labelledby="tutor-settings">
     <h2 id="tutor-settings">Tutor y privacidad</h2>
-    <p>Las dos primeras ayudas se generan localmente. Los niveles avanzados pueden enviar el código y, si adjuntas una ejecución, partes de las pruebas y diagnósticos al proveedor indicado.</p>
-    <p className="wrap-anywhere">{ai?.configured ? <>Configurado: <strong>{ai.destination}</strong> · {ai.model}
+    <p>Las dos primeras ayudas se generan localmente. Las avanzadas pueden enviar tu código al proveedor y, si adjuntas una ejecución, partes de las pruebas y diagnósticos.</p>
+    <p role="status">{loading ? 'Consultando el proveedor…' : !ai ? 'No se pudo consultar la configuración del proveedor.' :
+      ai.configured ? <>Configurado: <strong>{ai.destination}</strong> · {ai.model}
       {ai.temporary ? ' (temporal)' : ' (servidor)'}.</> : 'No hay proveedor activo.'}</p>
-    <form className="stack" onSubmit={submitProvider} autoComplete="off">
+    <form className="stack provider-form" onSubmit={submitProvider} autoComplete="off">
       <p className="muted">La configuración temporal se conserva hasta que la quites o reinicies Algora. Guardar la clave no inicia consultas.</p>
       <div className="form-grid">
         <label>Proveedor<select value={source} disabled={pending} onChange={e => setSource(e.target.value === 'SERVER' ? 'SERVER' : 'NVIDIA')}>
@@ -499,9 +529,9 @@ export function Settings({ workspace, services, display, onDisplay, onWorkspace,
     } finally { setPending(false); }
   }
   return <>
-    <Title title="Ajustes">Adapta la práctica y controla dónde se conservan tus datos.</Title>
-    <div className="two-col">
-      <section className="panel settings-panel">
+    <Title title="Ajustes">La apariencia, las opciones del editor y el modo sin pistas se guardan en este navegador.</Title>
+    <div className="learning-sheet">
+      <section>
         <h2>Lectura y editor</h2>
         <div className="form-grid">
           <label>Tema<select value={display.theme} onChange={e => onDisplay({ ...display, theme: e.target.value as Display['theme'] })}>
@@ -510,35 +540,53 @@ export function Settings({ workspace, services, display, onDisplay, onWorkspace,
           <label>Fuente del editor<select value={display.font} onChange={e => onDisplay({ ...display, font: Number(e.target.value) })}>
             {[12, 14, 16, 18, 20].map(size => <option key={size} value={size}>{size} px</option>)}
           </select></label>
+          <label>Asistencia del editor<select value={display.editorMode} aria-describedby="editor-assistance-help"
+            onChange={e => onDisplay({ ...display, editorMode: editorMode(e.target.value) })}>
+            {Object.entries(editorModes).map(([key, name]) => <option key={key} value={key}>{name}</option>)}
+          </select></label>
         </div>
+        <p id="editor-assistance-help">Básico ofrece fragmentos disponibles en el navegador. Estándar consulta el servicio
+          local de Algora para sugerencias y diagnósticos; Completo añade documentación, firmas, definiciones y referencias.
+          Usa Ctrl+Espacio en el editor para pedir sugerencias.</p>
+        <label className="check"><input type="checkbox" checked={display.editorAutomatic} disabled={display.editorMode === 'off'}
+          onChange={e => onDisplay({ ...display, editorAutomatic: e.target.checked })}/> Sugerencias y diagnósticos automáticos; firmas y documentación en modo Completo</label>
+        <label className="check"><input type="checkbox" checked={display.editorParameters}
+          disabled={display.editorMode !== 'full'}
+          onChange={e => onDisplay({ ...display, editorParameters: e.target.checked })}/> Insertar argumentos editables en llamadas Java (Completo)</label>
         <label className="check"><input type="checkbox" checked={display.blind} onChange={e => onDisplay({ ...display, blind: e.target.checked })}/> Modo sin pistas: ocultar conceptos y niveles</label>
       </section>
-      <section className="panel settings-panel">
+      <section>
         <h2>Compiladores locales</h2>
+        {servicesLoading ? <p role="status">Comprobando los compiladores…</p> : !services &&
+          <Notice error>No se pudo consultar el ejecutor. <button className="button compact" onClick={reloadServices}>Reintentar</button></Notice>}
         {services?.runner.message && <Notice>{services.runner.message}</Notice>}
-        <ul className="records">{languageIds.map(id => {
+        <ul className="records compiler-list">{languageIds.map(id => {
           const profile = services?.runner.profiles[id];
-          return <li key={id}><div><strong>{languages[id].label}{id === 'JAVA' && ' · Predeterminado'}</strong>
-            <p><code>{languages[id].file}</code>{profile && <> · {profile.compiler} · {profileCompatibility(profile.compiler)}</>}</p></div>
-            <Chip tone={profile ? 'ok' : 'neutral'}>{!services ? 'Por comprobar' : profile ? 'Disponible' : 'No disponible'}</Chip>
+          return <li key={id}>
+            <div><strong>{languages[id].label}</strong> <code>{languages[id].file}</code>
+              {id === 'JAVA' && <p>Predeterminado</p>}</div>
+            <Chip tone={profile && !servicesLoading ? 'ok' : 'neutral'}>{!services || servicesLoading ? 'Por comprobar' : profile ? 'Disponible' : 'No disponible'}</Chip>
+            {profile && !servicesLoading && <div>
+              <p>{profileCompatibility(profile.compiler)}</p>
+              <details><summary>Compilador de {languages[id].label}</summary><code>{profile.compiler}</code></details>
+            </div>}
           </li>;
         })}</ul>
         <p>Java usa la clase <code>solution</code> sin paquete; C y C++ usan <code>main</code>. Los límites y la arquitectura locales pueden diferir de los del juez.</p>
       </section>
-    </div>
     <ImportCenter workspace={workspace}/>
     <TutorSettings workspace={workspace} onWorkspace={onWorkspace} ai={services?.ai}
       reloadServices={reloadServices} loading={servicesLoading}/>
-    <section className="panel settings-panel">
-      <div className="section-heading"><span className="section-icon"><LockKeyhole size={19}/></span><h2>Copias y datos personales</h2></div>
-      <p>La copia contiene código, pruebas, revisiones y progreso con sus relaciones. Guárdala de forma privada.</p>
+    <section>
+      <h2>Copias y datos personales</h2>
+      <p>Guarda el JSON en privado. Incluye código, pruebas, revisiones, consultas y progreso, pero no credenciales.</p>
       <a className="button" href="/api/v1/backup" download><Download size={17}/> Descargar copia de Algora</a>
       <form className="inline-form" onSubmit={e => { e.preventDefault(); void transfer('restore'); }}>
         <label>Restaurar una copia<input type="file" accept=".json,application/json" onChange={e => setFile(e.target.files?.[0])}/></label>
         <button disabled={pending || !file} className="button"><Upload size={17}/> Restaurar</button>
       </form>
       <p className="muted">Solo admite un espacio sin datos personales. La restauración carga el catálogo de la copia y vuelve a desactivar los envíos a IA.</p>
-      <details><summary>Borrar mis datos personales</summary>
+      <details className="delete-data"><summary>Borrar mis datos personales</summary>
         <p>Se eliminarán borradores, notas, historial, pruebas personales, consultas y progreso. Las copias ya descargadas quedan en tu poder.</p>
         <form className="inline-form" onSubmit={e => { e.preventDefault(); void transfer('delete'); }}>
           <label>Escribe BORRAR para confirmar<input value={confirmation} maxLength={12} onChange={e => setConfirmation(e.target.value)}/></label>
@@ -556,5 +604,6 @@ export function Settings({ workspace, services, display, onDisplay, onWorkspace,
       </p>}
       {status && <Notice error={status.error}>{status.text}</Notice>}
     </section>
+    </div>
   </>;
 }

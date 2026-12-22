@@ -24,6 +24,8 @@ para instalación y [docs/verificacion.md](docs/verificacion.md) para cobertura.
   manual por revisión.
 - [x] **Lenguajes**: Java predeterminado, C y C++; plantillas, borradores,
   compilación, ejecución e historial distinguen cada lenguaje.
+- [x] **[Depuración interactiva](docs/depurador.md)**: pasos, pausas, pila,
+  estructuras y vigilancias en una sesión local efímera con motores opcionales.
 - [x] **Tutor y aprendizaje**: ayuda graduada, claves temporales desde Ajustes
   para NVIDIA o el proveedor de la instalación, recomendaciones por reglas,
   sesiones que se pueden suspender y retomar, perfil basado en evidencias y repasos.

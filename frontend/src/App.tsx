@@ -5,6 +5,8 @@ import { download, stored, useRemote, writeStored } from './api';
 import { CatalogScreen, Home } from './CatalogScreen';
 import { Plan, Progress, Settings } from './LearningScreens';
 import { browserDrafts } from './draft';
+import { editorMode } from './editorAssistance';
+import type { EditorMode } from './editorAssistance';
 import { languages } from './languages';
 import type { Services, Workspace } from './types';
 import { LoadState, timestamp } from './ui';
@@ -22,6 +24,9 @@ export interface Display {
   theme: 'light' | 'dark';
   font: number;
   blind: boolean;
+  editorMode: EditorMode;
+  editorAutomatic: boolean;
+  editorParameters: boolean;
 }
 
 function subscribe(change: () => void) {
@@ -42,10 +47,15 @@ class ViewBoundary extends Component<PropsWithChildren, { failed: boolean }> {
 
 export function App() {
   const [location, query = ''] = useSyncExternalStore(subscribe, route).split('?');
-  const [display, setDisplay] = useState<Display>(() => stored('retolab:display:v1', {
-    theme: window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light',
-    font: 14, blind: false,
-  }));
+  const [display, setDisplay] = useState<Display>(() => {
+    const defaults = {
+      theme: window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light',
+      font: 14, blind: false,
+    } as const;
+    const saved = stored<Partial<Display> | null>('retolab:display:v1', null);
+    return { ...defaults, ...saved, editorMode: editorMode(saved?.editorMode),
+      editorAutomatic: saved?.editorAutomatic === true, editorParameters: saved?.editorParameters === true };
+  });
   const workspaceRequest = useRemote<Workspace>('/workspace');
   const services = useRemote<Services>('/services');
   const [workspaceOverride, setWorkspace] = useState<Workspace>();
@@ -74,19 +84,20 @@ export function App() {
     <aside className="sidebar">
       <a className="brand" href="#/" aria-label="Algora, inicio">
         <span className="brand-mark" aria-hidden="true" />
-        <span>Algora<small>CUADERNO DE PRÁCTICA</small></span>
+        <span>Algora</span>
       </a>
       <nav className="main-nav" aria-label="Navegación principal">
         {navigation.map(({ path, name, icon: Icon }) => <a key={path}
-          href={problem && path === '/catalogo' ? catalogHref : `#${path}`} aria-current={section === path ? 'page' : undefined}>
-          <Icon size={19} strokeWidth={1.8} /><span>{name}</span>
+          href={problem && path === '/catalogo' ? catalogHref : `#${path}`} aria-label={name}
+          aria-current={section === path ? 'page' : undefined}>
+          <Icon size={19} strokeWidth={1.8} /><span>{path === '/plan' ? <>Plan<span className="nav-long"> de práctica</span></> : name}</span>
         </a>)}
       </nav>
       <div className="private"><LockKeyhole size={17} /><div><strong>Espacio privado</strong><small>Solo en este equipo</small></div></div>
     </aside>
     <div className="app-content">
-      <div className="topbar">
-        <span>{sectionName}</span>
+      <header className="topbar">
+        <span>{problem ? sectionName : 'Cuaderno de práctica'}</span>
         <div className="top-actions">
           <button className="environment" onClick={services.reload} title="Volver a consultar el estado del ejecutor">
             <span className={`dot ${services.value?.runner.available ? 'online' : ''}`} />
@@ -97,7 +108,7 @@ export function App() {
             {display.theme === 'light' ? <Moon size={18} /> : <Sun size={18} />}
           </button>
         </div>
-      </div>
+      </header>
       <main id="contenido" tabIndex={-1} className={problem ? 'practice-main' : 'main'}>
         {!workspace ? <><LoadState error={workspaceRequest.error} retry={workspaceRequest.reload} text="Abriendo tu cuaderno…"/>
           {workspaceRequest.error && <RecoverOffline/>}</> :

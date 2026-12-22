@@ -43,22 +43,37 @@ class Practice {
                    @NotNull @Size(max = 65536) String stdin, @Size(max = 65536) String expected,
                    @Size(max = 2000) String validation) {}
     /**
-     * Declaración de un resultado oficial. Los tres últimos campos son
-     * opcionales y aditivos (corrección A): {@code clientOperationId} es la
+     * Declaración de un resultado oficial. Los campos tras {@code reference}
+     * son opcionales y aditivos (corrección A): {@code clientOperationId} es la
      * clave de idempotencia de la operación de declaración (un UUID por
      * intento de envío, reutilizado en reintentos); {@code sessionId} enlaza
      * la declaración con la sesión en que se practicó el código enviado;
      * {@code correctsId} señala qué declaración anterior corrige esta.
-     * El constructor de cuatro argumentos y el JSON antiguo sin estos
-     * campos siguen funcionando (quedan a null).
+     * Desde #108, un AC nuevo vinculado a una sesión abierta la cierra en la
+     * misma transacción (ver {@code Learning.declareOfficial}): los tres
+     * últimos campos son la declaración de cierre que el usuario hace en el
+     * propio diálogo de confirmación —reflexión opcional, autonomía
+     * declarada y programación del repaso—, y quedan a null/false si el
+     * cliente no los envía (sin sesión vinculada no tienen efecto).
+     * Los constructores cortos y el JSON antiguo sin estos campos siguen
+     * funcionando (quedan a null).
      */
     record Declare(@NotNull UUID revisionId, @NotNull Verdict verdict, @NotNull @PastOrPresent LocalDate date,
                    @NotBlank @Size(max = 250) String reference,
-                   UUID clientOperationId, UUID sessionId, UUID correctsId) {
+                   UUID clientOperationId, UUID sessionId, UUID correctsId,
+                   @Size(max = 4000) String reflection, Boolean autonomous, Boolean scheduleReview) {
         Declare(UUID revisionId, Verdict verdict, LocalDate date, String reference) {
-            this(revisionId, verdict, date, reference, null, null, null);
+            this(revisionId, verdict, date, reference, null, null, null, null, null, null);
+        }
+
+        Declare(UUID revisionId, Verdict verdict, LocalDate date, String reference,
+                UUID clientOperationId, UUID sessionId, UUID correctsId) {
+            this(revisionId, verdict, date, reference, clientOperationId, sessionId, correctsId, null, null, null);
         }
     }
+
+    /** Resultado de una declaración: la fila y si esta llamada la insertó (no es un reintento). */
+    record DeclareOutcome(Official official, boolean fresh) {}
     record Official(UUID id, UUID revisionId, Verdict verdict, LocalDate date, String reference, String provenance,
                     OffsetDateTime declaredAt, UUID clientOperationId, UUID sessionId, UUID correctsId) {
         Official(UUID id, UUID revisionId, Verdict verdict, LocalDate date, String reference, String provenance) {
@@ -306,30 +321,39 @@ class Practice {
      * conflicto 409. Sin id se mantiene la inserción libre de siempre.
      */
     Official declare(int problem, UUID generation, Declare request) {
+        return declareOutcome(problem, generation, request).official();
+    }
+
+    /**
+     * Como {@link #declare}, pero distinguiendo el alta nueva del reintento
+     * idempotente: solo un AC recién insertado puede cerrar su sesión
+     * vinculada (ver {@code Learning.declareOfficial}, #108). Quien llama a
+     * {@code declare} directamente (pruebas del servicio) conserva el
+     * comportamiento histórico de solo registrar.
+     */
+    DeclareOutcome declareOutcome(int problem, UUID generation, Declare request) {
         Db.checkedText(request.reference(), 1000, "La referencia");
         if (request.clientOperationId() == null) {
-            return db.write(generation, () -> insertOfficial(problem, request));
+            return db.write(generation, () -> new DeclareOutcome(insertOfficial(problem, request), true));
         }
         try {
-            return db.write(generation, () -> declareIdempotent(problem, request));
+            return db.write(generation, () -> {
+                Official existing = byClientOperation(problem, request.clientOperationId());
+                if (existing != null) {
+                    if (samePayload(existing, request)) return new DeclareOutcome(existing, false);
+                    throw Api.conflict("Esa operación de declaración ya se registró con otros datos. "
+                            + "Revisa el resultado ya guardado antes de declarar de nuevo.");
+                }
+                return new DeclareOutcome(insertOfficial(problem, request), true);
+            });
         } catch (DataIntegrityViolationException race) {
             Official existing = db.write(generation,
                     () -> byClientOperation(problem, request.clientOperationId()));
             if (existing == null) throw race;
-            if (samePayload(existing, request)) return existing;
+            if (samePayload(existing, request)) return new DeclareOutcome(existing, false);
             throw Api.conflict("Esa operación de declaración ya se registró con otros datos. "
                     + "Revisa el resultado ya guardado antes de declarar de nuevo.");
         }
-    }
-
-    private Official declareIdempotent(int problem, Declare request) {
-        Official existing = byClientOperation(problem, request.clientOperationId());
-        if (existing != null) {
-            if (samePayload(existing, request)) return existing;
-            throw Api.conflict("Esa operación de declaración ya se registró con otros datos. "
-                    + "Revisa el resultado ya guardado antes de declarar de nuevo.");
-        }
-        return insertOfficial(problem, request);
     }
 
     private Official insertOfficial(int problem, Declare request) {

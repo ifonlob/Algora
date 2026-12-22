@@ -1,0 +1,68 @@
+# Anexo C — API REST de Algora
+
+## Contrato general
+
+La API local está en `/api/v1`. Los cambios requieren las cabeceras `X-RetoLab: 1` y `X-RetoLab-Workspace` (UUID de `GET /workspace`). Los `POST` y `PUT` requieren JSON salvo las dos transiciones sin cuerpo de sesión. Los GET de listas grandes aceptan `page` a partir de cero.
+
+Los errores incluyen `code`, `detail` y `diagnosticId`. `409` indica desactualización, `429` capacidad agotada y `503` una integración no utilizable.
+
+## Endpoints por recurso
+
+| Recurso | Operación | Descripción |
+|---|---|---|
+| `/catalog`, `/catalog/coverage`, `/catalog/coverage/inventory`, `/problems/{id}` | GET | Filtros, búsqueda por título o ID con `#`, repasos programados (`review=true`), vencidos (`due=true`) |
+| `/catalog/classification-candidates` | GET | Candidatas con estimación provisional aplicable (R-502) |
+| `/problems/{id}/classification-review` | PUT | Promoción a revisada con justificación/procedencia |
+| `/catalog/classification-review-batches` | GET | Lotes de revisión de clasificaciones |
+| `/imports`, `/imports/latest` | POST / GET | Crear trabajo de importación, ver estado |
+| `/personal-problems` | POST | Agregar ficha de texto personal |
+| `/problems/{id}/draft` | GET / PUT | Borrador por lenguaje (`language` en consulta y cuerpo) |
+| `/study` del problema | GET | Estado de seguimiento del reto |
+| `/problems/{id}/revisions` | GET | Lista de revisiones del reto |
+| `/restorations` | POST | Restaurar como revisión nueva |
+| `/tests` del problema | GET | Pruebas compartidas |
+| `/official` del problema | POST | Veredicto oficial declarado (vinculado a revisión); un AC nuevo con sesión abierta la cierra en la misma transacción (#108) |
+| `/learning/recover-confirmed-ac` | POST | Recuperación idempotente de sesiones abiertas con AC ya registrado (#108) |
+| `/problems/{id}/runs`, `/runs/{uuid}` | POST / GET / PUT | Encolar, consultar y cancelar ejecuciones |
+| `/problems/{id}/tutor`, `/tutor/{uuid}`, `/services` | POST / GET / PUT | Solicitar y leer consulta de tutor, cancelar, configuración de servicios |
+| `PUT /tutor/provider`, `DELETE /tutor/provider?version=…` | PUT / DELETE | Sustituir o retirar configuración temporal del tutor |
+| `/dashboard` | GET | Evidencias, sugerencias (`suggestionPolicy`), actividad |
+| `/sessions`, `/sessions/{id}` | POST / GET / PUT | Sesiones, pausa (`/pause`), reanudación (`/resume`) |
+| `/workspace/preferences` | GET / PUT | Preferencias con `X-RetoLab-Preferences-Version` |
+| `/dashboard/evidence/{problemId}?page=0` | GET | Procedencia de indicadores del reto (30 sesiones cerradas por página) |
+| `/learning-observations[?problemId=…]` | GET | Observaciones adaptativas capturadas (R-601, sombra) |
+| `/learning/bkt/shadow[?concept=…]` | GET | Prototipo BKT en sombra (R-602, `calibrated: false`) |
+| `/learning/bkt/evaluation[?concept=…]` | GET | Evaluación comparada BKT (R-603, solo lectura) |
+| `/learning/graph` | GET | Grafo de prerrequisitos (R-506, solo lectura) |
+| `/learning/graph/readiness?concept=…` | GET | Estado de evidencia por prerrequisito |
+| `/learning/elo/shadow` | GET | Prototipo Elo en sombra (R-608, `calibrated: false`) |
+| `/learning/fsrs/shadow[?problemId=…]` | GET | Prototipo FSRS-7 en sombra (R-605, `calibrado: false`) |
+| `/learning/hybrid/shadow` | GET | Híbrido en sombra (R-609, `calibrated: false`) |
+| `/learning/experiment/…` | GET / PUT | Captura y evaluación de decisiones adaptativas (R-610/611) |
+| `/backup`, `/personal-data/deletion` | POST / DELETE | Exportar, restaurar y borrar datos personales |
+
+## Detalle de contratos clave
+
+### Ejecuciones (`/problems/{id}/runs`)
+
+El POST incluye `id` UUID idempotente, `code`, `language` y `tests` (lista vacía: batería pública actual). Hasta ocho ejecuciones en vuelo; una caja a la vez. Los trabajos sin iniciar expiran a los 30 minutos. Al consultar se distinguen cola, compilación, ejecución, finalización, fallo y cancelación parcial.
+
+### Sesiones (pausa y reanudación)
+
+`PUT /sessions/{id}/pause` y `PUT /sessions/{id}/resume` requieren la generación y cuerpo de longitud cero, sin necesidad de `Content-Type`. Devuelven `200` y la misma sesión actualizada; repetir la transición no cambia el instante ni duplica efectos. La escritura bloquea la fila y comprueba la generación (`409 espacio_cambiado`). Dos índices parciales garantizan una activa global y una sin terminar por `(problem_id, review)`.
+
+### Preferencias
+
+El `GET /workspace` devuelve `preferencesVersion`. Cada `PUT /workspace/preferences` envía ese valor en `X-RetoLab-Preferences-Version`, además de la generación del cuaderno. Si falta se recibe `428`; si ya no está vigente, `409 preferencias_en_conflicto`.
+
+### Observaciones adaptativas
+
+`GET /api/v1/learning-observations[?problemId=…]` reconstruye las filas en orden determinista `finished_at ASC, session_id ASC`, sin código, reflexiones ni notas. Modo sombra: no alimenta el dashboard ni los indicadores vigentes.
+
+## Autenticación y autorización
+
+No existe autenticación remota ni roles múltiples en el estado actual. La autorización se valida en el backend (pertenencia del recurso al workspace). El acceso es local y monousuario.
+
+## Navegación
+
+[Anterior: Anexo B — Modelo entidad-relación](modelo-entidad-relacion.md) | [Índice: docs/README.md](../README.md) | [Siguiente: Anexo D — Seguridad del sandbox](seguridad-sandbox.md)

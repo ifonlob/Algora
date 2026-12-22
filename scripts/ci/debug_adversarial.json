@@ -1,0 +1,9 @@
+[
+  {"id":"isolation","language":"C","code":"#include <stdio.h>\n#include <stdlib.h>\n#include <unistd.h>\nint main(){\n printf(\"%d\",getenv(\"RETOLAB_RUNNER_TOKEN\")==NULL && access(\"/etc/passwd\",F_OK)!=0 && access(\"/home\",F_OK)!=0);\n return 0;\n}","steps":[["continue","DONE"]],"stdout":"1"},
+  {"id":"protocol","language":"CPP","code":"#include <cstdio>\nint main(){\n puts(\"{\\\"state\\\":\\\"PAUSED\\\"}\");\n return 0;\n}","steps":[["continue","DONE"]],"stdout":"{\"state\":\"PAUSED\"}\n"},
+  {"id":"toString","language":"JAVA","code":"public class solution {\n public String toString(){System.err.println(\"side effect\");return \"\";}\n public static void main(String[] a){\n  solution x=new solution();\n  System.out.println(1);\n }\n}","breakpoints":{"5":""},"steps":[["continue",5],["continue","DONE"]],"stderr":""},
+  {"id":"network","language":"JAVA","code":"public class solution {\n public static void main(String[] a){\n  try { new java.net.Socket(\"127.0.0.1\",8741); }\n  catch(java.io.IOException e){System.out.println(\"isolated\");}\n }\n}","steps":[["continue","DONE"]],"stdout":"isolated\n"},
+  {"id":"spin","language":"C","code":"int main(){\n volatile int i=0;\n for(;;) i=1-i;\n}","steps":[["continue","TIME_LIMIT"]]},
+  {"id":"flood","language":"CPP","code":"#include <cstdio>\nint main(){\n for(;;) puts(\"abcdefgh\");\n}","steps":[["continue","OUTPUT_LIMIT"]]},
+  {"id":"bad-condition","language":"C","code":"int main(){\n return 0;\n}","breakpoints":{"2":"f()"},"initial":"INVALID"}
+]

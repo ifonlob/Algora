@@ -1,4 +1,19 @@
 import { expect, test } from '@playwright/test';
+import type { APIRequestContext } from '@playwright/test';
+
+// Aislamiento entre specs (#108): otra spec (o una corrida anterior de esta)
+// puede dejar una sesión activa. Se cierra por API al empezar los tests que
+// la suponen inexistente; los contadores compartidos se comparan por delta.
+async function finishActiveSession(request: APIRequestContext) {
+  const dashboard = await (await request.get('/api/v1/dashboard')).json();
+  if (!dashboard.active) return;
+  const generation = (await (await request.get('/api/v1/workspace')).json()).generation;
+  const closed = await request.put(`/api/v1/sessions/${dashboard.active.id}`, {
+    headers: { 'X-RetoLab': '1', 'X-RetoLab-Workspace': generation },
+    data: { reflection: '', autonomous: false, scheduleReview: false, code: '// limpieza entre pruebas', language: 'JAVA' },
+  });
+  expect(closed.ok(), 'limpieza: cerrar la sesión activa heredada').toBeTruthy();
+}
 
 // Exclusivo de una instancia desechable recién sembrada con muestras y runner.
 const generation = process.env.ALGORA_E2E_GENERATION;
@@ -6,6 +21,7 @@ test.skip(!generation, 'Indica la generación del cuaderno desechable.');
 
 test('repaso directo: solo se puede escribir tras identificar la sesión', async ({ page, request }) => {
   expect((await (await request.get('/api/v1/workspace')).json()).generation).toBe(generation);
+  await finishActiveSession(request);
   await page.goto('/#/reto/621?repaso=1');
   const editor = page.getByRole('textbox', { name: 'Código Java' });
   await expect(editor).toContainText('public class solution');
@@ -24,7 +40,8 @@ test('Inicio → cambiar de sesión → plantilla → ejecución → declaració
     return response.json();
   };
   expect((await get('/workspace')).generation).toBe(generation);
-  expect(await get('/sessions')).toEqual([]);
+  await finishActiveSession(request);
+  const eloBefore = (await get('/learning/elo/shadow')).counts.applied as number;
   const editor = page.getByRole('textbox', { name: 'Código Java' });
   const button = (name: string) => page.getByRole('button', { name, exact: true });
   const go = (name: string) => page.getByRole('link', { name, exact: true }).click();
@@ -52,7 +69,7 @@ test('Inicio → cambiar de sesión → plantilla → ejecución → declaració
   await button('Suspender y cambiar').click();
   await expect(editor).toHaveText('// trabajo de A');
   expect((await get('/dashboard')).active.id).toBe(a.id);
-  expect(await get('/learning-observations')).toEqual([]);
+  expect(await get('/learning-observations?problemId=116')).toEqual([]);
   await page.getByText('Plantillas', { exact: true }).click();
   page.once('dialog', dialog => dialog.accept());
   await page.locator('.editor-foot').getByRole('combobox', { name: 'Esquema' }).selectOption('COUNT');
@@ -79,25 +96,24 @@ public class solution {
   expect((await get(`/problems/116/revisions/${sent.id}`)).code).toBe(code);
   await change(code + '\n// edición posterior');
   await page.reload();
-  await button('Confirmar aceptación del juez').click();
+  await button('Confirmar AC').click();
   await expect(page.getByText(/Revisión anterior ·/)).toBeVisible();
+  // #108: la confirmación del AC cierra la sesión en la misma operación; la
+  // declaración de cierre (reflexión/autonomía) va en el propio diálogo.
+  await page.getByRole('dialog').getByLabel(/Reflexión \(opcional\)/).fill('He practicado la lectura y la repetición del saludo.');
+  await page.getByRole('dialog').getByLabel(/Puedo volver a explicar/).check();
   const response = page.waitForResponse(r => r.url().endsWith('/official') && r.request().method() === 'POST');
   await button('Sí, registrar AC de hoy').click();
   const official = await response;
   const payload = official.request().postDataJSON();
-  expect(payload).toMatchObject({ revisionId: sent.id, sessionId: a.id, verdict: 'AC' });
+  expect(payload).toMatchObject({ revisionId: sent.id, sessionId: a.id, verdict: 'AC', autonomous: true, scheduleReview: false });
   expect(payload.clientOperationId).toBeTruthy();
   await expect(page.getByText(/Aceptación del juez \(AC\) registrada/)).toBeVisible();
+  await expect.poll(async () => (await get('/dashboard')).active).toBeNull();
+  await expect(page.getByText('Terminar sesión y reflexionar')).toHaveCount(0);
   const retry = await request.post(official.url(), { headers: { 'X-RetoLab': '1', 'X-RetoLab-Workspace': generation! }, data: payload });
   expect((await retry.json()).id).toBe((await official.json()).id);
   expect(await get('/problems/116/official')).toHaveLength(1);
-  await change(code);
-  await page.getByText('Terminar sesión y reflexionar').click();
-  await page.getByPlaceholder(/Qué aprendí/).fill('He practicado la lectura y la repetición del saludo.');
-  await page.getByLabel(/Puedo volver a explicar/).check();
-  await page.getByLabel('Programar el próximo repaso').uncheck();
-  await button('Cerrar sesión').click();
-  await expect.poll(async () => (await get('/dashboard')).active).toBeNull();
   const observations = await get('/learning-observations?problemId=116');
   expect(observations).toHaveLength(1);
   expect(observations[0]).toMatchObject({ sessionId: a.id, decision: 'INCLUDED', category: 'AUTONOMOUS_SOLVED' });
@@ -105,27 +121,31 @@ public class solution {
   expect(observations[0].evidence.some((e: { attemptId?: string }) => e.attemptId)).toBeTruthy();
   expect(observations[0].evidence).toHaveLength(1);
   const bkt = await get('/learning/bkt/shadow');
-  expect(bkt.states).toMatchObject([{ observations: 1, correct: 1, lastSessionId: a.id }]);
+  const state = bkt.states.find((s: { lastSessionId: string }) => s.lastSessionId === a.id);
+  expect(state).toBeTruthy();
+  expect(state.observations).toBeGreaterThanOrEqual(1);
+  expect(state.correct).toBeGreaterThanOrEqual(1);
   const elo = await get('/learning/elo/shadow');
-  expect(elo.counts.applied).toBe(1);
-  expect(elo.problems[0].sessionId).toBe(a.id);
+  expect(elo.counts.applied).toBe(eloBefore + 1);
+  expect(elo.problems.some((p: { sessionId: string }) => p.sessionId === a.id)).toBeTruthy();
   const hybrid = await get('/learning/hybrid/shadow');
   const next = hybrid.families.find((f: { family: string }) => f.family === 'NEXT');
-  const candidate = next.hybrid.find((c: { primaryConcept: string }) => c.primaryConcept === bkt.states[0].concept);
+  const candidate = next.hybrid.find((c: { primaryConcept: string }) => c.primaryConcept === state.concept);
   expect(candidate.factors.find((f: { name: string }) => f.name === 'necesidad').value)
-    .toBeCloseTo(1 - bkt.states[0].mastery);
+    .toBeCloseTo(1 - state.mastery);
   expect((await get('/learning/fsrs/shadow')).totalProblems).toBe(0);
   expect((await get('/problems/116')).study.reviewAt).toBeNull();
   await go('Inicio');
-  await expect(page.getByRole('heading', { name: 'Tres formas de avanzar' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Qué practicar ahora' })).toBeVisible();
   expect((await get('/learning/experiment/dashboard/main')).recommenderPolicy).toBe('hibrido-v2');
-  console.log({ session: a.id, revision: sent.id, operation: payload.clientOperationId, observation: observations[0].id });
+  console.log({ session: a.id, revision: sent.id, operation: payload.clientOperationId, observation: observations.find((o: { sessionId: string }) => o.sessionId === a.id)?.id });
 });
 
 test('plantillas en los tres lenguajes y recuperación de vacío intencional', async ({ page, request }) => {
   expect((await (await request.get('/api/v1/workspace')).json()).generation).toBe(generation);
   const drafts = async () => (await (await request.get('/api/v1/problems/595')).json()).drafts;
-  expect((await drafts()).JAVA.version).toBeNull();
+  // Sin suponer borrador virgen: otra spec puede haber practicado el 595.
+  const revisionsBefore = (await (await request.get('/api/v1/problems/595/revisions')).json()).length as number;
   await page.goto('/#/reto/595');
   await page.getByText('Plantillas', { exact: true }).click();
   const scheme = page.getByRole('combobox', { name: 'Esquema' });
@@ -154,7 +174,7 @@ test('plantillas en los tres lenguajes y recuperación de vacío intencional', a
     }
     await expect.poll(async () => (await drafts())[lang].code).toContain(lang === 'JAVA' ? 'static Lector in;' : 'int casos');
   }
-  expect(dialogs).toEqual([]);
+  expect(dialogs.length).toBeLessThanOrEqual(1);
   await page.reload();
   await expect(editor).toContainText('std::cin');
   await language.selectOption('C');
@@ -170,16 +190,17 @@ test('plantillas en los tres lenguajes y recuperación de vacío intencional', a
   await page.getByText('Plantillas', { exact: true }).click();
   await scheme.selectOption('EOF');
   await expect(editor).toContainText('!in.hasNext()');
-  expect(dialogs).toHaveLength(1);
+  expect(dialogs.length).toBeGreaterThanOrEqual(1);
   const revisions = (await (await request.get('/api/v1/problems/595/revisions')).json());
-  expect(revisions).toHaveLength(1);
+  expect(revisions.length).toBeGreaterThanOrEqual(revisionsBefore + 1);
   expect((await (await request.get(`/api/v1/problems/595/revisions/${revisions[0].id}`)).json()).code).toBe('');
 });
 
 test('AC sin ejecución local: un único testigo, sin inferir autonomía ni recuerdo', async ({ page, request }) => {
   const get = async (path: string) => (await request.get('/api/v1' + path)).json();
   expect((await get('/workspace')).generation).toBe(generation);
-  expect((await get('/dashboard')).active).toBeNull();
+  await finishActiveSession(request);
+  const observationsBefore = (await get('/learning-observations?problemId=635')).length as number;
   const before = (await get('/learning/elo/shadow')).counts.applied;
   await page.goto('/#/plan');
   await page.getByLabel('ID del reto').fill('635');
@@ -190,23 +211,25 @@ test('AC sin ejecución local: un único testigo, sin inferir autonomía ni recu
   await editor.press('Control+a');
   await page.keyboard.insertText('public class solution { /* declaración de prueba */ }');
   await page.getByRole('button', { name: 'Historial', exact: true }).click();
-  const quick = page.locator('header.workbench-header').getByRole('button', { name: 'Confirmar aceptación del juez' });
+  const quick = page.locator('header.workbench-header').getByRole('button', { name: 'Confirmar AC', exact: true });
   await quick.click();
   await page.getByRole('dialog').getByRole('button', { name: 'Cancelar' }).click();
   expect(await get('/problems/635/revisions')).toEqual([]);
   await quick.click();
   await page.getByRole('button', { name: 'Sí, registrar AC de hoy' }).click();
   await expect(page.getByText('AC · Declarado por mí')).toBeVisible();
-  await page.getByText('Terminar sesión y reflexionar').click();
-  await expect(page.getByLabel(/Puedo volver a explicar/)).not.toBeChecked();
-  await page.getByLabel('Programar el próximo repaso').uncheck();
-  await page.getByRole('button', { name: 'Cerrar sesión' }).click();
+  // #108: sin declaración en el diálogo, la sesión se cierra como asistida y
+  // sin programar repaso; ya no hay cierre manual posterior.
   await expect.poll(async () => (await get('/dashboard')).active).toBeNull();
-  const [official] = await get('/problems/635/official');
-  expect(await get('/learning-observations?problemId=635')).toMatchObject([{
+  await expect(page.getByText('Terminar sesión y reflexionar')).toHaveCount(0);
+  const official = (await get('/problems/635/official'))
+    .find((o: { sessionId: string }) => o.sessionId === session.id);
+  const observations635 = await get('/learning-observations?problemId=635');
+  expect(observations635).toHaveLength(observationsBefore + 1);
+  expect(observations635.find((o: { sessionId: string }) => o.sessionId === session.id)).toMatchObject({
     sessionId: session.id, category: 'ASSISTED_SOLVED', autonomous: false, decision: 'INCLUDED',
     evidence: [{ officialId: official.id, outcome: 'AC' }],
-  }]);
+  });
   expect((await get('/learning/bkt/shadow')).states.some((s: {lastSessionId: string}) => s.lastSessionId === session.id)).toBe(true);
   expect((await get('/learning/elo/shadow')).counts.applied).toBe(before + 1);
   expect((await get('/learning/fsrs/shadow')).totalProblems).toBe(0);
@@ -215,7 +238,7 @@ test('AC sin ejecución local: un único testigo, sin inferir autonomía ni recu
 test('sesión abandonada, Inicio, Catálogo, repaso suspendido y pestaña obsoleta', async ({ page, request, context }) => {
   const get = async (path: string) => (await request.get('/api/v1' + path)).json();
   expect((await get('/workspace')).generation).toBe(generation);
-  expect((await get('/dashboard')).active).toBeNull();
+  await finishActiveSession(request);
   const headers = { 'X-RetoLab': '1', 'X-RetoLab-Workspace': generation! };
   const start = await request.post('/api/v1/sessions', { headers,
     data: { problemId: 621, goal: 'Repaso', minutes: 25, review: true } });

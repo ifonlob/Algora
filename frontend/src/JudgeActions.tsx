@@ -16,6 +16,9 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
   const storage = `algora:submission:${generation}:${id}:${language}:${review ? sessionId : 'practice'}`;
   const [last, setLast] = useState(() => stored<Submission | null>(storage, null));
   const [selected, setSelected] = useState<{ submission: Submission | null; code: string }>();
+  const [reflection, setReflection] = useState('');
+  const [autonomous, setAutonomous] = useState(false);
+  const [scheduleReview, setScheduleReview] = useState(false);
   const [status, setStatus] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -47,6 +50,7 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
 
   async function choose(submission: Submission | null) {
     setBusy(true); setError(''); setStatus('');
+    setReflection(''); setAutonomous(false); setScheduleReview(false);
     try {
       const revision = submission ? await api<Revision>(
         `${base}/revisions/${encodeURIComponent(submission.revisionId)}`) : null;
@@ -60,18 +64,31 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
     finally { setBusy(false); }
   }
 
+  // La instantánea pudo prepararse sin sesión o en una anterior (#108): si el
+  // código enviado es el que está ahora en el editor, la confirmación se
+  // vincula a la sesión actual; en otro caso se conserva la sesión original.
+  function linkedSessionId(submission: Submission | null, sentCode: string) {
+    return sessionId && sentCode === code ? sessionId : submission?.sessionId ?? null;
+  }
+
   async function confirm() {
     if (busy || !selected) return;
     setBusy(true); setError('');
     try {
       const submission = selected.submission ?? await snapshot(selected.code);
       setSelected({ ...selected, submission });
+      const effectiveSessionId = linkedSessionId(submission, selected.code);
+      const closesSession = !!sessionId && effectiveSessionId === sessionId;
       const result = await api<Official>(`${base}/official`, { ...write, data: {
-        ...submission, verdict: 'AC', reference: 'Confirmación manual desde el editor',
+        ...submission, sessionId: effectiveSessionId, verdict: 'AC',
+        reference: 'Confirmación manual desde el editor',
+        ...(closesSession ? { reflection, autonomous, scheduleReview } : {}),
       } });
+      setLast(null);
+      try { localStorage.removeItem(storage); } catch { /* Sin almacenamiento, el estado ya quedó limpio. */ }
       setStatus(`Aceptación del juez (AC) registrada para la revisión ${result.revisionId.slice(0, 8)}. ` +
-        (result.sessionId && result.sessionId === sessionId
-          ? 'Para incluirla en la práctica, termina la sesión con ese código y lenguaje.'
+        (closesSession
+          ? 'La sesión actual se ha cerrado con la revisión enviada.'
           : 'No se atribuye a una nueva sesión.'));
       dialog.current?.close();
       setSelected(undefined);
@@ -80,11 +97,14 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
     finally { setBusy(false); }
   }
 
+  const willCloseSession = !!selected && !!sessionId
+    && linkedSessionId(selected.submission, selected.code) === sessionId;
+
   return <>
     <button className="button" disabled={busy || disabled || !code.trim()} onClick={() => void prepare()}>
       <ExternalLink size={16}/> Enviar al juez</button>
     <button className="button" disabled={busy || disabled || (!last && !code.trim())}
-      onClick={() => void choose(last)}>Confirmar aceptación del juez</button>
+      title="Registrar manualmente la aceptación del juez" onClick={() => void choose(last)}>Confirmar AC</button>
     {status && <Notice>{status} <a href={url} target="_blank" rel="noreferrer">Abrir juez</a></Notice>}
     {error && !dialog.current?.open && <Notice error>{error}</Notice>}
     <dialog ref={dialog} className="practice-dialog" aria-label="Declarar aceptación manual"
@@ -95,7 +115,17 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
           {' · '}{language} · {selected.submission?.date ?? dateInput()}</p>
         <p>Declaración manual, sin verificación automática. Confirma solo si enviaste exactamente este código y recibiste AC.</p>
         <pre className="code-diff">{selected.code}</pre>
-        {(selected.submission && selected.submission.sessionId !== sessionId) || !sessionId
+        {willCloseSession ? <>
+          <p>Al registrar el AC se cerrará la sesión actual con esta revisión enviada.</p>
+          <label>Reflexión (opcional)<textarea rows={3} maxLength={4000} value={reflection}
+            onChange={event => setReflection(event.target.value)}
+            placeholder="¿Qué aprendí, qué error corregí y qué quiero practicar?"/></label>
+          <label className="check"><input type="checkbox" checked={autonomous}
+            onChange={event => setAutonomous(event.target.checked)}/>
+            Puedo volver a explicar y aplicar el enfoque por mi cuenta</label>
+          <label className="check"><input type="checkbox" checked={scheduleReview}
+            onChange={event => setScheduleReview(event.target.checked)}/> Programar el próximo repaso</label>
+        </> : (selected.submission && selected.submission.sessionId !== sessionId) || !sessionId
           ? <p>Este envío no está vinculado a la sesión actual. El registro no reescribe sesiones cerradas.</p> : null}
         {error && <Notice error>{error}</Notice>}
         <div className="actions wrap">

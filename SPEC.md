@@ -134,6 +134,11 @@ Las fichas personales quedan diferenciadas de las oficiales, con origen, autorí
 
 **BASE.** CodeMirror 6 con resaltado Java, C y C++, búsqueda, deshacer y tamaño configurable. Java se selecciona inicialmente en retos nuevos. Escritorio: enunciado y columna de editor, resultados y tutor plegable; separadores con arrastre y teclado. Pantallas pequeñas: pestañas y acciones principales accesibles. `DESIGN.md` dirige la interacción y la estética.
 
+**NORMA.** La asistencia semántica es opcional, local y dependiente del
+perfil de lenguaje. Su diagnóstico orienta la edición; el resultado de
+muestras sigue procediendo del compilador del ejecutor. Consultar ayuda no
+guarda revisiones ni genera actividad de aprendizaje.
+
 **NORMA.** El flujo mínimo es: elegir reto → recuperar/crear borrador → escribir → ejecutar → entender resultado → guardar → reabrir. No exigir configuración de IA, creación de proyecto ni pegado manual de muestras disponibles. Mantener nombre del archivo, lenguaje y estado de guardado visibles. Evitar reinicializar CodeMirror o borrar deshacer/selección en cambios de estado ajenos al código. El cambio entre paneles no pierde trabajo. No prometer autocompletado semántico de compilador si no existe.
 
 Atajos: `Ctrl+Enter`/`⌘+Enter` ejecutan muestras; comprobar su interacción con el editor, accesibilidad y foco. No interceptar teclas comunes si ello impide usar el editor o la navegación.
@@ -198,6 +203,14 @@ Cambiar de lenguaje o cerrar la pestaña no autoriza a descartar cambios pendien
 **Aceptación:** probar CRLF/LF, espacios finales, salto final, líneas vacías, salida truncada, ausencia de esperado y resultados parciales. La primera discrepancia debe ser identificable y reproducible.
 
 ## 12. F-010 — Ejecución local y perfiles
+
+**Depuración opcional (#102, F-004/F-008).** Sobre una copia de la fuente y
+la entrada seleccionada o personalizada, ofrecer pausa, pasos, continuación,
+reinicio, parada, puntos condicionales, pila, datos, cambios y salidas.
+La línea indica dónde se detiene el motor. Las vigilancias solo leen la
+instantánea. No persiste intentos ni evidencia de aprendizaje. Exigir el mismo
+aislamiento, caducidad, descarte de respuestas obsoletas, retirada comprobada
+y degradación independiente por lenguaje. [Contrato y oráculos](docs/depurador.md).
 
 **BASE.** Ejecutor Python separado con Bubblewrap y cgroups v2. Compilación y ejecución aisladas, límites de tiempo, memoria, procesos y salida, sin acceso de los programas a la red del anfitrión. Perfiles de Java, C y C++ anunciados tras pruebas reales. Estados de cola, compilación, ejecución, finalización, cancelación y fallo. Diagnóstico original disponible.
 

@@ -439,6 +439,86 @@ class Learning {
         });
     }
 
+    /**
+     * Declaración oficial por la API (#108). Un AC <b>nuevo</b> vinculado a una
+     * sesión abierta y no pausada la cierra en la misma transacción que el
+     * alta: la revisión de cierre lleva el código y lenguaje exactos enviados
+     * al juez, la captura de la oportunidad ocurre una sola vez (con su
+     * efecto BKT/Elo) y el repaso solo se programa si la declaración lo pide.
+     * La autonomía y la reflexión son exclusivamente las declaradas en la
+     * propia confirmación ({@code Declare.autonomous/reflection}): un AC
+     * nunca convierte por sí solo una sesión en autónoma. Un reintento
+     * idempotente ({@code fresh == false}), un AC declarado en pausa, tras el
+     * cierre o sin vínculo no cierran ni reescriben nada: se conserva el
+     * comportamiento histórico de las oportunidades-v2.
+     */
+    Practice.Official declareOfficial(int problem, UUID generation, Practice.Declare request) {
+        Db.checkedText(request.reflection(), 16000, "La reflexión");
+        return db.write(generation, () -> {
+            var outcome = practice.declareOutcome(problem, generation, request);
+            if (outcome.fresh() && request.verdict() == Practice.Verdict.AC && request.sessionId() != null) {
+                closeSessionWithSentRevision(problem, generation, request.sessionId(), request.revisionId(),
+                        request.reflection(), Boolean.TRUE.equals(request.autonomous()),
+                        Boolean.TRUE.equals(request.scheduleReview()));
+            }
+            return outcome.official();
+        });
+    }
+
+    /**
+     * Cierra la sesión indicada con el código exacto de la revisión enviada
+     * al juez, reutilizando el cierre normal (revisión de cierre nueva,
+     * captura única y, en su caso, limpieza/programación del repaso). Devuelve
+     * {@code false} sin efectos si la sesión ya está cerrada, en pausa, es de
+     * otro reto o la revisión enviada no tiene código utilizable. La
+     * transacción es la del llamante ({@code endSession} participa en ella).
+     */
+    private boolean closeSessionWithSentRevision(int problem, UUID generation, UUID sessionId, UUID revisionId,
+                                                 String reflection, boolean autonomous, boolean scheduleReview) {
+        Session current = lockSession(sessionId);
+        if (current.finishedAt() != null || current.pausedAt() != null || current.problemId() != problem) {
+            return false;
+        }
+        Practice.Revision sent = practice.revision(problem, revisionId);
+        if (sent.code() == null || sent.code().isBlank()) return false;
+        endSession(sessionId, generation, new EndSession(reflection == null ? "" : reflection,
+                autonomous, scheduleReview, sent.code(), sent.language(), null));
+        return true;
+    }
+
+    /**
+     * Recuperación segura de AC anteriores a #108 (#108): cierra, una sola
+     * vez y con la revisión exacta ya aceptada, las sesiones que quedaron
+     * abiertas pese a tener un AC vinculado registrado. Idempotente: las
+     * sesiones cerradas (incluidas las ya capturadas como EXCLUDED, que no se
+     * reescriben) y las pausadas quedan fuera; repetir la llamada no duplica
+     * oficiales, intentos, observaciones ni actualizaciones BKT/Elo. Sin
+     * declaración de autonomía ni repaso: es un cierre administrativo.
+     */
+    List<UUID> recoverConfirmedAcSessions(UUID generation) {
+        return db.write(generation, () -> {
+            var candidates = db.sql.query("""
+                    SELECT DISTINCT ON (s.id) s.id AS session_id, o.revision_id AS revision_id
+                    FROM practice_session s
+                    JOIN official_result o ON o.session_id=s.id AND o.problem_id=s.problem_id AND o.verdict='AC'
+                    WHERE s.finished_at IS NULL AND s.paused_at IS NULL
+                    ORDER BY s.id, o.declared_at NULLS LAST, o.id
+                    """, (row, n) -> new AcCandidate(row.getObject("session_id", UUID.class),
+                    row.getObject("revision_id", UUID.class)));
+            var closed = new ArrayList<UUID>();
+            for (var candidate : candidates) {
+                Session current = lockSession(candidate.sessionId());
+                if (closeSessionWithSentRevision(current.problemId(), generation, candidate.sessionId(),
+                        candidate.revisionId(), "", false, false)) {
+                    closed.add(candidate.sessionId());
+                }
+            }
+            return List.copyOf(closed);
+        });
+    }
+
+    private record AcCandidate(UUID sessionId, UUID revisionId) {}
+
     // R-601 (oportunidades-v2 desde fase 6): captura en modo sombra, misma transacción que el cierre.
     // No alimenta pedagogia-v1 ni el dashboard. Sin backfill: solo se invoca tras cerrar
     // una sesión abierta; el retorno temprano de endSession no fabrica observaciones.

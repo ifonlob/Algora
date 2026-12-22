@@ -42,7 +42,7 @@ export function Notebook({ study, onSave, detail, blind, savingStudy }: {
     </div>
     <label>Notas, razonamiento y errores<textarea rows={5} maxLength={12000} value={values.notes}
       placeholder="Anota lo que comprobaste y qué probarías después." onChange={e => edit({ notes: e.target.value })}/></label>
-    <label>Dificultad para mí<select value={values.personalLevel ?? ''} onChange={e => edit({
+    <label>Dificultad para mí<select data-level={values.personalLevel ?? ''} value={values.personalLevel ?? ''} onChange={e => edit({
       personalLevel: e.target.value ? Number(e.target.value) : null,
     })}><option value="">Sin valoración personal</option>{levels.slice(1).map((level, index) => <option value={index + 1} key={level}>{level}</option>)}</select></label>
     <label>Esquema de entrada personal<select value={values.inputScheme ?? ''} onChange={e => edit({
@@ -58,7 +58,7 @@ export function Notebook({ study, onSave, detail, blind, savingStudy }: {
     {!blind && <details><summary>Revisar clasificación didáctica</summary>
       <p className="muted">Los cambios se registran como revisión personal. El nivel general se conserva separado de tu valoración.</p>
       {classification ? <>
-        <label>Nivel general<select value={classification.level} onChange={e => setClassification({ ...classification, level: Number(e.target.value) })}>
+        <label>Nivel general<select data-level={classification.level} value={classification.level} onChange={e => setClassification({ ...classification, level: Number(e.target.value) })}>
           {levels.slice(1).map((level, index) => <option value={index + 1} key={level}>{level}</option>)}</select></label>
         <label>Conceptos (separados por comas)<input defaultValue={classification.concepts.join(', ')} maxLength={400}
           onChange={e => setClassification({ ...classification, concepts: tags(e.target.value) })}/></label>
@@ -130,12 +130,11 @@ export function History({ id, workspace, language, draftCode, canRestore, onRest
       await api(`${base}/official`, { ...write, data: {
         revisionId: selection, verdict: 'AC', date: dateInput(),
         reference: 'Confirmación rápida desde el editor', clientOperationId,
-        ...(sessionId ? { sessionId } : {}),
+        ...(sessionId ? { sessionId, reflection: '', autonomous: false, scheduleReview: false } : {}),
       } });
       official.reload(); setConfirmQuickAc(false); setQuickOperation(null);
       setStatus({ error: false, text: `Aceptación del juez (AC) registrada para la revisión ${selection.slice(0, 8)}, con fecha de hoy. `
-        + `Si hay una sesión abierta, su vinculación con esta revisión depende de cerrar esa sesión con ese mismo código; `
-        + 'el registro por sí solo no garantiza aprendizaje automático. Ya aparece en la lista oficial.' });
+        + `Si había una sesión abierta vinculada, se ha cerrado con esta revisión. Ya aparece en la lista oficial.` });
     } catch (issue) { setStatus({ error: true, text: message(issue) }); }
     finally { setWorking(false); }
   }
@@ -206,7 +205,7 @@ export function History({ id, workspace, language, draftCode, canRestore, onRest
         const clientOperationId = operationFor(declareOperation, `${selection}:${verdict}:${date}:${reference}:${sessionId ?? ''}`,
           setDeclareOperation);
         await api(`${base}/official`, { ...write, data: { revisionId: selection, verdict, date, reference,
-          clientOperationId, ...(sessionId ? { sessionId } : {}) } });
+          clientOperationId, ...(sessionId ? { sessionId, reflection: '', autonomous: false, scheduleReview: false } : {}) } });
         setDeclareOperation(null);
         official.reload(); setReference('');
       }, 'Resultado oficial declarado.'); }}>

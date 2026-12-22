@@ -58,11 +58,13 @@ El espacio de resolución combina ambos modos. Los controles no deben competir c
 
 | Rol semántico | Claro | Oscuro |
 |---|---|---|
-| Fondo | `#f3f5fa` | `#11182a` |
-| Superficie | `#ffffff` | `#192338` |
-| Texto principal | `#172343` | `#eff3ff` |
-| Texto secundario | `#52617b` | `#b0bfdb` |
-| Acción principal | `#2852bd` | `#a9bdff` |
+| Fondo y superficie | `#ffffff` | `#141a23` |
+| Navegación | `#f6f8fb` | `#0e141d` |
+| Destino seleccionado | `#dfeaff` | `#213554` |
+| Texto principal | `#172236` | `#eff3ff` |
+| Texto secundario | `#506078` | `#b0bfdb` |
+| Acción principal | `#2059c9` | `#a9bdff` |
+| Línea activa del editor | `#f0f5ff` | `#0e141d` |
 | Foco | `#426ff1` | `#adc1ff` |
 
 ### 5.2 Extensiones propuestas
@@ -110,9 +112,9 @@ Procurar líneas de lectura de 55–80 caracteres cuando el ancho lo permita. Ev
 
 ## 7. Espaciado, geometría y profundidad
 
-Escala propuesta de espaciado: 4, 8, 12, 16, 20, 24, 32, 40 y 48 px. Usar 4–8 px para relaciones estrechas; 12–16 px dentro de grupos; 24–32 px entre secciones. Adaptar al contexto sin introducir valores arbitrarios.
+Los tokens `--space-1` a `--space-6` equivalen a 4, 8, 12, 16, 24 y 32 px con raíz de 16 px. Usar 4–8 px para relaciones estrechas; 12–16 px dentro de grupos; 24–32 px entre secciones.
 
-Radios orientativos: 4 px para elementos pequeños, 8 px para controles y paneles compactos, 12 px para superficies mayores. Reservar píldoras para estados o etiquetas que realmente lo necesiten. No redondear indiscriminadamente todas las superficies.
+Controles de 5 px (`--control-radius`) y superficies de 8 px (`--radius`). En Plan, Progreso y Ajustes, preferir renglones con título al margen a tarjetas de igual altura que dejan huecos. `learning.css` coloca los títulos encima cuando el contenedor mide menos de 50 rem. La sombra `--dialog-shadow` se reserva para el diálogo.
 
 Diferenciar superficies mediante fondo, borde y espacio antes de usar sombras. Reservar elevación para elementos flotantes como menús, popovers y diálogos. Mantener una jerarquía de capas documentada: contenido, elementos sticky, menús, diálogos y notificaciones. Comprobar que los paneles de CodeMirror, incluida la búsqueda, siguen accesibles.
 
@@ -120,7 +122,7 @@ Diferenciar superficies mediante fondo, borde y espacio antes de usar sombras. R
 
 Diseño fluido basado en grid y flex, con `min-width: 0` en paneles que contienen código o texto largo. Evitar desbordamientos horizontales de página; permitir desplazamiento localizado de código, tablas o salidas cuando sea necesario.
 
-Puntos de adaptación propuestos: menos de 768 px (compacto), 768–1199 px (intermedio), desde 1200 px (escritorio). Ajustarlos según el contenido real, no por una lista de dispositivos.
+Por encima de 850 px la navegación lateral usa el tema completo, incluido el pie privado. En práctica se estrecha a 90 px, con icono y texto, para dar espacio al código sin esconder destinos. Hasta 850 px se convierte en una fila de cinco accesos bajo la marca. Hasta 680 px el cuaderno alterna paneles y cada fila del catálogo distribuye sus datos bajo el título, sin perder campos. El ancho disponible de escritura determina si las salidas caben en paralelo.
 
 - Escritorio: navegación estable, enunciado a la izquierda; editor, pruebas y tutor en columna de trabajo. Mantener la distribución existente y sus dos separadores.
 - Ancho intermedio: compactar navegación y permitir alternar paneles secundarios; no comprimir el editor hasta hacerlo inútil.
@@ -160,13 +162,15 @@ Alturas orientativas: 36–40 px para controles compactos de escritorio y 44 px 
 
 Utilizar la biblioteca de iconos ya presente; mantener tamaño, grosor y alineación consistentes. Tamaños orientativos: 16 px en controles densos, 20 px en navegación y 24 px en acciones destacadas. No combinar bibliotecas sin necesidad.
 
-Los iconos decorativos se ocultan a tecnologías de asistencia. Los iconos de estado se acompañan de texto o etiqueta. La ilustración SVG del espacio de trabajo en Inicio es decorativa; no debe transmitir información necesaria ni penalizar la carga.
+Los iconos decorativos se ocultan a tecnologías de asistencia. Los iconos de estado se acompañan de texto o etiqueta. El identificador monoespaciado del reto une Inicio, Catálogo y editor; en Inicio sustituye a la ilustración genérica del editor.
 
 ## 12. Inicio
 
 Objetivo: volver a practicar con la menor fricción.
 
-Conservar una acción principal para empezar o continuar y tres sugerencias en una lista. Mostrar motivo breve de cada sugerencia, estado de la sesión y acceso a repasos pendientes si existen. Las cifras semanales provienen de actividad almacenada.
+Si existe una sesión abierta, el acceso principal recupera esa sesión y su modalidad. Un borrador distinto o el borrador normal de un repaso tienen un enlace secundario. Así la edición más reciente no se confunde con la sesión activa.
+
+Conservar una acción principal para empezar o continuar y hasta tres sugerencias en una lista. Mostrar motivo breve de cada sugerencia, estado de la sesión y acceso a repasos pendientes si existen. Las cifras semanales provienen de actividad almacenada. No asumir que una muestra está disponible por conocer el título del reto.
 
 No introducir gráficos sin una decisión que faciliten. Si no existen datos, mostrar una invitación a resolver el primer reto; no inventar rachas ni porcentajes. No repetir el mismo botón de empezar en múltiples tarjetas. Evitar mensajes de culpa por ausencia de actividad.
 
@@ -174,11 +178,24 @@ No introducir gráficos sin una decisión que faciliten. Si no existen datos, mo
 
 Priorizar búsqueda por ID o título, navegación por volúmenes y filtros pertinentes. Diferenciar volumen, dificultad estimada, categorías y estado personal. Mantener resultados sin clasificar identificados como tales.
 
+La dificultad combina el nombre y una escala de una a cinco barras: Iniciación (verde), Básico (azul), Intermedio (ámbar), Intermedio alto (naranja) y Avanzado (violeta). «Sin clasificar» va en gris sin barras. El catálogo y la ficha comparten la escala; los selectores conservan los nombres y los colores cuando el sistema los admite. La escala describe dificultad, no dominio ni resultado. «Provisional» se indica aparte.
+
+La columna Trabajo combina texto e icono: círculo gris para Sin empezar, lápiz azul para En curso, pausa gris para Aparcado, calendario ámbar para Pendiente de repaso y reloj rojizo para Repaso vencido. El volumen conserva su número junto a un color fijo: azul, turquesa, violeta, naranja, rosa, oliva, índigo y ocre para los volúmenes del 1 al 8. El filtro muestra el color del volumen seleccionado.
+
 En listas densas, mostrar ID, título, estado y metadatos esenciales; el detalle adicional puede aparecer en la ficha. Permitir limpiar filtros y explicar resultados vacíos. Conservar selección y navegación al volver del cuaderno.
 
 Los conceptos y niveles se pueden ocultar. Las rutas temáticas informan de que el tema orienta el enfoque. No revelar involuntariamente la técnica necesaria mediante etiquetas, recomendaciones, tooltips o mensajes del tutor cuando se haya elegido un modo sin pistas.
 
 ## 14. Cuaderno de resolución
+
+La asistencia del editor usa el menú de CodeMirror con texto, tipo y
+documentación; se activa desde Ajustes. Básico ofrece fragmentos, Estándar
+añade completado semántico y diagnósticos, y Completo incorpora firmas,
+documentación y ubicaciones. `Ctrl+Espacio` abre las propuestas; en Completo,
+`Ctrl+Mayús+Espacio` consulta la firma. Las
+ediciones que afectan otras partes del borrador se pueden revisar, aplicar
+o descartar desde el editor. Los mensajes de análisis se identifican
+aparte de Resultados.
 
 Es la pantalla central del producto. Debe minimizar el tiempo entre abrir un problema y escribir código.
 
@@ -196,9 +213,16 @@ Conservar tema y tamaño de fuente del editor en el navegador. El tema de CodeMi
 
 ### Acciones
 
-Junto a «Ejecutar muestras», mostrar «Enviar al juez» y «Confirmar aceptación del juez». La declaración manual permite inspeccionar la revisión antes de aceptar. En Plantillas, indicar que elegir aplica; en Notas, que la preferencia no sustituye el código. Ante otra sesión activa, explicar en el diálogo qué se conserva al suspenderla. El repaso sin sesión identificada es una vista previa de solo lectura.
+Junto a «Ejecutar muestras» («Ejecutar» en móvil), mostrar «Enviar al juez» y «Confirmar AC». La declaración manual permite inspeccionar la revisión antes de aceptar. En escritorio amplio la cabecera permanece visible mientras no supere 132 px, para no tapar el foco al crecer el título. CodeMirror ajusta visualmente las líneas largas sin modificar el código. En Plantillas, indicar que elegir aplica; en Notas, que la preferencia no sustituye el código. Ante otra sesión activa, explicar en el diálogo qué se conserva al suspenderla. El repaso sin sesión identificada es una vista previa de solo lectura.
 
 Distinguir ejecutar muestras, ejecutar entrada personalizada, cancelar y exportar según lo que exista. No etiquetar una ejecución local como envío oficial. Documentar atajos reales y no interceptar los del navegador o tecnologías de asistencia sin una razón clara.
+
+**Depurar** abre un panel bajo el código y lleva el foco a su título. La línea
+de pausa se anuncia con motivo y función; la selección de pila permite consultar
+el llamador. El formulario de línea ofrece la misma acción que el margen.
+Expansores nativos, cambios con texto, controles con foco estable, pestañas
+móviles sin desmontar la sesión y Esc para volver al editor. Mostrar la entrada
+usada junto a los resultados aunque cambie la prueba del próximo inicio.
 
 ### Pruebas y resultados
 

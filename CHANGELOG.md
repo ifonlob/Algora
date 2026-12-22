@@ -5,6 +5,20 @@ y [Versionado Semántico](https://semver.org/lang/es/). Las versiones internas
 de políticas del recomendador, algoritmos de aprendizaje y esquemas de datos
 siguen su propia numeración y no coinciden con la versión del producto.
 
+## [1.1.0] - 2026-12-22
+
+- Editor Java, C y C++: autocompletado, Signature Help, Hover, diagnósticos,
+  Quick Fixes, navegación, renombrado con vista previa, restricciones del juez
+  y depurador con JDI y GDB. Incluye navegación por teclado y anuncios accesibles.
+- Cola por pestaña, cancelación de solicitudes obsoletas, análisis aislado
+  y comprobación de perfiles antes de ofrecer ejecución.
+- Ubuntu x86-64: ZIP para 24.04 LTS con KVM y Debian 13 en Lima, y tarball
+  nativo para 25.10. Consulta los requisitos en `docs/distribucion.md`.
+- Confirmar un AC vinculado cierra la sesión y registra una sola observación
+  de aprendizaje cuando corresponde, incluso al repetir la petición.
+- Migración desde 1.0.0 comprobada con datos sintéticos, sin cambios de esquema.
+  Las credenciales y los ajustes externos se configuran aparte.
+
 ## [1.0.0] - 2026-12-16
 
 Primera versión estable de Algora: cuaderno personal de práctica para

@@ -1,0 +1,97 @@
+[
+  {
+    "language": "JAVA",
+    "id": "process-builder",
+    "source": "public class solution{public static void main(String[] args)throws Exception{Object p=new java.lang.«ProcessBuilder»(\"x\");}}",
+    "findings": [
+      {
+        "rule": "JUDGE-JAVA-PROCESS",
+        "severity": "error"
+      }
+    ]
+  },
+  {
+    "language": "JAVA",
+    "id": "files-read",
+    "source": "public class solution{public static void main(String[] args)throws Exception{Object o=java.nio.file.Files.«readAllLines»(null);}}",
+    "findings": [
+      {
+        "rule": "JUDGE-JAVA-FILE",
+        "severity": "error"
+      }
+    ]
+  },
+  {
+    "language": "JAVA",
+    "id": "url-open",
+    "source": "public class solution{public static void main(String[] args)throws Exception{Object o=new java.net.URL(\"http://x\").«openConnection»();}}",
+    "findings": [
+      {
+        "rule": "JUDGE-JAVA-NETWORK",
+        "severity": "error"
+      }
+    ]
+  },
+  {
+    "language": "JAVA",
+    "id": "getfd",
+    "source": "public class solution{void f(java.io.FileOutputStream out)throws Exception{out.«getFD»();} public static void main(String[] args){}}",
+    "findings": [
+      {
+        "rule": "JUDGE-JAVA-STREAM-FD",
+        "severity": "error"
+      }
+    ]
+  },
+  {
+    "language": "JAVA",
+    "id": "entry-accented-class",
+    "source": "public class «Café»{public static void main(String[] args){}}",
+    "findings": [
+      {
+        "rule": "JUDGE-JAVA-ENTRY",
+        "severity": "error"
+      }
+    ]
+  },
+  {
+    "language": "C",
+    "id": "stdio-rename",
+    "source": "#include <stdio.h>\nint main(){«rename»(\"a\",\"b\");return 0;}",
+    "findings": [
+      {
+        "rule": "JUDGE-C-FILE",
+        "severity": "error"
+      }
+    ]
+  },
+  {
+    "language": "CPP",
+    "id": "ofstream-alias",
+    "source": "#include <fstream>\nusing F=std::«ofstream»; int main(){F out(\"x\");return 0;}",
+    "findings": [
+      {
+        "rule": "JUDGE-C-FILE",
+        "severity": "error"
+      }
+    ]
+  },
+  {
+    "language": "CPP",
+    "id": "recursive-valid",
+    "source": "int fact(int n){return n<=1?1:n*fact(n-1);} int main(){return fact(5);}",
+    "findings": []
+  },
+  {
+    "language": "C",
+    "id": "file-type-valid",
+    "source": "#include <stdio.h>\nint main(){FILE*f=0;return f!=0;}",
+    "findings": []
+  },
+  {
+    "language": "JAVA",
+    "id": "nested-entry-valid",
+    "source": "public class solution{public static class E{public static void main(String[] args){}}}",
+    "findings": []
+  }
+]

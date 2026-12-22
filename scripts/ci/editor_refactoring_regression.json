@@ -1,0 +1,202 @@
+[
+  {
+    "language": "JAVA",
+    "id": "limit-79",
+    "source": "class X{void f(){int «@v»=0;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;}}",
+    "name": "total",
+    "kind": "variable",
+    "prepare": "editable",
+    "rename": "apply",
+    "run": false
+  },
+  {
+    "language": "JAVA",
+    "id": "limit-80",
+    "source": "class X{void f(){int «@v»=0;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;}}",
+    "name": "total",
+    "kind": "variable",
+    "prepare": "editable",
+    "rename": "apply",
+    "run": false
+  },
+  {
+    "language": "JAVA",
+    "id": "limit-81",
+    "source": "class X{void f(){int «@v»=0;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;}}",
+    "name": "total",
+    "kind": "variable",
+    "prepare": "editable",
+    "rename": "reject",
+    "run": false
+  },
+  {
+    "language": "C",
+    "id": "limit-79",
+    "source": "void f(void){int «@v»=0;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;}",
+    "name": "total",
+    "kind": "variable",
+    "prepare": "editable",
+    "rename": "apply",
+    "run": false
+  },
+  {
+    "language": "C",
+    "id": "limit-80",
+    "source": "void f(void){int «@v»=0;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;}",
+    "name": "total",
+    "kind": "variable",
+    "prepare": "editable",
+    "rename": "apply",
+    "run": false
+  },
+  {
+    "language": "C",
+    "id": "limit-81",
+    "source": "void f(void){int «@v»=0;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;}",
+    "name": "total",
+    "kind": "variable",
+    "prepare": "editable",
+    "rename": "reject",
+    "run": false
+  },
+  {
+    "language": "CPP",
+    "id": "limit-79",
+    "source": "void f(){int «@v»=0;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;}",
+    "name": "total",
+    "kind": "variable",
+    "prepare": "editable",
+    "rename": "apply",
+    "run": false
+  },
+  {
+    "language": "CPP",
+    "id": "limit-80",
+    "source": "void f(){int «@v»=0;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;}",
+    "name": "total",
+    "kind": "variable",
+    "prepare": "editable",
+    "rename": "apply",
+    "run": false
+  },
+  {
+    "language": "CPP",
+    "id": "limit-81",
+    "source": "void f(){int «@v»=0;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;«v»++;}",
+    "name": "total",
+    "kind": "variable",
+    "prepare": "editable",
+    "rename": "reject",
+    "run": false
+  },
+  {
+    "language": "JAVA",
+    "id": "crlf-unicode",
+    "source": "class X{int «@count»;\r\nint f(){/*😀*/return «count»;\r\n}}",
+    "name": "total",
+    "kind": "field",
+    "prepare": "editable",
+    "rename": "apply",
+    "run": false
+  },
+  {
+    "language": "JAVA",
+    "id": "unicode-name",
+    "source": "class X{int «@café»=1; int f(){return «café»;}}",
+    "name": "té",
+    "kind": "field",
+    "prepare": "editable",
+    "rename": "apply",
+    "run": false
+  },
+  {
+    "language": "C",
+    "id": "crlf-unicode",
+    "source": "int «@count»;\r\nint f(void){/*😀*/return «count»;\r\n}",
+    "name": "total",
+    "kind": "variable",
+    "prepare": "editable",
+    "rename": "apply",
+    "run": false
+  },
+  {
+    "language": "CPP",
+    "id": "crlf-unicode",
+    "source": "int «@count»;\r\nint f(){/*😀*/return «count»;\r\n}",
+    "name": "total",
+    "kind": "variable",
+    "prepare": "editable",
+    "rename": "apply",
+    "run": false
+  },
+  {
+    "language": "JAVA",
+    "id": "keyword-name",
+    "source": "class X{int «@count»=1; int f(){return «count»;}}",
+    "name": "class",
+    "kind": "field",
+    "prepare": "editable",
+    "rename": "reject",
+    "run": false
+  },
+  {
+    "language": "C",
+    "id": "digit-name",
+    "source": "int «@count»=1; int f(void){return «count»;}",
+    "name": "1count",
+    "kind": "variable",
+    "prepare": "editable",
+    "rename": "reject",
+    "run": false
+  },
+  {
+    "language": "CPP",
+    "id": "digit-name",
+    "source": "int «@count»=1; int f(){return «count»;}",
+    "name": "1count",
+    "kind": "variable",
+    "prepare": "editable",
+    "rename": "reject",
+    "run": false
+  },
+  {
+    "language": "JAVA",
+    "id": "comment-cursor",
+    "source": "class X{int count; /* @count */}",
+    "name": "total",
+    "kind": "field",
+    "prepare": "not-editable",
+    "rename": "reject",
+    "run": false
+  },
+  {
+    "language": "C",
+    "id": "incomplete",
+    "source": "int «@count»;\r\nint f(void){/*😀*/return count;",
+    "name": "total",
+    "kind": "variable",
+    "prepare": "not-editable",
+    "rename": "reject",
+    "run": false
+  },
+  {
+    "language": "CPP",
+    "id": "incomplete",
+    "source": "int «@count»;\r\nint f(){/*😀*/return count;",
+    "name": "total",
+    "kind": "variable",
+    "prepare": "not-editable",
+    "rename": "reject",
+    "run": false
+  },
+  {
+    "language": "JAVA",
+    "id": "same-name",
+    "source": "class X{int «@count»=1; int f(){return «count»;}}",
+    "name": "count",
+    "kind": "field",
+    "prepare": "editable",
+    "rename": "reject",
+    "run": false
+  }
+]

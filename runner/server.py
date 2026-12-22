@@ -5,6 +5,7 @@ import hmac
 import json
 import logging
 import os
+import platform
 import re
 import selectors
 import shutil
@@ -19,6 +20,8 @@ from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
+from editor_analysis import EditorAnalysis, OPERATIONS, lone_carriage_return
+from debug_session import Debugger
 
 SOURCE_LIMIT = 65536
 OUTPUT_LIMIT = 65536
@@ -29,7 +32,10 @@ TASK_LIMIT = 48
 WORKER_JOBS = 1
 UUID_PATH = re.compile(r"/jobs/([0-9a-f-]{36})")
 SCRIPT = Path(__file__).with_name("sandbox.sh").resolve()
-TRIPLET = "x86_64-linux-gnu"
+GUEST_ABIS = {
+    "x86_64": ("amd64", "x86_64-linux-gnu", "/lib64"),
+    "aarch64": ("arm64", "aarch64-linux-gnu", "/lib/ld-linux-aarch64.so.1"),
+}
 SOURCES = {"JAVA": "solution.java", "C": "solution.c", "CPP": "solution.cpp"}
 NATIVE = {"C": ("gcc", "c17"), "CPP": ("g++", "c++11")}
 PROBES = {
@@ -55,11 +61,17 @@ class Job:
 
 class Sandbox:
     def __init__(self, artifact_root: Path | None = None):
-        self.jdk = Path(os.environ.get("RETOLAB_SANDBOX_JDK", "/usr/lib/jvm/java-17-openjdk-amd64")).resolve()
+        machine = platform.machine()
+        if sys.platform != "linux" or machine not in GUEST_ABIS:
+            raise RuntimeError("El ejecutor necesita Linux x86-64 o ARM64 dentro del entorno aislado.")
+        suffix, self.triplet, loader = GUEST_ABIS[machine]
+        self.jdk = Path(os.environ.get("RETOLAB_SANDBOX_JDK") or f"/usr/lib/jvm/java-17-openjdk-{suffix}").resolve()
         configured7 = os.environ.get("RETOLAB_SANDBOX_JDK7", "")
         self.jdk7 = Path(configured7).resolve() if configured7 else None
         self.config = Path("/etc/java-17-openjdk")
-        self.lib = Path("/usr/lib") / TRIPLET
+        self.lib = Path("/usr/lib") / self.triplet
+        self.runtime_mounts = ["--ro-bind", str(self.lib), f"/lib/{self.triplet}",
+                               "--ro-bind", loader, loader]
         root = artifact_root if artifact_root is not None else Path(os.environ["XDG_RUNTIME_DIR"])
         self.runtime = root / "retolab-runner"
         self.runtime.mkdir(mode=0o700, exist_ok=True)
@@ -156,45 +168,85 @@ class Sandbox:
             raise ValueError("Versión de GCC no reconocida.")
         major = version.split(".")[0]
         mounts = ["--setenv", "PATH", "/usr/bin:/bin"]
-        for path in (binary, "/usr/bin/as", "/usr/bin/ld", "/usr/include", str(self.lib),
-                     f"/usr/lib/gcc/{TRIPLET}/{major}"):
+        for path in (binary, "/usr/bin/as", "/usr/bin/ld", str(self.lib),
+                     f"/usr/lib/gcc/{self.triplet}/{major}"):
             mounts.extend(("--ro-bind", path, path))
         # Debian y Ubuntu pueden instalar los programas internos separados de las bibliotecas de GCC.
-        programs = f"/usr/libexec/gcc/{TRIPLET}/{major}"
+        programs = f"/usr/libexec/gcc/{self.triplet}/{major}"
         mounts.extend(("--ro-bind-try", programs, programs))
         library = " -lm" if language == "C" else ""
         return (f"{driver} {version} · -std={standard} -O2{library} "
-                f"· aproximada (versión oficial no publicada)"), mounts
+                f"· aproximada (versión oficial no publicada)"), mounts + self.native_headers()
+
+    def native_headers(self):
+        mounts = ["--ro-bind", "/usr/include", "/usr/include"]
+        # Debian's multiarch asm/*.h headers link to the Linux UAPI tree.
+        for path in (Path("/usr/include") / self.triplet, Path("/usr/lib/linux/uapi")):
+            if path.is_dir():
+                mounts.extend(("--ro-bind", str(path), str(path)))
+        return mounts
 
     def verify(self):
         for language, code in PROBES.items():
             try:
                 compiler, self.mounts[language] = self.tools(language)
                 probe = self.run(uuid.uuid4(), Job(), language, code, b"36\n" if language == "C" else b"5\n")
+                if probe["outcome"] == "TIME_LIMIT":
+                    # Un arranque en frío bajo carga puede exceder el plazo de
+                    # compilación sin que el motor esté roto; un solo reintento
+                    # acotado, sin cambiar plazos ni cuotas de los trabajos.
+                    LOG.warning("perfil=%s evento=REINTENTO_SONDA causa=TIME_LIMIT wallMs=%s",
+                                language, probe.get("wallMs"))
+                    probe = self.run(uuid.uuid4(), Job(), language, code, b"36\n" if language == "C" else b"5\n")
                 if probe["outcome"] != "OK" or probe["stdout"] != "6\n":
-                    raise ValueError(f"{probe['outcome']}: {probe['stderr']}")
+                    raise ValueError(f"{probe['outcome']} wallMs={probe.get('wallMs')}: {probe['stderr']}")
                 self.profiles[language] = self.profile(language, compiler)
             except (OSError, ValueError, subprocess.SubprocessError) as error:
-                LOG.warning("perfil=%s estado=NO_DISPONIBLE causa=%s", language, type(error).__name__)
+                lines = [line.strip() for line in str(error).splitlines() if line.strip()]
+                detail = " | ".join(lines[-3:])
+                LOG.warning("perfil=%s estado=NO_DISPONIBLE causa=%s detalle=%s",
+                            language, type(error).__name__, detail[:400])
 
-    def command(self, work, unit, language):
+    def command(self, work, unit, language, *, debug=False):
+        mounts = self.mounts[language]
+        script = SCRIPT
+        guard = []
+        if debug:
+            if (work.parent != Path(os.environ["XDG_RUNTIME_DIR"]) / "retolab-runner"
+                    or not re.fullmatch(r"job-(?:[0-9]+-)?[a-f0-9-]{36}-debug", work.name)
+                    or os.path.lexists(work)):
+                raise ValueError("Directorio de depuración no disponible")
+            guard = ["-p", f"RuntimeDirectory=retolab-runner/{work.name}",
+                     "-p", "RuntimeDirectoryMode=0700", "-p", "RuntimeDirectoryPreserve=no",
+                     "/usr/bin/python3", "-I", "-S", str(SCRIPT.with_name("debug_guard.py"))]
+            script = SCRIPT.with_name("debug.sh")
+            if language == "JAVA":
+                mounts = ["--ro-bind", str(self.jdk), "/jdk",
+                          "--ro-bind-try", str(self.config), str(self.config),
+                          "--ro-bind", str(SCRIPT.with_name("Debug.java")), "/adapter/Debug.java"]
+            else:
+                python = f"/usr/lib/python{sys.version_info.major}.{sys.version_info.minor}"
+                mounts = [*mounts, "--ro-bind", "/usr/bin/gdb", "/usr/bin/gdb",
+                          "--ro-bind", "/usr/share/gdb/python", "/usr/share/gdb/python",
+                          "--ro-bind", python, python, "--setenv", "PYTHONSAFEPATH", "1",
+                          "--ro-bind", str(SCRIPT.with_name("debug_gdb.py")), "/adapter/debug_gdb.py"]
         return [
             "systemd-run", "--user", "--quiet", "--wait", "--pipe", "--collect",
             "--service-type=exec", "--unit=" + unit,
             "-p", "WorkingDirectory=/", "-p", "NoNewPrivileges=yes",
             "-p", f"MemoryMax={MEMORY_MIB}M", "-p", "MemorySwapMax=0",
             "-p", "OOMPolicy=kill", "-p", f"TasksMax={TASK_LIMIT}",
-            "-p", "CPUQuota=100%", "-p", "RuntimeMaxSec=13s", "-p", "TimeoutStopSec=1s",
+            "-p", "CPUQuota=100%", "-p", f"RuntimeMaxSec={305 if debug else 13}s", "-p", "TimeoutStopSec=1s",
             "-p", "KillMode=control-group", "-p", "LimitCORE=0", "-p", "LimitFSIZE=4M",
+            *guard,
             "/usr/bin/bwrap", "--unshare-user", "--unshare-all", "--disable-userns",
             "--assert-userns-disabled", "--cap-drop", "ALL", "--new-session", "--die-with-parent",
             "--clearenv", "--setenv", "LANG", "C.UTF-8", "--setenv", "HOME", "/tmp",
-            "--ro-bind", str(self.lib), f"/lib/{TRIPLET}",
-            "--ro-bind", "/lib64", "/lib64",
-            *self.mounts[language],
+            *self.runtime_mounts,
+            *mounts,
             "--ro-bind", "/usr/bin/dash", "/bin/sh",
             "--ro-bind", "/usr/bin/cat", "/bin/cat",
-            "--ro-bind", str(SCRIPT), "/sandbox.sh",
+            "--ro-bind", str(script), "/sandbox.sh",
             "--ro-bind", str(work), "/inputs",
             "--proc", "/proc", "--dev", "/dev",
             "--size", "16777216", "--tmpfs", "/tmp",
@@ -204,11 +256,55 @@ class Sandbox:
         ]
 
     @staticmethod
-    def stop(unit, process):
+    def debug_limits(group):
         try:
-            subprocess.run(
+            quota, period = map(int, (group / "cpu.max").read_text().split())
+            return (0 < quota <= period
+                    and int((group / "memory.max").read_text()) == MEMORY_MIB * 1024**2
+                    and int((group / "memory.swap.max").read_text()) == 0
+                    and int((group / "pids.max").read_text()) == TASK_LIMIT)
+        except (OSError, ValueError):
+            return False
+
+    def allow_debug(self, unit, process, work, filename, code, stdin):
+        deadline = time.monotonic() + 2
+        while process.poll() is None and time.monotonic() < deadline:
+            group = self.accounting(unit)
+            if group and group.name == unit and group.resolve().is_relative_to("/sys/fs/cgroup") and work.is_dir():
+                if self.debug_limits(group) and not work.is_symlink() and not work.stat().st_mode & 0o077:
+                    # Never create the directory ourselves: systemd must own it before
+                    # the first byte of source or input is materialized.
+                    for name, data in ((filename, code), ("stdin", stdin)):
+                        with (work / name).open("xb") as target:
+                            target.write(data.encode())
+                    process.stdin.write(b"GO\n")
+                    process.stdin.flush()
+                    return
+                break
+            time.sleep(.025)
+        raise OSError("No se confirmaron los límites del depurador")
+
+    @staticmethod
+    def stop(unit, process, *, verify=False):
+        try:
+            if verify:
+                # Do not race a launch that has not yet registered its transient unit.
+                deadline = time.monotonic() + 1
+                while process.poll() is None and not Sandbox.accounting(unit):
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError()
+                    time.sleep(.025)
+            stopped = subprocess.run(
                 ["systemctl", "--user", "stop", unit], capture_output=True, timeout=3, check=False,
             )
+            if verify:
+                # --collect can unload a normally exited unit between show and stop (exit 5).
+                if stopped.returncode not in (0, 5):
+                    raise OSError("Falló la parada del depurador")
+                state = subprocess.check_output(["systemctl", "--user", "show", unit, "-p", "ActiveState",
+                                                 "--value"], timeout=1, text=True).strip()
+                if state not in {"inactive", "failed"}:
+                    raise OSError("No se pudo confirmar la retirada de la unidad")
         finally:
             if process.poll() is None:
                 process.kill()
@@ -368,6 +464,20 @@ class Runner:
                 job.thread.join(timeout=8)
 
 
+class RunnerServer(ThreadingHTTPServer):
+    def service_actions(self):
+        self.debugger.reap()
+
+
+def valid_editor_offset(code, offset):
+    """Match the API: UTF-16 boundaries cannot split CRLF or surrogate pairs."""
+    data = code.encode("utf-16-le")
+    pos = offset * 2
+    return (0 <= pos <= len(data)
+            and not (pos and data[pos - 2:pos] == b"\r\x00")
+            and not (pos < len(data) and 0xDC <= data[pos + 1] <= 0xDF))
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "AlgoraRunner"
 
@@ -394,6 +504,17 @@ class Handler(BaseHTTPRequestHandler):
         runner = self.server.runner
         if method == "GET" and self.path == "/profiles":
             return self.reply(200, runner.sandbox.profiles)
+        if method == "POST" and self.path == "/editor/analyze":
+            return self.analyze()
+        if method == "POST" and self.path == "/debug":
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if not 0 < length <= 800000:
+                    return self.reply(413, {})
+                query = json.loads(self.rfile.read(length))
+            except (ValueError, RecursionError):
+                return self.reply(400, {})
+            return self.reply(*self.server.debugger.handle(query))
         match = UUID_PATH.fullmatch(self.path)
         if not match:
             return self.reply(404, {})
@@ -412,7 +533,7 @@ class Handler(BaseHTTPRequestHandler):
                 if (set(body) != {"language", "code", "stdin"} or language not in SOURCES
                         or max(len(code), len(stdin)) > SOURCE_LIMIT):
                     return self.reply(400, {})
-            except (ValueError, KeyError, TypeError, AttributeError):
+            except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
                 return self.reply(400, {})
             if language not in runner.sandbox.profiles:
                 return self.reply(503, {})
@@ -426,6 +547,39 @@ class Handler(BaseHTTPRequestHandler):
                 job.cancel.set()
             response = {"state": job.state, "result": job.result}
         self.reply(200, response)
+
+    def analyze(self):
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            if not 0 < length <= 512 * 1024:
+                return self.reply(413, {})
+            body = json.loads(self.rfile.read(length))
+            allowed = {"language", "operation", "code", "offset"}
+            if set(body) not in (allowed, allowed | {"name"}) or not allowed <= set(body):
+                return self.reply(400, {})
+            language, operation, code, offset = (body[key] for key in ("language", "operation", "code", "offset"))
+            name = body.get("name")
+            if (language not in SOURCES or operation not in OPERATIONS or type(offset) is not int
+                    or name is not None and (not isinstance(name, str) or len(name) > 256 or "\0" in name)
+                    or operation == "rename" and name is None
+                    or operation != "rename" and name is not None
+                    or not isinstance(code, str) or "\0" in code or lone_carriage_return(code)
+                    or len(code.encode()) > SOURCE_LIMIT
+                    or not valid_editor_offset(code, offset)):
+                return self.reply(400, {})
+        except (ValueError, KeyError, TypeError, RecursionError):
+            return self.reply(400, {})
+        analyzer = self.server.analyzer
+        if not analyzer.slot.acquire(blocking=False):
+            return self.reply(429, {})
+        try:
+            result = analyzer.run(language, operation, code, offset, name)
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            LOG.info("editor=%s resultado=NO_DISPONIBLE causa=%s", language, type(error).__name__)
+            return self.reply(503, {})
+        finally:
+            analyzer.slot.release()
+        return self.reply(200, result)
 
     def do_GET(self):
         self.dispatch("GET")
@@ -459,7 +613,7 @@ def main(artifact_root: Path | None = None):
 
     try:
         sandbox = Sandbox(artifact_root)
-        with ThreadingHTTPServer(("127.0.0.1", port), Handler) as server, \
+        with RunnerServer(("127.0.0.1", port), Handler) as server, \
                 (sandbox.runtime / f"runner-{port}.lock").open("a") as lock:
             sandbox.recover(port, lock.fileno())
             sandbox.verify()
@@ -468,6 +622,13 @@ def main(artifact_root: Path | None = None):
                 return 1
             server.authorization = ("Bearer " + token).encode()
             server.runner = Runner(sandbox)
+            server.analyzer = EditorAnalysis(sandbox)
+            server.debugger = Debugger(sandbox)
+            # A custom artifact root (isolated ordinary-job tests) is outside the
+            # user manager's RuntimeDirectory tree. Never fall back to manual creation.
+            probes = PROBES if sandbox.runtime == Path(os.environ["XDG_RUNTIME_DIR"]) / "retolab-runner" else {}
+            debug_profiles = threading.Thread(target=server.debugger.verify, args=(probes,), daemon=True)
+            debug_profiles.start()
             signal.signal(signal.SIGTERM, terminate)
             message = f"Ejecutor privado disponible en 127.0.0.1:{port}."
             LOG.info("%s", message)
@@ -477,6 +638,11 @@ def main(artifact_root: Path | None = None):
                 server.serve_forever()
             except KeyboardInterrupt:
                 server.runner.stop()
+            finally:
+                server.debugger.close()
+                debug_profiles.join(timeout=6)
+                with server.analyzer.slot:
+                    server.analyzer.close()
     except (OSError, RuntimeError, subprocess.SubprocessError) as error:
         LOG.error("No se pudo preparar el ejecutor privado (puerto=%s, causa=%s).", port, type(error).__name__)
         return 1

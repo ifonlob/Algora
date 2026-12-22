@@ -1,0 +1,206 @@
+"""Use the published v1.0.0 and the candidate on entirely private, disposable databases."""
+import argparse
+from contextlib import contextmanager
+import hashlib
+import http.client
+import json
+import os
+from pathlib import Path
+import secrets
+import socket
+import subprocess
+import tarfile
+import tempfile
+import time
+import uuid
+from datetime import date
+
+
+OLD = "51e23c5ce3db90a148184a649792a92dc996b98179acc1ad71661968a9d21dc9"
+POSTGRES = "postgres:17-alpine@sha256:69bacad2d537e24ac7f3e54cf875c3f0c2e8a985a40db3f63d27ab777748cd67"
+
+
+def command(*args):
+    return subprocess.check_output(args, text=True).strip()
+
+
+def wait(probe):
+    for _ in range(120):
+        if probe():
+            return
+        time.sleep(.5)
+    raise TimeoutError("La instancia desechable no arrancó")
+
+
+@contextmanager
+def backend(jar, container, password, database):
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        api = sock.getsockname()[1]
+    port = (command("docker", "port", container, "5432/tcp").split(":")[1]
+            if container else os.environ["PGPORT"])
+    env = dict(LANG="C.UTF-8", PATH=os.environ["PATH"], HOME=str(jar.parent), RETOLAB_API_PORT=str(api),
+               RETOLAB_JDBC_URL=f"jdbc:postgresql://127.0.0.1:{port}/{database}",
+               RETOLAB_DB_USER="postgres", RETOLAB_DB_PASSWORD=password,
+               RETOLAB_LOAD_SAMPLES="false", RETOLAB_RUNNER_PORT="1", RETOLAB_RUNNER_TOKEN=secrets.token_hex())
+    process = subprocess.Popen(["java", "-jar", str(jar)], cwd=jar.parent, env=env, stdout=subprocess.DEVNULL)
+
+    def request(path, method="GET", body=None, workspace=None):
+        headers = {"Content-Type": "application/json", "X-RetoLab": "1"}
+        if workspace:
+            headers["X-RetoLab-Workspace"] = workspace["generation"]
+            headers["X-RetoLab-Preferences-Version"] = workspace["preferencesVersion"]
+        connection = http.client.HTTPConnection("127.0.0.1", api, timeout=15)
+        try:
+            connection.request(method, "/api/v1/" + path, json.dumps(body) if body else None, headers)
+            response = connection.getresponse()
+            assert 200 <= response.status < 300, (path, response.status)
+            return json.load(response)
+        finally:
+            connection.close()
+
+    def ready():
+        assert process.poll() is None
+        try:
+            return request("workspace")
+        except ConnectionRefusedError:
+            return False
+
+    try:
+        wait(ready)
+        prefix = ["docker", "exec", container] if container else []
+        actual = command(*prefix, "psql", "-U", "postgres", "-d", database,
+                         "-Atc", "select generation from workspace")
+        assert actual == request("workspace")["generation"]
+        yield request
+    finally:
+        process.terminate()
+        try:
+            process.wait(25)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+
+
+def adaptive(api):
+    states = api("learning/bkt/shadow")["states"]
+    # Time of computation changes even on two consecutive reads of the same model.
+    for state in states:
+        state.pop("computedAt")
+    counts = api("learning/elo/shadow")["counts"]
+    assert states and counts["applied"] == 1
+    return states, counts
+
+
+def check(old, new, container, password):
+    prefix = ["docker", "exec", container] if container else []
+    wait(lambda: subprocess.call([*prefix, "pg_isready", "-h", "127.0.0.1", "-U", "postgres"],
+                                 stdout=subprocess.DEVNULL) == 0)
+    for db in ("upgrade", "restore"):
+        command(*prefix, "createdb", "-U", "postgres", db)
+    with backend(old, container, password, "upgrade") as api:
+        ws = api("workspace")
+        original = api("workspace/preferences", "PUT",
+                       {**ws["preferences"], "goal": "Árboles 🌲", "minutes": 42}, ws)
+        practice = api("sessions", "POST", {"problemId": 116, "goal": "Práctica", "minutes": 25}, original)
+        for language in ("JAVA", "C", "CPP"):
+            code = {"code": f"// sesión 🌲 {language}\r\n", "language": language}
+            api(f"problems/116/draft?language={language}", "PUT", {**code, "version": None}, original)
+            revision = api("problems/116/revisions", "POST", {**code, "name": "Versión 1"}, original)
+        api("problems/116/official", "POST", {"revisionId": revision["id"], "verdict": "AC",
+                                              "date": date.today().isoformat(), "reference": "Sintética",
+                                              "clientOperationId": str(uuid.uuid4()), "sessionId": practice["id"]}, original)
+        api(f"sessions/{practice['id']}", "PUT", {**code, "reflection": "Prueba de actualización",
+                                                  "autonomous": False, "scheduleReview": True}, original)
+        session = api("sessions", "POST", {"problemId": 621, "goal": "Repaso", "minutes": 25, "review": True}, original)
+        api(f"sessions/{session['id']}/pause", "PUT", None, original)
+        before = api("backup")
+        assert len(before["tables"]["draft"]) >= 3 and before["tables"]["official_result"]
+        assert before["tables"]["learning_observation"]
+        model = adaptive(api)
+        print("v1.0.0:", {k: len(v) for k, v in before["tables"].items() if v}, flush=True)
+    dump = old.parent / "before.dump"
+    with dump.open("xb") as stream:
+        subprocess.run([*prefix, "pg_dump", "-U", "postgres", "-Fc", "upgrade"], stdout=stream, check=True)
+    print("Backup PostgreSQL SHA-256:", hashlib.sha256(dump.read_bytes()).hexdigest())
+    with backend(new, container, password, "upgrade") as api:
+        assert api("workspace") == original
+        compare(before, api("backup"))
+        assert adaptive(api) == model
+        print("Actualización directa: misma generación, preferencias y tablas")
+    with backend(new, container, password, "restore") as api:
+        empty = api("workspace")
+        restored = api("backup", "POST", before, empty)
+        assert restored["generation"] not in (original["generation"], empty["generation"])
+        compare(before, api("backup"))
+        assert adaptive(api) == model
+        print("Importación en base vacía: generación renovada y contenido equivalente")
+    command(*prefix, "createdb", "-U", "postgres", "rollback")
+    restore = ["docker", "exec", "-i", container] if container else []
+    with dump.open("rb") as stream:
+        subprocess.run([*restore, "pg_restore", "-U", "postgres", "--exit-on-error", "-d", "rollback"],
+                       stdin=stream, check=True)
+    with backend(old, container, password, "rollback") as api:
+        assert api("workspace") == original
+        compare(before, api("backup"))
+        assert adaptive(api) == model
+        print("Rollback: v1.0.0 sobre copia restaurada, generación, tablas y aprendizaje verificados")
+
+
+def compare(before, after):
+    assert before["settings"] == after["settings"] and before["version"] == after["version"]
+    assert before["tables"].keys() == after["tables"].keys()
+    for name, rows in before["tables"].items():
+        def normalized(values):
+            return sorted(json.dumps(row, sort_keys=True) for row in values)
+        assert normalized(rows) == normalized(after["tables"][name]), name
+
+
+def guest_check(old, new, secret):
+    # Separate from both the installed application's cluster and the host.
+    pg = Path("/usr/lib/postgresql/17/bin")
+    data = old.parent / "cluster"
+    password = old.parent / "password"
+    password.write_text(secret + "\n")
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = str(sock.getsockname()[1])
+    os.environ.update(PGHOST="127.0.0.1", PGPORT=port, PGUSER="postgres", PGPASSWORD=secret)
+    command(pg / "initdb", "-D", data, "-U", "postgres", "-A", "scram-sha-256",
+            "--pwfile", password, "--locale=C.UTF-8")
+    password.unlink()
+    command(pg / "pg_ctl", "-D", data, "-l", old.parent / "postgres.log",
+            "-o", f"-p {port} -h 127.0.0.1 -c unix_socket_directories=''", "-w", "start")
+    try:
+        check(old, new, None, secret)
+    finally:
+        command(pg / "pg_ctl", "-D", data, "-m", "fast", "-w", "stop")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("old", type=Path)
+    parser.add_argument("new", type=Path)
+    parser.add_argument("--guest", action="store_true", help="Use a temporary PostgreSQL cluster in the disposable guest")
+    args = parser.parse_args()
+    assert hashlib.sha256(args.old.read_bytes()).hexdigest() == OLD
+    if not __debug__ or (args.guest and os.getuid() == 0):
+        raise SystemExit("Require assertions and a non-root disposable guest user")
+    with tempfile.TemporaryDirectory(prefix="Algora actualización ñ ") as directory:
+        jars = []
+        for index, archive in enumerate((args.old, args.new)):
+            with tarfile.open(archive) as tar:
+                item, = [entry for entry in tar if entry.isfile() and entry.name.endswith("/backend/algora.jar")]
+                jar = Path(directory) / f"versión {index}.jar"
+                jar.write_bytes(tar.extractfile(item).read())
+                jars.append(jar)
+        secret = secrets.token_hex(32)
+        if args.guest:
+            guest_check(*jars, secret)
+            raise SystemExit(0)
+        container = command("docker", "run", "--rm", "-d", "--tmpfs", "/var/lib/postgresql/data",
+                            "-e", f"POSTGRES_PASSWORD={secret}", "-p", "127.0.0.1::5432", POSTGRES)
+        try:
+            check(*jars, container, secret)
+        finally:
+            command("docker", "rm", "-f", container)

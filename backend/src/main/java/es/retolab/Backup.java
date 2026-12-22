@@ -48,7 +48,6 @@ class Backup {
     private void scheduleVolatileCleanup(UUID previousGeneration) {
         Runnable cleanup = () -> {
             if (chatProvider != null) chatProvider.revokeTemporary(previousGeneration);
-            if (practice != null) practice.clearCloseFingerprints(previousGeneration);
         };
         if (TransactionSynchronizationManager.isSynchronizationActive()) {
             TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
@@ -73,7 +72,12 @@ class Backup {
             for (String table : TABLES) {
                 if (!includes(version, table)) continue;
                 String source = table.equals("problem") ? "(SELECT " + PROBLEM_COLUMNS + " FROM problem)" : table;
-                String row = table.equals("tutoring") ? "to_jsonb(row) - 'provider_version'" : "to_jsonb(row)";
+                String row = switch (table) {
+                    case "tutoring" -> "to_jsonb(row) - 'provider_version'";
+                    case "official_result" -> "CASE WHEN row.close_fingerprint_v1 IS NULL "
+                            + "THEN to_jsonb(row) - 'close_fingerprint_v1' ELSE to_jsonb(row) END";
+                    default -> "to_jsonb(row)";
+                };
                 String agg = table.equals("learning_observation")
                         ? "jsonb_agg(" + row + " ORDER BY row.finished_at,row.session_id)" : "jsonb_agg(" + row + ")";
                 String json = db.sql.queryForObject("SELECT COALESCE(" + agg + ", '[]')::text FROM " + source + " row",
@@ -338,6 +342,12 @@ class Backup {
             JsonNode operation = r.path("client_operation_id");
             if (!operation.isMissingNode() && !operation.isNull() && !operation.asText().isBlank()
                     && !clientOperations.add(r.path("problem_id").asText() + "|" + operation.asText())) {
+                throw invalid.get();
+            }
+            JsonNode closeFingerprint = r.path("close_fingerprint_v1");
+            if (!closeFingerprint.isMissingNode() && !closeFingerprint.isNull()
+                    && (!closeFingerprint.isTextual() || !closeFingerprint.asText().matches("[0-9a-f]{64}")
+                            || operation.isMissingNode() || operation.isNull() || operation.asText().isBlank())) {
                 throw invalid.get();
             }
             JsonNode session = r.path("session_id");

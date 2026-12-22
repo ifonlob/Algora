@@ -22,10 +22,17 @@ import org.springframework.core.Ordered;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.transaction.TransactionSystemException;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -370,5 +377,237 @@ class WorkspaceProviderRevocationTest {
             releaseModels.countDown();
             executor.shutdownNow();
         }
+    }
+
+    private RetolabApplication.Settings localSettings() {
+        return new RetolabApplication.Settings("", "",
+                "http://127.0.0.1:" + aiServer.getAddress().getPort() + "/v1", "", "server-base", false);
+    }
+
+    private static final class BarrierHolder {
+        final String threadName;
+        volatile CountDownLatch arrived;
+        volatile CountDownLatch release;
+        BarrierHolder(String threadName) { this.threadName = threadName; }
+    }
+
+    private Db barrierDb(BarrierHolder barrier) {
+        var ds = jdbc.getDataSource();
+        var intercepting = new JdbcTemplate(ds) {
+            @Override
+            public <T> T queryForObject(String query, Class<T> type) {
+                T result = super.queryForObject(query, type);
+                CountDownLatch a = barrier.arrived;
+                CountDownLatch r = barrier.release;
+                if (a != null && r != null && barrier.threadName.equals(Thread.currentThread().getName())
+                        && "SELECT generation FROM workspace".equals(query)) {
+                    a.countDown();
+                    try {
+                        if (!r.await(15, TimeUnit.SECONDS)) throw new AssertionError("reader barrier timeout");
+                    } catch (InterruptedException ex) {
+                        Thread.currentThread().interrupt();
+                        throw new RuntimeException(ex);
+                    }
+                }
+                return result;
+            }
+        };
+        return new Db(intercepting, db.json, new TransactionTemplate(new DataSourceTransactionManager(ds)));
+    }
+
+    // Segunda auditoría Astra (T05 / #125): una lectura obsoleta de info() (o GET /api/v1/services)
+    // retenida tras SELECT generation FROM workspace NO debe revocar el temporal nuevo tras
+    // restore o delete ni envenenar los guardados siguientes.
+    @Test
+    void staleReadAfterRestoreOrDeleteAndReconfigureNeverInvalidatesNewProvider() throws Exception {
+        assertStaleReadDoesNotInvalidate(true);
+        setupCleanupForSecondPass();
+        assertStaleReadDoesNotInvalidate(false);
+    }
+
+    private void assertStaleReadDoesNotInvalidate(boolean restoreMode) throws Exception {
+        var barrier = new BarrierHolder("reader-t05");
+        var bDb = barrierDb(barrier);
+        var bPractice = new Practice(bDb);
+        var bCatalog = new Catalog(bDb, bPractice);
+        var bLearning = new Learning(bDb, bCatalog, bPractice);
+        var bProvider = new ChatProvider(localSettings(), bDb);
+        var bBackup = new Backup(bDb, bLearning, bProvider);
+        var bTutor = new Tutor(bDb, bPractice, bCatalog, null, bLearning, bProvider);
+        CodeRunner emptyRunner = new CodeRunner() {
+            @Override public java.util.Map<Language, CodeRunner.Profile> profiles() { return java.util.Map.of(); }
+            @Override public CodeRunner.Result execute(UUID attempt, Language language, String code, String stdin,
+                                                       java.util.function.Consumer<String> phase,
+                                                       java.util.function.BooleanSupplier canceled) {
+                throw new UnsupportedOperationException();
+            }
+        };
+        MockMvc mvc = MockMvcBuilders.standaloneSetup(new WorkspaceApi(bCatalog, bPractice, null, null,
+                bLearning, bTutor, bBackup, emptyRunner, bProvider, null, null, null, null, null, null, null))
+                .setControllerAdvice(new ApiErrors()).build();
+
+        UUID g1 = bLearning.workspace().generation();
+        var saved = bBackup.export();
+        var initial = bProvider.configure(g1,
+                new ChatProvider.Change(bProvider.info().version(), ChatProvider.Source.SERVER, "first", "clave-1"));
+        assertThat(initial.temporary()).isTrue();
+
+        var arrived = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        barrier.arrived = arrived;
+        barrier.release = release;
+        var pool = Executors.newSingleThreadExecutor(r -> new Thread(r, "reader-t05"));
+        try {
+            var delayedGet = pool.submit(() -> mvc.perform(get("/api/v1/services")).andReturn().getResponse());
+            assertThat(arrived.await(10, TimeUnit.SECONDS)).isTrue();
+
+            UUID g2 = (restoreMode ? bBackup.restore(g1, saved) : bBackup.delete(g1, "BORRAR")).generation();
+            assertThat(g2).isNotEqualTo(g1);
+            assertThat(bProvider.info().temporary()).isFalse();
+
+            var putRes = mvc.perform(put("/api/v1/tutor/provider")
+                            .header(Api.WORKSPACE, g2).contentType("application/json")
+                            .content("""
+                                    {"version":"%s","source":"SERVER","model":"second","apiKey":"clave-2"}
+                                    """.formatted(bProvider.info().version())))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.model").value("second"))
+                    .andReturn().getResponse().getContentAsString();
+            UUID secondVersion = UUID.fromString(db.json.readTree(putRes).path("version").asText());
+            mvc.perform(get("/api/v1/services"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.ai.version").value(secondVersion.toString()))
+                    .andExpect(jsonPath("$.ai.model").value("second"));
+
+            // Soltar la lectura obsoleta retenida antes del cambio de generación.
+            release.countDown();
+            var staleRes = delayedGet.get(10, TimeUnit.SECONDS);
+            assertThat(staleRes.getStatus()).isEqualTo(200);
+
+            // La lectura posterior debe seguir viendo "second" (la generación nueva NO se envenena).
+            mvc.perform(get("/api/v1/services"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.ai.temporary").value(true))
+                    .andExpect(jsonPath("$.ai.model").value("second"))
+                    .andExpect(jsonPath("$.ai.version").value(secondVersion.toString()));
+
+            // DELETE con la versión confirmada debe funcionar (no 409).
+            mvc.perform(delete("/api/v1/tutor/provider")
+                            .header(Api.WORKSPACE, g2).param("version", secondVersion.toString()))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.temporary").value(false));
+
+            // Un nuevo PUT posterior debe aplicarse de verdad (sin falso 200).
+            var currentVer = bProvider.info().version();
+            var control = bProvider.configure(g2,
+                    new ChatProvider.Change(currentVer, ChatProvider.Source.SERVER, "control", "clave-3"));
+            assertThat(bProvider.info()).isEqualTo(control);
+            assertThat(bProvider.info().model()).isEqualTo("control");
+        } finally {
+            release.countDown();
+            pool.shutdownNow();
+        }
+    }
+
+    // Segunda auditoría Astra (T05 / #125): rollback exterior tras delete/restore con una
+    // lectura intermedia de provider.info() debe preservar el proveedor y no envenenar G1.
+    @Test
+    void outerRollbackWithIntermediateInfoReadPreservesProviderAndAllowsSubsequentConfigure() {
+        assertOuterRollbackWithRead(false);
+        setupCleanupForSecondPass();
+        assertOuterRollbackWithRead(true);
+    }
+
+    private void assertOuterRollbackWithRead(boolean restoreMode) {
+        UUID g1 = currentGeneration();
+        var saved = backup.export();
+        var initial = provider.configure(g1,
+                new ChatProvider.Change(provider.info().version(), ChatProvider.Source.SERVER, "first", "clave-1"));
+
+        var tx = new TransactionTemplate(new DataSourceTransactionManager(jdbc.getDataSource()));
+        tx.executeWithoutResult(status -> {
+            if (restoreMode) {
+                backup.restore(g1, saved);
+            } else {
+                backup.delete(g1, "BORRAR");
+            }
+            // Lectura dentro de la transacción antes del rollback (ve la generación no confirmada).
+            provider.info();
+            status.setRollbackOnly();
+        });
+
+        assertThat(currentGeneration()).isEqualTo(g1);
+        assertThat(provider.info()).isEqualTo(initial);
+        var later = provider.configure(g1,
+                new ChatProvider.Change(initial.version(), ChatProvider.Source.SERVER, "later", "clave-2"));
+        assertThat(provider.info()).isEqualTo(later);
+        assertThat(provider.info().model()).isEqualTo("later");
+    }
+
+    // Dos instancias independientes de ChatProvider (simulando dos JVM) sobre PostgreSQL 17:
+    // tras delete en B, A no puede usar el temporal antiguo y sí puede configurar uno nuevo en G2.
+    @Test
+    void twoJvmsRespectWorkspaceGenerationWithoutMutatingState() {
+        var providerA = new ChatProvider(localSettings(), db);
+        var tutorA = new Tutor(db, practice, new Catalog(db, practice), null, learning, providerA);
+        var providerB = new ChatProvider(localSettings(), db);
+        var backupB = new Backup(db, learning, providerB);
+        seedProblem(701003);
+
+        UUID g1 = currentGeneration();
+        var tempA = providerA.configure(g1,
+                new ChatProvider.Change(providerA.info().version(), ChatProvider.Source.SERVER, "temp-a", "clave-a"));
+        UUID g2 = backupB.delete(g1, "BORRAR").generation();
+        assertThat(g2).isNotEqualTo(g1);
+
+        // providerA nunca recibió revokeTemporary local, pero respeta G2 sin mutar active.
+        assertThat(providerA.info().temporary()).isFalse();
+        enableAi(g2);
+        assertThatThrownBy(() -> tutorA.ask(701003, g2, new Tutor.Ask(Tutor.Action.HINT, 3, "ayuda",
+                "// code", null, null, true, false, Language.JAVA, tempA.version())))
+                .isInstanceOfSatisfying(Api.class, api -> assertThat(api.status).isIn(409, 503));
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM tutoring", Integer.class)).isZero();
+        assertThat(calls.get()).isZero();
+
+        var tempA2 = providerA.configure(g2,
+                new ChatProvider.Change(providerA.info().version(), ChatProvider.Source.SERVER, "temp-a2", "clave-a2"));
+        assertThat(providerA.info()).isEqualTo(tempA2);
+        assertThat(providerA.info().model()).isEqualTo("temp-a2");
+    }
+
+    // Si una sustitución de espacio revoca la generación mientras configure(G1) sigue pendiente
+    // de completar, configure(G1) debe fallar con 409 espacio_cambiado (nunca devolver un falso 200).
+    @Test
+    void configureRevokedByCommittedWorkspaceReplacementBeforeCompletionReturns409NotFalse200() {
+        var ds = jdbc.getDataSource();
+        var revokeNow = new AtomicBoolean(false);
+        var holder = new AtomicReference<ChatProvider>();
+        var targetGen = new AtomicReference<UUID>();
+        var intercepting = new JdbcTemplate(ds) {
+            @Override
+            public int update(String sql, Object... args) {
+                int updated = super.update(sql, args);
+                if (revokeNow.compareAndSet(true, false) && sql.contains("UPDATE tutoring SET state='CANCELED'")) {
+                    holder.get().revokeTemporary(targetGen.get());
+                }
+                return updated;
+            }
+        };
+        var hookDb = new Db(intercepting, db.json, new TransactionTemplate(new DataSourceTransactionManager(ds)));
+        var hookProvider = new ChatProvider(localSettings(), hookDb);
+        holder.set(hookProvider);
+
+        UUID g1 = currentGeneration();
+        targetGen.set(g1);
+        UUID serverVer = hookProvider.info().version();
+        revokeNow.set(true);
+
+        assertThatThrownBy(() -> hookProvider.configure(g1,
+                new ChatProvider.Change(serverVer, ChatProvider.Source.SERVER, "lost-on-commit", "clave-lost")))
+                .isInstanceOfSatisfying(Api.class, api -> {
+                    assertThat(api.status).isEqualTo(409);
+                    assertThat(api.code).isEqualTo("espacio_cambiado");
+                });
+        assertThat(hookProvider.info().temporary()).isFalse();
     }
 }

@@ -9,12 +9,10 @@ import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpRequest;
 import java.time.Duration;
-import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CancellationException;
 import java.util.function.BooleanSupplier;
@@ -32,11 +30,15 @@ class ChatProvider implements AIProvider {
                   @JsonProperty(access = JsonProperty.Access.WRITE_ONLY) @NotBlank @Size(max = 2048) String apiKey) {
         @Override public String toString() { return "Cambio de proveedor del tutor"; }
     }
-    private record Connection(URI endpoint, String key, Info info, UUID workspaceGeneration) {
+    private record Connection(URI endpoint, String key, Info info, UUID workspaceGeneration, Connection fallbackServer) {
         @Override public String toString() { return info.toString(); }
     }
 
-    private static final class PendingTransition {}
+    private static final class PendingTransition {
+        final Connection next;
+        boolean revoked;
+        PendingTransition(Connection next) { this.next = next; }
+    }
 
     private final Db db;
     private final URI serverEndpoint;
@@ -44,13 +46,6 @@ class ChatProvider implements AIProvider {
     private final Object stateLock = new Object();
     private volatile Connection active;
     private PendingTransition pending;
-    private final Set<UUID> revokedGenerations = Collections.newSetFromMap(
-            new LinkedHashMap<>(16, 0.75f, false) {
-                @Override
-                protected boolean removeEldestEntry(Map.Entry<UUID, Boolean> eldest) {
-                    return size() > 64;
-                }
-            });
 
     ChatProvider(RetolabApplication.Settings settings, Db db) {
         this.settings = settings;
@@ -78,51 +73,59 @@ class ChatProvider implements AIProvider {
     }
 
     private Connection serverConnection() {
-        return connection(serverEndpoint, settings.aiModel(), settings.aiKey(), false, null);
+        return connection(serverEndpoint, settings.aiModel(), settings.aiKey(), false, null, null);
     }
 
-    private Connection connection(URI endpoint, String model, String key, boolean temporary, UUID workspaceGeneration) {
+    private Connection temporaryConnection(URI endpoint, String model, String key, UUID workspaceGeneration) {
+        return connection(endpoint, model, key, true, workspaceGeneration, serverConnection());
+    }
+
+    private Connection connection(URI endpoint, String model, String key, boolean temporary,
+                                  UUID workspaceGeneration, Connection fallbackServer) {
         boolean local = local(endpoint);
         boolean configured = endpoint != null && !model.isBlank() && (local || !key.isBlank());
         String provider = NVIDIA.equals(endpoint) ? "NVIDIA API Catalog" :
                 local ? "Proveedor local compatible" : "Proveedor Chat Completions";
         return new Connection(endpoint, key, new Info(configured, provider, model,
                 endpoint == null ? null : endpoint.toString(), local, UUID.randomUUID(), temporary,
-                serverEndpoint == null ? null : serverEndpoint.toString()), workspaceGeneration);
+                serverEndpoint == null ? null : serverEndpoint.toString()), workspaceGeneration, fallbackServer);
     }
 
     private UUID currentWorkspaceGeneration() {
         return db.sql.queryForObject("SELECT generation FROM workspace", UUID.class);
     }
 
-    private Connection effectiveConnection(UUID liveGeneration) {
-        Connection current = active;
+    private static Connection view(Connection current, UUID liveGeneration) {
         if (current.info().temporary() && liveGeneration != null
                 && current.workspaceGeneration() != null
                 && !liveGeneration.equals(current.workspaceGeneration())) {
-            synchronized (stateLock) {
-                if (active == current) {
-                    revokedGenerations.add(current.workspaceGeneration());
-                    active = serverConnection();
-                }
-                return active;
-            }
+            return current.fallbackServer();
         }
         return current;
     }
 
-    private boolean isStaleGeneration(Connection connection) {
-        if (!connection.info().temporary() || connection.workspaceGeneration() == null) return false;
-        synchronized (stateLock) {
-            if (revokedGenerations.contains(connection.workspaceGeneration())) return true;
+    private Connection readCommitted() {
+        for (int attempt = 0; attempt < 3; attempt++) {
+            Connection snapshot = active;
+            if (!snapshot.info().temporary()) return snapshot;
+            UUID liveGeneration = currentWorkspaceGeneration();
+            if (active != snapshot) continue;
+            return view(snapshot, liveGeneration);
         }
+        Connection snapshot = active;
+        if (!snapshot.info().temporary()) return snapshot;
+        return view(snapshot, currentWorkspaceGeneration());
+    }
+
+    private boolean isGenerationReplaced(Connection connection) {
+        if (!connection.info().temporary() || connection.workspaceGeneration() == null) return false;
         UUID live = currentWorkspaceGeneration();
         return live != null && !live.equals(connection.workspaceGeneration());
     }
 
-    @Override public Info info() { return effectiveConnection(currentWorkspaceGeneration()).info(); }
+    @Override public Info info() { return readCommitted().info(); }
 
-    Info info(UUID workspaceGeneration) { return effectiveConnection(workspaceGeneration).info(); }
+    Info info(UUID workspaceGeneration) { return view(active, workspaceGeneration).info(); }
 
     boolean transitionPending() {
         synchronized (stateLock) {
@@ -138,32 +141,55 @@ class ChatProvider implements AIProvider {
         if (!model.matches("[A-Za-z0-9._:/-]+") || !key.matches("[\\x21-\\x7e]+")) {
             throw Api.invalid("Revisa el identificador del modelo y la clave API.");
         }
-        return db.write(workspace, () -> replace(workspace, input.version(), connection(endpoint, model, key, true, workspace)));
+        return replaceInWorkspace(workspace, input.version(), temporaryConnection(endpoint, model, key, workspace));
     }
 
     Info remove(UUID workspace, UUID version) {
-        return db.write(workspace, () -> replace(workspace, version, serverConnection()));
+        return replaceInWorkspace(workspace, version, serverConnection());
+    }
+
+    private Info replaceInWorkspace(UUID workspace, UUID version, Connection next) {
+        var holder = new PendingTransition[1];
+        Info result = db.write(workspace, () -> {
+            holder[0] = replace(workspace, version, next);
+            return next.info();
+        });
+        if (holder[0] != null) {
+            boolean wasRevoked;
+            synchronized (stateLock) {
+                wasRevoked = holder[0].revoked;
+            }
+            if (wasRevoked) {
+                throw new Api(409, "espacio_cambiado", "Los datos se han restaurado o borrado. Recarga antes de guardar.");
+            }
+        }
+        return result;
     }
 
     void revokeTemporary(UUID replacedGeneration) {
         synchronized (stateLock) {
-            if (replacedGeneration != null) revokedGenerations.add(replacedGeneration);
-            Connection current = active;
-            if (!current.info().temporary()) return;
-            if (replacedGeneration != null && current.workspaceGeneration() != null
-                    && !replacedGeneration.equals(current.workspaceGeneration())) {
-                return;
+            if (pending != null && pending.next.info().temporary()
+                    && matchesGeneration(pending.next.workspaceGeneration(), replacedGeneration)) {
+                pending.revoked = true;
             }
-            active = serverConnection();
+            Connection current = active;
+            if (current.info().temporary() && matchesGeneration(current.workspaceGeneration(), replacedGeneration)) {
+                active = current.fallbackServer();
+            }
         }
     }
 
-    private Info replace(UUID workspace, UUID version, Connection next) {
+    private static boolean matchesGeneration(UUID connectionGeneration, UUID replacedGeneration) {
+        return replacedGeneration == null || connectionGeneration == null
+                || replacedGeneration.equals(connectionGeneration);
+    }
+
+    private PendingTransition replace(UUID workspace, UUID version, Connection next) {
         Tutor.lockQueue(db);
-        Connection current = effectiveConnection(workspace);
         boolean syncActive = TransactionSynchronizationManager.isSynchronizationActive();
-        PendingTransition token = new PendingTransition();
+        PendingTransition token = syncActive ? new PendingTransition(next) : null;
         synchronized (stateLock) {
+            Connection current = view(active, workspace);
             if (pending != null || !current.info().version().equals(version)) {
                 throw new Api(409, "proveedor_cambiado", "La configuración del tutor cambió. Comprueba el proveedor y vuelve a intentarlo.");
             }
@@ -194,12 +220,9 @@ class ChatProvider implements AIProvider {
                     synchronized (stateLock) {
                         if (pending != token) return;
                         if (status == STATUS_COMMITTED) {
-                            if (next.info().temporary() && next.workspaceGeneration() != null
-                                    && revokedGenerations.contains(next.workspaceGeneration())) {
-                                active = serverConnection();
-                            } else {
-                                active = next;
-                            }
+                            active = token.revoked
+                                    ? (next.fallbackServer() != null ? next.fallbackServer() : serverConnection())
+                                    : next;
                         }
                         pending = null;
                     }
@@ -210,17 +233,17 @@ class ChatProvider implements AIProvider {
                 active = next;
             }
         }
-        return next.info();
+        return token;
     }
 
     @Override
     public Answer explain(UUID version, String instructions, JsonNode context, boolean allowCode, BooleanSupplier canceled)
             throws IOException, InterruptedException {
-        Connection connection = effectiveConnection(currentWorkspaceGeneration());
+        Connection connection = readCommitted();
         Info info = connection.info();
         if (!info.version().equals(version)) throw new CancellationException();
         if (!info.configured()) throw new IOException("Proveedor no configurado");
-        BooleanSupplier obsolete = () -> active != connection || isStaleGeneration(connection) || canceled.getAsBoolean();
+        BooleanSupplier obsolete = () -> active != connection || isGenerationReplaced(connection) || canceled.getAsBoolean();
         var models = exchange(connection, "/models", null, 7, obsolete).path("data");
         boolean available = false;
         for (JsonNode model : models) if (info.model().equals(model.path("id").asText())) available = true;

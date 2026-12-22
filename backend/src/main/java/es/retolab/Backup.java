@@ -7,7 +7,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 @Service
 class Backup {
@@ -23,10 +26,40 @@ class Backup {
     private static final Set<String> SUPPORTED_LANGUAGES = Set.of("JAVA", "C", "CPP");
     private final Db db;
     private final Learning learning;
+    private final ChatProvider chatProvider;
+    private final Practice practice;
 
     Backup(Db db, Learning learning) {
+        this(db, learning, null, null);
+    }
+
+    Backup(Db db, Learning learning, ChatProvider chatProvider) {
+        this(db, learning, chatProvider, null);
+    }
+
+    @Autowired
+    Backup(Db db, Learning learning, ChatProvider chatProvider, Practice practice) {
         this.db = db;
         this.learning = learning;
+        this.chatProvider = chatProvider;
+        this.practice = practice;
+    }
+
+    private void scheduleVolatileCleanup(UUID previousGeneration) {
+        Runnable cleanup = () -> {
+            if (chatProvider != null) chatProvider.revokeTemporary(previousGeneration);
+            if (practice != null) practice.clearCloseFingerprints(previousGeneration);
+        };
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    cleanup.run();
+                }
+            });
+        } else {
+            cleanup.run();
+        }
     }
 
     ObjectNode export() {
@@ -119,6 +152,8 @@ class Backup {
                 preferences.concepts(), preferences.intervals(), false, preferences.dismissed(), preferences.recommender());
         return db.replace(generation, () -> {
             requireIdle();
+            Tutor.lockQueue(db);
+            UUID previousGeneration = db.sql.queryForObject("SELECT generation FROM workspace", UUID.class);
             // F (AUDITORIA-ASTRA): la impresión automática mostrada
             // (model_versions.capture = CAPTURE_SHOWN, la que crea
             // GET /learning/experiment/dashboard/main al abrir Inicio) sin
@@ -213,6 +248,7 @@ class Backup {
             db.sql.update("DELETE FROM fsrs_shadow_snapshot");
             learning.rebuildEloAfterRestore();
             db.sql.update("UPDATE workspace SET generation=gen_random_uuid(),settings=?::jsonb", db.encode(restored));
+            scheduleVolatileCleanup(previousGeneration);
             return learning.workspace();
         });
     }
@@ -221,6 +257,8 @@ class Backup {
         if (!"BORRAR".equals(confirmation)) throw Api.invalid("Escribe BORRAR para confirmar.");
         return db.replace(generation, () -> {
             requireIdle();
+            Tutor.lockQueue(db);
+            UUID previousGeneration = db.sql.queryForObject("SELECT generation FROM workspace", UUID.class);
             PERSONAL.forEach(table -> db.sql.update("DELETE FROM " + table));
             db.sql.update("DELETE FROM bkt_shadow_snapshot");
             db.sql.update("DELETE FROM elo_shadow_snapshot");
@@ -229,6 +267,7 @@ class Backup {
             db.sql.update("DELETE FROM test_case WHERE origin<>'PUBLIC'");
             db.sql.update("DELETE FROM problem WHERE personal_only");
             db.sql.update("UPDATE workspace SET generation=gen_random_uuid(),settings='{}'");
+            scheduleVolatileCleanup(previousGeneration);
             return learning.workspace();
         });
     }

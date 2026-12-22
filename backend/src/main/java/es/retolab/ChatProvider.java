@@ -28,7 +28,7 @@ class ChatProvider implements AIProvider {
                   @JsonProperty(access = JsonProperty.Access.WRITE_ONLY) @NotBlank @Size(max = 2048) String apiKey) {
         @Override public String toString() { return "Cambio de proveedor del tutor"; }
     }
-    private record Connection(URI endpoint, String key, Info info) {
+    private record Connection(URI endpoint, String key, Info info, UUID workspaceGeneration) {
         @Override public String toString() { return info.toString(); }
     }
 
@@ -63,17 +63,17 @@ class ChatProvider implements AIProvider {
     }
 
     private Connection serverConnection() {
-        return connection(serverEndpoint, settings.aiModel(), settings.aiKey(), false);
+        return connection(serverEndpoint, settings.aiModel(), settings.aiKey(), false, null);
     }
 
-    private Connection connection(URI endpoint, String model, String key, boolean temporary) {
+    private Connection connection(URI endpoint, String model, String key, boolean temporary, UUID workspaceGeneration) {
         boolean local = local(endpoint);
         boolean configured = endpoint != null && !model.isBlank() && (local || !key.isBlank());
         String provider = NVIDIA.equals(endpoint) ? "NVIDIA API Catalog" :
                 local ? "Proveedor local compatible" : "Proveedor Chat Completions";
         return new Connection(endpoint, key, new Info(configured, provider, model,
                 endpoint == null ? null : endpoint.toString(), local, UUID.randomUUID(), temporary,
-                serverEndpoint == null ? null : serverEndpoint.toString()));
+                serverEndpoint == null ? null : serverEndpoint.toString()), workspaceGeneration);
     }
 
     @Override public Info info() { return active.get().info(); }
@@ -86,11 +86,22 @@ class ChatProvider implements AIProvider {
         if (!model.matches("[A-Za-z0-9._:/-]+") || !key.matches("[\\x21-\\x7e]+")) {
             throw Api.invalid("Revisa el identificador del modelo y la clave API.");
         }
-        return db.write(workspace, () -> replace(input.version(), connection(endpoint, model, key, true)));
+        return db.write(workspace, () -> replace(input.version(), connection(endpoint, model, key, true, workspace)));
     }
 
     Info remove(UUID workspace, UUID version) {
         return db.write(workspace, () -> replace(version, serverConnection()));
+    }
+
+    void revokeTemporary(UUID replacedGeneration) {
+        active.updateAndGet(current -> {
+            if (!current.info().temporary()) return current;
+            if (replacedGeneration != null && current.workspaceGeneration() != null
+                    && !replacedGeneration.equals(current.workspaceGeneration())) {
+                return current;
+            }
+            return serverConnection();
+        });
     }
 
     private Info replace(UUID version, Connection next) {

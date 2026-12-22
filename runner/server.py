@@ -195,10 +195,11 @@ class Sandbox:
                     # Un arranque en frío bajo carga puede exceder el plazo de
                     # compilación sin que el motor esté roto; un solo reintento
                     # acotado, sin cambiar plazos ni cuotas de los trabajos.
-                    LOG.warning("perfil=%s evento=REINTENTO_SONDA causa=TIME_LIMIT", language)
+                    LOG.warning("perfil=%s evento=REINTENTO_SONDA causa=TIME_LIMIT wallMs=%s",
+                                language, probe.get("wallMs"))
                     probe = self.run(uuid.uuid4(), Job(), language, code, b"36\n" if language == "C" else b"5\n")
                 if probe["outcome"] != "OK" or probe["stdout"] != "6\n":
-                    raise ValueError(f"{probe['outcome']}: {probe['stderr']}")
+                    raise ValueError(f"{probe['outcome']} wallMs={probe.get('wallMs')}: {probe['stderr']}")
                 self.profiles[language] = self.profile(language, compiler)
             except (OSError, ValueError, subprocess.SubprocessError) as error:
                 lines = [line.strip() for line in str(error).splitlines() if line.strip()]

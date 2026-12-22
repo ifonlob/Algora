@@ -23,7 +23,14 @@ SUITES = (
 )
 
 
-VOLATILE_TOOLCHAIN = re.compile(r"/usr/lib/gcc/\S+?:\d+:\d+")
+VOLATILE_TOOLCHAIN = re.compile(r"/usr/lib/gcc/\S+")
+
+
+def volatile_toolchain_replacement(match):
+    # Solo se borran los segmentos de versión mayor y la posición línea:columna;
+    # el triplet, los ../ y el nombre de la cabecera se conservan.
+    token = re.sub(r"(/\d+)(?=/)", "/<ver>", match.group(0))
+    return re.sub(r":\d+:\d+(?=:|$)", ":<línea>:<columna>", token)
 
 
 def observations(report):
@@ -39,7 +46,7 @@ def normalized_observations(report):
     rows = []
     for row in observations(report):
         text = json.dumps(row, sort_keys=True, ensure_ascii=False)
-        rows.append(json.loads(VOLATILE_TOOLCHAIN.sub("<ruta-gcc>", text)))
+        rows.append(json.loads(VOLATILE_TOOLCHAIN.sub(volatile_toolchain_replacement, text)))
     return rows
 
 

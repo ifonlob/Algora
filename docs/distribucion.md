@@ -25,6 +25,25 @@ como anfitrión ni la arquitectura ARM64. En la VM verificada, el perfil C++
 requería montar las cabeceras UAPI del kernel (`/usr/lib/linux`): en Debian,
 `/usr/include/x86_64-linux-gnu/asm/types.h` enlaza a esa ruta.
 
+### Timeout Java en macOS Intel: análisis (bloqueado por infraestructura)
+
+Hechos demostrados en los registros: el invitado arranca con VZ (macOS 15.8.3,
+`kern.hv_support=1`); C y C++ superan sus sondas en las mismas ejecuciones; la
+sonda Java agota el plazo de compilación de 8 s (`runner/server.py`, cuota
+`CPUQuota=100%`) en dos intentos consecutivos en 5 de 6 asignaciones del
+runner compartido `macos-15-intel`, y pasó en una. El fallo es intermitente
+entre asignaciones, no determinista del código.
+
+No hay evidencia recogida de OOM (sin muertes por memoria en los registros),
+ni de throttling (nadie midió `cpu.stat`). La explicación compatible es un
+arranque en frío de javac bajo cuota de 1 CPU en un runner compartido lento;
+que el segundo intento también agote el plazo apunta más a CPU que a caché
+fría, pero sin medición de CPU no se puede afirmar. Por eso no se amplían
+plazos ni cuotas: el arranque reintenta la sonda una vez ante `TIME_LIMIT` y
+ahora registra `wallMs`. Queda **bloqueado** hasta disponer de un Mac Intel
+dedicado (los runners propios registrados son 0); repetir asignaciones hasta
+obtener una favorable no acredita la plataforma.
+
 ### Reproducir la certificación en equipos dedicados
 
 Usa una cuenta nueva en un equipo o VM desechable y el commit exacto indicado
@@ -68,7 +87,14 @@ informes comprobados con `verified-27eedf4.sha256`; excluyen solo la duración
 de respuestas y la ruta/línea de la nota «declared here» de libstdc++ en los
 diagnósticos, que depende de la versión mayor de GCC del anfitrión (4
 observaciones de Quick Fixes): no existe GCC 15 en los repositorios de
-Debian 13 y esa nota no forma parte del contrato. No se regeneran a partir
+Debian 13 y esa nota no forma parte del contrato. La normalización solo
+sustituye los segmentos de versión mayor y la posición línea:columna de las
+rutas `/usr/lib/gcc/...`; conserva triplet, `../` y el nombre de la cabecera.
+Auditada adversarialmente: cambiar la versión GCC, la línea o la columna
+iguala la huella, pero cambiar la cabecera declarada, cualquier otro texto
+del mensaje, la inserción, el rango, la severidad, el título o el código la
+hacen distinta. Es equivalencia normalizada, no igualdad literal. No se
+regeneran a partir
 del candidato. Si alguna suite
 difiere, conserva el informe y la versión de clangd/JDK/GCC: ni el éxito de
 las sondas cortas ni un puerto disponible bastan para declarar paridad.

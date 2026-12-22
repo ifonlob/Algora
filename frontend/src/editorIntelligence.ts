@@ -802,6 +802,11 @@ export function editorIntelligence(language: Language, mode: EditorMode, automat
           if (view.state.readOnly) return false;
           void view.plugin(requests)?.query('codeaction');
           return true;
+        } }, { key: 'Ctrl-.', run(view) {
+          // La interfaz anuncia Ctrl+. también en macOS, donde Mod- es Cmd-.
+          if (view.state.readOnly) return false;
+          void view.plugin(requests)?.query('codeaction');
+          return true;
         } }, { key: 'F8', run: nextDiagnostic }])),
       ] : []),
     ] : [],

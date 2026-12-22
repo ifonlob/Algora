@@ -15,7 +15,7 @@ mkdir -p .retolab
 env -i PATH="$PATH" XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}" \
     DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=/run/user/$(id -u)/bus}" \
     RETOLAB_RUNNER_TOKEN="$RETOLAB_RUNNER_TOKEN" RETOLAB_RUNNER_PORT="${RETOLAB_RUNNER_PORT:-8742}" \
-    RETOLAB_SANDBOX_JDK="${RETOLAB_SANDBOX_JDK:-/usr/lib/jvm/java-17-openjdk-amd64}" \
+    RETOLAB_SANDBOX_JDK="${RETOLAB_SANDBOX_JDK:-}" \
     RETOLAB_SANDBOX_JDK7="${RETOLAB_SANDBOX_JDK7:-}" \
     RETOLAB_CLANGD_HOME="${RETOLAB_CLANGD_HOME:-}" \
     RETOLAB_RUNNER_LOG=.retolab/runner-rotativo.log python3 runner/server.py &

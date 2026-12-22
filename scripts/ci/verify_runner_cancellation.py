@@ -138,7 +138,7 @@ def runner_request(method, path, body=None):
 def get_systemd_units():
     """Obtiene unidades systemd activas de retolab-job."""
     stdout, _, _ = run_command([
-        "systemctl", "--user", "list-units", "retolab-job-*", "--no-legend", "--state=active"
+        "systemctl", "--user", "list-units", f"retolab-job-{RUNNER_PORT}-*", "--no-legend", "--state=active"
     ], check=False)
     units = [line.split()[0] for line in stdout.strip().split("\n") 
              if line and "retolab-job-" in line]
@@ -148,7 +148,7 @@ def get_temp_dirs():
     """Obtiene directorios temporales en runtime."""
     runtime = Path(os.environ["XDG_RUNTIME_DIR"]) / "retolab-runner"
     if runtime.exists():
-        return list(runtime.glob("job-*"))
+        return list(runtime.glob(f"job-{RUNNER_PORT}-*"))
     return []
 
 def test_runner_busy_rejection():
@@ -186,7 +186,7 @@ def test_runner_busy_rejection():
     # Enviar segundo trabajo - debería ser rechazado con 429
     identifier2 = str(uuid.uuid4())
     stdout, stderr, rc = run_command([
-        "curl", "-fsS", "-X", "POST",
+        "curl", "-sS", "-o", "/dev/null", "-w", "%{http_code}", "-X", "POST",
         "-H", f"Authorization: Bearer {RUNNER_TOKEN}",
         "-H", "Content-Type: application/json",
         "-d", json.dumps({
@@ -197,7 +197,7 @@ def test_runner_busy_rejection():
         f"http://127.0.0.1:{RUNNER_PORT}/jobs/{identifier2}"
     ], timeout=5, check=False)
     
-    assert rc != 0 or "429" in stderr or "429" in stdout, f"Esperado 429, got rc={rc}: {stderr}"
+    assert rc == 0 and stdout == "429", (rc, stdout, stderr)
     print(f"  OK Segundo trabajo rechazado con 429 (runner ocupado)")
     
     # IMPORTANTE: Cancelar el primer trabajo para liberar el runner

@@ -5,6 +5,7 @@ import hmac
 import json
 import logging
 import os
+import platform
 import re
 import selectors
 import shutil
@@ -31,7 +32,10 @@ TASK_LIMIT = 48
 WORKER_JOBS = 1
 UUID_PATH = re.compile(r"/jobs/([0-9a-f-]{36})")
 SCRIPT = Path(__file__).with_name("sandbox.sh").resolve()
-TRIPLET = "x86_64-linux-gnu"
+GUEST_ABIS = {
+    "x86_64": ("amd64", "x86_64-linux-gnu", "/lib64"),
+    "aarch64": ("arm64", "aarch64-linux-gnu", "/lib/ld-linux-aarch64.so.1"),
+}
 SOURCES = {"JAVA": "solution.java", "C": "solution.c", "CPP": "solution.cpp"}
 NATIVE = {"C": ("gcc", "c17"), "CPP": ("g++", "c++11")}
 PROBES = {
@@ -57,11 +61,17 @@ class Job:
 
 class Sandbox:
     def __init__(self, artifact_root: Path | None = None):
-        self.jdk = Path(os.environ.get("RETOLAB_SANDBOX_JDK", "/usr/lib/jvm/java-17-openjdk-amd64")).resolve()
+        machine = platform.machine()
+        if sys.platform != "linux" or machine not in GUEST_ABIS:
+            raise RuntimeError("El ejecutor necesita Linux x86-64 o ARM64 dentro del entorno aislado.")
+        suffix, self.triplet, loader = GUEST_ABIS[machine]
+        self.jdk = Path(os.environ.get("RETOLAB_SANDBOX_JDK") or f"/usr/lib/jvm/java-17-openjdk-{suffix}").resolve()
         configured7 = os.environ.get("RETOLAB_SANDBOX_JDK7", "")
         self.jdk7 = Path(configured7).resolve() if configured7 else None
         self.config = Path("/etc/java-17-openjdk")
-        self.lib = Path("/usr/lib") / TRIPLET
+        self.lib = Path("/usr/lib") / self.triplet
+        self.runtime_mounts = ["--ro-bind", str(self.lib), f"/lib/{self.triplet}",
+                               "--ro-bind", loader, loader]
         root = artifact_root if artifact_root is not None else Path(os.environ["XDG_RUNTIME_DIR"])
         self.runtime = root / "retolab-runner"
         self.runtime.mkdir(mode=0o700, exist_ok=True)
@@ -158,26 +168,44 @@ class Sandbox:
             raise ValueError("Versión de GCC no reconocida.")
         major = version.split(".")[0]
         mounts = ["--setenv", "PATH", "/usr/bin:/bin"]
-        for path in (binary, "/usr/bin/as", "/usr/bin/ld", "/usr/include", str(self.lib),
-                     f"/usr/lib/gcc/{TRIPLET}/{major}"):
+        for path in (binary, "/usr/bin/as", "/usr/bin/ld", str(self.lib),
+                     f"/usr/lib/gcc/{self.triplet}/{major}"):
             mounts.extend(("--ro-bind", path, path))
         # Debian y Ubuntu pueden instalar los programas internos separados de las bibliotecas de GCC.
-        programs = f"/usr/libexec/gcc/{TRIPLET}/{major}"
+        programs = f"/usr/libexec/gcc/{self.triplet}/{major}"
         mounts.extend(("--ro-bind-try", programs, programs))
         library = " -lm" if language == "C" else ""
         return (f"{driver} {version} · -std={standard} -O2{library} "
-                f"· aproximada (versión oficial no publicada)"), mounts
+                f"· aproximada (versión oficial no publicada)"), mounts + self.native_headers()
+
+    def native_headers(self):
+        mounts = ["--ro-bind", "/usr/include", "/usr/include"]
+        # Debian's multiarch asm/*.h headers link to the Linux UAPI tree.
+        for path in (Path("/usr/include") / self.triplet, Path("/usr/lib/linux/uapi")):
+            if path.is_dir():
+                mounts.extend(("--ro-bind", str(path), str(path)))
+        return mounts
 
     def verify(self):
         for language, code in PROBES.items():
             try:
                 compiler, self.mounts[language] = self.tools(language)
                 probe = self.run(uuid.uuid4(), Job(), language, code, b"36\n" if language == "C" else b"5\n")
+                if probe["outcome"] == "TIME_LIMIT":
+                    # Un arranque en frío bajo carga puede exceder el plazo de
+                    # compilación sin que el motor esté roto; un solo reintento
+                    # acotado, sin cambiar plazos ni cuotas de los trabajos.
+                    LOG.warning("perfil=%s evento=REINTENTO_SONDA causa=TIME_LIMIT wallMs=%s",
+                                language, probe.get("wallMs"))
+                    probe = self.run(uuid.uuid4(), Job(), language, code, b"36\n" if language == "C" else b"5\n")
                 if probe["outcome"] != "OK" or probe["stdout"] != "6\n":
-                    raise ValueError(f"{probe['outcome']}: {probe['stderr']}")
+                    raise ValueError(f"{probe['outcome']} wallMs={probe.get('wallMs')}: {probe['stderr']}")
                 self.profiles[language] = self.profile(language, compiler)
             except (OSError, ValueError, subprocess.SubprocessError) as error:
-                LOG.warning("perfil=%s estado=NO_DISPONIBLE causa=%s", language, type(error).__name__)
+                lines = [line.strip() for line in str(error).splitlines() if line.strip()]
+                detail = " | ".join(lines[-3:])
+                LOG.warning("perfil=%s estado=NO_DISPONIBLE causa=%s detalle=%s",
+                            language, type(error).__name__, detail[:400])
 
     def command(self, work, unit, language, *, debug=False):
         mounts = self.mounts[language]
@@ -214,8 +242,7 @@ class Sandbox:
             "/usr/bin/bwrap", "--unshare-user", "--unshare-all", "--disable-userns",
             "--assert-userns-disabled", "--cap-drop", "ALL", "--new-session", "--die-with-parent",
             "--clearenv", "--setenv", "LANG", "C.UTF-8", "--setenv", "HOME", "/tmp",
-            "--ro-bind", str(self.lib), f"/lib/{TRIPLET}",
-            "--ro-bind", "/lib64", "/lib64",
+            *self.runtime_mounts,
             *mounts,
             "--ro-bind", "/usr/bin/dash", "/bin/sh",
             "--ro-bind", "/usr/bin/cat", "/bin/cat",

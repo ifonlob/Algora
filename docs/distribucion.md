@@ -1,4 +1,77 @@
-# Distribución local de Algora
+# Algora 1.1.0 · instalación y actualización
+
+## Compatibilidad oficial
+
+| Anfitrión x86-64 | Descarga | Requisitos |
+|---|---|---|
+| Ubuntu 24.04 LTS | `algora-1.1.0-linux-x86_64.zip` | KVM, QEMU, UEFI; ejecuta Debian 13 en Lima 2.3.1 |
+| Ubuntu 25.10 | `algora-1.1.0.tar.gz` | Instalación nativa, systemd, Bubblewrap, JDK, GCC, clangd, GDB y PostgreSQL en Docker Compose |
+
+No se acredita Debian como anfitrión, Fedora, Arch, Pop!_OS, Windows, macOS
+ni ARM64. El perfil del juez es aproximado: OpenJDK 17 con `--release 7`
+y GCC para C17/C++11. Los resultados del juez externo se declaran manualmente.
+
+Descarga el archivo correspondiente y `SHA256SUMS` de la
+[release oficial](https://github.com/ifonlob/Algora/releases/tag/v1.1.0).
+Verifica la línea del archivo elegido en una carpeta nueva. El manifiesto
+permite detectar corrupción, no sustituye una firma.
+
+### ZIP · Ubuntu 24.04 LTS
+
+Requiere un usuario normal con lectura y escritura en `/dev/kvm`, cuatro CPU
+virtuales, 6 GiB de RAM para la VM, 32 GiB de disco, conexión inicial y
+`qemu-system-x86`, `qemu-utils`, `ovmf`, `openssh-client`, `curl`, `tar`,
+`unzip` y Bash. El puerto local 18741 debe estar libre.
+
+```bash
+grep '  algora-1.1.0-linux-x86_64.zip$' SHA256SUMS | sha256sum -c -
+unzip algora-1.1.0-linux-x86_64.zip -d algora-1.1.0-vm
+cd algora-1.1.0-vm
+bash Algora.command doctor
+bash Algora.command install
+```
+
+Abre `http://127.0.0.1:18741`. Ejecuta `bash Algora.command stop` y
+`bash Algora.command start` para detener y volver a abrir. `uninstall`
+retira la aplicación y conserva la VM con datos, copias y configuración.
+No borres `~/.algora` si necesitas recuperarlos. `update` se ejecuta desde
+el ZIP nuevo cuando ya hay una instalación portable. No ejecutes el lanzador
+como root ni abras los puertos en el cortafuegos.
+
+### Actualizar desde 1.0.0 y volver atrás
+
+1. Exporta el cuaderno desde Ajustes y guarda una copia privada fuera del
+   directorio de instalación. Guarda aparte `.env`, credenciales y la versión
+   anterior. Detén la aplicación antes de cambiar de versión.
+2. Para pasar al ZIP, instala en la VM y restaura la exportación en un cuaderno
+   vacío. Para el tarball, usa una carpeta nueva y un proyecto Compose distinto
+   con puertos libres. Importar renueva la generación; actualizar directamente
+   una base existente conserva su generación. Prueba antes la copia.
+3. Verifica borradores, sesiones, revisiones, preferencias y observaciones.
+   Si falla, detén la versión nueva, vuelve a la anterior con su base original
+   o restaura una copia anterior en un volumen vacío. No arranques el binario
+   antiguo sobre una base migrada. La recuperación de activación del ZIP no
+   sustituye un backup de los datos. No se exportan claves externas.
+
+### Evidencias y límites
+
+[Ubuntu 24.04 con KVM](https://github.com/ifonlob/Algora/actions/runs/51092198501/job/157764887333)
+con rc.72: editor, depurador 22/22, aislamiento, cuotas, cancelación, AC y
+persistencia, cambio de paquete, fallo de activación inducido y rollback.
+Migración del JAR de 1.0.0 al del candidato, restauración JSON y recuperación
+con `pg_restore` en PostgreSQL 17 temporal. En las 2.078 observaciones sin
+tiempos, 2.074 fueron literales y cuatro equivalentes solo por la posición de
+la declaración de `std::cout` en GCC 14 frente a GCC 15 (índices 56, 57, 78 y
+79 de Quick Fixes). En Ubuntu 25.10 nativo: 2.078 literales. Un intento anterior
+con rc.71 registró HTTP 503 en `no-namespace-member`; se conserva el
+[informe fallido](https://github.com/ifonlob/Algora/actions/runs/51077464180/artifacts/17557385238).
+No se reprodujo en las comprobaciones dirigidas ni en la certificación de rc.72.
+El formulario de envío externo se simula; los servicios locales y el aprendizaje
+se comprueban con motores reales.
+
+El runner requiere un usuario sin privilegios, systemd y cgroups v2. Las cajas
+Bubblewrap se ejecutan sin red. El análisis dispone de 512 MiB y 32 tareas;
+la depuración de 384 MiB y 48 tareas. Ambos usan una CPU y no tienen swap.
 
 ## Preparar desde el repositorio
 
@@ -29,23 +102,23 @@ y descomprime el ZIP de Actions antes de verificarlo. El flujo conserva el
 artefacto siete días; no crea etiquetas ni publicaciones. Las acciones se fijan
 por SHA según la [guía de GitHub](https://docs.github.com/en/actions/reference/security/secure-use).
 
-## Instalar y arrancar en Linux x86-64
+## Tarball nativo · Ubuntu 25.10 x86-64
 
 Necesitas Java 21+, Python 3.10+, Docker con Compose y acceso a la imagen
 PostgreSQL 17 fijada en `compose.yaml`. Para ejecutar soluciones necesitas
 además una sesión de usuario systemd con cgroups v2, Bubblewrap, `/usr/bin/dash`,
 OpenJDK 17 y las herramientas GCC/G++ de Debian/Ubuntu (`build-essential`).
 El paquete incluye la web compilada: no requiere Node ni Maven para arrancar.
-El análisis semántico de C/C++ requiere instalar clangd aparte; consulta
+El análisis semántico de C/C++ requiere instalar clangd 20.1.8 aparte y fijar `RETOLAB_CLANGD_HOME`; consulta
 `docs/editor-semantico.md` en el paquete. Java usa el OpenJDK 17 local.
 La [depuración](depurador.md) requiere GDB con Python en C/C++ y el JDK
 17 completo en Java. El paquete contiene los adaptadores, no los motores.
 
 ```bash
 # En el directorio con el tar.gz y SHA256SUMS obtenidos de una fuente de confianza:
-sha256sum -c SHA256SUMS
-mkdir instalacion && tar -xzf algora-1.2.0-rc.1.tar.gz -C instalacion
-cd instalacion/algora-1.2.0-rc.1
+grep '  algora-1.1.0.tar.gz$' SHA256SUMS | sha256sum -c -
+mkdir instalacion && tar -xzf algora-1.1.0.tar.gz -C instalacion
+cd instalacion/algora-1.1.0
 sha256sum -c SHA256SUMS
 install -m 600 .env.example .env
 ```

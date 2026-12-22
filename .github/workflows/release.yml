@@ -9,10 +9,18 @@ on:
       - 'backend/mvnw'
       - 'backend/.mvn/wrapper/maven-wrapper.properties'
       - 'backend/src/main/resources/**'
+      - 'backend/src/main/java/**'
       - 'frontend/package.json'
       - 'frontend/package-lock.json'
+      - 'frontend/src/**'
+      - 'frontend/tests/**'
+      - 'scripts/ci/**'
+      - 'scripts/prepare-release.sh'
       - 'runner/**'
       - 'scripts/*-release.sh'
+      - 'scripts/portable/**'
+      - 'scripts/tests/portable.py'
+      - 'scripts/ci/candidate.py'
       - 'scripts/ci/publication.py'
       - 'docs/distribucion.md'
       - 'docs/editor-semantico.md'
@@ -27,13 +35,17 @@ on:
         description: Versión SemVer (por ejemplo, 1.2.0-rc.1)
         required: true
         type: string
+      frozen:
+        description: Repetir además el corpus completo de certificación
+        type: boolean
+        default: true
   push:
     tags: ['v[0-9]*']
 
 permissions:
   contents: read
 concurrency:
-  group: distribucion-${{ github.ref }}-${{ inputs.version || github.ref_name }}
+  group: distribucion-${{ github.ref }}-${{ github.event.pull_request.head.sha || inputs.version || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
@@ -54,18 +66,103 @@ jobs:
           package-manager-cache: false
       - name: Compilar y verificar
         env:
-          VERSION: ${{ inputs.version || (github.event_name == 'pull_request' && format('0.0.0-ci.{0}', github.run_number)) || github.ref_name }}
+          VERSION: ${{ inputs.version || (github.head_ref == 'release/v1.1.0' && format('1.1.0-rc.{0}', github.run_number)) || (github.event_name == 'pull_request' && format('0.0.0-ci.{0}', github.run_number)) || github.ref_name }}
         run: |
+          python3 scripts/tests/portable.py
+          shellcheck --severity=warning scripts/portable/*.sh scripts/portable/Algora.command
           scripts/prepare-release.sh "$VERSION" "$RUNNER_TEMP/entrega"
+          python3 scripts/portable/package.py "$RUNNER_TEMP"/entrega/algora-*.tar.gz "$RUNNER_TEMP/candidatos"
           cd "$RUNNER_TEMP/entrega"
+          cp "$RUNNER_TEMP"/candidatos/*-linux-x86_64.zip .
+          grep -- '-linux-x86_64.zip$' "$RUNNER_TEMP/candidatos/SHA256SUMS" >> SHA256SUMS
           sha256sum -c SHA256SUMS
+      - name: Comprobar el manifiesto interno del candidato
+        run: |
           mkdir "$RUNNER_TEMP/prueba"
-          tar -xzf algora-*.tar.gz -C "$RUNNER_TEMP/prueba"
+          tar -xzf "$RUNNER_TEMP"/entrega/algora-*.tar.gz -C "$RUNNER_TEMP/prueba"
           cd "$RUNNER_TEMP"/prueba/algora-*
           sha256sum -c SHA256SUMS
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: algora-distribucion
           path: ${{ runner.temp }}/entrega/
+          if-no-files-found: error
+          retention-days: 7
+
+  host:
+    name: Lanzador y web (${{ matrix.os }})
+    needs: paquete
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53
+        with:
+          name: algora-distribucion
+          path: entrega
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Ejecutar Chromium con API sintética (no certifica el runner)
+        shell: bash
+        run: |
+          npm --prefix frontend ci --no-fund --no-audit
+          (cd frontend && npx playwright install chromium)
+          python scripts/ci/candidate.py host --folder entrega
+
+  vm:
+    if: github.event_name == 'workflow_dispatch'
+    name: Invitado real (${{ matrix.os }})
+    needs: paquete
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53
+        with:
+          name: algora-distribucion
+          path: entrega
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Preparar KVM solo en el anfitrión efímero
+        run: |
+          test -c /dev/kvm
+          uname -a
+          cat /etc/os-release
+          sources=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
+          sudo apt-get "${sources[@]}" update -qq
+          sudo apt-get "${sources[@]}" install -y --no-install-recommends qemu-system-x86 ovmf qemu-utils acl
+          sudo setfacl -m "u:$(id -un):rw" /dev/kvm
+          npm --prefix frontend ci --no-fund --no-audit
+          (cd frontend && npx playwright install chromium)
+      - name: Instalar el ZIP y verificar motores, AC, migración y rollback
+        env:
+          FROZEN: ${{ inputs.frozen }}
+        run: |
+          curl -fsSL https://github.com/ifonlob/Algora/releases/download/v1.0.0/algora-1.0.0.tar.gz -o old.tar.gz
+          echo '51e23c5ce3db90a148184a649792a92dc996b98179acc1ad71661968a9d21dc9  old.tar.gz' | sha256sum -c -
+          extra=()
+          if [[ $FROZEN == true ]]; then extra=(--frozen); fi
+          python scripts/ci/candidate.py vm --folder entrega --legacy old.tar.gz "${extra[@]}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always() && inputs.frozen
+        with:
+          name: corpus-ubuntu-24.04
+          path: evidencia-candidato/frozen/
           if-no-files-found: error
           retention-days: 7

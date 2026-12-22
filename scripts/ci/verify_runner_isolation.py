@@ -15,6 +15,7 @@ Este script prueba el ejecutor real (runner/server.py) y verifica:
 import json
 import os
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -200,13 +201,21 @@ def test_no_network_access():
     """Verifica que el sandbox no tiene acceso a red."""
     print("\n=== Verificando ausencia de acceso a red ===")
     
-    # Código Java que intenta conectar a localhost
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        with socket.create_connection(listener.getsockname(), timeout=1):
+            listener.accept()[0].close()
+        check_network(listener.getsockname()[1])
+
+
+def check_network(port):
     java_code = b'''
     import java.net.*;
     public class solution {
         public static void main(String[] args) {
             try {
-                Socket s = new Socket("127.0.0.1", 80);
+                Socket s = new Socket("127.0.0.1", PORT);
                 System.out.println("CONNECTED");
                 s.close();
             } catch (Exception e) {
@@ -219,7 +228,7 @@ def test_no_network_access():
     identifier = str(uuid.uuid4())
     runner_request("POST", f"/jobs/{identifier}", {
         "language": "JAVA",
-        "code": java_code.decode("utf-8"),
+        "code": java_code.decode("utf-8").replace("PORT", str(port)),
         "stdin": ""
     })
     
@@ -229,7 +238,7 @@ def test_no_network_access():
         if resp and resp.get("state") == "DONE":
             result = resp.get("result", {})
             stdout = result.get("stdout", "")
-            assert "BLOCKED" in stdout or result.get("outcome") != "OK", f"Red accesible desde sandbox: {stdout}"
+            assert result.get("outcome") == "OK" and stdout.startswith("BLOCKED: "), result
             print(f"  ✓ Red bloqueada (outcome={result.get('outcome')}, stdout={stdout.strip()[:80]})")
             break
     else:
@@ -239,15 +248,15 @@ def test_no_host_fs_access():
     """Verifica que el sandbox no accede al FS del host."""
     print("\n=== Verificando ausencia de acceso a FS host ===")
     
-    # Intentar leer /etc/passwd
+    assert Path("/etc/passwd").is_file() and os.access("/etc/passwd", os.R_OK)
     java_code = b'''
     import java.nio.file.*;
     public class solution {
-        public static void main(String[] args) {
+        public static void main(String[] args) throws java.io.IOException {
             try {
-                String content = Files.readString(Paths.get("/etc/passwd"));
-                System.out.println("ACCESS: " + content.substring(0, Math.min(50, content.length())));
-            } catch (Exception e) {
+                Files.readAllBytes(Paths.get("/etc/passwd"));
+                System.out.println("ACCESS");
+            } catch (NoSuchFileException e) {
                 System.out.println("BLOCKED: " + e.getClass().getSimpleName());
             }
         }
@@ -267,43 +276,26 @@ def test_no_host_fs_access():
         if resp and resp.get("state") == "DONE":
             result = resp.get("result", {})
             stdout = result.get("stdout", "")
-            assert "BLOCKED" in stdout or result.get("outcome") != "OK", f"FS host accesible: {stdout}"
+            assert result.get("outcome") == "OK" and stdout.strip() == "BLOCKED: NoSuchFileException", result
             print(f"  ✓ FS host bloqueado (outcome={result.get('outcome')}, stdout={stdout.strip()[:80]})")
             break
     else:
         raise AssertionError("Timeout en prueba de FS")
 
 def test_compile_timeout():
-    """Verifica timeout de compilacion."""
-    print("\n=== Verificando timeout de compilacion ===")
-    
-    # Java con bucle infinito en inicializacion estatica
-    java_code = b'''
-    public class solution {
-        static { while(true) {} }
-        public static void main(String[] args) {}
-    }
-    '''
-    
-    identifier = str(uuid.uuid4())
-    runner_request("POST", f"/jobs/{identifier}", {
-        "language": "JAVA",
-        "code": java_code.decode("utf-8"),
-        "stdin": ""
-    })
-    
-    for _ in range(100):
-        time.sleep(0.1)
-        resp = runner_request("GET", f"/jobs/{identifier}")
-        if resp and resp.get("state") == "DONE":
-            result = resp.get("result", {})
-            # Puede ser TIME_LIMIT (durante compilación) o COMPILE_ERROR
-            outcome = result.get("outcome")
-            assert outcome in ("TIME_LIMIT", "COMPILE_ERROR", "SERVICE_ERROR"), f"Outcome inesperado: {outcome}"
-            print(f"  ✓ Timeout compilación manejado (outcome={outcome}, phase={result.get('phase')})")
-            break
-    else:
-        raise AssertionError("Timeout en prueba de timeout compilación")
+    """Stop an isolated fixture before the RUNNING control frame, not a syntax error."""
+    sys.path.insert(0, str(Path("runner").resolve()))
+    from server import Sandbox, Job, COMPILE_SECONDS
+    box = Sandbox()
+    unit = f"algora-test-{uuid.uuid4()}.service"
+    cmd = ["systemd-run", "--user", "--quiet", "--wait", "--pipe", "--collect",
+           "--unit=" + unit, "-p", "RuntimeMaxSec=15s", "/usr/bin/sleep", "12"]
+    with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
+        result = box.capture(unit, process, Job())
+    assert result["outcome"] == "TIME_LIMIT" and result["phase"] == "COMPILING", result
+    assert result["wallMs"] >= COMPILE_SECONDS * 1000 and not box.accounting(unit), result
+    print("Plazo antes de RUNNING: TIME_LIMIT; unidad de prueba retirada")
+
 
 def test_runtime_timeout():
     """Verifica timeout de ejecucion."""
@@ -330,7 +322,7 @@ def test_runtime_timeout():
         if resp and resp.get("state") == "DONE":
             result = resp.get("result", {})
             outcome = result.get("outcome")
-            assert outcome in ("TIME_LIMIT", "SERVICE_ERROR"), f"Outcome inesperado: {outcome}"
+            assert outcome == "TIME_LIMIT", result
             assert result.get("phase") == "RUNNING", f"Phase debería ser RUNNING: {result.get('phase')}"
             print(f"  ✓ Timeout ejecución manejado (outcome={outcome}, wallMs={result.get('wallMs')})")
             break
@@ -364,19 +356,16 @@ def test_output_limit():
         if resp and resp.get("state") == "DONE":
             result = resp.get("result", {})
             outcome = result.get("outcome")
-            assert outcome in ("OUTPUT_LIMIT", "OK"), f"Outcome inesperado: {outcome}"
-            if outcome == "OUTPUT_LIMIT":
-                print(f"  ✓ Límite de salida aplicado (outcome={outcome})")
-            else:
-                # Si es OK, verificar que la salida fue truncada
-                stdout = result.get("stdout", "")
-                print(f"  ✓ Salida truncada silenciosamente (longitud={len(stdout)})")
+            assert outcome == "OUTPUT_LIMIT", outcome
+            size = sum(len(result[key].encode()) for key in ("stdout", "stderr"))
+            assert 0 < size <= 65536, size
+            print(f"  ✓ Límite de salida aplicado ({size} bytes)")
             break
     else:
         raise AssertionError("Timeout en prueba de límite de salida")
 
 def test_memory_limit():
-    """Verifica límite de memoria (OOM)."""
+    """Heap de la JVM; las cuotas del cgroup se leen en la prueba de cancelación."""
     print("\n=== Verificando límite de memoria ===")
     
     java_code = b'''
@@ -403,7 +392,7 @@ def test_memory_limit():
         if resp and resp.get("state") == "DONE":
             result = resp.get("result", {})
             outcome = result.get("outcome")
-            assert outcome in ("MEMORY_LIMIT", "RUNTIME_ERROR", "SERVICE_ERROR"), f"Outcome inesperado: {outcome}"
+            assert outcome == "RUNTIME_ERROR" and "OutOfMemoryError" in result["stderr"], result
             print(f"  ✓ Límite de memoria aplicado (outcome={outcome}, peakKiB={result.get('peakKiB')})")
             break
     else:
@@ -439,6 +428,17 @@ def test_cancellation():
     else:
         raise AssertionError("No llegó a RUNNING")
     
+    unit = f"retolab-job-{RUNNER_PORT}-{identifier}.service"
+    path = subprocess.check_output(["systemctl", "--user", "show", unit, "-p", "ControlGroup", "--value"],
+                                   text=True, timeout=2).strip()
+    group = Path("/sys/fs/cgroup") / path.lstrip("/")
+    assert group.name == unit
+    for key, limit in {"memory.max": 384 * 1024**2, "memory.swap.max": 0, "pids.max": 48}.items():
+        assert int((group / key).read_text()) == limit, key
+    quota, period = map(int, (group / "cpu.max").read_text().split())
+    assert 0 < quota <= period
+    print("Cgroup activo: 384 MiB, swap 0, 48 tareas, hasta una CPU")
+
     # Cancelar
     resp = runner_request("DELETE", f"/jobs/{identifier}")
     assert resp is not None, "Cancelación falló"
@@ -450,7 +450,7 @@ def test_cancellation():
         if resp and resp.get("state") == "DONE":
             result = resp.get("result", {})
             outcome = result.get("outcome")
-            assert outcome in ("CANCELED", "SERVICE_ERROR"), f"Outcome inesperado tras cancelación: {outcome}"
+            assert outcome == "CANCELED", result
             print(f"  ✓ Cancelación funcionó (outcome={outcome})")
             break
     else:
@@ -476,11 +476,11 @@ def test_cleanup_no_orphans():
                 break
     
     # Verificar que no hay servicios systemd retolab-job-* activos
-    stdout, _, _ = run_command(["systemctl", "--user", "list-units", "retolab-job-*", "--no-legend", "--state=active"], check=False)
+    stdout, _, _ = run_command(["systemctl", "--user", "list-units", f"retolab-job-{RUNNER_PORT}-*", "--no-legend", "--state=active"], check=False)
     active_units = [line for line in stdout.strip().split("\n") if line and "retolab-job-" in line]
     # Puede haber algunos en proceso de limpieza, pero no deberían persistir
     time.sleep(1)
-    stdout, _, _ = run_command(["systemctl", "--user", "list-units", "retolab-job-*", "--no-legend", "--state=active"], check=False)
+    stdout, _, _ = run_command(["systemctl", "--user", "list-units", f"retolab-job-{RUNNER_PORT}-*", "--no-legend", "--state=active"], check=False)
     active_units = [line for line in stdout.strip().split("\n") if line and "retolab-job-" in line]
     assert len(active_units) == 0, f"Quedan unidades activas: {active_units}"
     print(f"  ✓ Sin unidades systemd huérfanas")
@@ -488,7 +488,8 @@ def test_cleanup_no_orphans():
     # Verificar directorios temporales
     runtime = Path(os.environ["XDG_RUNTIME_DIR"]) / "retolab-runner"
     if runtime.exists():
-        temp_dirs = list(runtime.glob("job-*"))
+        temp_dirs = list(runtime.glob(f"job-{RUNNER_PORT}-*"))
+        assert not temp_dirs, temp_dirs
         # Puede haber directorios si el runner no los limpió, pero en teoría deberían limpiarse
         print(f"  Directorios temporales en runtime: {len(temp_dirs)}")
 
@@ -496,10 +497,12 @@ def test_fallback_closed():
     """Verifica que si el aislamiento falla, el perfil no se anuncia."""
     print("\n=== Verificando fallo cerrado ===")
     
-    # Los perfiles ya se verificaron al inicio; si verify() falla, el perfil no se añade a self.profiles
-    # Esto se prueba implícitamente: si Bubblewrap/cgroups no están disponibles, sandbox.verify() lanza excepción
-    # y el runner no inicia (ver main() en server.py)
-    print(f"  ✓ Perfiles solo anunciados tras probe exitoso")
+    with tempfile.TemporaryDirectory() as path:
+        result = subprocess.run([sys.executable, "runner/server.py", "--check"],
+                                env=dict(os.environ, PATH=path), capture_output=True, timeout=10)
+        assert result.returncode != 0 and not result.stdout and b"Falta Bubblewrap" in result.stderr
+        print("Sin Bubblewrap/systemd en PATH: inicio rechazado, cero perfiles")
+
 
 def main():
     print("=" * 60)

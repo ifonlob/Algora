@@ -2,6 +2,8 @@ import { expect, test } from '@playwright/test';
 import type { Page, Route } from '@playwright/test';
 import { readCodeActions } from '../src/editorQuickFix';
 
+const MOD = process.platform === 'darwin' ? 'Meta' : 'Control';
+
 const diagnostic = { from: 29, to: 33, severity: 'error', source: 'clangd',
   code: 'undeclared_var_use_suggest', message: "Use of undeclared identifier 'cout'", related: [] };
 
@@ -88,7 +90,7 @@ test('diagnósticos ya vencidos toman el turno sin otro temporizador tras una co
   const editor = await open(page);
   try {
     await editor.fill('#include <iostream>\nint f(){ cout << 1; }');
-    await editor.press('Control+.');
+    await editor.press(`${MOD}+.`);
     await expect.poll(() => order).toEqual(['codeaction']);
     await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now() + 1500)));
     expect(order).toEqual(['codeaction']);
@@ -111,7 +113,7 @@ test('Ctrl+. abre la vista previa, aplica atómicamente y se deshace', { tag: '@
   const editor = await open(page);
   await editor.fill('#include <iostream>\nint f(){ cout << 1; }');
   await expect(editor.locator('.cm-lintRange-error')).toHaveText('cout');
-  await editor.press('Control+.');
+  await editor.press(`${MOD}+.`);
   const panel = page.getByRole('region', { name: 'Correcciones', exact: true });
   await expect(panel.getByRole('heading', { name: 'Correcciones' })).toBeFocused();
   await expect(panel.getByText('std::cout', { exact: true })).toBeVisible();
@@ -119,7 +121,7 @@ test('Ctrl+. abre la vista previa, aplica atómicamente y se deshace', { tag: '@
   await expect(editor).toContainText('std::cout');
   await expect(panel).toHaveCount(0);
   await expect(editor).toBeFocused();
-  await editor.press('Control+z');
+  await editor.press(`${MOD}+z`);
   await expect(editor).toContainText('cout <<');
   await expect(editor.locator('.cm-lintRange-error')).toHaveText('cout');
 });
@@ -140,12 +142,12 @@ test('una respuesta obsoleta se descarta y un 503 se muestra como fallo', { tag:
   try {
     const editor = await open(page);
     await editor.fill('#include <iostream>\nint f(){ cout viejo << 1; }');
-    await editor.press('Control+.');
+    await editor.press(`${MOD}+.`);
     const panel = page.getByRole('region', { name: 'Correcciones', exact: true });
     await expect(panel.getByRole('status')).toBeVisible();
     await editor.fill('#include <iostream>\nint f(){ cout << 1; }');
     await panel.getByRole('button', { name: 'Cerrar correcciones' }).click();
-    await editor.press('Control+.');
+    await editor.press(`${MOD}+.`);
     await expect(panel.getByText(/No se pudieron buscar correcciones/)).toBeVisible();
     unavailable = false;
     await panel.getByRole('button', { name: 'Buscar correcciones' }).click();
@@ -180,7 +182,7 @@ test('una corrección espera al completado activo y no reutiliza la vista previa
       request.postDataJSON().operation === 'completion');
     await editor.press('Control+Space');
     await completion;
-    await editor.press('Control+.');
+    await editor.press(`${MOD}+.`);
     const panel = page.getByRole('region', { name: 'Correcciones', exact: true });
     await expect(panel.getByText('Buscando correcciones seguras…')).toBeVisible();
     expect(requested).toEqual(['completion']);

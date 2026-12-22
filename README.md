@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/ifonlob/Algora/releases/tag/v1.0.0"><img src="https://img.shields.io/github/v/release/ifonlob/Algora?style=flat-square&label=release&color=2f6fed" alt="Última release"></a>
+  <a href="https://github.com/ifonlob/Algora/releases/tag/v1.1.0"><img src="https://img.shields.io/github/v/release/ifonlob/Algora?style=flat-square&label=release&color=2f6fed" alt="Última release"></a>
   <a href="https://github.com/ifonlob/Algora/actions/workflows/ci.yml?query=branch%3Adevelop"><img src="https://img.shields.io/github/actions/workflow/status/ifonlob/Algora/ci.yml?branch=develop&style=flat-square&label=CI&color=2ea043" alt="CI"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-6b7280?style=flat-square" alt="Licencia MIT"></a>
   <img src="https://img.shields.io/badge/Java-21%20%7C%20JDK%207%20opcional-b07219?style=flat-square" alt="Java 21 y JDK 7 opcional">
@@ -18,7 +18,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/ifonlob/Algora/releases/tag/v1.0.0">Descargar v1.0.0</a> ·
+  <a href="https://github.com/ifonlob/Algora/releases/tag/v1.1.0">Descargar v1.1.0</a> ·
   <a href="#6-arranque-local">Arranque local</a> ·
   <a href="#2-funcionalidades-principales">Funcionalidades</a> ·
   <a href="#motor-adaptativo">Motor adaptativo</a> ·
@@ -141,7 +141,7 @@ Backend modular (catálogo, práctica, tutor y aprendizaje separados por contrat
 
 ### Desarrollo local
 
-1. JDK 21+ (para compilar desde fuentes; no necesario para la release).
+1. JDK 21+ (para desarrollar y para el tarball nativo; el ZIP instala Java en la VM).
 2. Git, `curl`, `unzip`.
 3. Node.js 22.12 o posterior de la serie 22 (o 24+) y npm.
 4. Python 3.10+ para el runner.
@@ -155,17 +155,25 @@ La depuración requiere además GDB con Python para C/C++ o el JDK 17 completo c
 
 ## 6. Arranque local
 
-### Desde la release v1.0.0
+### Algora 1.1.0
 
-Descarga `algora-1.0.0.tar.gz` y `SHA256SUMS` de la
-[release oficial](https://github.com/ifonlob/Algora/releases/tag/v1.0.0).
+La [PR #107](https://github.com/ifonlob/Algora/pull/107) incorpora autocompletado,
+ayuda de firmas, documentación al pasar el cursor, diagnósticos, correcciones,
+navegación, refactorización, reglas del juez y depuración para Java, C y C++.
+Consulta la [matriz de compatibilidad y migración](docs/distribucion.md)
+para instalar el ZIP en Ubuntu 24.04 LTS x64 con KVM o el tarball nativo en Ubuntu 25.10 x64. Son las únicas combinaciones soportadas.
+
+### Tarball nativo en Ubuntu 25.10 x64
+
+Descarga `algora-1.1.0.tar.gz` y `SHA256SUMS` de la
+[release oficial](https://github.com/ifonlob/Algora/releases/tag/v1.1.0).
 En el directorio de descarga, verifica y extrae el paquete. No necesitas Node
 ni Maven para arrancarlo.
 
 ```bash
-sha256sum -c SHA256SUMS
-mkdir instalacion && tar -xzf algora-1.0.0.tar.gz -C instalacion
-cd instalacion/algora-1.0.0
+grep '  algora-1.1.0.tar.gz$' SHA256SUMS | sha256sum -c -
+mkdir instalacion && tar -xzf algora-1.1.0.tar.gz -C instalacion
+cd instalacion/algora-1.1.0
 sha256sum -c SHA256SUMS
 install -m 600 .env.example .env
 ```
@@ -183,7 +191,7 @@ Abre **http://127.0.0.1:8741** (puerto por defecto).
 ### Desde el código fuente
 
 ```bash
-git clone --branch v1.0.0 https://github.com/ifonlob/Algora.git
+git clone --branch v1.1.0 https://github.com/ifonlob/Algora.git
 cd Algora
 install -m 600 .env.example .env
 ./scripts/dev
@@ -245,7 +253,7 @@ en desarrollo los nombres incluyen el puerto antes de `-rotativo.log`.
 
 ## 11. Enlaces útiles
 
-- [Release v1.0.0](https://github.com/ifonlob/Algora/releases/tag/v1.0.0)
+- [Release v1.1.0](https://github.com/ifonlob/Algora/releases/tag/v1.1.0)
 - [¡Acepta el reto! (fuente de problemas)](https://aceptaelreto.com)
 - [Documentación académica](docs/README.md)
 - [Roadmap](ROADMAP.md)

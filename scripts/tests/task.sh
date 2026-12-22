@@ -46,6 +46,10 @@ STUB
 chmod +x "$tmp/bin/git" "$tmp/bin/gh"
 export PATH="$tmp/bin:$PATH"
 reject "$cli" start main
+reject "$cli" start release/v1.1
+reject "$cli" start release/v1.1.0.extra
+reject "$cli" start fix/v1.1.0
+"$cli" start release/v1.1.0
 # shellcheck disable=SC2016 # El argumento literal comprueba que no se evalúa shell.
 reject "$cli" start 'fix/$(exit 1)'
 echo personal >> documento

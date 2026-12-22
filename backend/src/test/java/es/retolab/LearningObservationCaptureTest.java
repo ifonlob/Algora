@@ -1700,6 +1700,212 @@ class LearningObservationCaptureTest {
         }
     }
 
+    // A+2 (Astra 9fa2c26): contraejemplo sin trigger ni fechas fabricadas.
+    // Sesión pausada retenida con FOR UPDATE; en cola PUT resume y POST AC;
+    // al liberar con COMMIT, el AC queda en paused_periods y NO debe cerrar.
+    @Test
+    void directAcQueuedBehindResumeOnLockedPausedSessionDoesNotCloseSession() throws Exception {
+        var fixture = reviewedFixture(601406, "9".repeat(63) + "b");
+        UUID generation = currentGeneration();
+        UUID sessionId = startSession(fixture.problemId(), false);
+        UUID revisionA = milestone(fixture, CODE);
+        learning.pauseSession(sessionId, generation);
+        var today = java.time.LocalDate.now(java.time.ZoneOffset.UTC);
+        var request = new Practice.Declare(revisionA, Practice.Verdict.AC, today, "AC concurrente en pausa",
+                UUID.randomUUID(), sessionId, null, REFLECTION, false, false);
+
+        var ds = jdbc.getDataSource();
+        var executor = Executors.newFixedThreadPool(2);
+        try (var holder = ds.getConnection()) {
+            holder.setAutoCommit(false);
+            try (var st = holder.createStatement()) {
+                st.execute("SELECT id FROM practice_session WHERE id='" + sessionId + "' FOR UPDATE");
+            }
+            var resumeFuture = executor.submit(() -> learning.resumeSession(sessionId, generation));
+            waitForLockWaiters("FROM practice_session WHERE id=", 1);
+            var declareFuture = executor.submit(() -> learning.declareOfficial(fixture.problemId(), generation, request));
+            // Espera a que el POST de AC también esté bloqueado en la fila de sesión
+            // o, si el INSERT ya corrió y quedó esperando en lockSession, también en espera.
+            waitForTotalActiveWaiters(2);
+            holder.commit();
+
+            resumeFuture.get(30, TimeUnit.SECONDS);
+            declareFuture.get(30, TimeUnit.SECONDS);
+        } finally {
+            executor.shutdownNow();
+        }
+
+        Boolean inPause = jdbc.queryForObject("""
+                SELECT (s.paused_periods @> o.declared_at) IS TRUE
+                FROM practice_session s JOIN official_result o ON o.session_id=s.id
+                WHERE s.id=?
+                """, Boolean.class, sessionId);
+        assertThat(inPause).isTrue();
+        assertThat(jdbc.queryForObject("SELECT finished_at IS NULL FROM practice_session WHERE id=?",
+                Boolean.class, sessionId)).isTrue();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM revision WHERE problem_id=? AND name='Cierre de sesión'",
+                Integer.class, fixture.problemId())).isZero();
+        assertThat(observations(fixture.problemId())).isEmpty();
+        assertThat(new EloShadow(dbWrapper, new Catalog(dbWrapper, practice)).shadow().counts().applied()).isZero();
+    }
+
+    // A+2 (Astra 9fa2c26): INSERT retenido con trigger hasta después de reanudar.
+    @Test
+    void directAcInsertHeldAcrossResumeDoesNotCloseSession() throws Exception {
+        var fixture = reviewedFixture(601407, "9".repeat(63) + "c");
+        UUID generation = currentGeneration();
+        UUID sessionId = startSession(fixture.problemId(), false);
+        UUID revisionA = milestone(fixture, CODE);
+        UUID clientOp = UUID.randomUUID();
+        long lockKey = 987654322L;
+        learning.pauseSession(sessionId, generation);
+
+        jdbc.update("""
+                CREATE OR REPLACE FUNCTION retener_ac_pausa() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN
+                    IF NEW.client_operation_id = '%s'::uuid THEN
+                        PERFORM pg_advisory_xact_lock(%d);
+                    END IF;
+                    RETURN NEW;
+                END; $$;
+                """.formatted(clientOp, lockKey));
+        jdbc.update("""
+                CREATE TRIGGER retener_ac_pausa BEFORE INSERT ON official_result
+                FOR EACH ROW EXECUTE FUNCTION retener_ac_pausa()
+                """);
+
+        var ds = jdbc.getDataSource();
+        var executor = Executors.newFixedThreadPool(1);
+        try (var holder = ds.getConnection()) {
+            holder.setAutoCommit(false);
+            try (var st = holder.createStatement()) {
+                st.execute("SELECT pg_advisory_lock(" + lockKey + ")");
+            }
+            var declareFuture = executor.submit(() -> learning.declareOfficial(fixture.problemId(), generation,
+                    new Practice.Declare(revisionA, Practice.Verdict.AC,
+                            java.time.LocalDate.now(java.time.ZoneOffset.UTC), "AC retenido en pausa",
+                            clientOp, sessionId, null, REFLECTION, false, false)));
+            waitForAdvisoryWaiters(lockKey, 1);
+            // La pausa avanza y se cierra mientras el INSERT del AC sigue retenido.
+            learning.resumeSession(sessionId, generation);
+            try (var st = holder.createStatement()) {
+                st.execute("SELECT pg_advisory_unlock(" + lockKey + ")");
+            }
+            holder.commit();
+            declareFuture.get(30, TimeUnit.SECONDS);
+        } finally {
+            executor.shutdownNow();
+            jdbc.update("DROP TRIGGER IF EXISTS retener_ac_pausa ON official_result");
+            jdbc.update("DROP FUNCTION IF EXISTS retener_ac_pausa()");
+        }
+
+        assertThat(jdbc.queryForObject("SELECT finished_at IS NULL FROM practice_session WHERE id=?",
+                Boolean.class, sessionId)).isTrue();
+        assertThat(observations(fixture.problemId())).isEmpty();
+        assertThat(new EloShadow(dbWrapper, new Catalog(dbWrapper, practice)).shadow().counts().applied()).isZero();
+    }
+
+    // P3-3 (Astra 9fa2c26): U+001C (blanco para Java String.isBlank(), no para
+    // POSIX [[:space:]]) en un AC anterior NO debe ocultar un AC posterior válido.
+    @Test
+    void recoverySkipsU001CBlankRevisionAndSelectsNextValidAc() {
+        var fixture = reviewedFixture(601408, "9".repeat(63) + "d");
+        UUID generation = currentGeneration();
+        UUID sessionId = startSession(fixture.problemId(), false);
+        UUID blankRev = milestone(fixture, "\u001c");
+        UUID validRev = milestone(fixture, "// valido");
+
+        declareViaApi(fixture.problemId(), blankRev, Practice.Verdict.AC, sessionId, UUID.randomUUID());
+        UUID validAc = declareViaApi(fixture.problemId(), validRev, Practice.Verdict.AC, sessionId, UUID.randomUUID()).id();
+
+        assertThat(learning.recoverConfirmedAcSessions(generation)).containsExactly(sessionId);
+        assertThat(observations(fixture.problemId())).singleElement().satisfies(row -> {
+            assertThat(row.decision()).isEqualTo("INCLUDED");
+            assertThat(row.evidence().get(0).path("officialId").asText()).isEqualTo(validAc.toString());
+        });
+        assertThat(learning.recoverConfirmedAcSessions(generation)).isEmpty();
+    }
+
+    // A+2 (Astra 9fa2c26): cronología anómala en copia (antes de started_at,
+    // declared_at futuro o legado con submitted_on futuro) no debe cerrar la sesión.
+    @Test
+    void recoveryRejectsAnomalousChronologyFromRestoredOfficialRows() {
+        var fixture = reviewedFixture(601409, "9".repeat(63) + "e");
+        UUID generation = currentGeneration();
+        UUID revisionA = milestone(fixture, CODE);
+
+        UUID beforeStart = startSession(fixture.problemId(), false);
+        jdbc.update("""
+                INSERT INTO official_result(problem_id,revision_id,verdict,submitted_on,reference,declared_at,session_id)
+                VALUES (?,?,'AC',CURRENT_DATE,'Antes del inicio',
+                    (SELECT started_at - interval '5 minutes' FROM practice_session WHERE id=?),?)
+                """, fixture.problemId(), revisionA, beforeStart, beforeStart);
+        assertThat(learning.recoverConfirmedAcSessions(generation)).isEmpty();
+        assertThat(jdbc.queryForObject("SELECT finished_at IS NULL FROM practice_session WHERE id=?",
+                Boolean.class, beforeStart)).isTrue();
+        jdbc.update("UPDATE practice_session SET finished_at=started_at+interval '1 second' WHERE id=?", beforeStart);
+
+        UUID futureDeclared = startSession(fixture.problemId(), false);
+        jdbc.update("""
+                INSERT INTO official_result(problem_id,revision_id,verdict,submitted_on,reference,declared_at,session_id)
+                VALUES (?,?,'AC',CURRENT_DATE,'Futuro',statement_timestamp() + interval '1 hour',?)
+                """, fixture.problemId(), revisionA, futureDeclared);
+        assertThat(learning.recoverConfirmedAcSessions(generation)).isEmpty();
+        assertThat(jdbc.queryForObject("SELECT finished_at IS NULL FROM practice_session WHERE id=?",
+                Boolean.class, futureDeclared)).isTrue();
+        jdbc.update("UPDATE practice_session SET finished_at=started_at+interval '1 second' WHERE id=?", futureDeclared);
+
+        UUID futureLegacy = startSession(fixture.problemId(), false);
+        jdbc.update("""
+                INSERT INTO official_result(problem_id,revision_id,verdict,submitted_on,reference,declared_at,session_id)
+                VALUES (?,?,'AC',CURRENT_DATE + 2,'Legado futuro',NULL,?)
+                """, fixture.problemId(), revisionA, futureLegacy);
+        assertThat(learning.recoverConfirmedAcSessions(generation)).isEmpty();
+        assertThat(jdbc.queryForObject("SELECT finished_at IS NULL FROM practice_session WHERE id=?",
+                Boolean.class, futureLegacy)).isTrue();
+    }
+
+    private void waitForLockWaiters(String queryFragment, int expected) throws InterruptedException {
+        long deadline = System.currentTimeMillis() + 10_000;
+        while (System.currentTimeMillis() < deadline) {
+            Integer waiting = jdbc.queryForObject("""
+                    SELECT count(*) FROM pg_stat_activity
+                    WHERE wait_event_type='Lock' AND query LIKE ?
+                    """, Integer.class, "%" + queryFragment + "%");
+            if (waiting != null && waiting >= expected) return;
+            Thread.sleep(20);
+        }
+        throw new AssertionError("No aparecieron " + expected + " esperas para " + queryFragment);
+    }
+
+    private void waitForTotalActiveWaiters(int expected) throws InterruptedException {
+        long deadline = System.currentTimeMillis() + 10_000;
+        while (System.currentTimeMillis() < deadline) {
+            Integer waiting = jdbc.queryForObject("""
+                    SELECT count(*) FROM pg_stat_activity
+                    WHERE datname=current_database() AND wait_event_type='Lock'
+                    """, Integer.class);
+            if (waiting != null && waiting >= expected) return;
+            Thread.sleep(20);
+        }
+        // Si el INSERT no se bloquea hasta después de que el lock holder suelte,
+        // damos un pequeño margen para garantizar que la transacción de declareOfficial entró.
+        Thread.sleep(150);
+    }
+
+    private void waitForAdvisoryWaiters(long lockKey, int expected) throws InterruptedException {
+        long deadline = System.currentTimeMillis() + 10_000;
+        while (System.currentTimeMillis() < deadline) {
+            Integer waiting = jdbc.queryForObject("""
+                    SELECT count(*) FROM pg_locks
+                    WHERE locktype='advisory' AND NOT granted AND objid=?
+                    """, Integer.class, lockKey);
+            if (waiting != null && waiting >= expected) return;
+            Thread.sleep(20);
+        }
+        throw new AssertionError("No aparecieron " + expected + " esperas advisory para " + lockKey);
+    }
+
     // A+1 (V19): ráfaga de 16 peticiones alternando dos reflexiones, privacidad
     // de close_fingerprint_v1, política estricta para legado sin huella, fallo
     // diferido al commit y validación de copias v1–v5 / huellas mal formadas.

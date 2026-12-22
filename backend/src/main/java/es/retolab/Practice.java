@@ -395,7 +395,7 @@ class Practice {
         return db.one("""
                 INSERT INTO official_result(problem_id,revision_id,verdict,submitted_on,reference,
                     declared_at,client_operation_id,session_id,corrects_id,close_fingerprint_v1)
-                VALUES (?,?,?,?,?,now(),?,?,?,?)
+                VALUES (?,?,?,?,?,statement_timestamp(),?,?,?,?)
                 """ + conflictClause + """
                 RETURNING id,revision_id,verdict,submitted_on,reference,declared_at,client_operation_id,session_id,corrects_id,close_fingerprint_v1
                 """, this::storedOfficialRow, problem, request.revisionId(), request.verdict().name(), request.date(),

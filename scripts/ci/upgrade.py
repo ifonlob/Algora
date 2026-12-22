@@ -119,10 +119,10 @@ def check(old, new, container, password):
         assert before["tables"]["learning_observation"]
         model = adaptive(api)
         print("v1.0.0:", {k: len(v) for k, v in before["tables"].items() if v}, flush=True)
-    if not container:
-        dump = old.parent / "before.dump"
-        command("pg_dump", "-Fc", "-f", dump, "upgrade")
-        print("Backup PostgreSQL SHA-256:", hashlib.sha256(dump.read_bytes()).hexdigest())
+    dump = old.parent / "before.dump"
+    with dump.open("xb") as stream:
+        subprocess.run([*prefix, "pg_dump", "-U", "postgres", "-Fc", "upgrade"], stdout=stream, check=True)
+    print("Backup PostgreSQL SHA-256:", hashlib.sha256(dump.read_bytes()).hexdigest())
     with backend(new, container, password, "upgrade") as api:
         assert api("workspace") == original
         compare(before, api("backup"))
@@ -135,14 +135,16 @@ def check(old, new, container, password):
         compare(before, api("backup"))
         assert adaptive(api) == model
         print("Importación en base vacía: generación renovada y contenido equivalente")
-    if not container:
-        command("createdb", "rollback")
-        command("pg_restore", "--exit-on-error", "-d", "rollback", dump)
-        with backend(old, container, password, "rollback") as api:
-            assert api("workspace") == original
-            compare(before, api("backup"))
-            assert adaptive(api) == model
-            print("Rollback: v1.0.0 sobre copia restaurada, generación, tablas y aprendizaje verificados")
+    command(*prefix, "createdb", "-U", "postgres", "rollback")
+    restore = ["docker", "exec", "-i", container] if container else []
+    with dump.open("rb") as stream:
+        subprocess.run([*restore, "pg_restore", "-U", "postgres", "--exit-on-error", "-d", "rollback"],
+                       stdin=stream, check=True)
+    with backend(old, container, password, "rollback") as api:
+        assert api("workspace") == original
+        compare(before, api("backup"))
+        assert adaptive(api) == model
+        print("Rollback: v1.0.0 sobre copia restaurada, generación, tablas y aprendizaje verificados")
 
 
 def compare(before, after):

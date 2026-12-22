@@ -85,10 +85,14 @@ def certify_x64(guest, env, request, control, package, old, generation):
     if platform.system() == "Windows":
         listing = subprocess.check_output([guest[0], "--list", "--verbose"]).replace(b"\0", b"").decode(errors="replace")
         print(listing, flush=True)
-        assert any(line.split()[-1:] == ["2"] and "Algora-Debian-1" in line for line in listing.splitlines())
+        assert any(line.lstrip("* ").split()[:1] == ["Algora-Debian-1"] and line.split()[-1:] == ["2"]
+                   for line in listing.splitlines())
         subprocess.run([*guest, "bash", "-ec",
-                        "grep -qi microsoft /proc/sys/kernel/osrelease; ! mountpoint -q /mnt/c; "
-                        "test ! -e /proc/sys/fs/binfmt_misc/WSLInterop; test $(stat -c %a /etc/algora.env) = 600"],
+                        "grep -qi microsoft /proc/sys/kernel/osrelease; "
+                        "if mountpoint -q /mnt/c; then exit 1; fi; "
+                        "test ! -e /proc/sys/fs/binfmt_misc/WSLInterop; test $(stat -c %a /etc/algora.env) = 600; "
+                        "test $(stat -c %U /etc/algora.env) = root; "
+                        "test $(systemctl show -p User --value algora.service) = algora"],
                        env=env, check=True)
     subprocess.run([*guest, "bash", "-ec",
                     "systemctl is-active algora postgresql@17-main; java -version; /opt/algora/jdk/bin/javac -version; "
@@ -135,6 +139,12 @@ def vm(dest, launch, disposable, upgrade_dest, reports, legacy=None):
             print(platform.freedesktop_os_release(), flush=True)
             subprocess.run(["qemu-system-x86_64", "--version"], check=True)
         else:
+            subprocess.run(["powershell.exe", "-NoProfile", "-Command",
+                            "$os=Get-CimInstance Win32_OperatingSystem; "
+                            "$os | Format-List Caption,Version,BuildNumber,ProductType; "
+                            "if ($os.ProductType -ne 1 -or [int]$os.BuildNumber -lt 22000 -or "
+                            "[Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString() -ne 'X64') "
+                            "{exit 1}"], check=True)
             subprocess.run(["wsl.exe", "--version"], check=True)
     if system != "Windows" and (Path.home() / ".algora").exists():
         raise SystemExit("Refusing to use an existing .algora directory")

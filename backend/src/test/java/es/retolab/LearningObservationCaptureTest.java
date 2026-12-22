@@ -814,6 +814,227 @@ class LearningObservationCaptureTest {
         assertThat(new BktShadow(dbWrapper).readState("Bucles").observations()).isZero();
     }
 
+    // Certificación #108: dos confirmaciones concurrentes con operaciones
+    // distintas sobre la misma sesión cerrada por la primera no duplican
+    // observación ni efectos BKT/Elo (la segunda encuentra la sesión cerrada).
+    @Test
+    void concurrentApiConfirmsCloseLinkedSessionExactlyOnce() throws Exception {
+        var fixture = reviewedFixture(601301, "7".repeat(63) + "a");
+        var generation = currentGeneration();
+        UUID sessionId = startSession(fixture.problemId(), false);
+        UUID revisionA = milestone(fixture, CODE);
+        var requests = List.of(
+                new Practice.Declare(revisionA, Practice.Verdict.AC, java.time.LocalDate.now(java.time.ZoneOffset.UTC),
+                        "referencia sintética", UUID.randomUUID(), sessionId, null),
+                new Practice.Declare(revisionA, Practice.Verdict.AC, java.time.LocalDate.now(java.time.ZoneOffset.UTC),
+                        "referencia sintética", UUID.randomUUID(), sessionId, null));
+        var executor = Executors.newFixedThreadPool(2);
+        var ready = new CountDownLatch(2);
+        var go = new CountDownLatch(1);
+        var futures = new ArrayList<java.util.concurrent.Future<Practice.Official>>();
+        try {
+            for (var request : requests) {
+                futures.add(executor.submit(() -> {
+                    ready.countDown();
+                    go.await(10, TimeUnit.SECONDS);
+                    return learning.declareOfficial(fixture.problemId(), generation, request);
+                }));
+            }
+            assertThat(ready.await(10, TimeUnit.SECONDS)).isTrue();
+            go.countDown();
+            futures.get(0).get(30, TimeUnit.SECONDS);
+            futures.get(1).get(30, TimeUnit.SECONDS);
+        } finally {
+            executor.shutdownNow();
+        }
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM official_result WHERE problem_id=?",
+                Integer.class, fixture.problemId())).isEqualTo(2);
+        assertThat(jdbc.queryForObject("SELECT finished_at IS NOT NULL FROM practice_session WHERE id=?",
+                Boolean.class, sessionId)).isTrue();
+        assertThat(observations(fixture.problemId())).hasSize(1);
+        assertThat(new BktShadow(dbWrapper).readState("Bucles").observations()).isEqualTo(1);
+        assertThat(new EloShadow(dbWrapper, new Catalog(dbWrapper, practice)).shadow().counts().applied()).isOne();
+    }
+
+    // Certificación #108: si el cierre falla a mitad de la operación, el alta
+    // del AC se revierte con él (atomicidad): ni oficial ni observación.
+    @Test
+    void failureDuringLinkedCloseRollsBackOfficialAndCapture() {
+        var fixture = reviewedFixture(601302, "7".repeat(63) + "b");
+        UUID sessionId = startSession(fixture.problemId(), false);
+        UUID revisionA = milestone(fixture, CODE);
+        jdbc.update("""
+                CREATE OR REPLACE FUNCTION fallo_cierre_ac() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN RAISE EXCEPTION 'fallo inducido de certificacion'; END; $$
+                """);
+        jdbc.update("""
+                CREATE TRIGGER fallo_cierre_ac BEFORE UPDATE OF reflection ON practice_session
+                FOR EACH ROW WHEN (NEW.reflection = '__fallo_inducido__')
+                EXECUTE FUNCTION fallo_cierre_ac()
+                """);
+        try {
+            String body = """
+                    {"revisionId":"%s","verdict":"AC","date":"%s","reference":"Confirmación manual desde el editor",\
+                    "clientOperationId":"%s","sessionId":"%s","reflection":"__fallo_inducido__",\
+                    "autonomous":false,"scheduleReview":false}
+                    """.formatted(revisionA, java.time.LocalDate.now(java.time.ZoneOffset.UTC),
+                    UUID.randomUUID(), sessionId);
+            try {
+                mvc.perform(post("/api/v1/problems/{id}/official", fixture.problemId())
+                        .header(Api.WORKSPACE, currentGeneration())
+                        .contentType("application/json").content(body));
+            } catch (Exception expected) {
+                // Sin advice en el MockMvc autónomo, el fallo puede propagarse.
+            }
+            assertThat(jdbc.queryForObject("SELECT count(*) FROM official_result WHERE problem_id=?",
+                    Integer.class, fixture.problemId())).isZero();
+            assertThat(jdbc.queryForObject("SELECT finished_at IS NULL FROM practice_session WHERE id=?",
+                    Boolean.class, sessionId)).isTrue();
+            assertThat(observations(fixture.problemId())).isEmpty();
+        } finally {
+            jdbc.update("DROP TRIGGER IF EXISTS fallo_cierre_ac ON practice_session");
+            jdbc.update("DROP FUNCTION IF EXISTS fallo_cierre_ac()");
+        }
+    }
+
+    // Certificación #108: una sesión de otro reto se rechaza sin efectos.
+    @Test
+    void apiAcWithForeignSessionIsRejectedWithoutEffects() throws Exception {
+        var fixture = reviewedFixture(601303, "7".repeat(63) + "c");
+        var other = reviewedFixture(601304, "7".repeat(63) + "d");
+        UUID revisionA = milestone(fixture, CODE);
+        UUID foreignSession = jdbc.queryForObject("""
+                INSERT INTO practice_session(problem_id,goal,minutes,review,finished_at)
+                VALUES (?,'ajena',25,false,now()) RETURNING id
+                """, UUID.class, other.problemId());
+        String body = """
+                {"revisionId":"%s","verdict":"AC","date":"%s","reference":"Confirmación manual desde el editor",\
+                "clientOperationId":"%s","sessionId":"%s"}
+                """.formatted(revisionA, java.time.LocalDate.now(java.time.ZoneOffset.UTC),
+                UUID.randomUUID(), foreignSession);
+        // Sin @ControllerAdvice en el MockMvc autónomo, el rechazo de la API
+        // (400 en la instancia real) se propaga como la propia excepción.
+        assertThatThrownBy(() -> mvc.perform(post("/api/v1/problems/{id}/official", fixture.problemId())
+                        .header(Api.WORKSPACE, currentGeneration())
+                        .contentType("application/json").content(body)))
+                .isInstanceOfSatisfying(jakarta.servlet.ServletException.class, error ->
+                        assertThat(error.getCause()).isInstanceOfSatisfying(Api.class,
+                                api -> assertThat(api.status).isEqualTo(400)));
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM official_result WHERE problem_id=?",
+                Integer.class, fixture.problemId())).isZero();
+    }
+
+    // Certificación #108: un AC tardío sobre una sesión cerrada se registra,
+    // pero no cierra la sesión siguiente ni reescribe la observación EXCLUDED.
+    @Test
+    void lateApiAcDoesNotCloseNextSessionOrRewriteObservation() throws Exception {
+        var fixture = reviewedFixture(601305, "7".repeat(63) + "e");
+        UUID first = startSession(fixture.problemId(), false);
+        UUID revisionA = milestone(fixture, CODE);
+        closeSession(first, true, CODE);
+        UUID second = startSession(fixture.problemId(), false);
+        String body = """
+                {"revisionId":"%s","verdict":"AC","date":"%s","reference":"Confirmación manual desde el editor",\
+                "clientOperationId":"%s","sessionId":"%s"}
+                """.formatted(revisionA, java.time.LocalDate.now(java.time.ZoneOffset.UTC),
+                UUID.randomUUID(), first);
+        mvc.perform(post("/api/v1/problems/{id}/official", fixture.problemId())
+                        .header(Api.WORKSPACE, currentGeneration())
+                        .contentType("application/json").content(body))
+                .andExpect(status().isCreated());
+        assertThat(learning.dashboard().active().id()).isEqualTo(second);
+        assertThat(observations(fixture.problemId())).singleElement().satisfies(row -> {
+            assertThat(row.sessionId()).isEqualTo(first);
+            assertThat(row.decision()).isEqualTo("EXCLUDED");
+        });
+        closeSession(second, true, CODE);
+        assertThat(observations(fixture.problemId())).hasSize(2)
+                .allSatisfy(row -> assertThat(row.decision()).isEqualTo("EXCLUDED"));
+        assertThat(new BktShadow(dbWrapper).readState("Bucles").observations()).isZero();
+        assertThat(new EloShadow(dbWrapper, new Catalog(dbWrapper, practice)).shadow().counts().applied()).isZero();
+    }
+
+    // Certificación #108: un borrador posterior distinto no cambia el código
+    // de cierre: es el exacto enviado y aceptado por el juez.
+    @Test
+    void modifiedDraftDoesNotChangeClosingRevisionCode() throws Exception {
+        var fixture = reviewedFixture(601306, "7".repeat(63) + "f");
+        UUID sessionId = startSession(fixture.problemId(), false);
+        UUID revisionA = milestone(fixture, CODE);
+        practice.save(fixture.problemId(), currentGeneration(),
+                new Practice.SaveDraft(null, "// borrador posterior distinto", Language.JAVA));
+        String body = """
+                {"revisionId":"%s","verdict":"AC","date":"%s","reference":"Confirmación manual desde el editor",\
+                "clientOperationId":"%s","sessionId":"%s"}
+                """.formatted(revisionA, java.time.LocalDate.now(java.time.ZoneOffset.UTC),
+                UUID.randomUUID(), sessionId);
+        mvc.perform(post("/api/v1/problems/{id}/official", fixture.problemId())
+                        .header(Api.WORKSPACE, currentGeneration())
+                        .contentType("application/json").content(body))
+                .andExpect(status().isCreated());
+        String closingCode = jdbc.queryForObject("""
+                SELECT r.code FROM practice_session s JOIN revision r ON r.id=s.revision_id WHERE s.id=?
+                """, String.class, sessionId);
+        assertThat(closingCode).isEqualTo(CODE);
+        assertThat(observations(fixture.problemId())).singleElement().satisfies(row ->
+                assertThat(row.decision()).isEqualTo("INCLUDED"));
+    }
+
+    // Certificación #108: en un repaso, el AC cierra sin valoración declarada:
+    // FSRS no inventa estado y BKT/Elo ignoran la categoría REVIEW.
+    @Test
+    void reviewAcClosesWithoutRatingFsrsOrBktEloEffects() throws Exception {
+        var fixture = reviewedFixture(601307, "8".repeat(63) + "a");
+        UUID sessionId = startSession(fixture.problemId(), true);
+        UUID revisionA = milestone(fixture, CODE);
+        String body = """
+                {"revisionId":"%s","verdict":"AC","date":"%s","reference":"Confirmación manual desde el editor",\
+                "clientOperationId":"%s","sessionId":"%s"}
+                """.formatted(revisionA, java.time.LocalDate.now(java.time.ZoneOffset.UTC),
+                UUID.randomUUID(), sessionId);
+        mvc.perform(post("/api/v1/problems/{id}/official", fixture.problemId())
+                        .header(Api.WORKSPACE, currentGeneration())
+                        .contentType("application/json").content(body))
+                .andExpect(status().isCreated());
+        assertThat(jdbc.queryForObject("SELECT finished_at IS NOT NULL FROM practice_session WHERE id=?",
+                Boolean.class, sessionId)).isTrue();
+        assertThat(observations(fixture.problemId())).singleElement().satisfies(row ->
+                assertThat(row.category()).isEqualTo("REVIEW"));
+        assertThat(new BktShadow(dbWrapper).readState("Bucles").observations()).isZero();
+        assertThat(new EloShadow(dbWrapper, new Catalog(dbWrapper, practice)).shadow().counts().applied()).isZero();
+        assertThat(new FsrsShadow(dbWrapper).shadow(null, OffsetDateTime.now(java.time.ZoneOffset.UTC))
+                .totalProblems()).isZero();
+    }
+
+    // Certificación #108: pedagogia-v1 intacta — un AC sin MATCH local, aunque
+    // se declare autónomo con reflexión, no acredita aplicación autónoma en el
+    // dashboard (evidenceSessions sigue exigiendo el testigo local).
+    @Test
+    void officialOnlyAcDoesNotFeedPedagogiaAutonomousEvidence() throws Exception {
+        var fixture = reviewedFixture(601308, "8".repeat(63) + "b");
+        UUID sessionId = startSession(fixture.problemId(), false);
+        UUID revisionA = milestone(fixture, CODE);
+        execute(fixture, revisionA, "DIFFERENT");
+        String body = """
+                {"revisionId":"%s","verdict":"AC","date":"%s","reference":"Confirmación manual desde el editor",\
+                "clientOperationId":"%s","sessionId":"%s","reflection":"%s",\
+                "autonomous":true,"scheduleReview":false}
+                """.formatted(revisionA, java.time.LocalDate.now(java.time.ZoneOffset.UTC),
+                UUID.randomUUID(), sessionId, REFLECTION);
+        mvc.perform(post("/api/v1/problems/{id}/official", fixture.problemId())
+                        .header(Api.WORKSPACE, currentGeneration())
+                        .contentType("application/json").content(body))
+                .andExpect(status().isCreated());
+        assertThat(observations(fixture.problemId())).singleElement().satisfies(row -> {
+            assertThat(row.decision()).isEqualTo("INCLUDED");
+            assertThat(row.category()).isEqualTo("AUTONOMOUS_SOLVED");
+        });
+        assertThat(new BktShadow(dbWrapper).readState("Bucles").observations()).isEqualTo(1);
+        var skill = learning.dashboard().skills().stream()
+                .filter(s -> s.name().equals("Bucles")).findFirst().orElseThrow();
+        assertThat(skill.autonomous()).doesNotContain(fixture.problemId());
+    }
+
     @Test
     void officialAcForAnotherRevisionDoesNotCount() {
         var fixture = reviewedFixture(601056, "2".repeat(63) + "e");

@@ -27,22 +27,16 @@ class Backup {
     private final Db db;
     private final Learning learning;
     private final ChatProvider chatProvider;
-    private final Practice practice;
 
     Backup(Db db, Learning learning) {
-        this(db, learning, null, null);
-    }
-
-    Backup(Db db, Learning learning, ChatProvider chatProvider) {
-        this(db, learning, chatProvider, null);
+        this(db, learning, null);
     }
 
     @Autowired
-    Backup(Db db, Learning learning, ChatProvider chatProvider, Practice practice) {
+    Backup(Db db, Learning learning, ChatProvider chatProvider) {
         this.db = db;
         this.learning = learning;
         this.chatProvider = chatProvider;
-        this.practice = practice;
     }
 
     private void scheduleVolatileCleanup(UUID previousGeneration) {
@@ -52,8 +46,8 @@ class Backup {
         if (TransactionSynchronizationManager.isSynchronizationActive()) {
             TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
                 @Override
-                public void afterCommit() {
-                    cleanup.run();
+                public void afterCompletion(int status) {
+                    if (status == STATUS_COMMITTED) cleanup.run();
                 }
             });
         } else {

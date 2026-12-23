@@ -1,0 +1,466 @@
+package es.retolab;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.transaction.support.TransactionTemplate;
+import org.testcontainers.containers.PostgreSQLContainer;
+import org.testcontainers.junit.jupiter.Container;
+import org.testcontainers.junit.jupiter.Testcontainers;
+
+// T10-T12: JudgePoller en PostgreSQL 17 real (Testcontainers) con JudgeSubmissions como JudgePollStore real
+// y SimulatedJudgeServer en 127.0.0.1.
+@Testcontainers
+class JudgePollerTest {
+
+    static final class MutableClock extends Clock {
+        private volatile Instant instant;
+        private final ZoneId zone;
+
+        MutableClock(Instant initial, ZoneId zone) {
+            this.instant = initial;
+            this.zone = zone;
+        }
+
+        void advance(Duration d) {
+            instant = instant.plus(d);
+        }
+
+        @Override public ZoneId getZone() { return zone; }
+        @Override public Clock withZone(ZoneId z) { return new MutableClock(instant, z); }
+        @Override public Instant instant() { return instant; }
+    }
+
+    @Container
+    static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:17")
+            .withDatabaseName("testdb")
+            .withUsername("test")
+            .withPassword("test");
+
+    private static JdbcTemplate jdbc;
+    private static ObjectMapper json;
+    private static Db db;
+    private static Practice practice;
+    private static Learning learning;
+    private static JudgeSubmissions submissions;
+
+    private SimulatedJudgeServer server;
+    private JudgeWsClient client;
+    private MutableClock clock;
+
+    @BeforeAll
+    static void setupDatabase() {
+        postgres.start();
+        DriverManagerDataSource ds = new DriverManagerDataSource(
+                postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword());
+        jdbc = new JdbcTemplate(ds);
+        json = new ObjectMapper();
+        TransactionTemplate tx = new TransactionTemplate(new DataSourceTransactionManager(ds));
+        org.flywaydb.core.Flyway.configure()
+                .dataSource(postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword())
+                .locations("classpath:db/migration").load().migrate();
+        db = new Db(jdbc, json, tx);
+        practice = new Practice(db);
+        Catalog catalog = new Catalog(db, practice);
+        learning = new Learning(db, catalog, practice);
+        submissions = new JudgeSubmissions(db, practice, learning);
+    }
+
+    @AfterAll
+    static void teardownDb() {
+        if (postgres != null) postgres.stop();
+    }
+
+    @BeforeEach
+    void setUp() throws Exception {
+        jdbc.update("DELETE FROM judge_intent_event");
+        jdbc.update("DELETE FROM judge_intent");
+        jdbc.update("DELETE FROM judge_profile");
+        jdbc.update("DELETE FROM judge_link");
+        jdbc.update("DELETE FROM learning_observation");
+        jdbc.update("DELETE FROM official_result");
+        jdbc.update("DELETE FROM practice_session");
+        jdbc.update("DELETE FROM revision");
+        jdbc.update("DELETE FROM problem");
+        server = new SimulatedJudgeServer();
+        client = new JudgeWsClient(server.baseUri(), json, true);
+        clock = new MutableClock(Instant.now(), ZoneOffset.UTC);
+    }
+
+    @AfterEach
+    void tearDown() {
+        if (server != null) server.close();
+    }
+
+    private UUID generation() {
+        return jdbc.queryForObject("SELECT generation FROM workspace", UUID.class);
+    }
+
+    private void seedProblem(int problemId) {
+        jdbc.update("""
+                INSERT INTO problem(id, title, personal_only, reviewed_source, pedagogy)
+                VALUES (?, 'Reto ' || ?, false, ?, '{"level":1,"concepts":["Bucles"]}'::jsonb)
+                """, problemId, problemId, "a".repeat(64));
+    }
+
+    private JudgeSubmissions.Intent createPollingIntent(int problemId, Language language,
+                                                        String accountId, String remoteId) {
+        if (accountId != null) {
+            jdbc.update("""
+                    INSERT INTO judge_profile(id, judge, account_id, epoch, lookup_enabled)
+                    VALUES (1, 'ACEPTA_EL_RETO', ?, 1, true)
+                    ON CONFLICT (id) DO UPDATE SET account_id = EXCLUDED.account_id, lookup_enabled = true
+                    """, accountId);
+        }
+        var prepared = submissions.prepare(problemId, generation(),
+                new JudgeSubmissions.PrepareRequest(UUID.randomUUID(), null,
+                        "class Main {}", language, null, "D_PLUS")).intent();
+        jdbc.update("UPDATE judge_profile SET lookup_enabled = true WHERE id = 1");
+        if (accountId == null) {
+            jdbc.update("""
+                    UPDATE judge_intent
+                    SET state = 'POLLING', observed_remote_id = ?, next_poll_at = statement_timestamp(),
+                        poll_started_at = statement_timestamp(),
+                        poll_expires_at = statement_timestamp() + interval '5 minutes',
+                        version = version + 1
+                    WHERE id = ?
+                    """, remoteId, prepared.id());
+            return submissions.get(prepared.id());
+        }
+        return submissions.reconcile(prepared.id(), generation(),
+                new JudgeSubmissions.ReconcileRequest(prepared.version(), remoteId));
+    }
+
+    @Test
+    void disabledByDefaultMakesZeroRequestsAndReportsCapabilityFalse() {
+        seedProblem(116);
+        createPollingIntent(116, Language.JAVA, "42", "9007199254740993");
+        JudgePoller poller = new JudgePoller(submissions, client, false, clock, Duration.ofSeconds(10), "poller-test");
+
+        assertThat(poller.contribute().lookup()).isFalse();
+        assertThat(poller.contribute().assist()).isFalse();
+        assertThat(poller.contribute().receipt()).isFalse();
+        assertThat(poller.pollOnce()).isFalse();
+        assertThat(server.requestCount()).isZero();
+    }
+
+    @Test
+    void pollsIqThenAcWithMetricsRankingAndZeroAcademicWrites() {
+        seedProblem(116);
+        String bigRemote = "9007199254740993";
+        var intent = createPollingIntent(116, Language.JAVA, "42", bigRemote);
+        AtomicInteger call = new AtomicInteger();
+        server.onRequest(req -> {
+            int n = call.incrementAndGet();
+            if (n == 1) {
+                return SimulatedJudgeServer.MockResponse.json(200,
+                        SimulatedJudgeServer.submissionJson(bigRemote, "42", "116", "JAVA", "IQ", null, null, null, "1700000000"));
+            }
+            return SimulatedJudgeServer.MockResponse.json(200,
+                    SimulatedJudgeServer.submissionJson(bigRemote, "42", "116", "JAVA", "AC", 15, 2048, 4, "1700000010000"));
+        });
+
+        JudgePoller poller = new JudgePoller(submissions, client, true, clock, Duration.ofSeconds(10), "poller-test");
+        assertThat(poller.pollOnce()).isTrue();
+        var afterIq = submissions.get(intent.id());
+        assertThat(afterIq.state()).isEqualTo("POLLING");
+        assertThat(afterIq.pollCount()).isEqualTo(1);
+        assertThat(afterIq.remoteVerdictRaw()).isEqualTo("IQ");
+        assertThat(afterIq.remoteVerdict()).isNull();
+        assertThat(afterIq.nextPollAt()).isNotNull();
+
+        // Advance both Java Clock and DB next_poll_at without sleeping
+        clock.advance(Duration.ofSeconds(15));
+        jdbc.update("UPDATE judge_intent SET next_poll_at = statement_timestamp() WHERE id = ?", intent.id());
+
+        assertThat(poller.pollOnce()).isTrue();
+        var afterAc = submissions.get(intent.id());
+        assertThat(afterAc.state()).isEqualTo("OBSERVED");
+        assertThat(afterAc.pollCount()).isEqualTo(2);
+        assertThat(afterAc.remoteEvidence()).isEqualTo("WS_CONTRASTED");
+        assertThat(afterAc.remoteVerdictRaw()).isEqualTo("AC");
+        assertThat(afterAc.remoteVerdict()).isEqualTo("AC");
+        assertThat(afterAc.remoteExecutionMs()).isEqualTo(15);
+        assertThat(afterAc.remoteMemoryKib()).isEqualTo(2048);
+        assertThat(afterAc.remoteRanking()).isEqualTo(4);
+        assertThat(afterAc.nextPollAt()).isNull();
+
+        // Zero academic writes
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM official_result", Integer.class)).isZero();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM learning_observation", Integer.class)).isZero();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM judge_link", Integer.class)).isZero();
+        assertThat(server.requests()).allMatch(r -> "GET".equals(r.method()));
+    }
+
+    @Test
+    void mapsOlIrTlMlWithoutInventingMetrics() {
+        int[] problemIds = {116, 117, 118, 119};
+        String[] rawVerdicts = {"OL", "IR", "TL", "ML"};
+        String[] mappedVerdicts = {"OTRO", "OTRO", "TLE", "MLE"};
+        JudgePoller poller = new JudgePoller(submissions, client, true, clock, Duration.ofSeconds(10), "poller-test");
+
+        for (int i = 0; i < problemIds.length; i++) {
+            int pid = problemIds[i];
+            String raw = rawVerdicts[i];
+            String remote = "900719925474100" + i;
+            seedProblem(pid);
+            var intent = createPollingIntent(pid, Language.CPP, "42", remote);
+            server.onRequest(req -> SimulatedJudgeServer.MockResponse.json(200,
+                    SimulatedJudgeServer.submissionJson(remote, "42", String.valueOf(pid), "CPP", raw, 99, 999, 2, "1700000000")));
+            assertThat(poller.pollOnce()).isTrue();
+            var updated = submissions.get(intent.id());
+            assertThat(updated.state()).isEqualTo("OBSERVED");
+            assertThat(updated.remoteVerdictRaw()).isEqualTo(raw);
+            assertThat(updated.remoteVerdict()).isEqualTo(mappedVerdicts[i]);
+            assertThat(updated.remoteExecutionMs()).isNull();
+            assertThat(updated.remoteMemoryKib()).isNull();
+            assertThat(updated.remoteRanking()).isNull();
+            clock.advance(Duration.ofSeconds(10));
+        }
+    }
+
+    @Test
+    void stopsAttemptOnAccountProblemOrLanguageMismatch() {
+        seedProblem(116);
+        var intentAcct = createPollingIntent(116, Language.JAVA, "42", "501");
+        server.onRequest(req -> SimulatedJudgeServer.MockResponse.json(200,
+                SimulatedJudgeServer.submissionJson("501", "999", "116", "JAVA", "AC", 5, 100, 1, "1700000000")));
+        JudgePoller poller = new JudgePoller(submissions, client, true, clock, Duration.ofSeconds(10), "poller-test");
+        assertThat(poller.pollOnce()).isTrue();
+        var afterAcct = submissions.get(intentAcct.id());
+        assertThat(afterAcct.state()).isEqualTo("RECONCILE");
+        assertThat(afterAcct.remoteVerdict()).isNull();
+        assertThat(afterAcct.remoteErrorCode()).isEqualTo("mismatch");
+
+        clock.advance(Duration.ofSeconds(10));
+        var intentLang = createPollingIntent(116, Language.JAVA, "42", "502");
+        server.onRequest(req -> SimulatedJudgeServer.MockResponse.json(200,
+                SimulatedJudgeServer.submissionJson("502", "42", "116", "C", "AC", 5, 100, 1, "1700000000")));
+        assertThat(poller.pollOnce()).isTrue();
+        var afterLang = submissions.get(intentLang.id());
+        assertThat(afterLang.state()).isEqualTo("RECONCILE");
+        assertThat(afterLang.remoteVerdict()).isNull();
+        assertThat(afterLang.remoteErrorCode()).isEqualTo("mismatch");
+
+        clock.advance(Duration.ofSeconds(10));
+        var intentProb = createPollingIntent(116, Language.JAVA, "42", "503");
+        server.onRequest(req -> SimulatedJudgeServer.MockResponse.json(200,
+                SimulatedJudgeServer.submissionJson("503", "42", "117", "JAVA", "AC", 5, 100, 1, "1700000000")));
+        assertThat(poller.pollOnce()).isTrue();
+        var afterProb = submissions.get(intentProb.id());
+        assertThat(afterProb.state()).isEqualTo("RECONCILE");
+        assertThat(afterProb.remoteVerdict()).isNull();
+        assertThat(afterProb.remoteErrorCode()).isEqualTo("mismatch");
+    }
+
+    @Test
+    void stopsScopeOn403Or429WithoutAutoResume() {
+        seedProblem(116);
+        var intent1 = createPollingIntent(116, Language.JAVA, "42", "601");
+        createPollingIntent(116, Language.JAVA, "42", "602");
+        server.onRequest(req -> SimulatedJudgeServer.MockResponse.status(429,
+                Map.of("Retry-After", List.of("60"))));
+        JudgePoller poller = new JudgePoller(submissions, client, true, clock, Duration.ofSeconds(10), "poller-test");
+
+        Instant before = clock.instant();
+        assertThat(poller.pollOnce()).isTrue();
+        assertThat(poller.isScopeStopped()).isTrue();
+        assertThat(poller.blockedUntil()).isEqualTo(before.plusSeconds(60));
+        assertThat(submissions.get(intent1.id()).state()).isEqualTo("RECONCILE");
+        assertThat(server.requestCount()).isEqualTo(1);
+
+        // Even well past Retry-After, no automatic resume happens
+        clock.advance(Duration.ofHours(1));
+        assertThat(poller.pollOnce()).isFalse();
+        assertThat(server.requestCount()).isEqualTo(1);
+
+        // Also verify 403 stops scope even with large HTML body (> 64 KiB)
+        byte[] largeHtml = ("<html>" + "x".repeat(65537) + "</html>").getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        JudgePoller poller403 = new JudgePoller(submissions, client, true, clock, Duration.ofSeconds(10), "poller-403");
+        server.onRequest(req -> SimulatedJudgeServer.MockResponse.raw(403, "text/html", largeHtml, Map.of()));
+        assertThat(poller403.pollOnce()).isTrue();
+        assertThat(poller403.isScopeStopped()).isTrue();
+        // F4: contribute() reflects stopped scope
+        assertThat(poller403.contribute().lookup()).isFalse();
+        assertThat(poller403.contribute().reason()).isNotBlank();
+
+        // F1: 429 with large HTML body (> 64 KiB) also stops scope
+        var intent429 = createPollingIntent(116, Language.JAVA, "42", "603");
+        JudgePoller poller429 = new JudgePoller(submissions, client, true, clock, Duration.ofSeconds(10), "poller-429");
+        server.onRequest(req -> SimulatedJudgeServer.MockResponse.raw(429, "text/html", largeHtml,
+                Map.of("Retry-After", List.of("45"))));
+        assertThat(poller429.pollOnce()).isTrue();
+        assertThat(poller429.isScopeStopped()).isTrue();
+        assertThat(poller429.blockedUntil()).isNotNull();
+        assertThat(poller429.contribute().lookup()).isFalse();
+        assertThat(submissions.get(intent429.id()).state()).isEqualTo("RECONCILE");
+        assertThat(submissions.get(intent429.id()).remoteErrorCode()).isEqualTo("http_429");
+    }
+
+    @Test
+    void failsClosedWhenExpectedAccountOrLanguageIsUnavailable() {
+        // F3a: sin expected_account no se otorga WS_CONTRASTED
+        seedProblem(116);
+        var noAccount = createPollingIntent(116, Language.JAVA, null, "650");
+        server.onRequest(req -> SimulatedJudgeServer.MockResponse.json(200,
+                SimulatedJudgeServer.submissionJson("650", "42", "116", "JAVA", "AC", 5, 100, 1, "1700000000")));
+        JudgePoller poller = new JudgePoller(submissions, client, true, clock, Duration.ofSeconds(10), "poller-fc");
+        assertThat(poller.pollOnce()).isTrue();
+        var afterNoAccount = submissions.get(noAccount.id());
+        assertThat(afterNoAccount.state()).isEqualTo("RECONCILE");
+        assertThat(afterNoAccount.remoteErrorCode()).isEqualTo("account_unavailable");
+        assertThat(afterNoAccount.remoteVerdict()).isNull();
+        assertThat(afterNoAccount.remoteEvidence()).isNotEqualTo("WS_CONTRASTED");
+
+        // F3b: store genérico sin lenguaje verificable falla cerrado con language_unavailable
+        var recordedError = new java.util.concurrent.atomic.AtomicReference<String>();
+        var resultCalls = new AtomicInteger();
+        JudgePollStore genericStore = new JudgePollStore() {
+            @Override
+            public java.util.Optional<PollTask> claimNextDue(String owner, Duration lease) {
+                return java.util.Optional.of(new PollTask(
+                        UUID.randomUUID(), generation(), 116, "651", "42",
+                        2L, 1, null, null, owner, clock.instant().plusSeconds(30).atOffset(ZoneOffset.UTC)));
+            }
+            @Override
+            public boolean recordPollResult(UUID id, long v, String o, PollResult r, boolean t, java.time.OffsetDateTime n) {
+                resultCalls.incrementAndGet();
+                return true;
+            }
+            @Override
+            public boolean recordPollError(UUID id, long v, String o, String code, String msg, boolean ex, java.time.OffsetDateTime n) {
+                recordedError.set(code);
+                return ex;
+            }
+            @Override
+            public int recoverExpiredLeases() { return 0; }
+        };
+        server.onRequest(req -> SimulatedJudgeServer.MockResponse.json(200,
+                SimulatedJudgeServer.submissionJson("651", "42", "116", "JAVA", "AC", 5, 100, 1, "1700000000")));
+        JudgePoller genericPoller = new JudgePoller(genericStore, client, true, clock, Duration.ofSeconds(10), "poller-gen");
+        assertThat(genericPoller.pollOnce()).isTrue();
+        assertThat(resultCalls.get()).isZero();
+        assertThat(recordedError.get()).isEqualTo("language_unavailable");
+    }
+
+    @Test
+    void enforcesMaxEightGetsAndFiveMinuteWindow() {
+        seedProblem(116);
+        var intent = createPollingIntent(116, Language.JAVA, "42", "701");
+        server.onRequest(req -> SimulatedJudgeServer.MockResponse.json(200,
+                SimulatedJudgeServer.submissionJson("701", "42", "116", "JAVA", "IQ", null, null, null, "1700000000")));
+        JudgePoller poller = new JudgePoller(submissions, client, true, clock, Duration.ofSeconds(10), "poller-test");
+
+        for (int i = 0; i < 12; i++) {
+            clock.advance(Duration.ofSeconds(15));
+            jdbc.update("UPDATE judge_intent SET next_poll_at = statement_timestamp() WHERE id = ? AND state = 'POLLING'",
+                    intent.id());
+            poller.pollOnce();
+        }
+        assertThat(server.requestCount()).isEqualTo(8);
+        assertThat(submissions.get(intent.id()).state()).isEqualTo("RECONCILE");
+        assertThat(submissions.get(intent.id()).pollCount()).isEqualTo(8);
+
+        // Five-minute window cutoff
+        server.resetStats();
+        var windowed = createPollingIntent(116, Language.JAVA, "42", "702");
+        jdbc.update("UPDATE judge_intent SET poll_expires_at = ? WHERE id = ?",
+                clock.instant().plusSeconds(5).atOffset(ZoneOffset.UTC), windowed.id());
+        assertThat(poller.pollOnce()).isTrue();
+        assertThat(server.requestCount()).isEqualTo(1);
+        assertThat(submissions.get(windowed.id()).state()).isEqualTo("RECONCILE");
+        assertThat(submissions.get(windowed.id()).nextPollAt()).isNull();
+    }
+
+    @Test
+    void enforcesGlobalTenSecondSpacingAndSingleInFlight() throws Exception {
+        seedProblem(116);
+        createPollingIntent(116, Language.JAVA, "42", "801");
+        createPollingIntent(116, Language.JAVA, "42", "802");
+        server.onRequest(req -> SimulatedJudgeServer.MockResponse.json(200,
+                SimulatedJudgeServer.submissionJson(
+                        req.path().endsWith("801") ? "801" : "802",
+                        "42", "116", "JAVA", "AC", 1, 100, 1, "1700000000")));
+
+        JudgePoller poller = new JudgePoller(submissions, client, true, clock, Duration.ofSeconds(10), "poller-spacing");
+        assertThat(poller.pollOnce()).isTrue();
+        assertThat(server.requestCount()).isEqualTo(1);
+
+        // At +9s: still blocked by global spacing
+        clock.advance(Duration.ofSeconds(9));
+        assertThat(poller.pollOnce()).isFalse();
+        assertThat(server.requestCount()).isEqualTo(1);
+
+        // At +10s: allowed
+        clock.advance(Duration.ofSeconds(1));
+        assertThat(poller.pollOnce()).isTrue();
+        assertThat(server.requestCount()).isEqualTo(2);
+
+        // Single in-flight check
+        server.resetStats();
+        createPollingIntent(116, Language.JAVA, "42", "803");
+        createPollingIntent(116, Language.JAVA, "42", "804");
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        server.onRequest(req -> {
+            entered.countDown();
+            try { release.await(3, TimeUnit.SECONDS); } catch (InterruptedException ignored) {}
+            return SimulatedJudgeServer.MockResponse.json(200,
+                    SimulatedJudgeServer.submissionJson("803", "42", "116", "JAVA", "AC", 1, 100, 1, "1700000000"));
+        });
+        clock.advance(Duration.ofSeconds(10));
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            Future<Boolean> first = pool.submit(poller::pollOnce);
+            assertThat(entered.await(3, TimeUnit.SECONDS)).isTrue();
+            clock.advance(Duration.ofSeconds(20));
+            assertThat(poller.pollOnce()).isFalse();
+            assertThat(server.maxConcurrent()).isEqualTo(1);
+            assertThat(server.requestCount()).isEqualTo(1);
+            release.countDown();
+            assertThat(first.get(3, TimeUnit.SECONDS)).isTrue();
+        }
+    }
+
+    @Test
+    void recoversExpiredLeasesOnStartup() {
+        seedProblem(116);
+        var intent = createPollingIntent(116, Language.JAVA, "42", "901");
+        jdbc.update("""
+                UPDATE judge_intent
+                SET lease_owner = 'crashed-node', lease_until = statement_timestamp() - interval '10 seconds',
+                    next_poll_at = statement_timestamp() + interval '1 minute'
+                WHERE id = ?
+                """, intent.id());
+
+        JudgePoller poller = new JudgePoller(submissions, client, true, clock, Duration.ofSeconds(10), "poller-new");
+        poller.recoverLeasesOnStartup();
+
+        var recovered = submissions.get(intent.id());
+        assertThat(recovered.state()).isEqualTo("POLLING");
+        server.onRequest(req -> SimulatedJudgeServer.MockResponse.json(200,
+                SimulatedJudgeServer.submissionJson("901", "42", "116", "JAVA", "AC", 2, 128, 1, "1700000000")));
+        assertThat(poller.pollOnce()).isTrue();
+        assertThat(submissions.get(intent.id()).state()).isEqualTo("OBSERVED");
+    }
+}

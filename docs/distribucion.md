@@ -1,18 +1,18 @@
-# Algora 1.1.0 · instalación y actualización
+# Algora 1.1.1 · instalación y actualización
 
 ## Compatibilidad oficial
 
 | Anfitrión x86-64 | Descarga | Requisitos |
 |---|---|---|
-| Ubuntu 24.04 LTS | `algora-1.1.0-linux-x86_64.zip` | KVM, QEMU, UEFI; ejecuta Debian 13 en Lima 2.3.1 |
-| Ubuntu 25.10 | `algora-1.1.0.tar.gz` | Instalación nativa, systemd, Bubblewrap, JDK, GCC, clangd, GDB y PostgreSQL en Docker Compose |
+| Ubuntu 24.04 LTS | `algora-1.1.1-linux-x86_64.zip` | KVM, QEMU, UEFI; ejecuta Debian 13 en Lima 2.3.1 |
+| Ubuntu 25.10 | `algora-1.1.1.tar.gz` | Instalación nativa, systemd, Bubblewrap, JDK, GCC, clangd, GDB y PostgreSQL en Docker Compose |
 
 No se acredita Debian como anfitrión, Fedora, Arch, Pop!_OS, Windows, macOS
 ni ARM64. El perfil del juez es aproximado: OpenJDK 17 con `--release 7`
 y GCC para C17/C++11. Los resultados del juez externo se declaran manualmente.
 
 Descarga el archivo correspondiente y `SHA256SUMS` de la
-[release oficial](https://github.com/ifonlob/Algora/releases/tag/v1.1.0).
+[release oficial](https://github.com/ifonlob/Algora/releases/tag/v1.1.1).
 Verifica la línea del archivo elegido en una carpeta nueva. El manifiesto
 permite detectar corrupción, no sustituye una firma.
 
@@ -24,9 +24,9 @@ virtuales, 6 GiB de RAM para la VM, 32 GiB de disco, conexión inicial y
 `unzip` y Bash. El puerto local 18741 debe estar libre.
 
 ```bash
-grep '  algora-1.1.0-linux-x86_64.zip$' SHA256SUMS | sha256sum -c -
-unzip algora-1.1.0-linux-x86_64.zip -d algora-1.1.0-vm
-cd algora-1.1.0-vm
+grep '  algora-1.1.1-linux-x86_64.zip$' SHA256SUMS | sha256sum -c -
+unzip algora-1.1.1-linux-x86_64.zip -d algora-1.1.1-vm
+cd algora-1.1.1-vm
 bash Algora.command doctor
 bash Algora.command install
 ```
@@ -151,9 +151,9 @@ La [depuración](depurador.md) requiere GDB con Python en C/C++ y el JDK
 
 ```bash
 # En el directorio con el tar.gz y SHA256SUMS obtenidos de una fuente de confianza:
-grep '  algora-1.1.0.tar.gz$' SHA256SUMS | sha256sum -c -
-mkdir instalacion && tar -xzf algora-1.1.0.tar.gz -C instalacion
-cd instalacion/algora-1.1.0
+grep '  algora-1.1.1.tar.gz$' SHA256SUMS | sha256sum -c -
+mkdir instalacion && tar -xzf algora-1.1.1.tar.gz -C instalacion
+cd instalacion/algora-1.1.1
 sha256sum -c SHA256SUMS
 install -m 600 .env.example .env
 ```

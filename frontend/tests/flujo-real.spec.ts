@@ -102,17 +102,20 @@ public class solution {
   // declaración de cierre (reflexión/autonomía) va en el propio diálogo.
   await page.getByRole('dialog').getByLabel(/Reflexión \(opcional\)/).fill('He practicado la lectura y la repetición del saludo.');
   await page.getByRole('dialog').getByLabel(/Puedo volver a explicar/).check();
-  const response = page.waitForResponse(r => r.url().endsWith('/official') && r.request().method() === 'POST');
-  await button('Sí, registrar AC de hoy').click();
-  const official = await response;
-  const payload = official.request().postDataJSON();
-  expect(payload).toMatchObject({ revisionId: sent.id, sessionId: a.id, verdict: 'AC', autonomous: true, scheduleReview: false });
+  await page.getByRole('dialog').getByLabel(/Confirmo que revisé el veredicto/).check();
+  const response = page.waitForResponse(r => r.url().endsWith('/confirm') && r.request().method() === 'POST');
+  await page.getByRole('dialog').getByRole('button', { name: 'Confirmar AC', exact: true }).click();
+  const confirm = await response;
+  const payload = confirm.request().postDataJSON();
+  expect(payload).toMatchObject({ attested: true, sessionId: a.id, verdict: 'AC', close: true, autonomous: true, scheduleReview: false });
   expect(payload.clientOperationId).toBeTruthy();
   await expect(page.getByText(/Aceptación del juez \(AC\) registrada/)).toBeVisible();
   await expect.poll(async () => (await get('/dashboard')).active).toBeNull();
   await expect(page.getByText('Terminar sesión y reflexionar')).toHaveCount(0);
-  const retry = await request.post(official.url(), { headers: { 'X-RetoLab': '1', 'X-RetoLab-Workspace': generation! }, data: payload });
-  expect((await retry.json()).id).toBe((await official.json()).id);
+  const retry = await request.post(confirm.url(), { headers: { 'X-RetoLab': '1', 'X-RetoLab-Workspace': generation! }, data: payload });
+  const confirmBody = await confirm.json();
+  expect(confirmBody.official.revisionId).toBe(sent.id);
+  expect((await retry.json()).official.id).toBe(confirmBody.official.id);
   expect(await get('/problems/116/official')).toHaveLength(1);
   const observations = await get('/learning-observations?problemId=116');
   expect(observations).toHaveLength(1);

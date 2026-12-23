@@ -20,7 +20,8 @@ env -i PATH="$PATH" XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}" \
     RETOLAB_CLANGD_HOME="${RETOLAB_CLANGD_HOME:-}" \
     RETOLAB_RUNNER_LOG=.retolab/runner-rotativo.log python3 runner/server.py &
 runner_pid=$!
-LOGGING_FILE_NAME=.retolab/backend-rotativo.log java -jar backend/algora.jar \
+RETOLAB_WEB_PORT="${RETOLAB_WEB_PORT:-${RETOLAB_API_PORT:-8741}}" \
+    LOGGING_FILE_NAME=.retolab/backend-rotativo.log java -jar backend/algora.jar \
     --spring.web.resources.static-locations=file:./frontend/ &
 backend_pid=$!
 cleanup() {

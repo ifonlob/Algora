@@ -1,18 +1,18 @@
-# Algora 1.1.0 · instalación y actualización
+# Algora 1.1.1 · instalación y actualización
 
 ## Compatibilidad oficial
 
 | Anfitrión x86-64 | Descarga | Requisitos |
 |---|---|---|
-| Ubuntu 24.04 LTS | `algora-1.1.0-linux-x86_64.zip` | KVM, QEMU, UEFI; ejecuta Debian 13 en Lima 2.3.1 |
-| Ubuntu 25.10 | `algora-1.1.0.tar.gz` | Instalación nativa, systemd, Bubblewrap, JDK, GCC, clangd, GDB y PostgreSQL en Docker Compose |
+| Ubuntu 24.04 LTS | `algora-1.1.1-linux-x86_64.zip` | KVM, QEMU, UEFI; ejecuta Debian 13 en Lima 2.3.1 |
+| Ubuntu 25.10 | `algora-1.1.1.tar.gz` | Instalación nativa, systemd, Bubblewrap, JDK, GCC, clangd, GDB y PostgreSQL en Docker Compose |
 
 No se acredita Debian como anfitrión, Fedora, Arch, Pop!_OS, Windows, macOS
 ni ARM64. El perfil del juez es aproximado: OpenJDK 17 con `--release 7`
 y GCC para C17/C++11. Los resultados del juez externo se declaran manualmente.
 
 Descarga el archivo correspondiente y `SHA256SUMS` de la
-[release oficial](https://github.com/ifonlob/Algora/releases/tag/v1.1.0).
+[release oficial](https://github.com/ifonlob/Algora/releases/tag/v1.1.1).
 Verifica la línea del archivo elegido en una carpeta nueva. El manifiesto
 permite detectar corrupción, no sustituye una firma.
 
@@ -24,9 +24,9 @@ virtuales, 6 GiB de RAM para la VM, 32 GiB de disco, conexión inicial y
 `unzip` y Bash. El puerto local 18741 debe estar libre.
 
 ```bash
-grep '  algora-1.1.0-linux-x86_64.zip$' SHA256SUMS | sha256sum -c -
-unzip algora-1.1.0-linux-x86_64.zip -d algora-1.1.0-vm
-cd algora-1.1.0-vm
+grep '  algora-1.1.1-linux-x86_64.zip$' SHA256SUMS | sha256sum -c -
+unzip algora-1.1.1-linux-x86_64.zip -d algora-1.1.1-vm
+cd algora-1.1.1-vm
 bash Algora.command doctor
 bash Algora.command install
 ```
@@ -38,7 +38,7 @@ No borres `~/.algora` si necesitas recuperarlos. `update` se ejecuta desde
 el ZIP nuevo cuando ya hay una instalación portable. No ejecutes el lanzador
 como root ni abras los puertos en el cortafuegos.
 
-### Actualizar desde 1.0.0 y volver atrás
+### Actualizar desde 1.0.0 o 1.1.0 y volver atrás
 
 1. Exporta el cuaderno desde Ajustes y guarda una copia privada fuera del
    directorio de instalación. Guarda aparte `.env`, credenciales y la versión
@@ -52,6 +52,41 @@ como root ni abras los puertos en el cortafuegos.
    o restaura una copia anterior en un volumen vacío. No arranques el binario
    antiguo sobre una base migrada. La recuperación de activación del ZIP no
    sustituye un backup de los datos. No se exportan claves externas.
+
+#### Actualización del ZIP desde 1.1.0
+
+Ejecuta `bash Algora.command update` desde la carpeta del **nuevo** ZIP.
+Cierra las pestañas y no uses el cuaderno hasta que termine. Mantén espacio
+libre en el invitado para otra base completa, el volcado y el registro de
+PostgreSQL. Si desinstalaste la aplicación y conservaste la base, reinstala
+primero la versión de origen. La versión 1.0.0 se distribuyó solo como tarball:
+para pasar al ZIP usa la exportación e importación del apartado anterior.
+
+El instalador detiene el servicio y guarda `backup-<id>.dump` y su SHA-256
+en `/opt/algora` dentro del invitado Debian. Antes de migrar, restaura el
+volcado en otra base y compara versión de esquema, generación y contenido de
+las tablas. Intercambia los nombres en una sola transacción. Flyway actúa
+sobre la copia. La base anterior queda aislada como `algora_saved_<id>`.
+Se conservan los volcados y el historial de cambios; contienen datos privados.
+
+Si falla la activación, el instalador intenta devolver el nombre `algora`
+a la base original y aparta la migrada como `algora_failed_<id>`. Solo tras
+comprobar la identidad de la base, versión, servicio, perfiles y generación
+anuncia la recuperación. El comando de actualización devuelve error aunque
+se haya recuperado la instalación anterior.
+
+Si ves «Recuperación pendiente», **no arranques ni desinstales** el programa.
+Conserva `/opt/algora/pending`, los directorios de las versiones y los volcados.
+Comprueba el espacio, PostgreSQL y `journalctl -u algora` dentro del invitado.
+Repite `bash Algora.command update` con el mismo ZIP: con un diario pendiente
+esa ejecución solo recupera la versión anterior. Comprueba los datos antes
+de volver a ejecutar `update` para actualizar. Si persiste el error, deja
+el servicio detenido y solicita ayuda sin compartir copias ni credenciales.
+
+Con V19, conserva la exportación original. Reexportarla con 1.0.0 o 1.1.0
+elimina `close_fingerprint_v1`. Al restaurar esa reexportación se conservan
+los resultados, pero el reintento de una operación sin huella da `409` porque
+no se puede comprobar que los datos de cierre coincidan.
 
 ### Evidencias y límites
 
@@ -116,9 +151,9 @@ La [depuración](depurador.md) requiere GDB con Python en C/C++ y el JDK
 
 ```bash
 # En el directorio con el tar.gz y SHA256SUMS obtenidos de una fuente de confianza:
-grep '  algora-1.1.0.tar.gz$' SHA256SUMS | sha256sum -c -
-mkdir instalacion && tar -xzf algora-1.1.0.tar.gz -C instalacion
-cd instalacion/algora-1.1.0
+grep '  algora-1.1.1.tar.gz$' SHA256SUMS | sha256sum -c -
+mkdir instalacion && tar -xzf algora-1.1.1.tar.gz -C instalacion
+cd instalacion/algora-1.1.1
 sha256sum -c SHA256SUMS
 install -m 600 .env.example .env
 ```

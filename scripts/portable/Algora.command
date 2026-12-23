@@ -44,13 +44,20 @@ else
 fi
 guest() { "$lima" shell --workdir / algora sudo -n "$@"; }
 if [[ $action == install || $action == update ]]; then
-    COPYFILE_DISABLE=1 tar -cf - install.sh run.sh algora.tar.gz |
+    COPYFILE_DISABLE=1 tar -cf - install.sh activate.py run.sh algora.tar.gz |
         guest bash -ec 'd=$(mktemp -d); trap "rm -rf -- $d" EXIT; cd "$d"; tar -xf -; bash install.sh'
 elif [[ $action == uninstall ]]; then
     guest /opt/algora/control uninstall
     exec "$lima" stop --yes algora
 fi
-if [[ $action == start ]]; then guest /opt/algora/control start; fi
+if [[ $action == start ]]; then
+    guest bash -ec 'exec 9>/run/algora-install.lock
+        if ! flock -n 9 || [[ -d /opt/algora/pending ]]; then
+            echo "Actualización en curso o pendiente. Espera a que termine o repite update." >&2
+            exit 1
+        fi
+        /opt/algora/control start'
+fi
 generation=$(guest /opt/algora/control generation)
 [[ $generation =~ ^[0-9a-f-]{36}$ ]] || die 'Generación no válida.'
 workspace=$(curl --noproxy '*' -fsS --max-time 10 --retry 5 --retry-connrefused http://127.0.0.1:18741/api/v1/workspace)

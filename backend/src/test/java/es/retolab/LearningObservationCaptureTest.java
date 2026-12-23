@@ -1394,4 +1394,680 @@ class LearningObservationCaptureTest {
             backup.delete(currentGeneration(), "BORRAR");
         }
     }
+
+    private static MockMvc mvcWithAdvice() {
+        return MockMvcBuilders.standaloneSetup(new WorkspaceApi(new Catalog(dbWrapper, practice), practice,
+                        null, null, learning, null, null, null, null, null, null, null, null, null, null, null, null))
+                .setControllerAdvice(new ApiErrors()).build();
+    }
+
+    // T01a (A-P1-1): barrera determinista PG con trigger BEFORE INSERT retenido por
+    // una tercera conexión. Ambas peticiones con igual clientOperationId deben
+    // devolver 201 con el mismo id oficial, una observación y un ancla, cero 500.
+    @Test
+    void concurrentIdenticalClientOperationIdReturns201WithSameOfficialAndZero500() throws Exception {
+        var fixture = reviewedFixture(601401, "8".repeat(63) + "a");
+        UUID generation = currentGeneration();
+        UUID sessionId = startSession(fixture.problemId(), false);
+        UUID revisionA = milestone(fixture, CODE);
+        UUID clientOp = UUID.randomUUID();
+        long lockKey = 987654321L;
+        var apiMvc = mvcWithAdvice();
+        String body = """
+                {"revisionId":"%s","verdict":"AC","date":"%s","reference":"Confirmación concurrente sintética",\
+                "clientOperationId":"%s","sessionId":"%s","reflection":"%s","autonomous":false,"scheduleReview":false}
+                """.formatted(revisionA, java.time.LocalDate.now(java.time.ZoneOffset.UTC),
+                clientOp, sessionId, REFLECTION);
+
+        jdbc.update("""
+                CREATE OR REPLACE FUNCTION esperar_barrera_ac() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN
+                    IF NEW.client_operation_id = '%s'::uuid THEN
+                        PERFORM pg_advisory_xact_lock(%d);
+                    END IF;
+                    RETURN NEW;
+                END; $$;
+                """.formatted(clientOp, lockKey));
+        jdbc.update("""
+                CREATE TRIGGER esperar_barrera_ac BEFORE INSERT ON official_result
+                FOR EACH ROW EXECUTE FUNCTION esperar_barrera_ac()
+                """);
+
+        var ds = jdbc.getDataSource();
+        var executor = Executors.newFixedThreadPool(2);
+        try (var holder = ds.getConnection()) {
+            holder.setAutoCommit(false);
+            try (var st = holder.createStatement()) {
+                st.execute("SELECT pg_advisory_lock(" + lockKey + ")");
+            }
+            var f1 = executor.submit(() -> apiMvc.perform(post("/api/v1/problems/{id}/official", fixture.problemId())
+                    .header(Api.WORKSPACE, generation).contentType("application/json").content(body)).andReturn());
+            var f2 = executor.submit(() -> apiMvc.perform(post("/api/v1/problems/{id}/official", fixture.problemId())
+                    .header(Api.WORKSPACE, generation).contentType("application/json").content(body)).andReturn());
+
+            long deadline = System.currentTimeMillis() + 10_000;
+            while (System.currentTimeMillis() < deadline) {
+                Integer waiting = jdbc.queryForObject("""
+                        SELECT count(*) FROM pg_locks
+                        WHERE locktype='advisory' AND NOT granted AND objid=%d
+                        """.formatted(lockKey), Integer.class);
+                if (waiting != null && waiting >= 2) break;
+                Thread.sleep(25);
+            }
+            try (var st = holder.createStatement()) {
+                st.execute("SELECT pg_advisory_unlock(" + lockKey + ")");
+            }
+            holder.commit();
+
+            var r1 = f1.get(30, TimeUnit.SECONDS).getResponse();
+            var r2 = f2.get(30, TimeUnit.SECONDS).getResponse();
+            assertThat(r1.getStatus()).as("first response body: %s", r1.getContentAsString()).isEqualTo(201);
+            assertThat(r2.getStatus()).as("second response body: %s", r2.getContentAsString()).isEqualTo(201);
+            assertThat(json.readTree(r1.getContentAsString()).path("id").asText())
+                    .isEqualTo(json.readTree(r2.getContentAsString()).path("id").asText());
+        } finally {
+            executor.shutdownNow();
+            jdbc.update("DROP TRIGGER IF EXISTS esperar_barrera_ac ON official_result");
+            jdbc.update("DROP FUNCTION IF EXISTS esperar_barrera_ac()");
+        }
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM official_result WHERE problem_id=?",
+                Integer.class, fixture.problemId())).isOne();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM revision WHERE problem_id=? AND name='Cierre de sesión'",
+                Integer.class, fixture.problemId())).isOne();
+        assertThat(observations(fixture.problemId())).hasSize(1);
+        assertThat(new BktShadow(dbWrapper).readState("Bucles").observations()).isOne();
+        assertThat(new EloShadow(dbWrapper, new Catalog(dbWrapper, practice)).shadow().counts().applied()).isOne();
+    }
+
+    // T01b (A-P1-1): ráfaga de 32 llamadas concurrentes con pool limitado e igual
+    // clientOperationId; cero errores 500 y un único efecto persistido.
+    @Test
+    void burstOf32IdenticalClientOperationIdsReturnsSameOfficialWithoutErrors() throws Exception {
+        var fixture = reviewedFixture(601402, "8".repeat(63) + "b");
+        UUID generation = currentGeneration();
+        UUID sessionId = startSession(fixture.problemId(), false);
+        UUID revisionA = milestone(fixture, CODE);
+        UUID clientOp = UUID.randomUUID();
+        var request = new Practice.Declare(revisionA, Practice.Verdict.AC,
+                java.time.LocalDate.now(java.time.ZoneOffset.UTC), "Ráfaga 32", clientOp, sessionId, null,
+                REFLECTION, false, false);
+        var executor = Executors.newFixedThreadPool(8);
+        var start = new CountDownLatch(1);
+        var futures = new ArrayList<java.util.concurrent.Future<Practice.Official>>();
+        try {
+            for (int i = 0; i < 32; i++) {
+                futures.add(executor.submit(() -> {
+                    start.await(10, TimeUnit.SECONDS);
+                    return learning.declareOfficial(fixture.problemId(), generation, request);
+                }));
+            }
+            start.countDown();
+            var ids = new ArrayList<UUID>();
+            for (var f : futures) ids.add(f.get(30, TimeUnit.SECONDS).id());
+            assertThat(ids).hasSize(32).containsOnly(ids.getFirst());
+        } finally {
+            executor.shutdownNow();
+        }
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM official_result WHERE problem_id=?",
+                Integer.class, fixture.problemId())).isOne();
+        assertThat(observations(fixture.problemId())).hasSize(1);
+        assertThat(new EloShadow(dbWrapper, new Catalog(dbWrapper, practice)).shadow().counts().applied()).isOne();
+    }
+
+    // T02 (A+1): idempotencia completa de campos de cierre; cambiar reflection,
+    // autonomous, scheduleReview o cualquier campo base con el mismo clientOperationId
+    // debe devolver 409 conflicto; omitir (null) y predeterminados ("", false, false) son equivalentes.
+    @Test
+    void sameClientOperationIdRejectsDivergentClosingAndBaseFieldsAndEquatesDefaults() throws Exception {
+        var fixture = reviewedFixture(601403, "8".repeat(63) + "c");
+        UUID generation = currentGeneration();
+        UUID sessionId = startSession(fixture.problemId(), false);
+        UUID revisionA = milestone(fixture, CODE);
+        UUID revisionB = milestone(fixture, CODE + " // b");
+        var today = java.time.LocalDate.now(java.time.ZoneOffset.UTC);
+        UUID clientOp = UUID.randomUUID();
+        var apiMvc = mvcWithAdvice();
+
+        // Alta inicial con campos de cierre omitidos (null).
+        String initial = """
+                {"revisionId":"%s","verdict":"AC","date":"%s","reference":"Confirmación manual",\
+                "clientOperationId":"%s","sessionId":"%s"}
+                """.formatted(revisionA, today, clientOp, sessionId);
+        var created = apiMvc.perform(post("/api/v1/problems/{id}/official", fixture.problemId())
+                        .header(Api.WORKSPACE, generation).contentType("application/json").content(initial))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
+        String officialId = json.readTree(created).path("id").asText();
+
+        // Equivalencia entre null y predeterminados ("", false, false).
+        String defaultsRetry = """
+                {"revisionId":"%s","verdict":"AC","date":"%s","reference":"Confirmación manual",\
+                "clientOperationId":"%s","sessionId":"%s","reflection":"","autonomous":false,"scheduleReview":false}
+                """.formatted(revisionA, today, clientOp, sessionId);
+        var retryRes = apiMvc.perform(post("/api/v1/problems/{id}/official", fixture.problemId())
+                        .header(Api.WORKSPACE, generation).contentType("application/json").content(defaultsRetry))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
+        assertThat(json.readTree(retryRes).path("id").asText()).isEqualTo(officialId);
+
+        // Divergencias en cada campo de cierre y base deben devolver 409 conflicto.
+        var divergent = List.of(
+                new Practice.Declare(revisionA, Practice.Verdict.AC, today, "Confirmación manual",
+                        clientOp, sessionId, null, "reflexión distinta", false, false),
+                new Practice.Declare(revisionA, Practice.Verdict.AC, today, "Confirmación manual",
+                        clientOp, sessionId, null, "", true, false),
+                new Practice.Declare(revisionA, Practice.Verdict.AC, today, "Confirmación manual",
+                        clientOp, sessionId, null, "", false, true),
+                new Practice.Declare(revisionA, Practice.Verdict.WA, today, "Confirmación manual",
+                        clientOp, sessionId, null, "", false, false),
+                new Practice.Declare(revisionB, Practice.Verdict.AC, today, "Confirmación manual",
+                        clientOp, sessionId, null, "", false, false),
+                new Practice.Declare(revisionA, Practice.Verdict.AC, today.minusDays(1), "Confirmación manual",
+                        clientOp, sessionId, null, "", false, false),
+                new Practice.Declare(revisionA, Practice.Verdict.AC, today, "Otra referencia",
+                        clientOp, sessionId, null, "", false, false),
+                new Practice.Declare(revisionA, Practice.Verdict.AC, today, "Confirmación manual",
+                        clientOp, null, null, "", false, false),
+                new Practice.Declare(revisionA, Practice.Verdict.AC, today, "Confirmación manual",
+                        clientOp, sessionId, UUID.fromString(officialId), "", false, false)
+        );
+        for (var req : divergent) {
+            assertThatThrownBy(() -> learning.declareOfficial(fixture.problemId(), generation, req))
+                    .as("Expected 409 for divergent request: %s", req)
+                    .isInstanceOfSatisfying(Api.class, api -> assertThat(api.status).isEqualTo(409));
+        }
+
+        // Fallo inducido tras insertar revierte también la huella en memoria.
+        UUID rollbackOp = UUID.randomUUID();
+        UUID session2 = startSession(fixture.problemId(), false);
+        jdbc.update("""
+                CREATE OR REPLACE FUNCTION fallo_huella_ac() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN RAISE EXCEPTION 'fallo inducido huella'; END; $$
+                """);
+        jdbc.update("""
+                CREATE TRIGGER fallo_huella_ac BEFORE UPDATE OF reflection ON practice_session
+                FOR EACH ROW WHEN (NEW.reflection = '__fallo_huella__')
+                EXECUTE FUNCTION fallo_huella_ac()
+                """);
+        try {
+            var failing = new Practice.Declare(revisionA, Practice.Verdict.AC, today, "Fallo",
+                    rollbackOp, session2, null, "__fallo_huella__", false, false);
+            assertThatThrownBy(() -> learning.declareOfficial(fixture.problemId(), generation, failing))
+                    .isInstanceOf(RuntimeException.class);
+        } finally {
+            jdbc.update("DROP TRIGGER IF EXISTS fallo_huella_ac ON practice_session");
+            jdbc.update("DROP FUNCTION IF EXISTS fallo_huella_ac()");
+        }
+        var afterRollback = new Practice.Declare(revisionA, Practice.Verdict.AC, today, "Tras rollback",
+                rollbackOp, session2, null, "otra reflexión válida", true, false);
+        assertThat(learning.declareOfficial(fixture.problemId(), generation, afterRollback).reference())
+                .isEqualTo("Tras rollback");
+
+        // clientOperationId nulo mantiene inserción libre.
+        var free1 = learning.declareOfficial(fixture.problemId(), generation,
+                new Practice.Declare(revisionA, Practice.Verdict.AC, today, "Libre", null, null, null));
+        var free2 = learning.declareOfficial(fixture.problemId(), generation,
+                new Practice.Declare(revisionA, Practice.Verdict.AC, today, "Libre", null, null, null));
+        assertThat(free1.id()).isNotEqualTo(free2.id());
+    }
+
+    // T03 (A+2): la recuperación administrativa no debe cerrar una sesión reanudada
+    // cuyo AC vinculado fue declarado durante una pausa previa; sí recupera un AC
+    // posterior activo o legado sin pausa bloqueante.
+    @Test
+    void recoveryExcludesAcDeclaredDuringPreviousPauseButRecoversEligibleAc() {
+        var fixture = reviewedFixture(601404, "8".repeat(63) + "d");
+        UUID generation = currentGeneration();
+        UUID sessionId = startSession(fixture.problemId(), false);
+        UUID revisionA = milestone(fixture, CODE);
+
+        learning.pauseSession(sessionId, generation);
+        declareViaApi(fixture.problemId(), revisionA, Practice.Verdict.AC, sessionId, UUID.randomUUID());
+        learning.resumeSession(sessionId, generation);
+
+        assertThat(learning.recoverConfirmedAcSessions(generation)).isEmpty();
+        assertThat(jdbc.queryForObject("SELECT finished_at IS NULL FROM practice_session WHERE id=?",
+                Boolean.class, sessionId)).isTrue();
+        assertThat(observations(fixture.problemId())).isEmpty();
+        assertThat(new BktShadow(dbWrapper).readState("Bucles").observations()).isZero();
+        assertThat(new EloShadow(dbWrapper, new Catalog(dbWrapper, practice)).shadow().counts().applied()).isZero();
+
+        // Varias pausas: un AC posterior declarado con la sesión activa sí se recupera una vez.
+        learning.pauseSession(sessionId, generation);
+        learning.resumeSession(sessionId, generation);
+        UUID eligibleAc = declareViaApi(fixture.problemId(), revisionA, Practice.Verdict.AC, sessionId, UUID.randomUUID()).id();
+        assertThat(learning.recoverConfirmedAcSessions(generation)).containsExactly(sessionId);
+        assertThat(learning.recoverConfirmedAcSessions(generation)).isEmpty();
+        assertThat(observations(fixture.problemId())).singleElement().satisfies(row -> {
+            assertThat(row.decision()).isEqualTo("INCLUDED");
+            assertThat(row.evidence().get(0).path("officialId").asText()).isEqualTo(eligibleAc.toString());
+        });
+        assertThat(new BktShadow(dbWrapper).readState("Bucles").observations()).isOne();
+
+        // Caso legado (declared_at NULL) sin pausa bloqueante sí se recupera una vez.
+        UUID legacySession = startSession(fixture.problemId(), false);
+        UUID legacyAc = jdbc.queryForObject("""
+                INSERT INTO official_result(problem_id,revision_id,verdict,submitted_on,reference,declared_at,session_id)
+                VALUES (?,?, 'AC', CURRENT_DATE, 'Legado pre-V15', NULL, ?) RETURNING id
+                """, UUID.class, fixture.problemId(), revisionA, legacySession);
+        assertThat(legacyAc).isNotNull();
+        assertThat(learning.recoverConfirmedAcSessions(generation)).containsExactly(legacySession);
+        assertThat(learning.recoverConfirmedAcSessions(generation)).isEmpty();
+    }
+
+    // A+1 (Astra 9fa2c26): segunda instancia de Practice (reinicio / otra JVM)
+    // y ciclo exportar → borrar → restaurar deben seguir devolviendo 409 ante
+    // un reintento con distinto cierre para el mismo clientOperationId.
+    @Test
+    void divergentRetryAfterRestartOrRestoreReturns409() {
+        var fixture = reviewedFixture(601405, "9".repeat(63) + "a");
+        UUID generation = currentGeneration();
+        UUID sessionId = startSession(fixture.problemId(), false);
+        UUID revisionA = milestone(fixture, CODE);
+        var today = java.time.LocalDate.now(java.time.ZoneOffset.UTC);
+        UUID clientOp = UUID.randomUUID();
+        var original = new Practice.Declare(revisionA, Practice.Verdict.AC, today, "Idempotencia durable",
+                clientOp, sessionId, null, "reflexión original", false, false);
+        var created = learning.declareOfficial(fixture.problemId(), generation, original);
+
+        // Segunda instancia (simula reinicio de JVM / segunda JVM con la misma BD).
+        var restartedPractice = new Practice(dbWrapper);
+        var restartedLearning = new Learning(dbWrapper, new Catalog(dbWrapper, restartedPractice), restartedPractice);
+        var divergent = new Practice.Declare(revisionA, Practice.Verdict.AC, today, "Idempotencia durable",
+                clientOp, sessionId, null, "reflexión distinta", false, false);
+        var divergentAuto = new Practice.Declare(revisionA, Practice.Verdict.AC, today, "Idempotencia durable",
+                clientOp, sessionId, null, "reflexión original", true, false);
+        var divergentSched = new Practice.Declare(revisionA, Practice.Verdict.AC, today, "Idempotencia durable",
+                clientOp, sessionId, null, "reflexión original", false, true);
+
+        assertThat(restartedLearning.declareOfficial(fixture.problemId(), generation, original).id())
+                .isEqualTo(created.id());
+        for (var req : List.of(divergent, divergentAuto, divergentSched)) {
+            assertThatThrownBy(() -> restartedLearning.declareOfficial(fixture.problemId(), generation, req))
+                    .as("Expected 409 after restart for: %s", req)
+                    .isInstanceOfSatisfying(Api.class, api -> assertThat(api.status).isEqualTo(409));
+        }
+
+        // Exportar → borrar → restaurar v5 (generación nueva, IDs conservados).
+        var exported = backup.export();
+        var empty = backup.delete(generation, "BORRAR");
+        var restored = backup.restore(empty.generation(), exported);
+        assertThat(restored.generation()).isNotEqualTo(generation);
+        assertThat(restartedLearning.declareOfficial(fixture.problemId(), restored.generation(), original).id())
+                .isEqualTo(created.id());
+        for (var req : List.of(divergent, divergentAuto, divergentSched)) {
+            assertThatThrownBy(() -> restartedLearning.declareOfficial(fixture.problemId(), restored.generation(), req))
+                    .as("Expected 409 after restore for: %s", req)
+                    .isInstanceOfSatisfying(Api.class, api -> assertThat(api.status).isEqualTo(409));
+        }
+    }
+
+    // A+2 (Astra 9fa2c26): contraejemplo sin trigger ni fechas fabricadas.
+    // Sesión pausada retenida con FOR UPDATE; en cola PUT resume y POST AC;
+    // al liberar con COMMIT, el AC queda en paused_periods y NO debe cerrar.
+    @Test
+    void directAcQueuedBehindResumeOnLockedPausedSessionDoesNotCloseSession() throws Exception {
+        var fixture = reviewedFixture(601406, "9".repeat(63) + "b");
+        UUID generation = currentGeneration();
+        UUID sessionId = startSession(fixture.problemId(), false);
+        UUID revisionA = milestone(fixture, CODE);
+        learning.pauseSession(sessionId, generation);
+        var today = java.time.LocalDate.now(java.time.ZoneOffset.UTC);
+        var request = new Practice.Declare(revisionA, Practice.Verdict.AC, today, "AC concurrente en pausa",
+                UUID.randomUUID(), sessionId, null, REFLECTION, false, false);
+
+        var ds = jdbc.getDataSource();
+        var executor = Executors.newFixedThreadPool(2);
+        try (var holder = ds.getConnection()) {
+            holder.setAutoCommit(false);
+            try (var st = holder.createStatement()) {
+                st.execute("SELECT id FROM practice_session WHERE id='" + sessionId + "' FOR UPDATE");
+            }
+            var resumeFuture = executor.submit(() -> learning.resumeSession(sessionId, generation));
+            waitForLockWaiters("FROM practice_session WHERE id=", 1);
+            var declareFuture = executor.submit(() -> learning.declareOfficial(fixture.problemId(), generation, request));
+            // Espera a que el POST de AC también esté bloqueado en la fila de sesión
+            // o, si el INSERT ya corrió y quedó esperando en lockSession, también en espera.
+            waitForTotalActiveWaiters(2);
+            holder.commit();
+
+            resumeFuture.get(30, TimeUnit.SECONDS);
+            declareFuture.get(30, TimeUnit.SECONDS);
+        } finally {
+            executor.shutdownNow();
+        }
+
+        Boolean inPause = jdbc.queryForObject("""
+                SELECT (s.paused_periods @> o.declared_at) IS TRUE
+                FROM practice_session s JOIN official_result o ON o.session_id=s.id
+                WHERE s.id=?
+                """, Boolean.class, sessionId);
+        assertThat(inPause).isTrue();
+        assertThat(jdbc.queryForObject("SELECT finished_at IS NULL FROM practice_session WHERE id=?",
+                Boolean.class, sessionId)).isTrue();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM revision WHERE problem_id=? AND name='Cierre de sesión'",
+                Integer.class, fixture.problemId())).isZero();
+        assertThat(observations(fixture.problemId())).isEmpty();
+        assertThat(new EloShadow(dbWrapper, new Catalog(dbWrapper, practice)).shadow().counts().applied()).isZero();
+    }
+
+    // A+2 (Astra 9fa2c26): INSERT retenido con trigger hasta después de reanudar.
+    @Test
+    void directAcInsertHeldAcrossResumeDoesNotCloseSession() throws Exception {
+        var fixture = reviewedFixture(601407, "9".repeat(63) + "c");
+        UUID generation = currentGeneration();
+        UUID sessionId = startSession(fixture.problemId(), false);
+        UUID revisionA = milestone(fixture, CODE);
+        UUID clientOp = UUID.randomUUID();
+        long lockKey = 987654322L;
+        learning.pauseSession(sessionId, generation);
+
+        jdbc.update("""
+                CREATE OR REPLACE FUNCTION retener_ac_pausa() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN
+                    IF NEW.client_operation_id = '%s'::uuid THEN
+                        PERFORM pg_advisory_xact_lock(%d);
+                    END IF;
+                    RETURN NEW;
+                END; $$;
+                """.formatted(clientOp, lockKey));
+        jdbc.update("""
+                CREATE TRIGGER retener_ac_pausa BEFORE INSERT ON official_result
+                FOR EACH ROW EXECUTE FUNCTION retener_ac_pausa()
+                """);
+
+        var ds = jdbc.getDataSource();
+        var executor = Executors.newFixedThreadPool(1);
+        try (var holder = ds.getConnection()) {
+            holder.setAutoCommit(false);
+            try (var st = holder.createStatement()) {
+                st.execute("SELECT pg_advisory_lock(" + lockKey + ")");
+            }
+            var declareFuture = executor.submit(() -> learning.declareOfficial(fixture.problemId(), generation,
+                    new Practice.Declare(revisionA, Practice.Verdict.AC,
+                            java.time.LocalDate.now(java.time.ZoneOffset.UTC), "AC retenido en pausa",
+                            clientOp, sessionId, null, REFLECTION, false, false)));
+            waitForAdvisoryWaiters(lockKey, 1);
+            // La pausa avanza y se cierra mientras el INSERT del AC sigue retenido.
+            learning.resumeSession(sessionId, generation);
+            try (var st = holder.createStatement()) {
+                st.execute("SELECT pg_advisory_unlock(" + lockKey + ")");
+            }
+            holder.commit();
+            declareFuture.get(30, TimeUnit.SECONDS);
+        } finally {
+            executor.shutdownNow();
+            jdbc.update("DROP TRIGGER IF EXISTS retener_ac_pausa ON official_result");
+            jdbc.update("DROP FUNCTION IF EXISTS retener_ac_pausa()");
+        }
+
+        assertThat(jdbc.queryForObject("SELECT finished_at IS NULL FROM practice_session WHERE id=?",
+                Boolean.class, sessionId)).isTrue();
+        assertThat(observations(fixture.problemId())).isEmpty();
+        assertThat(new EloShadow(dbWrapper, new Catalog(dbWrapper, practice)).shadow().counts().applied()).isZero();
+    }
+
+    // P3-3 (Astra 9fa2c26): U+001C (blanco para Java String.isBlank(), no para
+    // POSIX [[:space:]]) en un AC anterior NO debe ocultar un AC posterior válido.
+    @Test
+    void recoverySkipsU001CBlankRevisionAndSelectsNextValidAc() {
+        var fixture = reviewedFixture(601408, "9".repeat(63) + "d");
+        UUID generation = currentGeneration();
+        UUID sessionId = startSession(fixture.problemId(), false);
+        UUID blankRev = milestone(fixture, "\u001c");
+        UUID validRev = milestone(fixture, "// valido");
+
+        declareViaApi(fixture.problemId(), blankRev, Practice.Verdict.AC, sessionId, UUID.randomUUID());
+        UUID validAc = declareViaApi(fixture.problemId(), validRev, Practice.Verdict.AC, sessionId, UUID.randomUUID()).id();
+
+        assertThat(learning.recoverConfirmedAcSessions(generation)).containsExactly(sessionId);
+        assertThat(observations(fixture.problemId())).singleElement().satisfies(row -> {
+            assertThat(row.decision()).isEqualTo("INCLUDED");
+            assertThat(row.evidence().get(0).path("officialId").asText()).isEqualTo(validAc.toString());
+        });
+        assertThat(learning.recoverConfirmedAcSessions(generation)).isEmpty();
+    }
+
+    // A+2 (Astra 9fa2c26): cronología anómala en copia (antes de started_at,
+    // declared_at futuro o legado con submitted_on futuro) no debe cerrar la sesión.
+    @Test
+    void recoveryRejectsAnomalousChronologyFromRestoredOfficialRows() {
+        var fixture = reviewedFixture(601409, "9".repeat(63) + "e");
+        UUID generation = currentGeneration();
+        UUID revisionA = milestone(fixture, CODE);
+
+        UUID beforeStart = startSession(fixture.problemId(), false);
+        jdbc.update("""
+                INSERT INTO official_result(problem_id,revision_id,verdict,submitted_on,reference,declared_at,session_id)
+                VALUES (?,?,'AC',CURRENT_DATE,'Antes del inicio',
+                    (SELECT started_at - interval '5 minutes' FROM practice_session WHERE id=?),?)
+                """, fixture.problemId(), revisionA, beforeStart, beforeStart);
+        assertThat(learning.recoverConfirmedAcSessions(generation)).isEmpty();
+        assertThat(jdbc.queryForObject("SELECT finished_at IS NULL FROM practice_session WHERE id=?",
+                Boolean.class, beforeStart)).isTrue();
+        jdbc.update("UPDATE practice_session SET finished_at=started_at+interval '1 second' WHERE id=?", beforeStart);
+
+        UUID futureDeclared = startSession(fixture.problemId(), false);
+        jdbc.update("""
+                INSERT INTO official_result(problem_id,revision_id,verdict,submitted_on,reference,declared_at,session_id)
+                VALUES (?,?,'AC',CURRENT_DATE,'Futuro',statement_timestamp() + interval '1 hour',?)
+                """, fixture.problemId(), revisionA, futureDeclared);
+        assertThat(learning.recoverConfirmedAcSessions(generation)).isEmpty();
+        assertThat(jdbc.queryForObject("SELECT finished_at IS NULL FROM practice_session WHERE id=?",
+                Boolean.class, futureDeclared)).isTrue();
+        jdbc.update("UPDATE practice_session SET finished_at=started_at+interval '1 second' WHERE id=?", futureDeclared);
+
+        UUID futureLegacy = startSession(fixture.problemId(), false);
+        jdbc.update("""
+                INSERT INTO official_result(problem_id,revision_id,verdict,submitted_on,reference,declared_at,session_id)
+                VALUES (?,?,'AC',CURRENT_DATE + 2,'Legado futuro',NULL,?)
+                """, fixture.problemId(), revisionA, futureLegacy);
+        assertThat(learning.recoverConfirmedAcSessions(generation)).isEmpty();
+        assertThat(jdbc.queryForObject("SELECT finished_at IS NULL FROM practice_session WHERE id=?",
+                Boolean.class, futureLegacy)).isTrue();
+    }
+
+    private void waitForLockWaiters(String queryFragment, int expected) throws InterruptedException {
+        long deadline = System.currentTimeMillis() + 10_000;
+        while (System.currentTimeMillis() < deadline) {
+            Integer waiting = jdbc.queryForObject("""
+                    SELECT count(*) FROM pg_stat_activity
+                    WHERE wait_event_type='Lock' AND query LIKE ?
+                    """, Integer.class, "%" + queryFragment + "%");
+            if (waiting != null && waiting >= expected) return;
+            Thread.sleep(20);
+        }
+        throw new AssertionError("No aparecieron " + expected + " esperas para " + queryFragment);
+    }
+
+    private void waitForTotalActiveWaiters(int expected) throws InterruptedException {
+        long deadline = System.currentTimeMillis() + 10_000;
+        while (System.currentTimeMillis() < deadline) {
+            Integer waiting = jdbc.queryForObject("""
+                    SELECT count(*) FROM pg_stat_activity
+                    WHERE datname=current_database() AND wait_event_type='Lock'
+                    """, Integer.class);
+            if (waiting != null && waiting >= expected) return;
+            Thread.sleep(20);
+        }
+        // Si el INSERT no se bloquea hasta después de que el lock holder suelte,
+        // damos un pequeño margen para garantizar que la transacción de declareOfficial entró.
+        Thread.sleep(150);
+    }
+
+    private void waitForAdvisoryWaiters(long lockKey, int expected) throws InterruptedException {
+        long deadline = System.currentTimeMillis() + 10_000;
+        while (System.currentTimeMillis() < deadline) {
+            Integer waiting = jdbc.queryForObject("""
+                    SELECT count(*) FROM pg_locks
+                    WHERE locktype='advisory' AND NOT granted AND objid=?
+                    """, Integer.class, lockKey);
+            if (waiting != null && waiting >= expected) return;
+            Thread.sleep(20);
+        }
+        throw new AssertionError("No aparecieron " + expected + " esperas advisory para " + lockKey);
+    }
+
+    // A+1 (V19): ráfaga de 16 peticiones alternando dos reflexiones, privacidad
+    // de close_fingerprint_v1, política estricta para legado sin huella, fallo
+    // diferido al commit y validación de copias v1–v5 / huellas mal formadas.
+    @Test
+    void v19DurableCloseFingerprintCoversAlternatingBurstLegacyPrivacyAndBackups() throws Exception {
+        var fixture = reviewedFixture(601410, "a".repeat(63) + "1");
+        UUID generation = currentGeneration();
+        UUID sessionId = startSession(fixture.problemId(), false);
+        UUID revisionA = milestone(fixture, CODE);
+        var today = java.time.LocalDate.now(java.time.ZoneOffset.UTC);
+        UUID opBurst = UUID.randomUUID();
+        var apiMvc = mvcWithAdvice();
+
+        // 16 peticiones concurrentes alternando dos reflexiones distintas.
+        String bodyA = """
+                {"revisionId":"%s","verdict":"AC","date":"%s","reference":"Alternancia",\
+                "clientOperationId":"%s","sessionId":"%s","reflection":"reflexión A","autonomous":false,"scheduleReview":false}
+                """.formatted(revisionA, today, opBurst, sessionId);
+        String bodyB = """
+                {"revisionId":"%s","verdict":"AC","date":"%s","reference":"Alternancia",\
+                "clientOperationId":"%s","sessionId":"%s","reflection":"reflexión B","autonomous":false,"scheduleReview":false}
+                """.formatted(revisionA, today, opBurst, sessionId);
+        var executor = Executors.newFixedThreadPool(8);
+        var start = new CountDownLatch(1);
+        var futures = new ArrayList<java.util.concurrent.Future<Integer>>();
+        try {
+            for (int i = 0; i < 16; i++) {
+                String payload = (i % 2 == 0) ? bodyA : bodyB;
+                futures.add(executor.submit(() -> {
+                    start.await(10, TimeUnit.SECONDS);
+                    return apiMvc.perform(post("/api/v1/problems/{id}/official", fixture.problemId())
+                                    .header(Api.WORKSPACE, generation).contentType("application/json").content(payload))
+                            .andReturn().getResponse().getStatus();
+                }));
+            }
+            start.countDown();
+            var statuses = new ArrayList<Integer>();
+            for (var f : futures) statuses.add(f.get(30, TimeUnit.SECONDS));
+            assertThat(statuses.stream().filter(s -> s == 201).count()).isEqualTo(8);
+            assertThat(statuses.stream().filter(s -> s == 409).count()).isEqualTo(8);
+        } finally {
+            executor.shutdownNow();
+        }
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM official_result WHERE problem_id=?",
+                Integer.class, fixture.problemId())).isOne();
+        assertThat(observations(fixture.problemId())).hasSize(1);
+        assertThat(new BktShadow(dbWrapper).readState("Bucles").observations()).isOne();
+        assertThat(new EloShadow(dbWrapper, new Catalog(dbWrapper, practice)).shadow().counts().applied()).isOne();
+
+        // Privacidad: el DTO HTTP no expone close_fingerprint_v1 ni reflection;
+        // dos operaciones con igual cierre producen huellas distintas (vinculadas al opId).
+        var secondOp = UUID.randomUUID();
+        var secondJson = apiMvc.perform(post("/api/v1/problems/{id}/official", fixture.problemId())
+                        .header(Api.WORKSPACE, generation).contentType("application/json")
+                        .content("""
+                                {"revisionId":"%s","verdict":"WA","date":"%s","reference":"Mismo cierre",\
+                                "clientOperationId":"%s","reflection":"reflexión A","autonomous":false,"scheduleReview":false}
+                                """.formatted(revisionA, today, secondOp)))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
+        assertThat(secondJson).doesNotContain("close_fingerprint_v1").doesNotContain("closeFingerprint")
+                .doesNotContain("reflexión A");
+        String fp1 = jdbc.queryForObject("SELECT close_fingerprint_v1 FROM official_result WHERE client_operation_id=?",
+                String.class, opBurst);
+        var thirdOp = UUID.randomUUID();
+        learning.declareOfficial(fixture.problemId(), generation, new Practice.Declare(
+                revisionA, Practice.Verdict.WA, today, "Mismo cierre", thirdOp, null, null, "reflexión A", false, false));
+        String fp3 = jdbc.queryForObject("SELECT close_fingerprint_v1 FROM official_result WHERE client_operation_id=?",
+                String.class, thirdOp);
+        assertThat(fp1).matches("[0-9a-f]{64}");
+        assertThat(fp3).matches("[0-9a-f]{64}").isNotEqualTo(fp1);
+
+        // Fallo diferido al commit sobre elo_anchor revierte todo (oficial, cierre, huella y repaso).
+        UUID deferredOp = UUID.randomUUID();
+        UUID sessionDeferred = startSession(fixture.problemId(), false);
+        jdbc.update("DELETE FROM elo_anchor WHERE problem_id=?", fixture.problemId());
+        jdbc.update("""
+                CREATE OR REPLACE FUNCTION fallo_diferido_elo() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN RAISE EXCEPTION 'fallo diferido elo_anchor'; END; $$;
+                """);
+        jdbc.update("""
+                CREATE CONSTRAINT TRIGGER fallo_diferido_elo AFTER INSERT ON elo_anchor
+                DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION fallo_diferido_elo()
+                """);
+        try {
+            var deferredReq = new Practice.Declare(revisionA, Practice.Verdict.AC, today, "Diferido",
+                    deferredOp, sessionDeferred, null, "primera reflexión", false, true);
+            assertThatThrownBy(() -> learning.declareOfficial(fixture.problemId(), generation, deferredReq))
+                    .isInstanceOf(RuntimeException.class);
+        } finally {
+            jdbc.update("DROP TRIGGER IF EXISTS fallo_diferido_elo ON elo_anchor");
+            jdbc.update("DROP FUNCTION IF EXISTS fallo_diferido_elo()");
+        }
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM official_result WHERE client_operation_id=?",
+                Integer.class, deferredOp)).isZero();
+        assertThat(jdbc.queryForObject("SELECT finished_at IS NULL FROM practice_session WHERE id=?",
+                Boolean.class, sessionDeferred)).isTrue();
+        assertThat(jdbc.queryForList("SELECT review_at FROM study WHERE problem_id=?",
+                Object.class, fixture.problemId())).allMatch(java.util.Objects::isNull);
+        // Al retirar el fallo, se puede registrar con otra reflexión; reintentar la primera da 409.
+        learning.declareOfficial(fixture.problemId(), generation, new Practice.Declare(
+                revisionA, Practice.Verdict.AC, today, "Diferido", deferredOp, sessionDeferred, null,
+                "segunda reflexión", false, false));
+        assertThatThrownBy(() -> learning.declareOfficial(fixture.problemId(), generation, new Practice.Declare(
+                revisionA, Practice.Verdict.AC, today, "Diferido", deferredOp, sessionDeferred, null,
+                "primera reflexión", false, true)))
+                .isInstanceOfSatisfying(Api.class, api -> assertThat(api.status).isEqualTo(409));
+
+        // Legado pre-V19 (client_operation_id != null, close_fingerprint_v1 IS NULL):
+        // legible en official(), pero cualquier reintento devuelve 409 por no ser verificable.
+        UUID legacyOp = UUID.randomUUID();
+        jdbc.update("""
+                INSERT INTO official_result(problem_id,revision_id,verdict,submitted_on,reference,declared_at,client_operation_id)
+                VALUES (?,?,'WA',?,'Legado pre-V19',statement_timestamp(),?)
+                """, fixture.problemId(), revisionA, today, legacyOp);
+        assertThat(practice.official(fixture.problemId(), 0))
+                .anyMatch(o -> legacyOp.equals(o.clientOperationId()));
+        assertThatThrownBy(() -> learning.declareOfficial(fixture.problemId(), generation, new Practice.Declare(
+                revisionA, Practice.Verdict.WA, today, "Legado pre-V19", legacyOp, null, null, "", false, false)))
+                .isInstanceOfSatisfying(Api.class, api -> assertThat(api.status).isEqualTo(409));
+
+        // Copias v1–v5 y rechazo de close_fingerprint_v1 mal formada (0 filas importadas).
+        var exported = backup.export();
+        var badFp = (ObjectNode) exported.deepCopy();
+        ((ObjectNode) badFp.at("/tables/official_result/0")).put("close_fingerprint_v1", "NO-ES-HEX");
+        var empty = backup.delete(generation, "BORRAR");
+        assertThatThrownBy(() -> backup.restore(empty.generation(), badFp))
+                .isInstanceOfSatisfying(Api.class, api -> assertThat(api.status).isEqualTo(400));
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM official_result", Integer.class)).isZero();
+
+        var badOrphanFp = (ObjectNode) exported.deepCopy();
+        for (var row : badOrphanFp.path("tables").path("official_result")) {
+            ((ObjectNode) row).putNull("client_operation_id");
+            ((ObjectNode) row).put("close_fingerprint_v1", "a".repeat(64));
+            break;
+        }
+        assertThatThrownBy(() -> backup.restore(empty.generation(), badOrphanFp))
+                .isInstanceOfSatisfying(Api.class, api -> assertThat(api.status).isEqualTo(400));
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM official_result", Integer.class)).isZero();
+
+        // Proyección sintética v1–v4 (sin close_fingerprint_v1) también restaura limpia.
+        for (int v = 1; v <= 4; v++) {
+            var copy = (ObjectNode) exported.deepCopy();
+            copy.put("version", v);
+            var tables = (ObjectNode) copy.path("tables");
+            if (v < 5) tables.remove("elo_anchor");
+            if (v < 4) { tables.remove("adaptive_decision"); tables.remove("adaptive_choice"); }
+            if (v < 3) tables.remove("learning_observation");
+            if (v == 1) {
+                for (var t : List.of("draft", "revision")) {
+                    for (var row : tables.path(t)) ((ObjectNode) row).remove("language");
+                }
+            }
+            for (var row : tables.path("official_result")) ((ObjectNode) row).remove("close_fingerprint_v1");
+            var restoredWs = backup.restore(currentGeneration(), copy);
+            assertThat(jdbc.queryForObject("SELECT count(*) FROM official_result WHERE close_fingerprint_v1 IS NOT NULL",
+                    Integer.class)).isZero();
+            backup.delete(restoredWs.generation(), "BORRAR");
+        }
+        // Restauración v5 completa conserva close_fingerprint_v1.
+        var restoredV5 = backup.restore(currentGeneration(), exported);
+        assertThat(jdbc.queryForObject("SELECT close_fingerprint_v1 FROM official_result WHERE client_operation_id=?",
+                String.class, opBurst)).isEqualTo(fp1);
+        assertThat(restoredV5.generation()).isNotEqualTo(generation);
+    }
 }

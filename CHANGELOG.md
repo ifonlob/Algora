@@ -5,6 +5,21 @@ y [Versionado Semántico](https://semver.org/lang/es/). Las versiones internas
 de políticas del recomendador, algoritmos de aprendizaje y esquemas de datos
 siguen su propia numeración y no coinciden con la versión del producto.
 
+## [1.1.1] - 2026-12-23
+
+- Los reintentos simultáneos de una declaración oficial ya no duplican el
+  cierre. V19 conserva la huella de las operaciones nuevas, incluso en copias.
+  Los binarios anteriores la pierden al reexportar: conserva la copia original.
+  Consulta [actualización y retorno](docs/distribucion.md).
+- Un AC declarado durante una pausa no cierra la sesión al reanudarla.
+- La API limita los orígenes locales a los puertos configurados. Restaurar o
+  borrar el cuaderno invalida el proveedor temporal del tutor y mantiene la
+  configuración fija del servidor.
+- El instalador portable migra una copia verificada de la base y, si falla la
+  activación, recupera conjuntamente el binario y la base anteriores; nunca
+  arranca la versión anterior sobre un esquema nuevo.
+- Se mantienen Ubuntu 24.04 LTS x86-64 con KVM y Ubuntu 25.10 x86-64 nativo.
+
 ## [1.1.0] - 2026-12-22
 
 - Editor Java, C y C++: autocompletado, Signature Help, Hover, diagnósticos,

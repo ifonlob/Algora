@@ -20,6 +20,7 @@ case ${1:-} in
     uninstall)
         exec 9>/run/algora-install.lock
         flock -n 9
+        [[ ! -d /opt/algora/pending ]] || { echo 'Recuperación pendiente. Repite update.' >&2; exit 1; }
         [[ -f /opt/algora/managed ]]
         systemctl stop algora.service
         rm -f /etc/systemd/system/algora.service
@@ -35,7 +36,7 @@ case ${1:-} in
     serve) [[ $EUID != 0 && $(id -un) == algora ]] ;;
     *) exit 2 ;;
 esac
-export LANG=C.UTF-8 RETOLAB_API_PORT=18741 RETOLAB_RUNNER_PORT=18742 RETOLAB_DB_USER=algora
+export LANG=C.UTF-8 RETOLAB_API_PORT=18741 RETOLAB_WEB_PORT=18741 RETOLAB_RUNNER_PORT=18742 RETOLAB_DB_USER=algora
 export RETOLAB_JDBC_URL=jdbc:postgresql://127.0.0.1:5432/algora
 export RETOLAB_RUNNER_TOKEN
 RETOLAB_RUNNER_TOKEN=$(python3 -c 'import secrets; print(secrets.token_hex(32))')

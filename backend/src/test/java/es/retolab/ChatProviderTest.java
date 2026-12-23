@@ -11,11 +11,13 @@ import java.util.UUID;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.function.Supplier;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -29,12 +31,13 @@ class ChatProviderTest {
     void start() throws IOException {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         var sql = new JdbcTemplate() {
-            @Override public <T> T queryForObject(String query, Class<T> type) { return null; }
+            @Override public <T> T queryForObject(String query, Class<T> type) {
+                return type == UUID.class ? type.cast(WORKSPACE) : null;
+            }
             @Override public int update(String query, Object... args) { return 0; }
         };
-        var db = new Db(sql, json, null) {
-            @Override <T> T write(UUID generation, Supplier<T> operation) { return operation.get(); }
-        };
+        var ds = new DriverManagerDataSource("jdbc:h2:mem:");
+        var db = new Db(sql, json, new TransactionTemplate(new DataSourceTransactionManager(ds)));
         var settings = new RetolabApplication.Settings("", "", "http://127.0.0.1:" + server.getAddress().getPort() + "/v1",
                 "", "base", false);
         provider = new ChatProvider(settings, db);

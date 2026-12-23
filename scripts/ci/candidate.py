@@ -1,5 +1,6 @@
 """Verify the actual portable archive. Only run VM lifecycle on an ephemeral CI host."""
 import argparse
+from datetime import date
 from functools import partial
 import hashlib
 import http.client
@@ -13,8 +14,11 @@ import sys
 import tarfile
 import tempfile
 import threading
+import uuid
 from urllib.request import build_opener, ProxyHandler
 import zipfile
+
+import upgrade
 
 
 def extract(folder, dest):
@@ -61,12 +65,21 @@ def browser(dest, launch):
 
 
 def failed_upgrade(guest, env, package):
-    """Force the installer past activation, then fail its health check."""
+    """Wait for the real JAR, runner and committed migration before failing activation."""
     with tempfile.TemporaryFile() as tests, tempfile.TemporaryDirectory() as work:
         control = Path(work) / "run.sh"
-        control.write_text("#!/bin/bash\necho 'Algora: fallo de activación de prueba' >&2\nexit 42\n", encoding="utf-8")
+        script = (package / "run.sh").read_text()
+        assert script.count("then exit 0; fi") == 1
+        control.write_text(script.replace("then exit 0; fi", """then
+                cd /
+                version=$(runuser -u postgres -- psql -XAt -d algora -c \
+                    'SELECT max(version::int) FROM flyway_schema_history WHERE success')
+                [[ $version == 19 ]]
+                echo 'Fallo inducido después de V19' >&2
+                exit 42
+            fi"""))
         with tarfile.open(fileobj=tests, mode="w") as archive:
-            for file in ("install.sh", "algora.tar.gz"):
+            for file in ("install.sh", "activate.py", "algora.tar.gz"):
                 archive.add(package / file, arcname=file)
             archive.add(control, arcname="run.sh")
         tests.seek(0)
@@ -78,7 +91,16 @@ def failed_upgrade(guest, env, package):
             bash install.sh
         """], env=env, stdin=tests, capture_output=True)
     diagnostic = result.stderr.decode(errors="replace")
-    assert result.returncode == 42 and "se recuperó la instalación anterior" in diagnostic, diagnostic
+    assert result.returncode != 0 and "Fallo inducido después de V19" in diagnostic, diagnostic
+    assert "Se recuperó la instalación anterior" in diagnostic, diagnostic
+
+
+def database(guest, env):
+    row = subprocess.check_output([*guest, "runuser", "-u", "postgres", "--", "psql", "-XAt", "-d", "algora",
+                                   "-c", """SELECT oid, (SELECT max(version::int) FROM flyway_schema_history
+                                   WHERE success) FROM pg_database WHERE datname=current_database()"""],
+                                  env=env, text=True)
+    return tuple(map(int, row.strip().split("|")))
 
 
 def certify_x64(guest, env, request, control, package, old, generation):
@@ -191,14 +213,42 @@ def vm(dest, launch, disposable, upgrade_dest, reports, legacy=None):
         control("start")
         assert request("workspace")["generation"] == generation
         if upgrade_dest:
+            oid, version = database(guest, env)
+            assert version == 18
+            # The first restart requeues STARTER. It can still update problem,
+            # problem_source and samples between the snapshot and systemctl stop.
+            upgrade.wait(lambda: request("imports/latest")["state"] not in ("QUEUED", "RUNNING"))
+            initial = request("imports/latest")
+            assert initial["mode"] == "STARTER"
+            print("Importación antes de la referencia:", initial["state"], initial["processed"], flush=True)
+            practice = request("sessions", "POST", {"problemId": 116, "goal": "Práctica", "minutes": 25}, generation)
+            source = {"code": code, "language": "CPP"}
+            rev = request("problems/116/revisions", "POST", {**source, "name": "Antes de V19"}, generation)
+            request("problems/116/official", "POST", {"revisionId": rev["id"], "verdict": "AC",
+                    "date": date.today().isoformat(), "reference": "Sintética", "clientOperationId": str(uuid.uuid4()),
+                    "sessionId": practice["id"]}, generation)
+            request(f"sessions/{practice['id']}", "PUT", {**source, "reflection": "Rollback",
+                    "autonomous": False, "scheduleReview": True}, generation)
+            snapshot = request("backup")
+            model = upgrade.adaptive(request)
+            before = snapshot["tables"]["draft"]
             failed_upgrade(guest, env, upgrade_dest)
             installed(dest)
-            assert request("workspace")["generation"] == generation and request("backup")["tables"]["draft"] == before
-            print("Fallo inducido de activación: versión anterior, generación y borradores recuperados.", flush=True)
+            assert database(guest, env) == (oid, 18)
+            assert request("workspace")["generation"] == generation and upgrade.adaptive(request) == model
+            upgrade.compare(snapshot, request("backup"))
+            print("Fallo tras V19: binario anterior, OID original, V18, generación, tablas, BKT y Elo verificados.",
+                  flush=True)
         control("update", upgrade_dest or dest)
         installed(upgrade_dest or dest)
         assert request("workspace")["generation"] == generation
-        assert request("backup")["tables"]["draft"] == before
+        if upgrade_dest:
+            updated_oid, version = database(guest, env)
+            assert updated_oid != oid and version == 19 and upgrade.adaptive(request) == model
+            upgrade.compare(snapshot, request("backup"))
+            print("Reintento: base nueva V19, generación, tablas, BKT y Elo verificados.", flush=True)
+        else:
+            assert request("backup")["tables"]["draft"] == before
         print("Persistencia: misma generación y tres borradores Unicode/CRLF después de reiniciar y actualizar.",
               flush=True)
 

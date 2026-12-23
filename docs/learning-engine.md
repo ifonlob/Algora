@@ -1061,15 +1061,26 @@ nunca coincidía por UUID con la revisión de la sesión. El contrato
   `official_result`, trazabilidad de correcciones), índice único parcial en
   `(problem_id, client_operation_id)` e índices parciales de apoyo a la
   captura por revisión y por sesión para veredicto `AC`.
-- **Idempotencia de la declaración.** Con `clientOperationId`, el mismo
-  `(problem_id, client_operation_id)` con igual payload (`revisionId`,
-  veredicto, fecha, referencia, `sessionId`, `correctsId`) devuelve la fila
-  existente — incluida la carrera concurrente, que captura la violación de
-  unicidad fuera de la transacción fallida y relee —; con payload distinto
-  es un conflicto 409. Sin `clientOperationId` se mantiene la inserción
-  libre anterior. Se valida la pertenencia al reto de la revisión enviada
-  y, si vienen, de la sesión y de la corrección. El DTO `Official` expone
-  los campos nuevos de forma aditiva.
+- **Idempotencia de la declaración (V19).** Con `clientOperationId`, el mismo
+  `(problem_id, client_operation_id)` se arbitra de forma atómica con
+  `INSERT ... ON CONFLICT (problem_id, client_operation_id) WHERE client_operation_id IS NOT NULL DO NOTHING RETURNING`
+  y relectura separada bajo `READ COMMITTED`. La igualdad completa incluye
+  los seis campos base (`revisionId`, veredicto, fecha, referencia, `sessionId`,
+  `correctsId`) y la huella canónica durable `close_fingerprint_v1` (SHA-256
+  vinculado a `algora-official-close-v1`, `problem_id`, `client_operation_id`
+  y los valores canónicos de `reflection`, `autonomous` y `scheduleReview`,
+  donde `null` equivale a `""`/`false`/`false`). La huella se persiste en
+  `official_result.close_fingerprint_v1` (nullable, con `CHECK` de 64 hex y
+  `client_operation_id IS NOT NULL`), sin exponerla en el DTO `Official`, sin
+  persistir la reflexión en la fila oficial y manteniendo `official_result.id`
+  aleatorio y opaco. Un reintento igual devuelve la fila existente (`201` /
+  `fresh = false`); un payload divergente o una fila legada sin huella
+  (`close_fingerprint_v1 IS NULL` con `client_operation_id` no nulo) devuelve
+  `409 conflicto` (las filas legadas siguen siendo legibles en `GET /official`).
+  Sin `clientOperationId` se mantiene la inserción libre anterior. Se valida
+  la pertenencia al reto de la revisión enviada y, si vienen, de la sesión y
+  de la corrección. El DTO `Official` expone los campos V15 de forma aditiva
+  y oculta `close_fingerprint_v1`.
 - **Testigo AC en captura (`Learning.captureObservation`).** Es testigo un
   `AC` declarado **antes del cierre** cuando (a) recae sobre la revisión
   exacta de la sesión, o (b) trae `session_id` igual a la sesión cerrada y
@@ -1105,9 +1116,13 @@ nunca coincidía por UUID con la revisión de la sesión. El contrato
   abiertas con AC vinculado ya registrado (sin autonomía ni repaso) y es
   idempotente; las observaciones ya cerradas no se reescriben.
 - **Copias.** `official_result` viaja como fila completa en la copia v5
-  (incluye las columnas V15); las copias v1–v5 anteriores a V15 restauran
-  con esas columnas a `NULL`. La validación de restauración solo añade lo
-  imprescindible para lo presente: unicidad parcial de
+  (incluye las columnas V15 y `close_fingerprint_v1` cuando no es `NULL`; si
+  es `NULL`, la exportación omite la clave para preservar compatibilidad exacta
+  con v1.0.0/v1.1.0). Las copias v1–v5 anteriores a V15/V19 restauran con esas
+  columnas a `NULL`. Una huella `close_fingerprint_v1` mal formada o sin
+  `client_operation_id` se rechaza antes de escribir ninguna fila. La
+  validación de restauración solo añade lo imprescindible para lo presente:
+  unicidad parcial de
   `(problem_id, client_operation_id)` sin nulos y existencia/pertenencia
   de `session_id`/`corrects_id` cuando vienen. Las FK diferidas de V15
   permiten el orden de inserción de la copia (oficiales antes que

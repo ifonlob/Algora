@@ -113,6 +113,23 @@ python3 scripts/verificar.py --url http://127.0.0.1:8744 --base-desechable
 
 La prueba exige un espacio personal vacío. Crea y borra datos sintéticos: comprueba guardado y conflictos, Java real, atribución de resultados, restauración de revisión, dos importaciones idempotentes, seguimiento y restauración JSON. Para el escenario `--solo-fallo-ejecutor`, usa otra base nueva y arranca solo el JAR que construyó Maven, con los mismos ajustes de base y API, pero sin runner ni `RETOLAB_RUNNER_TOKEN`; verifica fallo sin veredicto y conservación de la revisión. Para repetir cualquier recorrido usa un proyecto y volumen nuevos. `Ctrl+C` detiene el arranque de desarrollo; `docker compose stop db` con el proyecto de prueba seleccionado conserva su volumen. Nunca borres un volumen personal para preparar una prueba.
 
+## Instalador portable: actualización y recuperación (#129)
+
+Con Docker, JDK 21 y cada tarball publicado de 1.0.0 y 1.1.0, ejecuta
+`python3 -Bu scripts/tests/portable_rollback.py ANTERIOR.tar.gz CANDIDATO.tar.gz`.
+La prueba verifica el SHA-256 anterior y usa los dos JAR por HTTP, un PostgreSQL
+17 desechable y el código de activación del ZIP. Sustituye el gestor de servicios
+y redirige las herramientas PostgreSQL al contenedor. Inyecta fallos al copiar,
+restaurar, ejecutar DDL, activar, comprobar generación y recuperar. Interrumpe
+el proceso inmediatamente después de ambos intercambios. Comprueba OID, esquema,
+generación, tablas exportadas, BKT, Elo, reintento y sumas de los volcados.
+
+El flujo manual **Preparar distribución** instala el ZIP publicado de 1.1.0
+en un invitado real sobre Ubuntu 24.04 x86-64 con KVM. Induce el fallo solo
+después de que respondan los perfiles y PostgreSQL confirme V19, comprueba la
+vuelta al OID original en V18 y reintenta con el ZIP candidato sin instrumentar.
+El tarball 1.0.0 se prueba además con `upgrade.py` en otro clúster del invitado.
+
 ## Estrategia de pruebas
 
 Elige la prueba más pequeña que observe el requisito. Ante un defecto reproducible, comprueba primero que falla por la causa esperada y luego que el mismo caso pasa. Usa dobles para ordenar respuestas y simular desconexiones; usa PostgreSQL 17 real para restricciones, carreras y rollback, Chromium para coordinación entre pestañas, y el sandbox para límites y limpieza efectivos. Para fechas y estados asíncronos, fija el reloj o las filas y espera eventos, no pausas arbitrarias. Completa cambios visuales con ambos temas, teclado, foco y anchuras representativas según [los criterios de diseño](../DESIGN.md#26-verificación-visual-y-definition-of-done).
@@ -131,6 +148,36 @@ Conserva casos de regresión pequeños, semillas reproducibles y un oráculo ind
 La práctica y la pista inicial funcionan sin configurar IA. Para probar el transporte con un servidor local compatible, configura `RETOLAB_AI_URL` (base de la API, por ejemplo `http://127.0.0.1:8746/v1`) y `RETOLAB_AI_MODEL` en la instancia desechable antes de arrancar. Comprueba `/v1/models` y un modelo que soporte la respuesta estructurada de `/v1/chat/completions`. Ejecuta el recorrido integral sobre una base nueva añadiendo `--con-ia-local`; comprueba intercambio, revisión y modelo registrados, y ausencia de propuesta de código en nivel 3. Se ha comprobado el intercambio con llama.cpp y Qwen2.5-0.5B-Instruct, no su calidad pedagógica.
 
 En **Ajustes → Tutor y privacidad** se puede configurar una clave temporal de NVIDIA o usar la configuración de arranque del servidor. Guardar una clave no autoriza el envío de código. La clave temporal reside en el proceso del backend y viaja solo como autenticación al destino configurado, no como contexto ni dentro de la copia. Para comprobar alta, retirada y cancelación ante cambio de proveedor usa credenciales sintéticas y un doble. Las pruebas de contrato no acreditan el endpoint alojado, la cuota ni el coste. No cambies de proveedor ni envíes información real para superar una prueba.
+
+### T05 · Intercalaciones del proveedor
+
+PR #126, #125 (F-012, F-016, F-017, INV-10 e INV-14). [Modelo de confirmación](arquitectura.md#t05--confirmación-y-revocación-del-proveedor-125). Desde la raíz, `python3 scripts/tests/t05.py` enumera las permutaciones de reserva, fin SQL, publicación, sustitución, limpieza, captura y devolución de lectura, admisión e intercambio. Cruza fijo/temporal, alta/retirada, commit/rollback de cada operación y presencia/ausencia de limpieza. Excluye órdenes incompatibles con los bloqueos y la exigencia de inactividad. Son **152 064 combinaciones admisibles** del modelo acotado, no ejecuciones JDBC. Los controles negativos introducen por separado la confirmación obsoleta y la comparación con la referencia física; ambos deben detectarse.
+
+Desde `backend/`, con JDK 21, Docker y Testcontainers:
+
+```sh
+./mvnw -B -ntp -Dtest=WorkspaceProviderRevocationTest,ChatProviderTest,TutorTest test
+./mvnw -B -ntp -DfailIfNoTests=true verify
+```
+
+`WorkspaceProviderRevocationTest` arranca PostgreSQL 17 con Flyway y un proveedor HTTP sintético en loopback. `CommitGate` retiene el hilo **después** del commit físico, antes de publicar o limpiar. Los límites de espera detectan bloqueos; los órdenes los fijan barreras, no pausas temporizadas. Para reproducir el RED inicial, ejecutar solo esa clase en `b053c91` (producto `2000e2c` más pruebas): 21 casos, 12 fallos, cero errores. La implementación está en `348b9f0`.
+
+| Orden observado | Oráculo |
+|---|---|
+| B1: commit de `configure` o `remove` de G1 → commit de `delete` o `restore` → soltar primero uno u otro hilo (2 × 2 × 2) | MockMvc: `409 espacio_cambiado`; ni siquiera al limpiar primero cambia la versión fija observada en G2. Antes hubo seis falsos éxitos y dos rotaciones tras rechazo. |
+| B2: `delete` o `restore` → limpieza retenida o sin notificación local (2 × 2) | Renovar permiso y consentir la versión publicada: `QUEUED → DONE`, una consulta de modelos y una petición al modelo fijo, sin la credencial temporal. Antes: cuatro `CANCELED`. |
+| Reserva G1 de alta o retirada → reemplazo con commit o rollback (2 × 2) | La reserva impide una admisión avanzada o escritura competidora en G1. Si gana G2, su consulta y nueva configuración funcionan incluso antes de finalizar G1. Si se revierte la sustitución, se aplica exactamente la versión reservada. |
+| Publicación antes de la sustitución | Otra conexión lee la versión aplicada y `FOR UPDATE NOWAIT` devuelve SQLSTATE `55P03` en la sección de confirmación. Al liberar el bloqueo, el borrado sí puede sustituir el espacio. |
+| Rollback, lecturas y transporte | Fallo diferido de commit con trabajo pendiente, rollback exterior, `rollbackOnly` silencioso, GET antiguo, dos proveedores sobre la misma base y cambio durante `/models`. Ninguna lectura revoca una versión ni se reenvía código al proveedor sustituto. |
+
+El 23-12-2026 se contrastó también con Tomcat y el planificador de Spring en una JVM, PostgreSQL 17.12 desechable y HTTP sintético. Reproducción: registrar las barreras de prioridad máxima en las transacciones de las peticiones seleccionadas (`Db.write` y `Db.replace`), sin modificar resultados JDBC. Retener PUT y borrado, liberar PUT: `409 espacio_cambiado`. Configurar G2 antes de soltar el borrado: `200`, versión conservada. Restaurar una copia vacía reteniendo su limpieza, reactivar `allowAi` y solicitar una pista de nivel 3 para #116 con el `providerVersion` de `/services`: `202 → DONE` antes de liberar la restauración, dos intercambios sin cabecera de credencial y versión estable. Esta sonda externa complementa las pruebas versionadas; `ChatProviderTest` y `TutorTest` usan dobles.
+
+Regresión local con el producto `348b9f0` y las pruebas de `3d3c398`: `verify` contó 556 casos, cero fallos o errores y una omisión (`algora.benchmark` opcional); 27 de ciclo de vida, 3 de transporte y 6 de tutor superados. `npm run build`, runner `python3 -m unittest discover -s runner` (38), `portable.py` (2), `scripts/tests/task.sh` y los dos manifiestos de `scripts/ci` (`debug` y `consolidation`, 4 cada uno) correctos. Los manifiestos privados de #104 se verificaron con `sha256sum --strict -c`: `frozen.sha256` desde el repositorio (35/35) y `verified-27eedf4.sha256` desde la carpeta de evidencias (78/78). Es una comprobación de integridad, no una recertificación del corpus.
+
+T17: dos órdenes, **7/7 en cada uno**. Para cada orden usar dos bases PostgreSQL 17 nuevas (`editor_flow`, `editor_resume`), desactivar la carga de muestras, aplicar `scripts/ci/editor-samples.sql` tras Flyway, conectar Vite al backend desechable y al runner local aislado y verificar que `/workspace` coincide con la generación SQL. Desde `frontend/`, con `RETOLAB_E2E_URL` y `ALGORA_E2E_GENERATION` de cada instancia, ejecutar `npm run test:e2e -- --forbid-only --retries=0` con estos argumentos:
+
+- `editor_flow`: abrir por API una sesión heredada de #117. Ejecutar `tests/confirm-ac.spec.ts` (2) y `tests/flujo-real.spec.ts --grep-invert 'sesión abandonada'` (4) en invocaciones separadas. Invertir el orden en la segunda pasada.
+- `editor_resume`: `tests/flujo-real.spec.ts --grep 'sesión abandonada'` (1). Esta partición necesita #217 sin actividad previa.
 
 ### Contexto y consentimiento del tutor (R-109)
 

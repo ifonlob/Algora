@@ -7,7 +7,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 @Service
 class Backup {
@@ -23,10 +26,33 @@ class Backup {
     private static final Set<String> SUPPORTED_LANGUAGES = Set.of("JAVA", "C", "CPP");
     private final Db db;
     private final Learning learning;
+    private final ChatProvider chatProvider;
 
     Backup(Db db, Learning learning) {
+        this(db, learning, null);
+    }
+
+    @Autowired
+    Backup(Db db, Learning learning, ChatProvider chatProvider) {
         this.db = db;
         this.learning = learning;
+        this.chatProvider = chatProvider;
+    }
+
+    private void scheduleVolatileCleanup(UUID previousGeneration) {
+        Runnable cleanup = () -> {
+            if (chatProvider != null) chatProvider.revokeTemporary(previousGeneration);
+        };
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCompletion(int status) {
+                    if (status == STATUS_COMMITTED) cleanup.run();
+                }
+            });
+        } else {
+            cleanup.run();
+        }
     }
 
     ObjectNode export() {
@@ -40,7 +66,12 @@ class Backup {
             for (String table : TABLES) {
                 if (!includes(version, table)) continue;
                 String source = table.equals("problem") ? "(SELECT " + PROBLEM_COLUMNS + " FROM problem)" : table;
-                String row = table.equals("tutoring") ? "to_jsonb(row) - 'provider_version'" : "to_jsonb(row)";
+                String row = switch (table) {
+                    case "tutoring" -> "to_jsonb(row) - 'provider_version'";
+                    case "official_result" -> "CASE WHEN row.close_fingerprint_v1 IS NULL "
+                            + "THEN to_jsonb(row) - 'close_fingerprint_v1' ELSE to_jsonb(row) END";
+                    default -> "to_jsonb(row)";
+                };
                 String agg = table.equals("learning_observation")
                         ? "jsonb_agg(" + row + " ORDER BY row.finished_at,row.session_id)" : "jsonb_agg(" + row + ")";
                 String json = db.sql.queryForObject("SELECT COALESCE(" + agg + ", '[]')::text FROM " + source + " row",
@@ -119,6 +150,8 @@ class Backup {
                 preferences.concepts(), preferences.intervals(), false, preferences.dismissed(), preferences.recommender());
         return db.replace(generation, () -> {
             requireIdle();
+            Tutor.lockQueue(db);
+            UUID previousGeneration = db.sql.queryForObject("SELECT generation FROM workspace", UUID.class);
             // F (AUDITORIA-ASTRA): la impresión automática mostrada
             // (model_versions.capture = CAPTURE_SHOWN, la que crea
             // GET /learning/experiment/dashboard/main al abrir Inicio) sin
@@ -213,6 +246,7 @@ class Backup {
             db.sql.update("DELETE FROM fsrs_shadow_snapshot");
             learning.rebuildEloAfterRestore();
             db.sql.update("UPDATE workspace SET generation=gen_random_uuid(),settings=?::jsonb", db.encode(restored));
+            scheduleVolatileCleanup(previousGeneration);
             return learning.workspace();
         });
     }
@@ -221,6 +255,8 @@ class Backup {
         if (!"BORRAR".equals(confirmation)) throw Api.invalid("Escribe BORRAR para confirmar.");
         return db.replace(generation, () -> {
             requireIdle();
+            Tutor.lockQueue(db);
+            UUID previousGeneration = db.sql.queryForObject("SELECT generation FROM workspace", UUID.class);
             PERSONAL.forEach(table -> db.sql.update("DELETE FROM " + table));
             db.sql.update("DELETE FROM bkt_shadow_snapshot");
             db.sql.update("DELETE FROM elo_shadow_snapshot");
@@ -229,6 +265,7 @@ class Backup {
             db.sql.update("DELETE FROM test_case WHERE origin<>'PUBLIC'");
             db.sql.update("DELETE FROM problem WHERE personal_only");
             db.sql.update("UPDATE workspace SET generation=gen_random_uuid(),settings='{}'");
+            scheduleVolatileCleanup(previousGeneration);
             return learning.workspace();
         });
     }
@@ -299,6 +336,12 @@ class Backup {
             JsonNode operation = r.path("client_operation_id");
             if (!operation.isMissingNode() && !operation.isNull() && !operation.asText().isBlank()
                     && !clientOperations.add(r.path("problem_id").asText() + "|" + operation.asText())) {
+                throw invalid.get();
+            }
+            JsonNode closeFingerprint = r.path("close_fingerprint_v1");
+            if (!closeFingerprint.isMissingNode() && !closeFingerprint.isNull()
+                    && (!closeFingerprint.isTextual() || !closeFingerprint.asText().matches("[0-9a-f]{64}")
+                            || operation.isMissingNode() || operation.isNull() || operation.asText().isBlank())) {
                 throw invalid.get();
             }
             JsonNode session = r.path("session_id");

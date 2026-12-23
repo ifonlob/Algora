@@ -3,6 +3,7 @@ package es.retolab;
 import com.fasterxml.jackson.databind.JsonNode;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
+import java.nio.charset.StandardCharsets;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.LocalDate;
@@ -12,7 +13,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
-import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 
 @Service
@@ -83,6 +83,7 @@ class Practice {
     record PersonalProblem(@NotBlank @Size(max = 200) String url, @NotBlank @Size(max = 300) String title,
                            @NotBlank @Size(max = 24000) String statement) {}
 
+    private record StoredOfficial(Official official, String closeFingerprint) {}
     private final Db db;
 
     Practice(Db db) { this.db = db; }
@@ -314,11 +315,12 @@ class Practice {
      * insertar; {@code date} sigue siendo la fecha declarada del envío.
      * <p>
      * Con {@code clientOperationId} la operación es idempotente por
-     * (reto, operación): un reintento con el mismo payload devuelve la fila
-     * ya registrada (también si dos reintentos concurrentes chocan en el
-     * índice único: se captura la violación fuera de la transacción fallida
-     * y se relee en una nueva); el mismo id con payload distinto es un
-     * conflicto 409. Sin id se mantiene la inserción libre de siempre.
+     * (reto, operación): un reintento con el mismo payload (incluidos los
+     * campos canónicos de cierre) devuelve la fila ya registrada; el mismo id
+     * con payload distinto es un conflicto 409. En concurrencia usa
+     * {@code ON CONFLICT ... DO NOTHING RETURNING} para no abortar la
+     * transacción PostgreSQL ({@code 25P02}) ni ocultar otros errores. Sin id
+     * se mantiene la inserción libre de siempre.
      */
     Official declare(int problem, UUID generation, Declare request) {
         return declareOutcome(problem, generation, request).official();
@@ -333,43 +335,71 @@ class Practice {
      */
     DeclareOutcome declareOutcome(int problem, UUID generation, Declare request) {
         Db.checkedText(request.reference(), 1000, "La referencia");
+        Db.checkedText(request.reflection(), 16000, "La reflexión");
         if (request.clientOperationId() == null) {
-            return db.write(generation, () -> new DeclareOutcome(insertOfficial(problem, request), true));
+            return db.write(generation, () -> new DeclareOutcome(insertOfficial(problem, request, false).official(), true));
         }
-        try {
-            return db.write(generation, () -> {
-                Official existing = byClientOperation(problem, request.clientOperationId());
-                if (existing != null) {
-                    if (samePayload(existing, request)) return new DeclareOutcome(existing, false);
-                    throw Api.conflict("Esa operación de declaración ya se registró con otros datos. "
-                            + "Revisa el resultado ya guardado antes de declarar de nuevo.");
-                }
-                return new DeclareOutcome(insertOfficial(problem, request), true);
-            });
-        } catch (DataIntegrityViolationException race) {
-            Official existing = db.write(generation,
-                    () -> byClientOperation(problem, request.clientOperationId()));
-            if (existing == null) throw race;
-            if (samePayload(existing, request)) return new DeclareOutcome(existing, false);
+        return db.write(generation, () -> {
+            StoredOfficial existing = byClientOperation(problem, request.clientOperationId());
+            if (existing != null) return verifyRetry(problem, existing, request);
+            StoredOfficial inserted = insertOfficial(problem, request, true);
+            if (inserted != null) {
+                return new DeclareOutcome(inserted.official(), true);
+            }
+            StoredOfficial raced = byClientOperation(problem, request.clientOperationId());
+            if (raced == null) {
+                throw Api.conflict("Esa operación de declaración ya está en curso. Vuelve a intentarlo.");
+            }
+            return verifyRetry(problem, raced, request);
+        });
+    }
+
+    private DeclareOutcome verifyRetry(int problem, StoredOfficial existing, Declare request) {
+        if (!samePayload(existing.official(), request)) {
             throw Api.conflict("Esa operación de declaración ya se registró con otros datos. "
                     + "Revisa el resultado ya guardado antes de declarar de nuevo.");
         }
+        if (existing.closeFingerprint() == null) {
+            throw Api.conflict("Esa operación de declaración pertenece a una versión anterior sin huella de cierre verificable. "
+                    + "Consulta los resultados oficiales ya guardados antes de declarar de nuevo.");
+        }
+        if (!existing.closeFingerprint().equals(closeFingerprint(problem, request))) {
+            throw Api.conflict("Esa operación de declaración ya se registró con otros datos de cierre. "
+                    + "Revisa el resultado ya guardado antes de declarar de nuevo.");
+        }
+        return new DeclareOutcome(existing.official(), false);
     }
 
-    private Official insertOfficial(int problem, Declare request) {
+    private static String closeFingerprint(int problem, Declare request) {
+        String reflection = request.reflection() == null ? "" : request.reflection();
+        byte[] reflectionBytes = reflection.getBytes(StandardCharsets.UTF_8);
+        boolean autonomous = Boolean.TRUE.equals(request.autonomous());
+        boolean scheduleReview = Boolean.TRUE.equals(request.scheduleReview());
+        String canonical = "algora-official-close-v1\0" + problem + "\0" + request.clientOperationId()
+                + "\0" + reflectionBytes.length + ":" + reflection
+                + "\0" + (autonomous ? "1" : "0") + "\0" + (scheduleReview ? "1" : "0");
+        return Db.hash(canonical);
+    }
+
+    private StoredOfficial insertOfficial(int problem, Declare request, boolean idempotent) {
         revision(problem, request.revisionId());
         requireLinkedProblem(problem, request.sessionId(), "La sesión indicada no existe en este reto.",
                 "La sesión indicada no pertenece a este reto.");
         requireLinkedProblem(problem, request.correctsId(),
                 "El resultado que se corrige no existe en este reto.",
                 "El resultado que se corrige no pertenece a este reto.", "official_result");
+        String fingerprint = idempotent ? closeFingerprint(problem, request) : null;
+        String conflictClause = idempotent
+                ? "ON CONFLICT (problem_id, client_operation_id) WHERE client_operation_id IS NOT NULL DO NOTHING "
+                : "";
         return db.one("""
                 INSERT INTO official_result(problem_id,revision_id,verdict,submitted_on,reference,
-                    declared_at,client_operation_id,session_id,corrects_id)
-                VALUES (?,?,?,?,?,now(),?,?,?)
-                RETURNING id,revision_id,verdict,submitted_on,reference,declared_at,client_operation_id,session_id,corrects_id
-                """, this::officialRow, problem, request.revisionId(), request.verdict().name(), request.date(),
-                request.reference(), request.clientOperationId(), request.sessionId(), request.correctsId());
+                    declared_at,client_operation_id,session_id,corrects_id,close_fingerprint_v1)
+                VALUES (?,?,?,?,?,statement_timestamp(),?,?,?,?)
+                """ + conflictClause + """
+                RETURNING id,revision_id,verdict,submitted_on,reference,declared_at,client_operation_id,session_id,corrects_id,close_fingerprint_v1
+                """, this::storedOfficialRow, problem, request.revisionId(), request.verdict().name(), request.date(),
+                request.reference(), request.clientOperationId(), request.sessionId(), request.correctsId(), fingerprint);
     }
 
     /**
@@ -398,11 +428,15 @@ class Practice {
                 && Objects.equals(existing.correctsId(), request.correctsId());
     }
 
-    private Official byClientOperation(int problem, UUID clientOperationId) {
+    private StoredOfficial byClientOperation(int problem, UUID clientOperationId) {
         return db.one("""
-                SELECT id,revision_id,verdict,submitted_on,reference,declared_at,client_operation_id,session_id,corrects_id
+                SELECT id,revision_id,verdict,submitted_on,reference,declared_at,client_operation_id,session_id,corrects_id,close_fingerprint_v1
                 FROM official_result WHERE problem_id=? AND client_operation_id=?
-                """, this::officialRow, problem, clientOperationId);
+                """, this::storedOfficialRow, problem, clientOperationId);
+    }
+
+    private StoredOfficial storedOfficialRow(ResultSet row, int ignored) throws SQLException {
+        return new StoredOfficial(officialRow(row, ignored), row.getString("close_fingerprint_v1"));
     }
 
     List<Official> official(int id, int page) {

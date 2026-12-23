@@ -36,4 +36,5 @@ retolab:
   ai-url: ${RETOLAB_AI_URL:https://api.openai.com/v1}
   ai-key: ${RETOLAB_AI_KEY:}
   ai-model: ${RETOLAB_AI_MODEL:}
+  web-port: ${RETOLAB_WEB_PORT:5173}
   load-samples: ${RETOLAB_LOAD_SAMPLES:true}

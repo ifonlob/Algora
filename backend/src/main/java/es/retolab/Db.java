@@ -17,6 +17,7 @@ import java.util.function.Supplier;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 
 @Component
@@ -56,19 +57,34 @@ class Db {
         return locked(generation, false, operation);
     }
 
+    // afterCommit aún tiene asociados los recursos de la transacción ya terminada.
+    // Publicar bajo FOR SHARE requiere una transacción independiente y corta.
+    void withCommittedWorkspace(UUID generation, Runnable publish) {
+        var fresh = new TransactionTemplate(transactions.getTransactionManager());
+        fresh.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        fresh.executeWithoutResult(status -> {
+            checkWorkspace(generation, false);
+            publish.run();
+        });
+    }
+
     <T> T replace(UUID generation, Supplier<T> operation) {
         return locked(generation, true, operation);
     }
 
     private <T> T locked(UUID generation, boolean exclusive, Supplier<T> operation) {
         return transaction(() -> {
-            UUID current = sql.queryForObject("SELECT generation FROM workspace" + (exclusive ? " FOR UPDATE" : " FOR SHARE"),
-                    UUID.class);
-            if (generation != null && !generation.equals(current)) {
-                throw new Api(409, "espacio_cambiado", "Los datos se han restaurado o borrado. Recarga antes de guardar.");
-            }
+            checkWorkspace(generation, exclusive);
             return operation.get();
         });
+    }
+
+    private void checkWorkspace(UUID generation, boolean exclusive) {
+        UUID current = sql.queryForObject("SELECT generation FROM workspace" + (exclusive ? " FOR UPDATE" : " FOR SHARE"),
+                UUID.class);
+        if (generation != null && !generation.equals(current)) {
+            throw new Api(409, "espacio_cambiado", "Los datos se han restaurado o borrado. Recarga antes de guardar.");
+        }
     }
 
     JsonNode node(ResultSet row, String name) throws SQLException {

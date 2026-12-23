@@ -15,10 +15,11 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.CancellationException;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import java.util.stream.Stream;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 @Component
 class ChatProvider implements AIProvider {
@@ -28,20 +29,23 @@ class ChatProvider implements AIProvider {
                   @JsonProperty(access = JsonProperty.Access.WRITE_ONLY) @NotBlank @Size(max = 2048) String apiKey) {
         @Override public String toString() { return "Cambio de proveedor del tutor"; }
     }
-    private record Connection(URI endpoint, String key, Info info) {
+    private record Connection(URI endpoint, String key, Info info, UUID workspaceGeneration, Connection fallbackServer) {
         @Override public String toString() { return info.toString(); }
     }
 
     private final Db db;
     private final URI serverEndpoint;
     private final RetolabApplication.Settings settings;
-    private final AtomicReference<Connection> active;
+    private final Object stateLock = new Object();
+    private volatile Connection active;
+    // Solo reservas en curso. Una operación de G1 no bloquea la cola de G2.
+    private final Map<UUID, Transition> pending = new LinkedHashMap<>();
 
     ChatProvider(RetolabApplication.Settings settings, Db db) {
         this.settings = settings;
         this.db = db;
         serverEndpoint = approvedEndpoint(settings.aiUrl());
-        active = new AtomicReference<>(serverConnection());
+        active = serverConnection();
     }
 
     private static URI approvedEndpoint(String url) {
@@ -63,20 +67,58 @@ class ChatProvider implements AIProvider {
     }
 
     private Connection serverConnection() {
-        return connection(serverEndpoint, settings.aiModel(), settings.aiKey(), false);
+        return connection(serverEndpoint, settings.aiModel(), settings.aiKey(), false, null, null);
     }
 
-    private Connection connection(URI endpoint, String model, String key, boolean temporary) {
+    private Connection temporaryConnection(URI endpoint, String model, String key, UUID workspaceGeneration) {
+        return connection(endpoint, model, key, true, workspaceGeneration, serverConnection());
+    }
+
+    private Connection connection(URI endpoint, String model, String key, boolean temporary,
+                                  UUID workspaceGeneration, Connection fallbackServer) {
         boolean local = local(endpoint);
         boolean configured = endpoint != null && !model.isBlank() && (local || !key.isBlank());
         String provider = NVIDIA.equals(endpoint) ? "NVIDIA API Catalog" :
                 local ? "Proveedor local compatible" : "Proveedor Chat Completions";
         return new Connection(endpoint, key, new Info(configured, provider, model,
                 endpoint == null ? null : endpoint.toString(), local, UUID.randomUUID(), temporary,
-                serverEndpoint == null ? null : serverEndpoint.toString()));
+                serverEndpoint == null ? null : serverEndpoint.toString()), workspaceGeneration, fallbackServer);
     }
 
-    @Override public Info info() { return active.get().info(); }
+    private UUID currentWorkspaceGeneration() {
+        return db.sql.queryForObject("SELECT generation FROM workspace", UUID.class);
+    }
+
+    private static Connection view(Connection current, UUID liveGeneration) {
+        if (current.info().temporary() && !current.workspaceGeneration().equals(liveGeneration)) {
+            return current.fallbackServer();
+        }
+        return current;
+    }
+
+    private Connection readCommitted() {
+        for (;;) {
+            Connection snapshot = active;
+            if (!snapshot.info().temporary()) return snapshot;
+            UUID liveGeneration = currentWorkspaceGeneration();
+            if (active != snapshot) continue;
+            return view(snapshot, liveGeneration);
+        }
+    }
+
+    @Override public Info info() { return readCommitted().info(); }
+
+    // El llamante ya ha bloqueado la generación y la cola.
+    Info forAdmission(UUID generation) {
+        synchronized (stateLock) {
+            if (pending.containsKey(generation)) throw providerChanged();
+            return view(active, generation).info();
+        }
+    }
+
+    private static Api providerChanged() {
+        return new Api(409, "proveedor_cambiado", "La configuración del tutor cambió. Comprueba el proveedor y vuelve a intentarlo.");
+    }
 
     Info configure(UUID workspace, Change input) {
         URI endpoint = input.source() == Source.NVIDIA ? NVIDIA : serverEndpoint;
@@ -86,35 +128,86 @@ class ChatProvider implements AIProvider {
         if (!model.matches("[A-Za-z0-9._:/-]+") || !key.matches("[\\x21-\\x7e]+")) {
             throw Api.invalid("Revisa el identificador del modelo y la clave API.");
         }
-        return db.write(workspace, () -> replace(input.version(), connection(endpoint, model, key, true)));
+        return replaceInWorkspace(workspace, input.version(), temporaryConnection(endpoint, model, key, workspace));
     }
 
     Info remove(UUID workspace, UUID version) {
-        return db.write(workspace, () -> replace(version, serverConnection()));
+        return replaceInWorkspace(workspace, version, serverConnection());
     }
 
-    private Info replace(UUID version, Connection next) {
-        Tutor.lockQueue(db);
-        Connection current = active.get();
-        if (!current.info().version().equals(version)) {
-            throw new Api(409, "proveedor_cambiado", "La configuración del tutor cambió. Comprueba el proveedor y vuelve a intentarlo.");
+    private Info replaceInWorkspace(UUID workspace, UUID version, Connection next) {
+        Objects.requireNonNull(workspace);
+        var transition = new Transition(workspace, next);
+        db.write(workspace, () -> {
+            Tutor.lockQueue(db);
+            synchronized (stateLock) {
+                if (pending.containsKey(workspace) || !view(active, workspace).info().version().equals(version)) {
+                    throw providerChanged();
+                }
+                TransactionSynchronizationManager.registerSynchronization(transition);
+                pending.put(workspace, transition);
+            }
+            return db.sql.update("""
+                    UPDATE tutoring SET state='CANCELED'
+                    WHERE provider_version=? AND state IN ('QUEUED','RUNNING')
+                    """, version);
+        });
+        // Dentro de una transacción exterior el resultado sigue siendo provisional.
+        // En el límite HTTP ni siquiera un rollbackOnly silencioso puede devolver 200.
+        if (!transition.applied && !TransactionSynchronizationManager.isActualTransactionActive()) {
+            throw providerChanged();
         }
-        db.sql.update("""
-                UPDATE tutoring SET state='CANCELED'
-                WHERE provider_version=? AND state IN ('QUEUED','RUNNING')
-                """, version);
-        active.set(next);
         return next.info();
+    }
+
+    private final class Transition implements TransactionSynchronization {
+        private final UUID workspace;
+        private final Connection next;
+        private boolean applied;
+
+        Transition(UUID workspace, Connection next) {
+            this.workspace = workspace;
+            this.next = next;
+        }
+
+        @Override public void afterCommit() {
+            // El primer COMMIT ya liberó workspace. Revalidar y publicar en
+            // la misma sección protegida; afterCommit propaga el 409 al PUT/DELETE.
+            db.withCommittedWorkspace(workspace, () -> {
+                synchronized (stateLock) {
+                    if (!pending.remove(workspace, this)) {
+                        throw new Api(409, "espacio_cambiado", "Los datos se han restaurado o borrado. Recarga antes de guardar.");
+                    }
+                    active = next;
+                    applied = true;
+                }
+            });
+        }
+
+        @Override public void afterCompletion(int status) {
+            synchronized (stateLock) {
+                pending.remove(workspace, this);
+            }
+        }
+    }
+
+    void revokeTemporary(UUID replacedGeneration) {
+        synchronized (stateLock) {
+            pending.remove(replacedGeneration);
+            if (replacedGeneration.equals(active.workspaceGeneration())) {
+                active = active.fallbackServer();
+            }
+        }
     }
 
     @Override
     public Answer explain(UUID version, String instructions, JsonNode context, boolean allowCode, BooleanSupplier canceled)
             throws IOException, InterruptedException {
-        Connection connection = active.get();
+        Connection connection = readCommitted();
         Info info = connection.info();
         if (!info.version().equals(version)) throw new CancellationException();
         if (!info.configured()) throw new IOException("Proveedor no configurado");
-        BooleanSupplier obsolete = () -> active.get() != connection || canceled.getAsBoolean();
+        BooleanSupplier obsolete = () -> readCommitted() != connection || canceled.getAsBoolean();
         var models = exchange(connection, "/models", null, 7, obsolete).path("data");
         boolean available = false;
         for (JsonNode model : models) if (info.model().equals(model.path("id").asText())) available = true;
@@ -155,6 +248,7 @@ class ChatProvider implements AIProvider {
 
     private JsonNode exchange(Connection connection, String path, String body, int seconds, BooleanSupplier canceled)
             throws IOException, InterruptedException {
+        if (canceled.getAsBoolean()) throw new CancellationException();
         var request = HttpRequest.newBuilder(URI.create(connection.endpoint() + path)).timeout(Duration.ofSeconds(seconds));
         if (!connection.key().isBlank()) request.header("Authorization", "Bearer " + connection.key());
         if (body != null) request.header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofString(body));

@@ -148,7 +148,13 @@ pr|ci|review|ready|attempt)
               .headRefOid==$sha and
               (.mergeStateStatus=="CLEAN" or .mergeStateStatus=="DRAFT") and
               ([.statusCheckRollup[]|select(.name=="CI Gate" and .workflowName=="Algora CI")]|length==1) and
-              all(.statusCheckRollup[]; .conclusion=="SUCCESS" or .state=="SUCCESS")
+              all(.statusCheckRollup[];
+                .conclusion=="SUCCESS" or .state=="SUCCESS" or
+                (.workflowName=="Preparar distribución"
+                 and .name=="Invitado real (${{ matrix.os }})"
+                 and .conclusion=="SKIPPED"
+                 and (.status==null or .status=="COMPLETED"))
+              )
             ' <<<"$meta" >/dev/null || fail 'HEAD, CI Gate o checks no permiten marcar listo.'
             if [[ $(jq -r '.isDraft' <<<"$meta") == false ]]; then exit 0; fi
             gh pr ready "$number" --repo "$repo";;

@@ -457,12 +457,30 @@ class Learning {
         return db.write(generation, () -> {
             var outcome = practice.declareOutcome(problem, generation, request);
             if (outcome.fresh() && request.verdict() == Practice.Verdict.AC && request.sessionId() != null) {
-                closeSessionWithSentRevision(problem, generation, request.sessionId(), request.revisionId(),
-                        request.reflection(), Boolean.TRUE.equals(request.autonomous()),
+                closeSessionWithSentRevision(problem, generation, request.sessionId(), outcome.official().id(),
+                        request.revisionId(), request.reflection(), Boolean.TRUE.equals(request.autonomous()),
                         Boolean.TRUE.equals(request.scheduleReview()));
             }
             return outcome.official();
         });
+    }
+
+    private boolean isOfficialEligibleForOpenSession(UUID sessionId, UUID officialId) {
+        return Boolean.TRUE.equals(db.sql.queryForObject("""
+                SELECT EXISTS(
+                    SELECT 1 FROM practice_session s
+                    JOIN official_result o ON o.id=? AND o.session_id=s.id
+                        AND o.problem_id=s.problem_id AND o.verdict='AC'
+                    WHERE s.id=? AND s.finished_at IS NULL AND s.paused_at IS NULL
+                      AND (s.paused_periods @> o.declared_at) IS NOT TRUE
+                      AND (
+                          (o.declared_at IS NOT NULL AND o.declared_at >= s.started_at
+                              AND o.declared_at <= statement_timestamp())
+                          OR (o.declared_at IS NULL
+                              AND o.submitted_on <= (statement_timestamp() AT TIME ZONE 'UTC')::date)
+                      )
+                )
+                """, Boolean.class, officialId, sessionId));
     }
 
     /**
@@ -470,13 +488,18 @@ class Learning {
      * al juez, reutilizando el cierre normal (revisión de cierre nueva,
      * captura única y, en su caso, limpieza/programación del repaso). Devuelve
      * {@code false} sin efectos si la sesión ya está cerrada, en pausa, es de
-     * otro reto o la revisión enviada no tiene código utilizable. La
-     * transacción es la del llamante ({@code endSession} participa en ella).
+     * otro reto, el oficial no es cronológicamente elegible bajo lock o la
+     * revisión enviada no tiene código utilizable. La transacción es la del
+     * llamante ({@code endSession} participa en ella).
      */
-    private boolean closeSessionWithSentRevision(int problem, UUID generation, UUID sessionId, UUID revisionId,
-                                                 String reflection, boolean autonomous, boolean scheduleReview) {
+    private boolean closeSessionWithSentRevision(int problem, UUID generation, UUID sessionId, UUID officialId,
+                                                 UUID revisionId, String reflection, boolean autonomous,
+                                                 boolean scheduleReview) {
         Session current = lockSession(sessionId);
         if (current.finishedAt() != null || current.pausedAt() != null || current.problemId() != problem) {
+            return false;
+        }
+        if (!isOfficialEligibleForOpenSession(sessionId, officialId)) {
             return false;
         }
         Practice.Revision sent = practice.revision(problem, revisionId);
@@ -498,26 +521,44 @@ class Learning {
     List<UUID> recoverConfirmedAcSessions(UUID generation) {
         return db.write(generation, () -> {
             var candidates = db.sql.query("""
-                    SELECT DISTINCT ON (s.id) s.id AS session_id, o.revision_id AS revision_id
+                    SELECT s.id AS session_id, o.id AS official_id, o.revision_id AS revision_id, r.code AS code
                     FROM practice_session s
                     JOIN official_result o ON o.session_id=s.id AND o.problem_id=s.problem_id AND o.verdict='AC'
+                    JOIN revision r ON r.problem_id=o.problem_id AND r.id=o.revision_id
                     WHERE s.finished_at IS NULL AND s.paused_at IS NULL
+                      AND (s.paused_periods @> o.declared_at) IS NOT TRUE
+                      AND (
+                          (o.declared_at IS NOT NULL AND o.declared_at >= s.started_at
+                              AND o.declared_at <= statement_timestamp())
+                          OR (o.declared_at IS NULL
+                              AND o.submitted_on <= (statement_timestamp() AT TIME ZONE 'UTC')::date)
+                      )
                     ORDER BY s.id, o.declared_at NULLS LAST, o.id
                     """, (row, n) -> new AcCandidate(row.getObject("session_id", UUID.class),
-                    row.getObject("revision_id", UUID.class)));
-            var closed = new ArrayList<UUID>();
+                    row.getObject("official_id", UUID.class), row.getObject("revision_id", UUID.class),
+                    row.getString("code")));
+            var bySession = new java.util.LinkedHashMap<UUID, List<AcCandidate>>();
             for (var candidate : candidates) {
-                Session current = lockSession(candidate.sessionId());
-                if (closeSessionWithSentRevision(current.problemId(), generation, candidate.sessionId(),
-                        candidate.revisionId(), "", false, false)) {
-                    closed.add(candidate.sessionId());
+                if (candidate.code() == null || candidate.code().isBlank()) continue;
+                bySession.computeIfAbsent(candidate.sessionId(), ignored -> new ArrayList<>()).add(candidate);
+            }
+            var closed = new ArrayList<UUID>();
+            for (var entry : bySession.entrySet()) {
+                Session current = lockSession(entry.getKey());
+                if (current.finishedAt() != null || current.pausedAt() != null) continue;
+                for (var candidate : entry.getValue()) {
+                    if (closeSessionWithSentRevision(current.problemId(), generation, candidate.sessionId(),
+                            candidate.officialId(), candidate.revisionId(), "", false, false)) {
+                        closed.add(candidate.sessionId());
+                        break;
+                    }
                 }
             }
             return List.copyOf(closed);
         });
     }
 
-    private record AcCandidate(UUID sessionId, UUID revisionId) {}
+    private record AcCandidate(UUID sessionId, UUID officialId, UUID revisionId, String code) {}
 
     // R-601 (oportunidades-v2 desde fase 6): captura en modo sombra, misma transacción que el cierre.
     // No alimenta pedagogia-v1 ni el dashboard. Sin backfill: solo se invoca tras cerrar
@@ -578,6 +619,7 @@ class Learning {
                 ) candidates
                 JOIN practice_session s ON s.id=?
                 WHERE (s.paused_periods @> candidates.declared_at) IS NOT TRUE
+                  AND (candidates.declared_at IS NULL OR candidates.declared_at >= s.started_at)
                 ORDER BY priority,submitted_on,candidates.id LIMIT 1
                 """, (row, n) -> row.getObject("id", UUID.class), finished.problemId(), revisionId,
                 finished.finishedAt(), finished.finishedAt()

@@ -132,6 +132,36 @@ La práctica y la pista inicial funcionan sin configurar IA. Para probar el tran
 
 En **Ajustes → Tutor y privacidad** se puede configurar una clave temporal de NVIDIA o usar la configuración de arranque del servidor. Guardar una clave no autoriza el envío de código. La clave temporal reside en el proceso del backend y viaja solo como autenticación al destino configurado, no como contexto ni dentro de la copia. Para comprobar alta, retirada y cancelación ante cambio de proveedor usa credenciales sintéticas y un doble. Las pruebas de contrato no acreditan el endpoint alojado, la cuota ni el coste. No cambies de proveedor ni envíes información real para superar una prueba.
 
+### T05 · Intercalaciones del proveedor
+
+PR #126, #125 (F-012, F-016, F-017, INV-10 e INV-14). [Modelo de confirmación](arquitectura.md#t05--confirmación-y-revocación-del-proveedor-125). Desde la raíz, `python3 scripts/tests/t05.py` enumera las permutaciones de reserva, fin SQL, publicación, sustitución, limpieza, captura y devolución de lectura, admisión e intercambio. Cruza fijo/temporal, alta/retirada, commit/rollback de cada operación y presencia/ausencia de limpieza. Excluye órdenes incompatibles con los bloqueos y la exigencia de inactividad. Son **152 064 combinaciones admisibles** del modelo acotado, no ejecuciones JDBC. Los controles negativos introducen por separado la confirmación obsoleta y la comparación con la referencia física; ambos deben detectarse.
+
+Desde `backend/`, con JDK 21, Docker y Testcontainers:
+
+```sh
+./mvnw -B -ntp -Dtest=WorkspaceProviderRevocationTest,ChatProviderTest,TutorTest test
+./mvnw -B -ntp -DfailIfNoTests=true verify
+```
+
+`WorkspaceProviderRevocationTest` arranca PostgreSQL 17 con Flyway y un proveedor HTTP sintético en loopback. `CommitGate` retiene el hilo **después** del commit físico, antes de publicar o limpiar. Los límites de espera detectan bloqueos; los órdenes los fijan barreras, no pausas temporizadas. Para reproducir el RED inicial, ejecutar solo esa clase en `b053c91` (producto `2000e2c` más pruebas): 21 casos, 12 fallos, cero errores. La implementación está en `348b9f0`.
+
+| Orden observado | Oráculo |
+|---|---|
+| B1: commit de `configure` o `remove` de G1 → commit de `delete` o `restore` → soltar primero uno u otro hilo (2 × 2 × 2) | MockMvc: `409 espacio_cambiado`; ni siquiera al limpiar primero cambia la versión fija observada en G2. Antes hubo seis falsos éxitos y dos rotaciones tras rechazo. |
+| B2: `delete` o `restore` → limpieza retenida o sin notificación local (2 × 2) | Renovar permiso y consentir la versión publicada: `QUEUED → DONE`, una consulta de modelos y una petición al modelo fijo, sin la credencial temporal. Antes: cuatro `CANCELED`. |
+| Reserva G1 de alta o retirada → reemplazo con commit o rollback (2 × 2) | La reserva impide una admisión avanzada o escritura competidora en G1. Si gana G2, su consulta y nueva configuración funcionan incluso antes de finalizar G1. Si se revierte la sustitución, se aplica exactamente la versión reservada. |
+| Publicación antes de la sustitución | Otra conexión lee la versión aplicada y `FOR UPDATE NOWAIT` devuelve SQLSTATE `55P03` en la sección de confirmación. Al liberar el bloqueo, el borrado sí puede sustituir el espacio. |
+| Rollback, lecturas y transporte | Fallo diferido de commit con trabajo pendiente, rollback exterior, `rollbackOnly` silencioso, GET antiguo, dos proveedores sobre la misma base y cambio durante `/models`. Ninguna lectura revoca una versión ni se reenvía código al proveedor sustituto. |
+
+El 23-12-2026 se contrastó también con Tomcat y el planificador de Spring en una JVM, PostgreSQL 17.12 desechable y HTTP sintético. Reproducción: registrar las barreras de prioridad máxima en las transacciones de las peticiones seleccionadas (`Db.write` y `Db.replace`), sin modificar resultados JDBC. Retener PUT y borrado, liberar PUT: `409 espacio_cambiado`. Configurar G2 antes de soltar el borrado: `200`, versión conservada. Restaurar una copia vacía reteniendo su limpieza, reactivar `allowAi` y solicitar una pista de nivel 3 para #116 con el `providerVersion` de `/services`: `202 → DONE` antes de liberar la restauración, dos intercambios sin cabecera de credencial y versión estable. Esta sonda externa complementa las pruebas versionadas; `ChatProviderTest` y `TutorTest` usan dobles.
+
+Regresión local con el producto `348b9f0` y las pruebas de `3d3c398`: `verify` contó 556 casos, cero fallos o errores y una omisión (`algora.benchmark` opcional); 27 de ciclo de vida, 3 de transporte y 6 de tutor superados. `npm run build`, runner `python3 -m unittest discover -s runner` (38), `portable.py` (2), `scripts/tests/task.sh` y los dos manifiestos de `scripts/ci` (`debug` y `consolidation`, 4 cada uno) correctos. Los manifiestos privados de #104 se verificaron con `sha256sum --strict -c`: `frozen.sha256` desde el repositorio (35/35) y `verified-27eedf4.sha256` desde la carpeta de evidencias (78/78). Es una comprobación de integridad, no una recertificación del corpus.
+
+T17: dos órdenes, **7/7 en cada uno**. Para cada orden usar dos bases PostgreSQL 17 nuevas (`editor_flow`, `editor_resume`), desactivar la carga de muestras, aplicar `scripts/ci/editor-samples.sql` tras Flyway, conectar Vite al backend desechable y al runner local aislado y verificar que `/workspace` coincide con la generación SQL. Desde `frontend/`, con `RETOLAB_E2E_URL` y `ALGORA_E2E_GENERATION` de cada instancia, ejecutar `npm run test:e2e -- --forbid-only --retries=0` con estos argumentos:
+
+- `editor_flow`: abrir por API una sesión heredada de #117. Ejecutar `tests/confirm-ac.spec.ts` (2) y `tests/flujo-real.spec.ts --grep-invert 'sesión abandonada'` (4) en invocaciones separadas. Invertir el orden en la segunda pasada.
+- `editor_resume`: `tests/flujo-real.spec.ts --grep 'sesión abandonada'` (1). Esta partición necesita #217 sin actividad previa.
+
 ### Contexto y consentimiento del tutor (R-109)
 
 `TutorTest`, `ChatProviderTest` y [`ci-tutor.spec.ts`](../frontend/tests/ci-tutor.spec.ts) cubren distintos niveles del contrato. Comprueba destino y consentimiento por consulta; cambiar código, lenguaje, adjunto o preferencias exige confirmar de nuevo. La ficha y muestras públicas solo se adjuntan si corresponden a la fuente de la consulta. Notas, enunciado privado y objetivo del plan quedan fuera. Comprueba también revocación, respuesta estructurada inválida y rechazo de una propuesta obsoleta. Una respuesta del tutor no altera la revisión sin una acción explícita ni crea evidencia de habilidad.

@@ -10,6 +10,8 @@ import java.net.URI;
 import java.util.UUID;
 import java.util.regex.Pattern;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatusCode;
 import org.springframework.http.MediaType;
@@ -96,10 +98,59 @@ class ApiErrors {
 class LocalApiFilter extends OncePerRequestFilter {
     private static final Pattern SESSION_TRANSITION =
             Pattern.compile("/api/v1/sessions/[0-9a-fA-F-]{36}/(?:pause|resume)");
-    private static final Pattern LOCAL = Pattern.compile("(?:localhost|127\\.0\\.0\\.1)(?::[0-9]{1,5})?");
+    private static final Pattern LOCAL_AUTHORITY =
+            Pattern.compile("^(localhost|127\\.0\\.0\\.1)(?::([1-9][0-9]{0,4}))?$");
     private final ObjectMapper json;
+    private final int configuredApiPort;
+    private final Integer configuredWebPort;
 
-    LocalApiFilter(ObjectMapper json) { this.json = json; }
+    LocalApiFilter(ObjectMapper json) {
+        this(json, 80, (Integer) null);
+    }
+
+    @Autowired
+    LocalApiFilter(ObjectMapper json,
+                   @Value("${server.port:8741}") int configuredApiPort,
+                   @Value("${retolab.web-port:5173}") String webPort) {
+        this(json, configuredApiPort, parsePort(webPort));
+    }
+
+    LocalApiFilter(ObjectMapper json, int configuredApiPort, Integer configuredWebPort) {
+        this.json = json;
+        this.configuredApiPort = configuredApiPort;
+        this.configuredWebPort = configuredWebPort;
+    }
+
+    private static Integer parsePort(String raw) {
+        if (raw == null || raw.isBlank()) return null;
+        try {
+            int port = Integer.parseInt(raw.strip());
+            return (port >= 1 && port <= 65535) ? port : null;
+        } catch (NumberFormatException ignored) {
+            return null;
+        }
+    }
+
+    private static boolean matchesPort(String authority, int... allowedPorts) {
+        if (authority == null) return false;
+        var matcher = LOCAL_AUTHORITY.matcher(authority);
+        if (!matcher.matches()) return false;
+        String portText = matcher.group(2);
+        int port;
+        if (portText == null) {
+            port = 80;
+        } else {
+            try {
+                port = Integer.parseInt(portText);
+            } catch (NumberFormatException ignored) {
+                return false;
+            }
+        }
+        for (int allowed : allowedPorts) {
+            if (allowed > 0 && port == allowed) return true;
+        }
+        return false;
+    }
 
     @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
@@ -108,11 +159,21 @@ class LocalApiFilter extends OncePerRequestFilter {
         response.setHeader("X-Frame-Options", "DENY");
         response.setHeader("Referrer-Policy", "no-referrer");
         response.setHeader("Cache-Control", "no-store");
+        int effectiveApiPort = request.getLocalPort() > 0 ? request.getLocalPort()
+                : (configuredApiPort > 0 ? configuredApiPort : request.getServerPort());
+        boolean uniqueHeaders = java.util.Collections.list(request.getHeaders("Host")).size() == 1
+                && java.util.Collections.list(request.getHeaders("Origin")).size() <= 1
+                && java.util.Collections.list(request.getHeaders("Sec-Fetch-Site")).size() <= 1;
         String host = request.getHeader("Host");
         String origin = request.getHeader("Origin");
-        if (host == null || !LOCAL.matcher(host).matches()
-                || (origin != null && (!origin.startsWith("http://") || !LOCAL.matcher(origin.substring(7)).matches()))
-                || "cross-site".equals(request.getHeader("Sec-Fetch-Site"))) {
+        String fetchSite = request.getHeader("Sec-Fetch-Site");
+        boolean hostOk = uniqueHeaders && matchesPort(host, effectiveApiPort);
+        boolean originOk = origin == null || (origin.startsWith("http://")
+                && matchesPort(origin.substring(7),
+                        configuredWebPort != null ? new int[]{effectiveApiPort, configuredWebPort}
+                                : new int[]{effectiveApiPort}));
+        boolean fetchSiteOk = fetchSite == null || "same-origin".equals(fetchSite) || "none".equals(fetchSite);
+        if (!hostOk || !originOk || !fetchSiteOk) {
             reject(response, new Api(403, "solo_local", "Abre Algora desde su dirección local."));
             return;
         }

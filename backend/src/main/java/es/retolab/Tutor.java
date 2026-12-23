@@ -71,10 +71,8 @@ class Tutor {
             Catalog.Detail detail = catalog.detail(problem);
             boolean local = input.level() < 3 || input.action() == Action.NEXT;
             lockQueue(db);
-            if (!local && provider instanceof ChatProvider chat && chat.transitionPending()) {
-                throw new Api(409, "proveedor_cambiado", "El proveedor del tutor cambió. Revisa el destino y confirma de nuevo.");
-            }
-            AIProvider.Info connection = provider instanceof ChatProvider chat ? chat.info(generation) : provider.info();
+            AIProvider.Info connection = !local && provider instanceof ChatProvider chat
+                    ? chat.forAdmission(generation) : provider.info();
             if (!local && (!connection.configured() || !learning.workspace().preferences().allowAi() || !input.send())) {
                 throw new Api(503, "ia_desactivada", "Elige una pista local o activa y confirma el envío al proveedor en Ajustes.");
             }

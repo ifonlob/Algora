@@ -17,7 +17,6 @@ import java.util.UUID;
 import java.util.concurrent.CancellationException;
 import java.util.function.BooleanSupplier;
 import java.util.stream.Stream;
-import org.springframework.core.Ordered;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
@@ -34,18 +33,13 @@ class ChatProvider implements AIProvider {
         @Override public String toString() { return info.toString(); }
     }
 
-    private static final class PendingTransition {
-        final Connection next;
-        boolean revoked;
-        PendingTransition(Connection next) { this.next = next; }
-    }
-
     private final Db db;
     private final URI serverEndpoint;
     private final RetolabApplication.Settings settings;
     private final Object stateLock = new Object();
     private volatile Connection active;
-    private PendingTransition pending;
+    // Solo reservas en curso. Una operación de G1 no bloquea la cola de G2.
+    private final Map<UUID, Transition> pending = new LinkedHashMap<>();
 
     ChatProvider(RetolabApplication.Settings settings, Db db) {
         this.settings = settings;
@@ -96,41 +90,34 @@ class ChatProvider implements AIProvider {
     }
 
     private static Connection view(Connection current, UUID liveGeneration) {
-        if (current.info().temporary() && liveGeneration != null
-                && current.workspaceGeneration() != null
-                && !liveGeneration.equals(current.workspaceGeneration())) {
+        if (current.info().temporary() && !current.workspaceGeneration().equals(liveGeneration)) {
             return current.fallbackServer();
         }
         return current;
     }
 
     private Connection readCommitted() {
-        for (int attempt = 0; attempt < 3; attempt++) {
+        for (;;) {
             Connection snapshot = active;
             if (!snapshot.info().temporary()) return snapshot;
             UUID liveGeneration = currentWorkspaceGeneration();
             if (active != snapshot) continue;
             return view(snapshot, liveGeneration);
         }
-        Connection snapshot = active;
-        if (!snapshot.info().temporary()) return snapshot;
-        return view(snapshot, currentWorkspaceGeneration());
-    }
-
-    private boolean isGenerationReplaced(Connection connection) {
-        if (!connection.info().temporary() || connection.workspaceGeneration() == null) return false;
-        UUID live = currentWorkspaceGeneration();
-        return live != null && !live.equals(connection.workspaceGeneration());
     }
 
     @Override public Info info() { return readCommitted().info(); }
 
-    Info info(UUID workspaceGeneration) { return view(active, workspaceGeneration).info(); }
-
-    boolean transitionPending() {
+    // El llamante ya ha bloqueado la generación y la cola.
+    Info forAdmission(UUID generation) {
         synchronized (stateLock) {
-            return pending != null;
+            if (pending.containsKey(generation)) throw providerChanged();
+            return view(active, generation).info();
         }
+    }
+
+    private static Api providerChanged() {
+        return new Api(409, "proveedor_cambiado", "La configuración del tutor cambió. Comprueba el proveedor y vuelve a intentarlo.");
     }
 
     Info configure(UUID workspace, Change input) {
@@ -149,91 +136,68 @@ class ChatProvider implements AIProvider {
     }
 
     private Info replaceInWorkspace(UUID workspace, UUID version, Connection next) {
-        var holder = new PendingTransition[1];
-        Info result = db.write(workspace, () -> {
-            holder[0] = replace(workspace, version, next);
-            return next.info();
-        });
-        if (holder[0] != null) {
-            boolean wasRevoked;
+        Objects.requireNonNull(workspace);
+        var transition = new Transition(workspace, next);
+        db.write(workspace, () -> {
+            Tutor.lockQueue(db);
             synchronized (stateLock) {
-                wasRevoked = holder[0].revoked;
+                if (pending.containsKey(workspace) || !view(active, workspace).info().version().equals(version)) {
+                    throw providerChanged();
+                }
+                TransactionSynchronizationManager.registerSynchronization(transition);
+                pending.put(workspace, transition);
             }
-            if (wasRevoked) {
-                throw new Api(409, "espacio_cambiado", "Los datos se han restaurado o borrado. Recarga antes de guardar.");
+            return db.sql.update("""
+                    UPDATE tutoring SET state='CANCELED'
+                    WHERE provider_version=? AND state IN ('QUEUED','RUNNING')
+                    """, version);
+        });
+        // Dentro de una transacción exterior el resultado sigue siendo provisional.
+        // En el límite HTTP ni siquiera un rollbackOnly silencioso puede devolver 200.
+        if (!transition.applied && !TransactionSynchronizationManager.isActualTransactionActive()) {
+            throw providerChanged();
+        }
+        return next.info();
+    }
+
+    private final class Transition implements TransactionSynchronization {
+        private final UUID workspace;
+        private final Connection next;
+        private boolean applied;
+
+        Transition(UUID workspace, Connection next) {
+            this.workspace = workspace;
+            this.next = next;
+        }
+
+        @Override public void afterCommit() {
+            // El primer COMMIT ya liberó workspace. Revalidar y publicar en
+            // la misma sección protegida; afterCommit propaga el 409 al PUT/DELETE.
+            db.withCommittedWorkspace(workspace, () -> {
+                synchronized (stateLock) {
+                    if (!pending.remove(workspace, this)) {
+                        throw new Api(409, "espacio_cambiado", "Los datos se han restaurado o borrado. Recarga antes de guardar.");
+                    }
+                    active = next;
+                    applied = true;
+                }
+            });
+        }
+
+        @Override public void afterCompletion(int status) {
+            synchronized (stateLock) {
+                pending.remove(workspace, this);
             }
         }
-        return result;
     }
 
     void revokeTemporary(UUID replacedGeneration) {
         synchronized (stateLock) {
-            if (pending != null && pending.next.info().temporary()
-                    && matchesGeneration(pending.next.workspaceGeneration(), replacedGeneration)) {
-                pending.revoked = true;
-            }
-            Connection current = active;
-            if (current.info().temporary() && matchesGeneration(current.workspaceGeneration(), replacedGeneration)) {
-                active = current.fallbackServer();
+            pending.remove(replacedGeneration);
+            if (replacedGeneration.equals(active.workspaceGeneration())) {
+                active = active.fallbackServer();
             }
         }
-    }
-
-    private static boolean matchesGeneration(UUID connectionGeneration, UUID replacedGeneration) {
-        return replacedGeneration == null || connectionGeneration == null
-                || replacedGeneration.equals(connectionGeneration);
-    }
-
-    private PendingTransition replace(UUID workspace, UUID version, Connection next) {
-        Tutor.lockQueue(db);
-        boolean syncActive = TransactionSynchronizationManager.isSynchronizationActive();
-        PendingTransition token = syncActive ? new PendingTransition(next) : null;
-        synchronized (stateLock) {
-            Connection current = view(active, workspace);
-            if (pending != null || !current.info().version().equals(version)) {
-                throw new Api(409, "proveedor_cambiado", "La configuración del tutor cambió. Comprueba el proveedor y vuelve a intentarlo.");
-            }
-            if (syncActive) pending = token;
-        }
-        try {
-            db.sql.update("""
-                    UPDATE tutoring SET state='CANCELED'
-                    WHERE provider_version=? AND state IN ('QUEUED','RUNNING')
-                    """, version);
-        } catch (RuntimeException error) {
-            if (syncActive) {
-                synchronized (stateLock) {
-                    if (pending == token) pending = null;
-                }
-            }
-            throw error;
-        }
-        if (syncActive) {
-            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-                @Override
-                public int getOrder() {
-                    return Ordered.HIGHEST_PRECEDENCE;
-                }
-
-                @Override
-                public void afterCompletion(int status) {
-                    synchronized (stateLock) {
-                        if (pending != token) return;
-                        if (status == STATUS_COMMITTED) {
-                            active = token.revoked
-                                    ? (next.fallbackServer() != null ? next.fallbackServer() : serverConnection())
-                                    : next;
-                        }
-                        pending = null;
-                    }
-                }
-            });
-        } else {
-            synchronized (stateLock) {
-                active = next;
-            }
-        }
-        return token;
     }
 
     @Override
@@ -243,7 +207,7 @@ class ChatProvider implements AIProvider {
         Info info = connection.info();
         if (!info.version().equals(version)) throw new CancellationException();
         if (!info.configured()) throw new IOException("Proveedor no configurado");
-        BooleanSupplier obsolete = () -> active != connection || isGenerationReplaced(connection) || canceled.getAsBoolean();
+        BooleanSupplier obsolete = () -> readCommitted() != connection || canceled.getAsBoolean();
         var models = exchange(connection, "/models", null, 7, obsolete).path("data");
         boolean available = false;
         for (JsonNode model : models) if (info.model().equals(model.path("id").asText())) available = true;

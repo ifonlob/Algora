@@ -104,7 +104,7 @@ public class solution {
   await page.getByRole('dialog').getByLabel(/Puedo volver a explicar/).check();
   await page.getByRole('dialog').getByLabel(/Confirmo que revisé el veredicto/).check();
   const response = page.waitForResponse(r => r.url().endsWith('/confirm') && r.request().method() === 'POST');
-  await page.getByRole('dialog').getByRole('button', { name: 'Confirmar AC', exact: true }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Sí, registrar AC de hoy' }).click();
   const confirm = await response;
   const payload = confirm.request().postDataJSON();
   expect(payload).toMatchObject({ attested: true, sessionId: a.id, verdict: 'AC', close: true, autonomous: true, scheduleReview: false });

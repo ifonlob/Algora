@@ -72,7 +72,7 @@ test('confirmar AC tras preparar el envío sin sesión: re-vincula, cierra y cap
   await page.getByRole('dialog').getByLabel(/Reflexión \(opcional\)/).fill('Reflexión sintética del AC confirmado.');
   await page.getByRole('dialog').getByLabel(/Confirmo que revisé el veredicto/).check();
   const response = page.waitForResponse(r => r.url().endsWith('/confirm') && r.request().method() === 'POST');
-  await page.getByRole('dialog').getByRole('button', { name: 'Confirmar AC', exact: true }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Sí, registrar AC de hoy' }).click();
   const confirmResponse = await response;
   const payload = confirmResponse.request().postDataJSON();
   expect(payload).toMatchObject({

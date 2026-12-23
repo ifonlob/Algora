@@ -27,6 +27,7 @@ import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.transaction.TransactionSystemException;
+import org.springframework.transaction.support.TransactionCallback;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -58,6 +59,8 @@ class WorkspaceProviderRevocationTest {
     private Backup backup;
     private final AtomicInteger calls = new AtomicInteger();
     private final AtomicInteger completionsCalls = new AtomicInteger();
+    private final AtomicBoolean sentCredential = new AtomicBoolean();
+    private final AtomicReference<String> requestedModel = new AtomicReference<>();
     private final AtomicReference<String> servedModel = new AtomicReference<>("old-temp");
     private final AtomicReference<Runnable> onModelsRequest = new AtomicReference<>(() -> {});
 
@@ -88,6 +91,7 @@ class WorkspaceProviderRevocationTest {
         onModelsRequest.set(() -> {});
         aiServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         aiServer.createContext("/v1/models", exchange -> {
+            if (exchange.getRequestHeaders().containsKey("Authorization")) sentCredential.set(true);
             calls.incrementAndGet();
             onModelsRequest.get().run();
             try (exchange) {
@@ -97,6 +101,8 @@ class WorkspaceProviderRevocationTest {
             }
         });
         aiServer.createContext("/v1/chat/completions", exchange -> {
+            if (exchange.getRequestHeaders().containsKey("Authorization")) sentCredential.set(true);
+            requestedModel.set(db.json.readTree(exchange.getRequestBody()).path("model").asText());
             calls.incrementAndGet();
             completionsCalls.incrementAndGet();
             try (exchange) {
@@ -232,14 +238,19 @@ class WorkspaceProviderRevocationTest {
         };
         var chat = new ChatProvider(localSettings(), gated);
         var replacing = new Backup(db, learning, chat);
+        MockMvc api = MockMvcBuilders.standaloneSetup(new WorkspaceApi(null, null, null, null, null,
+                null, null, null, chat, null, null, null, null, null, null, null))
+                .setControllerAdvice(new ApiErrors()).build();
         var before = chat.configure(g1, new ChatProvider.Change(chat.info().version(),
                 ChatProvider.Source.SERVER, "old-temp", "clave-1"));
         try (var changes = Executors.newSingleThreadExecutor(r -> new Thread(r, "change-t05"));
              var replacements = Executors.newSingleThreadExecutor()) {
             try {
-                var change = changes.submit(() -> remove ? chat.remove(g1, before.version()) :
-                        chat.configure(g1, new ChatProvider.Change(before.version(),
-                                ChatProvider.Source.SERVER, "pending-temp", "clave-2")));
+                var request = remove ? delete("/api/v1/tutor/provider").param("version", before.version().toString())
+                        : put("/api/v1/tutor/provider").contentType("application/json").content("""
+                            {"version":"%s","source":"SERVER","model":"pending-temp","apiKey":"clave-2"}
+                            """.formatted(before.version()));
+                var change = changes.submit(() -> api.perform(request.header(Api.WORKSPACE, g1)));
                 changeGate.awaitCommit();
                 var replacement = replacements.submit(() -> db.transaction(() -> {
                     cleanupGate.install();
@@ -254,11 +265,8 @@ class WorkspaceProviderRevocationTest {
                     replacement.get(10, TimeUnit.SECONDS);
                 }
                 changeGate.open();
-                assertThatThrownBy(() -> change.get(10, TimeUnit.SECONDS))
-                        .cause().isInstanceOfSatisfying(Api.class, e -> {
-                            assertThat(e.status).isEqualTo(409);
-                            assertThat(e.code).isEqualTo("espacio_cambiado");
-                        });
+                change.get(10, TimeUnit.SECONDS).andExpect(status().isConflict())
+                        .andExpect(jsonPath("$.code").value("espacio_cambiado"));
                 cleanupGate.open();
                 replacement.get(10, TimeUnit.SECONDS);
                 assertThat(chat.info()).isEqualTo(fixed);
@@ -301,11 +309,132 @@ class WorkspaceProviderRevocationTest {
                 assertThat(tutor.get(job.id()).state()).isEqualTo("DONE");
                 assertThat(calls.get()).isEqualTo(2);
                 assertThat(completionsCalls.get()).isOne();
+                assertThat(requestedModel.get()).isEqualTo(fixed.model());
+                assertThat(sentCredential.get()).isFalse();
                 cleanup.open();
                 replaced.get(10, TimeUnit.SECONDS);
                 assertThat(provider.info()).isEqualTo(fixed);
             } finally {
                 cleanup.open();
+            }
+        }
+    }
+
+    @Test
+    void rollbackOnlyCannotReturnAnUnpublishedVersion() {
+        var tx = new TransactionTemplate(new DataSourceTransactionManager(jdbc.getDataSource())) {
+            @Override public <T> T execute(TransactionCallback<T> action) {
+                return super.execute(status -> {
+                    T result = action.doInTransaction(status);
+                    status.setRollbackOnly(); // Spring puede devolver result sin lanzar una excepción.
+                    return result;
+                });
+            }
+        };
+        var chat = new ChatProvider(localSettings(), new Db(jdbc, db.json, tx));
+        var fixed = chat.info();
+        assertThatThrownBy(() -> chat.configure(currentGeneration(), new ChatProvider.Change(
+                fixed.version(), ChatProvider.Source.SERVER, "discarded", "clave-1")))
+                .isInstanceOfSatisfying(Api.class, e -> assertThat(e.status).isEqualTo(409));
+        assertThat(chat.info()).isEqualTo(fixed);
+    }
+
+    @Test
+    void confirmationHoldsWorkspaceLockUntilVersionIsEffective() throws Exception {
+        var ds = jdbc.getDataSource();
+        var published = new CountDownLatch(1);
+        var checked = new CountDownLatch(1);
+        var guarded = new Db(jdbc, db.json, new TransactionTemplate(new DataSourceTransactionManager(ds))) {
+            @Override void withCommittedWorkspace(UUID generation, Runnable publish) {
+                super.withCommittedWorkspace(generation, () -> {
+                    publish.run();
+                    published.countDown();
+                    try {
+                        assertThat(checked.await(10, TimeUnit.SECONDS)).isTrue();
+                    } catch (InterruptedException error) {
+                        Thread.currentThread().interrupt();
+                        throw new AssertionError(error);
+                    }
+                });
+            }
+        };
+        var chat = new ChatProvider(localSettings(), guarded);
+        var g1 = currentGeneration();
+        var initial = chat.info();
+        try (var executor = Executors.newSingleThreadExecutor()) {
+            var change = executor.submit(() -> chat.configure(g1, new ChatProvider.Change(initial.version(),
+                    ChatProvider.Source.SERVER, "confirmado", "clave-1")));
+            AIProvider.Info effective;
+            try {
+                assertThat(published.await(10, TimeUnit.SECONDS)).isTrue();
+                effective = chat.info();
+                assertThat(effective.model()).isEqualTo("confirmado");
+                assertThatThrownBy(() -> jdbc.queryForObject("SELECT generation FROM workspace FOR UPDATE NOWAIT", UUID.class))
+                        .rootCause().isInstanceOfSatisfying(java.sql.SQLException.class,
+                                e -> assertThat(e.getSQLState()).isEqualTo("55P03"));
+            } finally {
+                checked.countDown();
+            }
+            assertThat(change.get(10, TimeUnit.SECONDS)).isEqualTo(effective);
+            new Backup(db, learning, chat).delete(g1, "BORRAR");
+            assertThat(chat.info().temporary()).isFalse();
+        }
+    }
+
+    @ParameterizedTest(name = "Reserva G1, sustitución confirmada={0}, remove={1}")
+    @CsvSource({"false,false", "false,true", "true,false", "true,true"})
+    void pendingChangeOnlyExcludesOtherAdmissionsAndWritersOfItsGeneration(
+            boolean commitReplacement, boolean remove) throws Exception {
+        var g1 = currentGeneration();
+        seedProblem(701005);
+        enableAi(g1);
+        var old = provider.configure(g1, new ChatProvider.Change(provider.info().version(),
+                ChatProvider.Source.SERVER, "old-temp", "clave-1"));
+        var gate = new CommitGate();
+        try (var executor = Executors.newSingleThreadExecutor()) {
+            try {
+                var change = executor.submit(() -> db.transaction(() -> {
+                    gate.install();
+                    return remove ? provider.remove(g1, old.version()) : provider.configure(g1,
+                            new ChatProvider.Change(old.version(), ChatProvider.Source.SERVER, "nuevo", "clave-2"));
+                }));
+                gate.awaitCommit();
+                assertThat(provider.info()).isEqualTo(old);
+                var tutor = newTutor();
+                assertThatThrownBy(() -> provider.remove(g1, old.version()))
+                        .isInstanceOfSatisfying(Api.class, e -> assertThat(e.code).isEqualTo("proveedor_cambiado"));
+                assertThatThrownBy(() -> tutor.ask(701005, g1, new Tutor.Ask(Tutor.Action.HINT, 3, "pista",
+                        "// code", null, null, true, false, Language.JAVA, old.version())))
+                        .isInstanceOfSatisfying(Api.class, e -> assertThat(e.code).isEqualTo("proveedor_cambiado"));
+                var tx = new TransactionTemplate(new DataSourceTransactionManager(jdbc.getDataSource()));
+                tx.executeWithoutResult(status -> {
+                    new Backup(db, learning).delete(g1, "BORRAR"); // otra instancia, sin limpieza
+                    if (!commitReplacement) status.setRollbackOnly();
+                });
+                if (commitReplacement) {
+                    var g2 = currentGeneration();
+                    enableAi(g2);
+                    var fixed = provider.info();
+                    servedModel.set("server-base");
+                    var job = tutor.ask(701005, g2, new Tutor.Ask(Tutor.Action.HINT, 3, "pista",
+                            "// code", null, null, true, false, Language.JAVA, fixed.version()));
+                    tutor.work();
+                    assertThat(tutor.get(job.id()).state()).isEqualTo("DONE");
+                    var newer = provider.configure(g2, new ChatProvider.Change(fixed.version(),
+                            ChatProvider.Source.SERVER, "g2", "clave-3"));
+                    gate.open();
+                    assertThatThrownBy(() -> change.get(10, TimeUnit.SECONDS))
+                            .cause().isInstanceOfSatisfying(Api.class, e -> assertThat(e.code).isEqualTo("espacio_cambiado"));
+                    assertThat(provider.info()).isEqualTo(newer);
+                } else {
+                    gate.open();
+                    var applied = change.get(10, TimeUnit.SECONDS);
+                    assertThat(provider.info()).isEqualTo(applied);
+                    assertThat(applied.temporary()).isEqualTo(!remove);
+                    assertThat(applied.version()).isNotEqualTo(old.version());
+                }
+            } finally {
+                gate.open();
             }
         }
     }
@@ -406,29 +535,11 @@ class WorkspaceProviderRevocationTest {
         var exported = backup.export();
         var oldTemp = provider.configure(oldGen,
                 new ChatProvider.Change(provider.info().version(), ChatProvider.Source.SERVER, "old-temp", "clave-vieja"));
-        var enteredAfterCommit = new CountDownLatch(1);
-        var releaseAfterCommit = new CountDownLatch(1);
-        var stalled = new AtomicBoolean(false);
+        var cleanup = new CommitGate();
         var executor = Executors.newFixedThreadPool(2);
         try {
             var replaceFuture = executor.submit(() -> db.transaction(() -> {
-                TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-                    @Override
-                    public int getOrder() {
-                        return Ordered.HIGHEST_PRECEDENCE;
-                    }
-
-                    @Override
-                    public void afterCommit() {
-                        stalled.set(true);
-                        enteredAfterCommit.countDown();
-                        try {
-                            releaseAfterCommit.await(10, TimeUnit.SECONDS);
-                        } catch (InterruptedException e) {
-                            Thread.currentThread().interrupt();
-                        }
-                    }
-                });
+                cleanup.install();
                 if (restoreMode) {
                     var empty = backup.delete(oldGen, "BORRAR");
                     return backup.restore(empty.generation(), exported);
@@ -436,8 +547,7 @@ class WorkspaceProviderRevocationTest {
                 return backup.delete(oldGen, "BORRAR");
             }));
 
-            assertThat(enteredAfterCommit.await(10, TimeUnit.SECONDS)).isTrue();
-            assertThat(stalled.get()).isTrue();
+            cleanup.awaitCommit();
             UUID newGen = currentGeneration();
             assertThat(newGen).isNotEqualTo(oldGen);
 
@@ -456,14 +566,14 @@ class WorkspaceProviderRevocationTest {
             // Configurar un temporal NUEVO en la generación nueva antes de soltar la limpieza vieja.
             var newTemp = provider.configure(newGen,
                     new ChatProvider.Change(provider.info().version(), ChatProvider.Source.SERVER, "new-temp", "clave-nueva"));
-            releaseAfterCommit.countDown();
+            cleanup.open();
             replaceFuture.get(15, TimeUnit.SECONDS);
 
             assertThat(provider.info().temporary()).isTrue();
             assertThat(provider.info().version()).isEqualTo(newTemp.version());
             assertThat(provider.info().model()).isEqualTo("new-temp");
         } finally {
-            releaseAfterCommit.countDown();
+            cleanup.open();
             executor.shutdownNow();
         }
     }

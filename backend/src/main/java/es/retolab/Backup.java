@@ -7,6 +7,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionSynchronization;
@@ -14,11 +17,24 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 
 @Service
 class Backup {
+    private static final Logger LOG = LoggerFactory.getLogger(Backup.class);
     private static final List<String> TABLES = List.of("problem", "problem_source", "test_case", "draft", "revision",
             "study", "classification_change", "execution", "execution_case", "official_result", "tutoring", "practice_session",
-            "learning_observation", "adaptive_decision", "adaptive_choice", "elo_anchor");
-    private static final List<String> PERSONAL = List.of("elo_anchor", "adaptive_choice", "adaptive_decision", "learning_observation", "tutoring", "official_result", "execution_case", "execution",
+            "learning_observation", "adaptive_decision", "adaptive_choice", "elo_anchor", "judge_link");
+    private static final List<String> PERSONAL = List.of("judge_link", "elo_anchor", "adaptive_choice", "adaptive_decision",
+            "learning_observation", "tutoring", "official_result", "execution_case", "execution",
             "practice_session", "classification_change", "revision", "study", "draft");
+    private static final Set<String> JUDGE_LINK_ALLOWED_FIELDS = Set.of(
+            "official_result_id", "judge", "remote_id", "account_id", "problem_id", "revision_id",
+            "language", "channel", "remote_evidence", "binding", "verdict_raw", "verdict",
+            "execution_ms", "memory_kib", "ranking", "remote_submitted_at", "observed_at", "imported_history");
+    private static final Set<String> JUDGE_LINK_VERDICTS_RAW = Set.of(
+            "AC", "PE", "WA", "CE", "RTE", "TL", "ML", "OL", "RF", "IR");
+    private static final Set<String> JUDGE_LINK_VERDICTS = Set.of(
+            "AC", "WA", "PE", "CE", "RTE", "TLE", "MLE", "RF", "OTRO");
+    private static final Set<String> JUDGE_LINK_METRIC_VERDICTS = Set.of("AC", "PE", "WA");
+    private static final java.util.regex.Pattern CANONICAL_JUDGE_ID =
+            java.util.regex.Pattern.compile("^[1-9][0-9]{0,15}$");
     private static final String PROBLEM_COLUMNS =
             "id,title,discovered_at,stats,pedagogy,reviewed_source,starter,checked_at,personal_only,catalog_topics";
     private static final String FORMAT = "retolab-workspace";
@@ -27,21 +43,38 @@ class Backup {
     private final Db db;
     private final Learning learning;
     private final ChatProvider chatProvider;
+    private final List<WorkspaceResetHook> resetHooks;
 
     Backup(Db db, Learning learning) {
-        this(db, learning, null);
+        this(db, learning, null, List.of());
     }
 
-    @Autowired
     Backup(Db db, Learning learning, ChatProvider chatProvider) {
+        this(db, learning, chatProvider, List.of());
+    }
+
+    Backup(Db db, Learning learning, ChatProvider chatProvider, List<WorkspaceResetHook> resetHooks) {
         this.db = db;
         this.learning = learning;
         this.chatProvider = chatProvider;
+        this.resetHooks = resetHooks == null ? List.of() : List.copyOf(resetHooks);
+    }
+
+    @Autowired
+    Backup(Db db, Learning learning, ChatProvider chatProvider, ObjectProvider<WorkspaceResetHook> resetHooks) {
+        this(db, learning, chatProvider, resetHooks == null ? List.of() : resetHooks.orderedStream().toList());
     }
 
     private void scheduleVolatileCleanup(UUID previousGeneration) {
         Runnable cleanup = () -> {
             if (chatProvider != null) chatProvider.revokeTemporary(previousGeneration);
+            for (WorkspaceResetHook hook : resetHooks) {
+                try {
+                    hook.onWorkspaceReplaced(previousGeneration);
+                } catch (RuntimeException e) {
+                    LOG.warn("Error en hook de reinicio de espacio ({})", e.getClass().getSimpleName());
+                }
+            }
         };
         if (TransactionSynchronizationManager.isSynchronizationActive()) {
             TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
@@ -58,7 +91,7 @@ class Backup {
     ObjectNode export() {
         return db.transaction(() -> {
             db.sql.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
-            int version = hasRows("elo_anchor") ? 5 : hasRows("adaptive_decision") ? 4 : 3;
+            int version = hasRows("judge_link") ? 6 : hasRows("elo_anchor") ? 5 : hasRows("adaptive_decision") ? 4 : 3;
             var backup = db.json.createObjectNode().put("format", FORMAT).put("version", version)
                     .put("exportedAt", OffsetDateTime.now().toString());
             backup.set("settings", db.json.valueToTree(learning.workspace().preferences()));
@@ -70,6 +103,7 @@ class Backup {
                     case "tutoring" -> "to_jsonb(row) - 'provider_version'";
                     case "official_result" -> "CASE WHEN row.close_fingerprint_v1 IS NULL "
                             + "THEN to_jsonb(row) - 'close_fingerprint_v1' ELSE to_jsonb(row) END";
+                    case "judge_link" -> "to_jsonb(row) - 'imported_history'";
                     default -> "to_jsonb(row)";
                 };
                 String agg = table.equals("learning_observation")
@@ -102,14 +136,14 @@ class Backup {
     Learning.Workspace restore(UUID generation, JsonNode backup) {
         JsonNode rows = backup.path("tables");
         if (!backup.path("version").isIntegralNumber()) {
-            throw Api.invalid("Selecciona una copia de Algora (formatos 2–5) o de RetoLab (formato 1).");
+            throw Api.invalid("Selecciona una copia de Algora (formatos 2–6) o de RetoLab (formato 1).");
         }
         int version = backup.path("version").asInt(-1);
         long expectedTables = TABLES.stream().filter(table -> includes(version, table)).count();
-        if (!FORMAT.equals(backup.path("format").asText()) || (version < 1 || version > 5)
+        if (!FORMAT.equals(backup.path("format").asText()) || (version < 1 || version > 6)
                 || !rows.isObject() || rows.size() != expectedTables
                 || TABLES.stream().anyMatch(t -> includes(version, t) && !rows.has(t))) {
-            throw Api.invalid("Selecciona una copia de Algora (formatos 2–5) o de RetoLab (formato 1).");
+            throw Api.invalid("Selecciona una copia de Algora (formatos 2–6) o de RetoLab (formato 1).");
         }
         for (String table : TABLES) {
             if (!includes(version, table)) continue;
@@ -165,6 +199,8 @@ class Backup {
             boolean onlyShownDecisions = PERSONAL.stream()
                     .filter(table -> !"adaptive_decision".equals(table))
                     .noneMatch(this::hasRows)
+                    && !hasRows("judge_profile")
+                    && !hasRows("judge_intent")
                     && !Boolean.TRUE.equals(db.sql.queryForObject(
                         "SELECT EXISTS(SELECT 1 FROM adaptive_decision "
                                 + "WHERE COALESCE(model_versions->>'capture','') <> ?)",
@@ -175,6 +211,10 @@ class Backup {
                         "SELECT EXISTS(SELECT 1 FROM test_case WHERE origin<>'PUBLIC')", Boolean.class))) {
                 throw Api.conflict("La restauración requiere un espacio sin datos personales. Exporta el trabajo actual antes de vaciarlo.");
             }
+            db.sql.update("DELETE FROM judge_intent_event");
+            db.sql.update("DELETE FROM judge_intent");
+            db.sql.update("DELETE FROM judge_profile");
+            db.sql.update("DELETE FROM judge_link");
             db.sql.update("DELETE FROM adaptive_decision WHERE model_versions->>'capture' = ?",
                     AdaptiveDecisions.CAPTURE_SHOWN);
             // Conserva una única instantánea coherente, incluidos los tests históricos y sus referencias.
@@ -183,13 +223,30 @@ class Backup {
             db.sql.update("DELETE FROM problem");
             for (String table : TABLES) {
                 if (!includes(version, table)) continue;
-                String columns = table.equals("problem") ? "(" + PROBLEM_COLUMNS + ")" : "";
-                String selection = table.equals("problem") ? PROBLEM_COLUMNS : "record.*";
                 try {
-                    db.sql.update("INSERT INTO " + table + columns + " SELECT " + selection
-                            + " FROM jsonb_populate_recordset(NULL::" + table + ", ?::jsonb) record", db.encode(rows.get(table)));
+                    if (table.equals("judge_link")) {
+                        db.sql.update("""
+                                INSERT INTO judge_link(official_result_id,judge,remote_id,account_id,problem_id,
+                                    revision_id,language,channel,remote_evidence,binding,verdict_raw,verdict,
+                                    execution_ms,memory_kib,ranking,remote_submitted_at,observed_at,imported_history)
+                                SELECT record.official_result_id,record.judge,record.remote_id,record.account_id,
+                                    record.problem_id,record.revision_id,record.language,record.channel,
+                                    record.remote_evidence,record.binding,record.verdict_raw,record.verdict,
+                                    record.execution_ms,record.memory_kib,record.ranking,record.remote_submitted_at,
+                                    record.observed_at,true
+                                FROM jsonb_populate_recordset(NULL::judge_link, ?::jsonb) record
+                                """, db.encode(rows.get(table)));
+                    } else {
+                        String columns = table.equals("problem") ? "(" + PROBLEM_COLUMNS + ")" : "";
+                        String selection = table.equals("problem") ? PROBLEM_COLUMNS : "record.*";
+                        db.sql.update("INSERT INTO " + table + columns + " SELECT " + selection
+                                + " FROM jsonb_populate_recordset(NULL::" + table + ", ?::jsonb) record", db.encode(rows.get(table)));
+                    }
                 } catch (org.springframework.dao.DataIntegrityViolationException invalid) {
                     // PostgreSQL valida los multirrangos y la unicidad entre filas.
+                    if (table.equals("judge_link")) {
+                        throw Api.invalid("La copia contiene enlaces oficiales del juez no válidos.");
+                    }
                     if (!table.equals("practice_session")) throw invalid;
                     throw Api.invalid("La copia contiene sesiones o intervalos de pausa no válidos.");
                 }
@@ -257,6 +314,9 @@ class Backup {
             requireIdle();
             Tutor.lockQueue(db);
             UUID previousGeneration = db.sql.queryForObject("SELECT generation FROM workspace", UUID.class);
+            db.sql.update("DELETE FROM judge_intent_event");
+            db.sql.update("DELETE FROM judge_intent");
+            db.sql.update("DELETE FROM judge_profile");
             PERSONAL.forEach(table -> db.sql.update("DELETE FROM " + table));
             db.sql.update("DELETE FROM bkt_shadow_snapshot");
             db.sql.update("DELETE FROM elo_shadow_snapshot");
@@ -272,6 +332,7 @@ class Backup {
 
     private static boolean includes(int version, String table) {
         return switch (table) {
+            case "judge_link" -> version >= 6;
             case "elo_anchor" -> version >= 5;
             case "adaptive_decision", "adaptive_choice" -> version >= 4;
             case "learning_observation" -> version >= 3;
@@ -333,6 +394,12 @@ class Backup {
         });
         var clientOperations = new java.util.HashSet<String>();
         rows.path("official_result").forEach(r -> {
+            if (r.has("provenance") && !r.path("provenance").isNull()) {
+                JsonNode prov = r.path("provenance");
+                if (!prov.isTextual() || !"DECLARADO".equals(prov.asText())) {
+                    throw invalid.get();
+                }
+            }
             JsonNode operation = r.path("client_operation_id");
             if (!operation.isMissingNode() && !operation.isNull() && !operation.asText().isBlank()
                     && !clientOperations.add(r.path("problem_id").asText() + "|" + operation.asText())) {
@@ -608,11 +675,136 @@ class Backup {
                 }
             });
         }
+        if (version >= 6) {
+            validateJudgeLinks(rows.path("judge_link"), officialsById, revisionsById, invalid);
+        }
     }
 
+    private static void validateJudgeLinks(JsonNode links, Map<String, JsonNode> officialsById,
+                                           Map<String, JsonNode> revisionsById,
+                                           java.util.function.Supplier<Api> invalid) {
+        var seenOfficial = new java.util.HashSet<String>();
+        var seenRemote = new java.util.HashSet<String>();
+        for (JsonNode r : links) {
+            var fieldNames = r.fieldNames();
+            while (fieldNames.hasNext()) {
+                if (!JUDGE_LINK_ALLOWED_FIELDS.contains(fieldNames.next())) {
+                    throw invalid.get();
+                }
+            }
+            if (r.has("imported_history") && !r.path("imported_history").isNull()
+                    && !r.path("imported_history").isBoolean()) {
+                throw invalid.get();
+            }
+            String officialId = requireUuidField(r, "official_result_id", invalid);
+            if (!seenOfficial.add(officialId)) throw invalid.get();
+            JsonNode official = officialsById.get(officialId);
+            if (official == null) throw invalid.get();
+
+            JsonNode problemNode = r.path("problem_id");
+            if (!problemNode.isIntegralNumber() || !problemNode.canConvertToInt()) throw invalid.get();
+            int problemId = problemNode.asInt(-1);
+            String revisionId = requireUuidField(r, "revision_id", invalid);
+            if (official.path("problem_id").asInt(-2) != problemId
+                    || !revisionId.equals(official.path("revision_id").asText())) {
+                throw invalid.get();
+            }
+            String language = requireTextField(r, "language", invalid);
+            if (!SUPPORTED_LANGUAGES.contains(language)) throw invalid.get();
+            JsonNode rev = revisionsById.get(revisionId);
+            if (rev == null || rev.path("problem_id").asInt(-2) != problemId
+                    || (present(rev, "language") && !language.equals(rev.path("language").asText()))) {
+                throw invalid.get();
+            }
+            String judge = requireTextField(r, "judge", invalid);
+            if (!JudgeSubmissions.JUDGE.equals(judge)) throw invalid.get();
+            String remoteId = requireTextField(r, "remote_id", invalid);
+            if (!CANONICAL_JUDGE_ID.matcher(remoteId).matches()
+                    || !seenRemote.add(judge + "|" + remoteId)) {
+                throw invalid.get();
+            }
+            if (present(r, "account_id")) {
+                JsonNode account = r.path("account_id");
+                if (!account.isTextual() || !CANONICAL_JUDGE_ID.matcher(account.asText()).matches()) {
+                    throw invalid.get();
+                }
+            }
+            String binding = requireTextField(r, "binding", invalid);
+            if (!"DECLARADO".equals(binding)) throw invalid.get();
+            String channel = requireTextField(r, "channel", invalid);
+            if (!JudgeSubmissions.CHANNELS.contains(channel)) throw invalid.get();
+            String evidence = requireTextField(r, "remote_evidence", invalid);
+            if (!JudgeSubmissions.LINK_EVIDENCES.contains(evidence)) throw invalid.get();
+
+            String verdictRaw = null;
+            if (present(r, "verdict_raw")) {
+                verdictRaw = requireTextField(r, "verdict_raw", invalid);
+                if (!JUDGE_LINK_VERDICTS_RAW.contains(verdictRaw)) throw invalid.get();
+            }
+            String verdict = null;
+            if (present(r, "verdict")) {
+                verdict = requireTextField(r, "verdict", invalid);
+                if (!JUDGE_LINK_VERDICTS.contains(verdict)) throw invalid.get();
+            }
+            if ("WS_CONTRASTED".equals(evidence) && (verdictRaw == null || verdict == null)) {
+                throw invalid.get();
+            }
+            boolean hasExecMs = present(r, "execution_ms");
+            if (hasExecMs && (!r.path("execution_ms").isIntegralNumber()
+                    || !r.path("execution_ms").canConvertToInt()
+                    || r.path("execution_ms").asInt(-1) < 0)) {
+                throw invalid.get();
+            }
+            boolean hasMem = present(r, "memory_kib");
+            if (hasMem && (!r.path("memory_kib").isIntegralNumber()
+                    || !r.path("memory_kib").canConvertToInt()
+                    || r.path("memory_kib").asInt(-1) < 0)) {
+                throw invalid.get();
+            }
+            if ((hasExecMs || hasMem) && (verdict == null || !JUDGE_LINK_METRIC_VERDICTS.contains(verdict))) {
+                throw invalid.get();
+            }
+            if (present(r, "ranking")) {
+                if (!r.path("ranking").isIntegralNumber()
+                        || !r.path("ranking").canConvertToInt()
+                        || r.path("ranking").asInt(0) < 1
+                        || !"AC".equals(verdict)) {
+                    throw invalid.get();
+                }
+            }
+            if (present(r, "remote_submitted_at")) {
+                parseIsoTimestamp(r.path("remote_submitted_at"), invalid);
+            }
+            parseIsoTimestamp(r.path("observed_at"), invalid);
+        }
+    }
+
+    private static String requireUuidField(JsonNode row, String field, java.util.function.Supplier<Api> invalid) {
+        String text = requireTextField(row, field, invalid);
+        try {
+            return UUID.fromString(text).toString();
+        } catch (IllegalArgumentException e) {
+            throw invalid.get();
+        }
+    }
+
+    private static String requireTextField(JsonNode row, String field, java.util.function.Supplier<Api> invalid) {
+        JsonNode node = row.path(field);
+        if (!node.isTextual() || node.asText().isBlank()) throw invalid.get();
+        return node.asText();
+    }
+
+    private static void parseIsoTimestamp(JsonNode node, java.util.function.Supplier<Api> invalid) {
+        if (!node.isTextual() || node.asText().isBlank()) throw invalid.get();
+        try {
+            OffsetDateTime.parse(node.asText());
+        } catch (RuntimeException e) {
+            throw invalid.get();
+        }
+    }
     /**
      * Foto inicial V16 (corrección G): las filas viajan completas en la copia
-     * v5 y solo se validan si los campos están presentes. Las copias pre-V16
+     * y solo se validan si los campos están presentes. Las copias pre-V16
      * sin esos campos (o con NULL) restauran a NULL y nunca se rechazan por
      * ello; un valor presente fuera de rango/longitud sí rechaza la copia.
      */
@@ -777,8 +969,10 @@ class Backup {
                 SELECT EXISTS(SELECT 1 FROM execution WHERE state IN ('QUEUED','COMPILING','RUNNING','CANCELING'))
                     OR EXISTS(SELECT 1 FROM tutoring WHERE state IN ('QUEUED','RUNNING'))
                     OR EXISTS(SELECT 1 FROM import_job WHERE state IN ('QUEUED','RUNNING'))
+                    OR EXISTS(SELECT 1 FROM judge_intent
+                        WHERE state IN ('CLAIMED','CANDIDATE','POLLING') OR lease_until > statement_timestamp())
                 """, Boolean.class))) {
-            throw Api.conflict("Espera a que terminen las ejecuciones, consultas e importaciones para cambiar el espacio.");
+            throw Api.conflict("Espera a que terminen las ejecuciones, consultas, importaciones o envíos activos para cambiar el espacio.");
         }
     }
 

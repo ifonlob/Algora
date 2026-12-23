@@ -1,0 +1,951 @@
+package es.retolab;
+
+import jakarta.validation.constraints.Min;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.PastOrPresent;
+import jakarta.validation.constraints.Size;
+import java.nio.charset.StandardCharsets;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.time.Duration;
+import java.time.LocalDate;
+import java.time.OffsetDateTime;
+import java.util.List;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
+import java.util.regex.Pattern;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+
+@Service
+class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
+    private static final Logger LOG = LoggerFactory.getLogger(JudgeSubmissions.class);
+    static final String JUDGE = "ACEPTA_EL_RETO";
+    static final String SEND_URL_PREFIX = "https://aceptaelreto.com/problem/send.php?id=";
+    static final int MAX_CODE_BYTES = 65536;
+    static final int MAX_POLLS = 8;
+    static final Duration INTENT_TTL = Duration.ofMinutes(10);
+    static final Pattern ACCOUNT_ID = Pattern.compile("^[1-9][0-9]{0,15}$");
+    static final Pattern REMOTE_ID = Pattern.compile("^[1-9][0-9]{0,15}$");
+    static final Set<String> TERMINAL_STATES = Set.of("DECLARED", "CANCELED", "EXPIRED", "FAILED");
+    static final Set<String> CHANNELS = Set.of("D_PLUS", "BRIDGE");
+    static final Set<String> OBSERVED_CHANGES = Set.of("UNKNOWN", "CHANGED", "UNCHANGED");
+    static final Set<String> VERDICTS_RAW = Set.of("IQ", "AC", "PE", "WA", "CE", "RTE", "TL", "ML", "OL", "RF", "IR");
+    static final Set<String> VERDICTS = Set.of("AC", "WA", "PE", "CE", "RTE", "TLE", "MLE", "RF", "OTRO");
+    static final Set<String> METRIC_VERDICTS = Set.of("AC", "PE", "WA");
+    static final Set<String> LINK_EVIDENCES = Set.of("OBSERVED_ID", "WS_CONTRASTED");
+
+    record Profile(String judge, String accountId, long epoch, boolean lookupEnabled, OffsetDateTime updatedAt) {}
+    record UpdateProfile(@NotBlank @Size(max = 16) String accountId) {}
+
+    record PrepareRequest(@NotNull UUID clientOperationId, UUID revisionId,
+                          @Size(max = 65536) String code, Language language,
+                          UUID sessionId, @Size(max = 16) String channel) {}
+
+    record PrepareResult(Intent intent, boolean created) {}
+
+    record ReconcileRequest(@NotNull @Min(1) Long version, @NotBlank @Size(max = 16) String remoteId) {}
+
+    record ConfirmRequest(@NotNull @Min(1) Long version, @NotNull UUID clientOperationId,
+                          @NotNull Boolean attested, @Size(max = 16) String remoteId,
+                          @NotNull Practice.Verdict verdict, @NotNull @PastOrPresent LocalDate date,
+                          @NotBlank @Size(max = 250) String reference, UUID sessionId, Boolean close,
+                          @Size(max = 4000) String reflection, Boolean autonomous, Boolean scheduleReview,
+                          @Size(max = 5) String reviewRating) {}
+
+    record ConfirmResult(Practice.Official official, JudgeLink judgeLink, UUID closedSessionId, String closeReason) {}
+
+    record Intent(UUID id, UUID generation, String judge, int problemId, UUID revisionId, Language language,
+                  String codeSha256, int codeBytes, UUID sessionId, UUID clientOperationId, String channel,
+                  String expectedAccount, String state, long version, OffsetDateTime preparedAt,
+                  OffsetDateTime expiresAt, OffsetDateTime claimedAt, String observedRemoteId,
+                  String observedChange, String observedPhase, int pollCount, OffsetDateTime nextPollAt,
+                  OffsetDateTime pollStartedAt, OffsetDateTime pollExpiresAt, String remoteEvidence,
+                  String remoteVerdictRaw, String remoteVerdict, Integer remoteExecutionMs,
+                  Integer remoteMemoryKib, Integer remoteRanking, OffsetDateTime remoteSubmittedAt,
+                  String remoteErrorCode, String remoteErrorMessage, UUID confirmOperationId,
+                  Long confirmBaseVersion, UUID officialResultId, UUID closedSessionId,
+                  String closeReason, OffsetDateTime updatedAt, String sendUrl) {}
+
+    record JudgeLink(UUID officialResultId, String judge, String remoteId, String accountId, int problemId,
+                     UUID revisionId, Language language, String channel, String remoteEvidence,
+                     String binding, String verdictRaw, String verdict, Integer executionMs,
+                     Integer memoryKib, Integer ranking, OffsetDateTime remoteSubmittedAt,
+                     OffsetDateTime observedAt, boolean importedHistory) {}
+
+    private record StoredIntent(Intent intent, String confirmFingerprint) {}
+
+    private final Db db;
+    private final Practice practice;
+    private final Learning learning;
+    private final List<WorkspaceResetHook> resetHooks;
+
+    JudgeSubmissions(Db db, Practice practice, Learning learning) {
+        this(db, practice, learning, List.of());
+    }
+
+    JudgeSubmissions(Db db, Practice practice, Learning learning, List<WorkspaceResetHook> resetHooks) {
+        this.db = db;
+        this.practice = practice;
+        this.learning = learning;
+        this.resetHooks = resetHooks == null ? List.of() : List.copyOf(resetHooks);
+    }
+
+    @Autowired
+    JudgeSubmissions(Db db, Practice practice, Learning learning, ObjectProvider<WorkspaceResetHook> resetHooks) {
+        this(db, practice, learning, resetHooks == null ? List.of() : resetHooks.orderedStream().toList());
+    }
+
+    Profile profile() {
+        return db.one("SELECT judge, account_id, epoch, lookup_enabled, updated_at FROM judge_profile WHERE id = 1",
+                this::profileRow);
+    }
+
+    Profile updateProfile(UUID generation, String accountId) {
+        String canonical = requireAccountId(accountId);
+        return db.replace(generation, () -> {
+            UUID previousGeneration = db.sql.queryForObject("SELECT generation FROM workspace", UUID.class);
+            Profile existing = db.one("""
+                    SELECT judge, account_id, epoch, lookup_enabled, updated_at
+                    FROM judge_profile WHERE id = 1 FOR UPDATE
+                    """, this::profileRow);
+            Profile saved = existing == null
+                    ? db.one("""
+                            INSERT INTO judge_profile(id, judge, account_id, epoch, lookup_enabled, updated_at)
+                            VALUES (1, ?, ?, 1, false, now())
+                            RETURNING judge, account_id, epoch, lookup_enabled, updated_at
+                            """, this::profileRow, JUDGE, canonical)
+                    : db.one("""
+                            UPDATE judge_profile
+                            SET account_id = ?, epoch = epoch + 1, lookup_enabled = false, updated_at = now()
+                            WHERE id = 1
+                            RETURNING judge, account_id, epoch, lookup_enabled, updated_at
+                            """, this::profileRow, canonical);
+            cancelNonTerminalIntents();
+            scheduleResetHooks(previousGeneration);
+            return saved;
+        });
+    }
+
+    void deleteProfile(UUID generation) {
+        db.replace(generation, () -> {
+            UUID previousGeneration = db.sql.queryForObject("SELECT generation FROM workspace", UUID.class);
+            db.sql.update("DELETE FROM judge_profile WHERE id = 1");
+            cancelNonTerminalIntents();
+            scheduleResetHooks(previousGeneration);
+            return null;
+        });
+    }
+
+    PrepareResult prepare(int problemId, UUID generation, PrepareRequest request) {
+        if (request == null || request.clientOperationId() == null) {
+            throw Api.invalid("Indica la clave de operación para preparar el envío.");
+        }
+        String channel = request.channel() == null ? "D_PLUS" : request.channel();
+        if (!CHANNELS.contains(channel)) {
+            throw Api.invalid("El canal de envío no es válido.");
+        }
+        boolean hasRevision = request.revisionId() != null;
+        boolean hasCode = request.code() != null;
+        if (hasRevision == hasCode) {
+            throw Api.invalid("Indica una revisión existente o el código a preparar, pero no ambos.");
+        }
+        if (hasCode) {
+            Db.checkedText(request.code(), MAX_CODE_BYTES, "El código");
+        }
+        return db.write(generation, () -> {
+            requireOfficialProblem(problemId);
+            requireSessionForProblem(problemId, request.sessionId());
+            UUID effectiveGeneration = currentGeneration();
+
+            db.sql.query("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))",
+                    (r, n) -> null, effectiveGeneration + ":" + request.clientOperationId());
+
+            StoredIntent existing = findByOperation(effectiveGeneration, request.clientOperationId());
+            if (existing != null) {
+                return replayPrepared(existing.intent(), problemId, request, channel);
+            }
+
+            UUID revisionId;
+            Language language;
+            byte[] codeBytes;
+            if (hasRevision) {
+                Practice.Revision rev = practice.revision(problemId, request.revisionId());
+                if (request.language() != null && request.language() != rev.language()) {
+                    throw Api.invalid("El lenguaje indicado no coincide con el de la revisión.");
+                }
+                Db.checkedText(rev.code(), MAX_CODE_BYTES, "El código");
+                revisionId = rev.id();
+                language = rev.language();
+                codeBytes = rev.code().getBytes(StandardCharsets.UTF_8);
+            } else {
+                language = Language.orJava(request.language());
+                codeBytes = request.code().getBytes(StandardCharsets.UTF_8);
+                Practice.Revision created = practice.addRevision(problemId, language, request.code(),
+                        "Envío al juez", "MANUAL", null);
+                revisionId = created.id();
+            }
+            String sha256 = Db.hash(codeBytes);
+            String expectedAccount = db.one("SELECT account_id FROM judge_profile WHERE id = 1",
+                    (r, n) -> r.getString(1));
+
+            Intent inserted = db.one("""
+                    INSERT INTO judge_intent(generation, judge, problem_id, revision_id, language,
+                        code_sha256, code_bytes, session_id, client_operation_id, channel,
+                        expected_account, state, version, prepared_at, expires_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PREPARED', 1,
+                        statement_timestamp(), statement_timestamp() + interval '10 minutes', statement_timestamp())
+                    ON CONFLICT (generation, client_operation_id) DO NOTHING
+                    RETURNING *
+                    """, this::intentRow, effectiveGeneration, JUDGE, problemId, revisionId, language.name(),
+                    sha256, codeBytes.length, request.sessionId(), request.clientOperationId(),
+                    channel, expectedAccount);
+            if (inserted != null) {
+                return new PrepareResult(inserted, true);
+            }
+            StoredIntent raced = findByOperation(effectiveGeneration, request.clientOperationId());
+            if (raced == null) {
+                throw Api.conflict("Ya hay una preparación con esa clave de operación en curso.");
+            }
+            return replayPrepared(raced.intent(), problemId, request, channel);
+        });
+    }
+
+    Intent get(UUID intentId) {
+        Intent intent = db.one("SELECT * FROM judge_intent WHERE id = ?", this::intentRow, intentId);
+        if (intent == null) throw Api.missing("No existe ese intento de envío.");
+        return intent;
+    }
+
+    List<Intent> listByProblem(int problemId, int page) {
+        if (page < 0 || page > 40000) throw Api.invalid("La página no es válida.");
+        return db.sql.query("""
+                SELECT * FROM judge_intent WHERE problem_id = ?
+                ORDER BY prepared_at DESC, id LIMIT 30 OFFSET ?
+                """, this::intentRow, problemId, page * 30L);
+    }
+
+    Intent reconcile(UUID intentId, UUID generation, ReconcileRequest request) {
+        if (request == null || request.version() == null || request.version() < 1) {
+            throw Api.invalid("Indica la versión actual del intento.");
+        }
+        String remoteId = requireRemoteId(request.remoteId());
+        return db.write(generation, () -> {
+            StoredIntent locked = lockIntent(intentId);
+            Intent intent = locked.intent();
+            requireSameGeneration(intent);
+            if (intent.version() != request.version()) {
+                throw Api.conflict("El intento cambió en otra pestaña o proceso. Recarga antes de conciliar.");
+            }
+            if (!Set.of("PREPARED", "RECONCILE", "CANDIDATE").contains(intent.state())) {
+                throw Api.conflict("El intento no admite conciliación manual en estado " + intent.state() + ".");
+            }
+            boolean lookupEnabled = Boolean.TRUE.equals(db.one(
+                    "SELECT lookup_enabled FROM judge_profile WHERE id = 1", (r, n) -> r.getBoolean(1)));
+            String nextState = lookupEnabled ? "POLLING" : "CANDIDATE";
+            return db.one("""
+                    UPDATE judge_intent
+                    SET state = ?,
+                        observed_remote_id = ?,
+                        observed_change = 'UNKNOWN',
+                        remote_evidence = CASE
+                            WHEN observed_remote_id IS DISTINCT FROM CAST(? AS text) THEN 'OBSERVED_ID'
+                            WHEN remote_evidence = 'NONE' THEN 'OBSERVED_ID'
+                            ELSE remote_evidence
+                        END,
+                        remote_verdict_raw = CASE WHEN observed_remote_id IS DISTINCT FROM CAST(? AS text) THEN NULL ELSE remote_verdict_raw END,
+                        remote_verdict = CASE WHEN observed_remote_id IS DISTINCT FROM CAST(? AS text) THEN NULL ELSE remote_verdict END,
+                        remote_execution_ms = CASE WHEN observed_remote_id IS DISTINCT FROM CAST(? AS text) THEN NULL ELSE remote_execution_ms END,
+                        remote_memory_kib = CASE WHEN observed_remote_id IS DISTINCT FROM CAST(? AS text) THEN NULL ELSE remote_memory_kib END,
+                        remote_ranking = CASE WHEN observed_remote_id IS DISTINCT FROM CAST(? AS text) THEN NULL ELSE remote_ranking END,
+                        remote_submitted_at = CASE WHEN observed_remote_id IS DISTINCT FROM CAST(? AS text) THEN NULL ELSE remote_submitted_at END,
+                        next_poll_at = CASE WHEN ? THEN statement_timestamp() ELSE next_poll_at END,
+                        poll_started_at = CASE WHEN ? THEN COALESCE(poll_started_at, statement_timestamp()) ELSE poll_started_at END,
+                        poll_expires_at = CASE WHEN ? THEN COALESCE(poll_expires_at, statement_timestamp() + interval '5 minutes') ELSE poll_expires_at END,
+                        version = version + 1,
+                        updated_at = statement_timestamp()
+                    WHERE id = ? AND version = ?
+                    RETURNING *
+                    """, this::intentRow, nextState, remoteId,
+                    remoteId, remoteId, remoteId, remoteId, remoteId, remoteId, remoteId,
+                    lookupEnabled, lookupEnabled, lookupEnabled,
+                    intentId, request.version());
+        });
+    }
+
+    ConfirmResult confirm(UUID intentId, UUID generation, ConfirmRequest request) {
+        if (request == null || !Boolean.TRUE.equals(request.attested())) {
+            throw Api.invalid("Debes confirmar que revisaste el veredicto en Acepta el Reto.");
+        }
+        if (request.clientOperationId() == null || request.version() == null || request.version() < 1) {
+            throw Api.invalid("Indica la versión y la clave de operación para confirmar.");
+        }
+        String remoteId = request.remoteId() == null ? null : requireRemoteId(request.remoteId());
+        Db.checkedText(request.reference(), 1000, "La referencia");
+        Db.checkedText(request.reflection(), 16000, "La reflexión");
+        Learning.parseReviewRating(request.reviewRating());
+
+        return db.write(generation, () -> {
+            StoredIntent locked = lockIntent(intentId);
+            Intent intent = locked.intent();
+            requireSameGeneration(intent);
+
+            UUID effectiveSessionId = request.sessionId() != null ? request.sessionId() : intent.sessionId();
+            String fingerprint = confirmFingerprint(intentId, request, intent.revisionId(), remoteId, effectiveSessionId);
+
+            if ("DECLARED".equals(intent.state())
+                    && Objects.equals(intent.confirmOperationId(), request.clientOperationId())
+                    && Objects.equals(intent.confirmBaseVersion(), request.version())) {
+                if (!Objects.equals(locked.confirmFingerprint(), fingerprint)) {
+                    throw Api.conflict("Esa confirmación ya se registró con otros datos.");
+                }
+                Practice.Official official = practice.officialById(intent.problemId(), intent.officialResultId());
+                JudgeLink link = judgeLinkByOfficial(intent.officialResultId());
+                return new ConfirmResult(official, link, intent.closedSessionId(), intent.closeReason());
+            }
+
+            if (TERMINAL_STATES.contains(intent.state())) {
+                throw Api.conflict("El intento ya está en un estado terminal (" + intent.state() + ").");
+            }
+            if (intent.version() != request.version()) {
+                throw Api.conflict("El intento cambió. Recarga antes de confirmar.");
+            }
+
+            if (request.verdict() == Practice.Verdict.AC && effectiveSessionId != null) {
+                requireSessionForProblem(intent.problemId(), effectiveSessionId);
+                Learning.Session session = learning.lockSession(effectiveSessionId);
+                if (Boolean.FALSE.equals(request.close())
+                        && session.finishedAt() == null && session.pausedAt() == null) {
+                    throw Api.conflict("Tienes una sesión abierta para este reto; debes cerrarla al confirmar un AC o pausarla antes.");
+                }
+            }
+
+            Practice.Declare declare = new Practice.Declare(
+                    intent.revisionId(), request.verdict(), request.date(), request.reference(),
+                    request.clientOperationId(), effectiveSessionId, null,
+                    request.reflection(), request.autonomous(), request.scheduleReview(), request.reviewRating());
+            Learning.OfficialDeclareResult declared = learning.declareOfficialWithCloseStatus(
+                    intent.problemId(), generation, declare);
+
+            JudgeLink link = null;
+            if (remoteId != null) {
+                link = insertJudgeLink(intent, declared.official(), remoteId, request.verdict());
+            }
+
+            db.sql.update("""
+                    UPDATE judge_intent
+                    SET state = 'DECLARED', version = version + 1,
+                        lease_owner = NULL, lease_until = NULL, next_poll_at = NULL,
+                        confirm_operation_id = ?, confirm_base_version = ?, confirm_fingerprint = ?,
+                        official_result_id = ?, closed_session_id = ?, close_reason = ?,
+                        updated_at = statement_timestamp()
+                    WHERE id = ?
+                    """, request.clientOperationId(), request.version(), fingerprint,
+                    declared.official().id(), declared.closedSessionId(), declared.closeReason(), intentId);
+
+            return new ConfirmResult(declared.official(), link, declared.closedSessionId(), declared.closeReason());
+        });
+    }
+
+    Intent cancel(UUID intentId, UUID generation) {
+        return db.write(generation, () -> {
+            Intent intent = lockIntent(intentId).intent();
+            requireSameGeneration(intent);
+            if (TERMINAL_STATES.contains(intent.state())) {
+                throw Api.conflict("El intento ya está en estado terminal (" + intent.state() + ").");
+            }
+            return db.one("""
+                    UPDATE judge_intent
+                    SET state = 'CANCELED', version = version + 1,
+                        lease_owner = NULL, lease_until = NULL, next_poll_at = NULL,
+                        updated_at = statement_timestamp()
+                    WHERE id = ?
+                    RETURNING *
+                    """, this::intentRow, intentId);
+        });
+    }
+
+    List<JudgeLink> officialLinks(int problemId) {
+        return db.sql.query("""
+                SELECT * FROM judge_link WHERE problem_id = ?
+                ORDER BY observed_at DESC, official_result_id
+                """, this::judgeLinkRow, problemId);
+    }
+
+    // ---- JudgePollStore ----
+
+    @Override
+    public Optional<PollTask> claimNextDue(String owner, Duration lease) {
+        if (owner == null || owner.isBlank() || owner.length() > 80) {
+            throw Api.invalid("El propietario del lease no es válido.");
+        }
+        if (lease == null || lease.isNegative() || lease.isZero()) {
+            throw Api.invalid("La duración del lease debe ser positiva.");
+        }
+        long leaseMillis = lease.toMillis();
+        if (leaseMillis <= 0) leaseMillis = 1;
+        PollTask claimed = db.one("""
+                WITH candidate AS (
+                    SELECT id FROM judge_intent
+                    WHERE state = 'POLLING'
+                      AND next_poll_at IS NOT NULL
+                      AND next_poll_at <= statement_timestamp()
+                      AND (lease_until IS NULL OR lease_until <= statement_timestamp())
+                      AND (poll_expires_at IS NULL OR poll_expires_at > statement_timestamp())
+                      AND poll_count < ?
+                      AND observed_remote_id IS NOT NULL
+                    ORDER BY next_poll_at ASC, prepared_at ASC
+                    LIMIT 1
+                    FOR UPDATE SKIP LOCKED
+                )
+                UPDATE judge_intent j
+                SET lease_owner = ?,
+                    lease_until = statement_timestamp() + (? * interval '1 millisecond'),
+                    poll_count = j.poll_count + 1,
+                    version = j.version + 1,
+                    updated_at = statement_timestamp()
+                FROM candidate
+                WHERE j.id = candidate.id
+                RETURNING j.id, j.generation, j.problem_id, j.observed_remote_id, j.expected_account,
+                    j.version, j.poll_count, j.poll_started_at, j.poll_expires_at, j.lease_owner, j.lease_until
+                """, (row, ignored) -> new PollTask(
+                row.getObject("id", UUID.class), row.getObject("generation", UUID.class),
+                row.getInt("problem_id"), row.getString("observed_remote_id"),
+                row.getString("expected_account"), row.getLong("version"), row.getInt("poll_count"),
+                row.getObject("poll_started_at", OffsetDateTime.class),
+                row.getObject("poll_expires_at", OffsetDateTime.class),
+                row.getString("lease_owner"), row.getObject("lease_until", OffsetDateTime.class)),
+                MAX_POLLS, owner, leaseMillis);
+        return Optional.ofNullable(claimed);
+    }
+
+    @Override
+    public boolean recordPollResult(UUID intentId, long expectedVersion, String leaseOwner, PollResult result,
+                                    boolean terminal, OffsetDateTime nextPollAt) {
+        if (result == null) throw Api.invalid("Falta el resultado de la consulta.");
+        if (result.verdictRaw() != null && !VERDICTS_RAW.contains(result.verdictRaw())) {
+            throw Api.invalid("Veredicto remoto bruto no reconocido.");
+        }
+        if (result.verdict() != null && !VERDICTS.contains(result.verdict())) {
+            throw Api.invalid("Veredicto remoto no reconocido.");
+        }
+        if (result.remoteEvidence() != null && !LINK_EVIDENCES.contains(result.remoteEvidence())) {
+            throw Api.invalid("Nivel de evidencia remota no válido.");
+        }
+        if (result.ranking() != null && !"AC".equals(result.verdict())) {
+            throw Api.invalid("El ranking solo es válido con veredicto AC.");
+        }
+        if ((result.executionMs() != null || result.memoryKib() != null)
+                && (result.verdict() == null || !METRIC_VERDICTS.contains(result.verdict()))) {
+            throw Api.invalid("Las métricas de ejecución solo se admiten en AC, PE o WA.");
+        }
+        String evidence = result.remoteEvidence() == null ? "OBSERVED_ID" : result.remoteEvidence();
+        String phase = truncate(result.observedPhase(), 40);
+        boolean endPolling = terminal || nextPollAt == null;
+        int updated = db.sql.update("""
+                UPDATE judge_intent
+                SET state = CASE
+                        WHEN ? THEN CASE WHEN CAST(? AS text) IS NOT NULL THEN 'OBSERVED' ELSE 'RECONCILE' END
+                        WHEN poll_count >= ? THEN CASE WHEN CAST(? AS text) IS NOT NULL THEN 'OBSERVED' ELSE 'RECONCILE' END
+                        WHEN poll_expires_at IS NOT NULL AND CAST(? AS timestamptz) >= poll_expires_at
+                            THEN CASE WHEN CAST(? AS text) IS NOT NULL THEN 'OBSERVED' ELSE 'RECONCILE' END
+                        ELSE 'POLLING'
+                    END,
+                    next_poll_at = CASE
+                        WHEN ? OR poll_count >= ? OR (poll_expires_at IS NOT NULL AND CAST(? AS timestamptz) >= poll_expires_at)
+                            THEN NULL::timestamptz
+                        ELSE CAST(? AS timestamptz)
+                    END,
+                    lease_owner = NULL,
+                    lease_until = NULL,
+                    remote_evidence = ?,
+                    remote_verdict_raw = ?,
+                    remote_verdict = ?,
+                    remote_execution_ms = ?,
+                    remote_memory_kib = ?,
+                    remote_ranking = ?,
+                    remote_submitted_at = ?,
+                    observed_phase = COALESCE(?, observed_phase),
+                    remote_error_code = NULL,
+                    remote_error_message = NULL,
+                    version = version + 1,
+                    updated_at = statement_timestamp()
+                WHERE id = ? AND version = ? AND state = 'POLLING'
+                  AND lease_owner = ? AND lease_until > statement_timestamp()
+                """, endPolling, result.verdict(), MAX_POLLS, result.verdict(), nextPollAt, result.verdict(),
+                endPolling, MAX_POLLS, nextPollAt, nextPollAt,
+                evidence, result.verdictRaw(), result.verdict(),
+                result.executionMs(), result.memoryKib(), result.ranking(),
+                result.remoteSubmittedAt(), phase,
+                intentId, expectedVersion, leaseOwner);
+        return updated == 1;
+    }
+
+    @Override
+    public boolean recordPollError(UUID intentId, long expectedVersion, String leaseOwner,
+                                   String errorCode, String errorMessage,
+                                   boolean exhausted, OffsetDateTime nextPollAt) {
+        String code = truncate(errorCode, 60);
+        String msg = truncate(errorMessage, 300);
+        boolean stop = exhausted || nextPollAt == null;
+        int updated = db.sql.update("""
+                UPDATE judge_intent
+                SET state = CASE
+                        WHEN ? OR poll_count >= ?
+                             OR (poll_expires_at IS NOT NULL AND (poll_expires_at <= statement_timestamp() OR CAST(? AS timestamptz) >= poll_expires_at))
+                        THEN 'RECONCILE'
+                        ELSE 'POLLING'
+                    END,
+                    next_poll_at = CASE
+                        WHEN ? OR poll_count >= ?
+                             OR (poll_expires_at IS NOT NULL AND (poll_expires_at <= statement_timestamp() OR CAST(? AS timestamptz) >= poll_expires_at))
+                        THEN NULL::timestamptz
+                        ELSE CAST(? AS timestamptz)
+                    END,
+                    lease_owner = NULL,
+                    lease_until = NULL,
+                    remote_error_code = ?,
+                    remote_error_message = ?,
+                    version = version + 1,
+                    updated_at = statement_timestamp()
+                WHERE id = ? AND version = ? AND state = 'POLLING'
+                  AND lease_owner = ? AND lease_until > statement_timestamp()
+                """, stop, MAX_POLLS, nextPollAt,
+                stop, MAX_POLLS, nextPollAt, nextPollAt,
+                code, msg, intentId, expectedVersion, leaseOwner);
+        return updated == 1;
+    }
+
+    @Override
+    public int recoverExpiredLeases() {
+        int exhausted = db.sql.update("""
+                UPDATE judge_intent
+                SET state = 'RECONCILE', lease_owner = NULL, lease_until = NULL,
+                    next_poll_at = NULL, version = version + 1, updated_at = statement_timestamp()
+                WHERE state = 'POLLING'
+                  AND lease_until IS NOT NULL AND lease_until <= statement_timestamp()
+                  AND (poll_count >= ? OR (poll_expires_at IS NOT NULL AND poll_expires_at <= statement_timestamp()))
+                """, MAX_POLLS);
+        int requeued = db.sql.update("""
+                UPDATE judge_intent
+                SET lease_owner = NULL, lease_until = NULL,
+                    next_poll_at = LEAST(COALESCE(next_poll_at, statement_timestamp()), statement_timestamp()),
+                    version = version + 1, updated_at = statement_timestamp()
+                WHERE state = 'POLLING'
+                  AND lease_until IS NOT NULL AND lease_until <= statement_timestamp()
+                """);
+        return exhausted + requeued;
+    }
+
+    // ---- JudgeBridgeIntentPort ----
+
+    @Override
+    public List<PendingIntent> findPending(UUID generation, long expectedEpoch) {
+        if (!Objects.equals(generation, currentGeneration()) || currentEpoch() != expectedEpoch) {
+            return List.of();
+        }
+        return db.sql.query("""
+                SELECT id, generation, problem_id, revision_id, language, code_sha256, code_bytes,
+                    channel, expected_account, state, version, prepared_at, expires_at
+                FROM judge_intent
+                WHERE generation = ? AND channel = 'BRIDGE' AND state = 'PREPARED'
+                  AND expires_at > statement_timestamp()
+                ORDER BY prepared_at ASC, id
+                """, this::pendingRow, generation);
+    }
+
+    @Override
+    public Optional<PendingIntent> claimOne(UUID generation, long expectedEpoch, UUID intentId, long expectedVersion) {
+        return db.write(generation, () -> {
+            if (currentEpoch() != expectedEpoch) return Optional.empty();
+            PendingIntent claimed = db.one("""
+                    UPDATE judge_intent
+                    SET state = 'CLAIMED', claimed_at = statement_timestamp(),
+                        version = version + 1, updated_at = statement_timestamp()
+                    WHERE id = ? AND generation = ? AND channel = 'BRIDGE'
+                      AND state = 'PREPARED' AND version = ? AND expires_at > statement_timestamp()
+                    RETURNING id, generation, problem_id, revision_id, language, code_sha256, code_bytes,
+                        channel, expected_account, state, version, prepared_at, expires_at
+                    """, this::pendingRow, intentId, generation, expectedVersion);
+            return Optional.ofNullable(claimed);
+        });
+    }
+
+    @Override
+    public ObservedOutcome recordObserved(UUID generation, long expectedEpoch, UUID intentId, String eventId,
+                                          long expectedVersion, String remoteId, String change, String phase) {
+        if (eventId == null || eventId.isBlank() || eventId.length() > 80) {
+            throw Api.invalid("El identificador de evento no es válido.");
+        }
+        String canonicalRemoteId = remoteId == null ? null : requireRemoteId(remoteId);
+        String canonicalChange = change == null ? "UNKNOWN" : change;
+        if (!OBSERVED_CHANGES.contains(canonicalChange)) {
+            throw Api.invalid("El cambio observado no es válido.");
+        }
+        String canonicalPhase = truncate(phase, 40);
+        if (canonicalPhase != null && canonicalPhase.isEmpty()) canonicalPhase = null;
+        final String finalPhase = canonicalPhase;
+
+        return db.write(generation, () -> {
+            if (currentEpoch() != expectedEpoch) {
+                throw Api.conflict("La época del perfil de Acepta el Reto cambió.");
+            }
+            Intent intent = lockIntent(intentId).intent();
+            requireSameGeneration(intent);
+
+            boolean alreadySeen = Boolean.TRUE.equals(db.sql.queryForObject("""
+                    SELECT EXISTS(SELECT 1 FROM judge_intent_event WHERE intent_id = ? AND event_id = ?)
+                    """, Boolean.class, intentId, eventId));
+            if (alreadySeen) {
+                return new ObservedOutcome(false, true, intent.state(), intent.version(),
+                        intent.observedRemoteId(), intent.observedChange(), intent.observedPhase());
+            }
+            if ((intent.state().equals("PREPARED") || intent.state().equals("CLAIMED"))
+                    && !intent.expiresAt().isAfter(db.snapshotTime())) {
+                Intent expired = db.one("""
+                        UPDATE judge_intent SET state = 'EXPIRED', version = version + 1, updated_at = statement_timestamp()
+                        WHERE id = ? RETURNING *
+                        """, this::intentRow, intentId);
+                return new ObservedOutcome(false, false, expired.state(), expired.version(),
+                        expired.observedRemoteId(), expired.observedChange(), expired.observedPhase());
+            }
+            if (intent.version() != expectedVersion || TERMINAL_STATES.contains(intent.state())
+                    || "PREPARED".equals(intent.state()) || "POLLING".equals(intent.state())) {
+                return new ObservedOutcome(false, false, intent.state(), intent.version(),
+                        intent.observedRemoteId(), intent.observedChange(), intent.observedPhase());
+            }
+
+            String nextState;
+            if (canonicalRemoteId != null && "CHANGED".equals(canonicalChange)) {
+                nextState = "OBSERVED";
+            } else if ("UNCHANGED".equals(canonicalChange)) {
+                nextState = "RECONCILE";
+            } else if (canonicalRemoteId != null) {
+                nextState = "CANDIDATE";
+            } else {
+                nextState = "RECONCILE";
+            }
+
+            String insertedEvent = db.one("""
+                    INSERT INTO judge_intent_event(intent_id, event_id, received_at)
+                    VALUES (?, ?, statement_timestamp())
+                    ON CONFLICT (intent_id, event_id) DO NOTHING
+                    RETURNING event_id
+                    """, (r, n) -> r.getString(1), intentId, eventId);
+            if (insertedEvent == null) {
+                return new ObservedOutcome(false, true, intent.state(), intent.version(),
+                        intent.observedRemoteId(), intent.observedChange(), intent.observedPhase());
+            }
+
+            Intent updated = db.one("""
+                    UPDATE judge_intent
+                    SET state = ?,
+                        observed_remote_id = COALESCE(?, observed_remote_id),
+                        observed_change = ?,
+                        observed_phase = COALESCE(?, observed_phase),
+                        remote_evidence = CASE
+                            WHEN ? IS NOT NULL AND remote_evidence = 'NONE' THEN 'OBSERVED_ID'
+                            ELSE remote_evidence
+                        END,
+                        lease_owner = NULL,
+                        lease_until = NULL,
+                        next_poll_at = NULL,
+                        version = version + 1,
+                        updated_at = statement_timestamp()
+                    WHERE id = ?
+                    RETURNING *
+                    """, this::intentRow, nextState, canonicalRemoteId, canonicalChange,
+                    finalPhase, canonicalRemoteId, intentId);
+            return new ObservedOutcome(true, false, updated.state(), updated.version(),
+                    updated.observedRemoteId(), updated.observedChange(), updated.observedPhase());
+        });
+    }
+
+    // ---- helpers ----
+
+    private PrepareResult replayPrepared(Intent existing, int problemId, PrepareRequest request, String channel) {
+        boolean matches = existing.problemId() == problemId
+                && Objects.equals(existing.channel(), channel)
+                && Objects.equals(existing.sessionId(), request.sessionId());
+        if (matches) {
+            if (request.revisionId() != null) {
+                matches = Objects.equals(existing.revisionId(), request.revisionId());
+                if (matches && request.language() != null) {
+                    matches = existing.language() == request.language();
+                }
+            } else {
+                Language lang = Language.orJava(request.language());
+                byte[] bytes = request.code().getBytes(StandardCharsets.UTF_8);
+                matches = existing.language() == lang
+                        && existing.codeBytes() == bytes.length
+                        && Objects.equals(existing.codeSha256(), Db.hash(bytes));
+            }
+        }
+        if (!matches) {
+            throw Api.conflict("Ya existe una preparación con esa clave de operación y datos distintos.");
+        }
+        return new PrepareResult(existing, false);
+    }
+
+    private JudgeLink insertJudgeLink(Intent intent, Practice.Official official, String remoteId, Practice.Verdict verdict) {
+        boolean useContrasted = "WS_CONTRASTED".equals(intent.remoteEvidence())
+                && remoteId.equals(intent.observedRemoteId())
+                && intent.remoteVerdictRaw() != null
+                && Objects.equals(intent.remoteVerdict(), verdict.name());
+        String evidence = useContrasted ? "WS_CONTRASTED" : "OBSERVED_ID";
+        String verdictRaw = useContrasted ? intent.remoteVerdictRaw() : null;
+        String storedVerdict = useContrasted ? intent.remoteVerdict() : verdict.name();
+        boolean allowMetrics = useContrasted && METRIC_VERDICTS.contains(storedVerdict);
+        Integer executionMs = allowMetrics ? intent.remoteExecutionMs() : null;
+        Integer memoryKib = allowMetrics ? intent.remoteMemoryKib() : null;
+        Integer ranking = (useContrasted && "AC".equals(storedVerdict)) ? intent.remoteRanking() : null;
+        OffsetDateTime remoteSubmittedAt = useContrasted ? intent.remoteSubmittedAt() : null;
+
+        JudgeLink inserted = db.one("""
+                INSERT INTO judge_link(official_result_id, judge, remote_id, account_id, problem_id, revision_id,
+                    language, channel, remote_evidence, binding, verdict_raw, verdict, execution_ms, memory_kib,
+                    ranking, remote_submitted_at, observed_at, imported_history)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'DECLARADO', ?, ?, ?, ?, ?, ?, statement_timestamp(), false)
+                ON CONFLICT DO NOTHING
+                RETURNING *
+                """, this::judgeLinkRow,
+                official.id(), JUDGE, remoteId, intent.expectedAccount(), intent.problemId(),
+                intent.revisionId(), intent.language().name(), intent.channel(), evidence,
+                verdictRaw, storedVerdict, executionMs, memoryKib, ranking, remoteSubmittedAt);
+        if (inserted == null) {
+            throw Api.conflict("Ese resultado oficial o identificador de envío de Acepta el Reto ya está vinculado.");
+        }
+        return inserted;
+    }
+
+    private static String confirmFingerprint(UUID intentId, ConfirmRequest request, UUID revisionId,
+                                             String remoteId, UUID sessionId) {
+        String reference = request.reference() == null ? "" : request.reference();
+        byte[] refBytes = reference.getBytes(StandardCharsets.UTF_8);
+        String reflection = request.reflection() == null ? "" : request.reflection();
+        byte[] reflBytes = reflection.getBytes(StandardCharsets.UTF_8);
+        String closeToken = request.close() == null ? "-" : (request.close() ? "1" : "0");
+        String autoToken = Boolean.TRUE.equals(request.autonomous()) ? "1" : "0";
+        String schedToken = Boolean.TRUE.equals(request.scheduleReview()) ? "1" : "0";
+        Learning.ReviewRating rating = Learning.parseReviewRating(request.reviewRating());
+        String canonical = "algora-judge-confirm-v1\0" + intentId
+                + "\0" + request.clientOperationId()
+                + "\0" + revisionId
+                + "\0" + (remoteId == null ? "" : remoteId)
+                + "\0" + (sessionId == null ? "" : sessionId)
+                + "\0" + request.verdict().name()
+                + "\0" + request.date()
+                + "\0" + refBytes.length + ":" + reference
+                + "\0" + closeToken
+                + "\0" + reflBytes.length + ":" + reflection
+                + "\0" + autoToken + "\0" + schedToken
+                + "\0" + (rating == null ? "" : rating.name());
+        return Db.hash(canonical);
+    }
+
+    private void cancelNonTerminalIntents() {
+        db.sql.update("""
+                UPDATE judge_intent
+                SET state = 'CANCELED', version = version + 1,
+                    lease_owner = NULL, lease_until = NULL, next_poll_at = NULL,
+                    updated_at = statement_timestamp()
+                WHERE state NOT IN ('DECLARED', 'CANCELED', 'EXPIRED', 'FAILED')
+                """);
+    }
+
+    private void scheduleResetHooks(UUID previousGeneration) {
+        if (resetHooks.isEmpty()) return;
+        Runnable runHooks = () -> {
+            for (WorkspaceResetHook hook : resetHooks) {
+                try {
+                    hook.onWorkspaceReplaced(previousGeneration);
+                } catch (RuntimeException e) {
+                    LOG.warn("Error en hook de reinicio de espacio ({})", e.getClass().getSimpleName());
+                }
+            }
+        };
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCompletion(int status) {
+                    if (status == STATUS_COMMITTED) runHooks.run();
+                }
+            });
+        } else {
+            runHooks.run();
+        }
+    }
+
+    private void requireOfficialProblem(int problemId) {
+        Boolean personalOnly = db.one("SELECT personal_only FROM problem WHERE id = ?",
+                (r, n) -> r.getBoolean(1), problemId);
+        if (personalOnly == null) {
+            throw Api.missing("El reto no está en el catálogo. Puedes importarlo por su enlace oficial.");
+        }
+        if (personalOnly) {
+            throw Api.invalid("Los retos personales no se pueden preparar para enviar a Acepta el Reto.");
+        }
+    }
+
+    private void requireSessionForProblem(int problemId, UUID sessionId) {
+        if (sessionId == null) return;
+        Integer owner = db.one("SELECT problem_id FROM practice_session WHERE id = ?",
+                (r, n) -> r.getObject(1, Integer.class), sessionId);
+        if (owner == null) throw Api.missing("La sesión indicada no existe en este reto.");
+        if (owner != problemId) throw Api.invalid("La sesión indicada no pertenece a este reto.");
+    }
+
+    private void requireSameGeneration(Intent intent) {
+        UUID current = currentGeneration();
+        if (!Objects.equals(intent.generation(), current)) {
+            throw new Api(409, "espacio_cambiado", "El intento pertenece a un espacio de trabajo anterior.");
+        }
+    }
+
+    private UUID currentGeneration() {
+        return db.sql.queryForObject("SELECT generation FROM workspace", UUID.class);
+    }
+
+    private long currentEpoch() {
+        Long epoch = db.one("SELECT epoch FROM judge_profile WHERE id = 1", (r, n) -> r.getLong(1));
+        return epoch == null ? 0L : epoch;
+    }
+
+    private StoredIntent findByOperation(UUID generation, UUID clientOperationId) {
+        return db.one("SELECT * FROM judge_intent WHERE generation = ? AND client_operation_id = ?",
+                this::storedIntentRow, generation, clientOperationId);
+    }
+
+    private StoredIntent lockIntent(UUID intentId) {
+        StoredIntent row = db.one("SELECT * FROM judge_intent WHERE id = ? FOR UPDATE",
+                this::storedIntentRow, intentId);
+        if (row == null) throw Api.missing("No existe ese intento de envío.");
+        return row;
+    }
+
+    private JudgeLink judgeLinkByOfficial(UUID officialResultId) {
+        return db.one("SELECT * FROM judge_link WHERE official_result_id = ?",
+                this::judgeLinkRow, officialResultId);
+    }
+
+    private static String requireAccountId(String accountId) {
+        if (accountId == null || !ACCOUNT_ID.matcher(accountId).matches()) {
+            throw Api.invalid("El identificador de cuenta de Acepta el Reto debe ser numérico canónico sin ceros iniciales.");
+        }
+        return accountId;
+    }
+
+    private static String requireRemoteId(String remoteId) {
+        if (remoteId == null || !REMOTE_ID.matcher(remoteId).matches()) {
+            throw Api.invalid("El identificador de envío de Acepta el Reto debe ser numérico canónico sin ceros iniciales.");
+        }
+        return remoteId;
+    }
+
+    private static String truncate(String value, int maxLen) {
+        if (value == null) return null;
+        return value.length() <= maxLen ? value : value.substring(0, maxLen);
+    }
+
+    private Profile profileRow(ResultSet row, int ignored) throws SQLException {
+        return new Profile(row.getString("judge"), row.getString("account_id"),
+                row.getLong("epoch"), row.getBoolean("lookup_enabled"),
+                row.getObject("updated_at", OffsetDateTime.class));
+    }
+
+    private StoredIntent storedIntentRow(ResultSet row, int ignored) throws SQLException {
+        return new StoredIntent(intentRow(row, ignored), row.getString("confirm_fingerprint"));
+    }
+
+    private Intent intentRow(ResultSet row, int ignored) throws SQLException {
+        int problemId = row.getInt("problem_id");
+        return new Intent(
+                row.getObject("id", UUID.class),
+                row.getObject("generation", UUID.class),
+                row.getString("judge"),
+                problemId,
+                row.getObject("revision_id", UUID.class),
+                Language.valueOf(row.getString("language")),
+                row.getString("code_sha256"),
+                row.getInt("code_bytes"),
+                row.getObject("session_id", UUID.class),
+                row.getObject("client_operation_id", UUID.class),
+                row.getString("channel"),
+                row.getString("expected_account"),
+                row.getString("state"),
+                row.getLong("version"),
+                row.getObject("prepared_at", OffsetDateTime.class),
+                row.getObject("expires_at", OffsetDateTime.class),
+                row.getObject("claimed_at", OffsetDateTime.class),
+                row.getString("observed_remote_id"),
+                row.getString("observed_change"),
+                row.getString("observed_phase"),
+                row.getInt("poll_count"),
+                row.getObject("next_poll_at", OffsetDateTime.class),
+                row.getObject("poll_started_at", OffsetDateTime.class),
+                row.getObject("poll_expires_at", OffsetDateTime.class),
+                row.getString("remote_evidence"),
+                row.getString("remote_verdict_raw"),
+                row.getString("remote_verdict"),
+                row.getObject("remote_execution_ms", Integer.class),
+                row.getObject("remote_memory_kib", Integer.class),
+                row.getObject("remote_ranking", Integer.class),
+                row.getObject("remote_submitted_at", OffsetDateTime.class),
+                row.getString("remote_error_code"),
+                row.getString("remote_error_message"),
+                row.getObject("confirm_operation_id", UUID.class),
+                row.getObject("confirm_base_version", Long.class),
+                row.getObject("official_result_id", UUID.class),
+                row.getObject("closed_session_id", UUID.class),
+                row.getString("close_reason"),
+                row.getObject("updated_at", OffsetDateTime.class),
+                SEND_URL_PREFIX + problemId);
+    }
+
+    private PendingIntent pendingRow(ResultSet row, int ignored) throws SQLException {
+        return new PendingIntent(
+                row.getObject("id", UUID.class),
+                row.getObject("generation", UUID.class),
+                row.getInt("problem_id"),
+                row.getObject("revision_id", UUID.class),
+                Language.valueOf(row.getString("language")),
+                row.getString("code_sha256"),
+                row.getInt("code_bytes"),
+                row.getString("channel"),
+                row.getString("expected_account"),
+                row.getString("state"),
+                row.getLong("version"),
+                row.getObject("prepared_at", OffsetDateTime.class),
+                row.getObject("expires_at", OffsetDateTime.class));
+    }
+
+    private JudgeLink judgeLinkRow(ResultSet row, int ignored) throws SQLException {
+        return new JudgeLink(
+                row.getObject("official_result_id", UUID.class),
+                row.getString("judge"),
+                row.getString("remote_id"),
+                row.getString("account_id"),
+                row.getInt("problem_id"),
+                row.getObject("revision_id", UUID.class),
+                Language.valueOf(row.getString("language")),
+                row.getString("channel"),
+                row.getString("remote_evidence"),
+                row.getString("binding"),
+                row.getString("verdict_raw"),
+                row.getString("verdict"),
+                row.getObject("execution_ms", Integer.class),
+                row.getObject("memory_kib", Integer.class),
+                row.getObject("ranking", Integer.class),
+                row.getObject("remote_submitted_at", OffsetDateTime.class),
+                row.getObject("observed_at", OffsetDateTime.class),
+                row.getBoolean("imported_history"));
+    }
+}

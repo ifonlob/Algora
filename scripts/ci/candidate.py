@@ -215,6 +215,12 @@ def vm(dest, launch, disposable, upgrade_dest, reports, legacy=None):
         if upgrade_dest:
             oid, version = database(guest, env)
             assert version == 18
+            # The first restart requeues STARTER. It can still update problem,
+            # problem_source and samples between the snapshot and systemctl stop.
+            upgrade.wait(lambda: request("imports/latest")["state"] not in ("QUEUED", "RUNNING"))
+            initial = request("imports/latest")
+            assert initial["mode"] == "STARTER"
+            print("Importación antes de la referencia:", initial["state"], initial["processed"], flush=True)
             practice = request("sessions", "POST", {"problemId": 116, "goal": "Práctica", "minutes": 25}, generation)
             source = {"code": code, "language": "CPP"}
             rev = request("problems/116/revisions", "POST", {**source, "name": "Antes de V19"}, generation)

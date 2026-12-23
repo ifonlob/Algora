@@ -24,7 +24,7 @@ def build(payload, dest):
     sums = []
     for system, arch in [*LIMA, ("Windows", "X64"), ("Windows", "Arm64")]:
         windows = system == "Windows"
-        files = ["install.sh", "run.sh", "LEEME.txt"]
+        files = ["install.sh", "activate.py", "run.sh", "LEEME.txt"]
         files += ["Algora.ps1", "Algora.cmd"] if windows else ["Algora.command", "debian.yaml"]
         label = {"Windows": "windows", "Darwin": "macos", "Linux": "linux"}[system]
         path = dest / f"{payload.name[:-7]}-{label}-{arch.lower()}.zip"

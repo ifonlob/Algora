@@ -20,6 +20,7 @@ case ${1:-} in
     uninstall)
         exec 9>/run/algora-install.lock
         flock -n 9
+        [[ ! -d /opt/algora/pending ]] || { echo 'Recuperación pendiente. Repite update.' >&2; exit 1; }
         [[ -f /opt/algora/managed ]]
         systemctl stop algora.service
         rm -f /etc/systemd/system/algora.service

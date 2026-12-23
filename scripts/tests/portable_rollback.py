@@ -1,6 +1,8 @@
 """Disposable PostgreSQL + released JARs. Only the guest service manager is simulated."""
 import argparse
+import contextlib
 import hashlib
+import io
 import os
 from pathlib import Path
 import secrets
@@ -49,14 +51,14 @@ def seed(api):
 
 def exercise(base, old, new, container, password):
     def backend(binary):
-        return upgrade.backend(base / binary / "backend/algora.jar", container, password, "algora")
+        return upgrade.backend(base / binary / "backend/algora.jar", container, password, "algora", user="algora")
 
     def pg(*args, **kwargs):
-        return subprocess.run(["docker", "exec", "-i", container, *args], check=True, **kwargs)
+        return subprocess.run(["docker", "exec", "-i", "-u", "postgres", container, *args], check=True, **kwargs)
 
     upgrade.wait(lambda: subprocess.call(["docker", "exec", container, "pg_isready", "-h", "127.0.0.1",
                                           "-U", "postgres"], stdout=subprocess.DEVNULL) == 0)
-    pg("createuser", "-U", "postgres", "algora")
+    pg("psql", "-Xq", "-v", "ON_ERROR_STOP=1", input=f"CREATE ROLE algora LOGIN PASSWORD '{password}'".encode())
     pg("createdb", "-U", "postgres", "-O", "algora", "algora")
     with backend(old) as api:
         ws, before, model = seed(api)
@@ -68,6 +70,7 @@ def exercise(base, old, new, container, password):
     class Guest(activate.Installer):
         fault = ""
         running = False
+        migrated = False
 
         def postgres(self, *args, **kwargs):
             if args[0] == "pg_dump" and self.fault == "dump":
@@ -87,6 +90,8 @@ def exercise(base, old, new, container, password):
             super().swap(source, target)
             if self.fault == "kill" and source.startswith("algora_stage_"):
                 os._exit(79)
+            if self.fault == "kill-restore" and source.startswith("algora_saved_"):
+                os._exit(79)
 
         def start(self):
             binary = os.readlink(base / "current")
@@ -100,21 +105,30 @@ def exercise(base, old, new, container, password):
                     raise OSError("old-health")
             if binary == new and self.fault == "migration":
                 self.sql("algora", """
+                    CREATE SEQUENCE ddl_seen;
+                    GRANT USAGE ON SEQUENCE ddl_seen TO algora;
                     CREATE FUNCTION interrupt() RETURNS event_trigger LANGUAGE plpgsql AS
-                    $$ BEGIN RAISE EXCEPTION 'injected ALTER TABLE failure'; END $$;
+                    $$ BEGIN
+                        PERFORM nextval('ddl_seen');
+                        RAISE EXCEPTION 'injected ALTER TABLE failure';
+                    END $$;
                     CREATE EVENT TRIGGER fail_ddl ON ddl_command_end
                     WHEN TAG IN ('ALTER TABLE') EXECUTE FUNCTION interrupt()""")
                 try:
                     with backend(new):
                         raise RuntimeError("unexpected startup")
                 except AssertionError:
+                    assert self.sql("algora", "SELECT is_called FROM ddl_seen") == "t"
                     assert self.identity("algora")["version"] == 18
+                    self.migrated = True
                     raise OSError("migration") from None
             with backend(binary) as api:
                 assert api("workspace") == ws
                 upgrade.compare(before, api("backup"))
                 assert upgrade.adaptive(api) == model
                 assert self.identity("algora")["version"] == (18 if binary == old else 19)
+                if binary == new:
+                    self.migrated = True
                 if binary == new and self.fault:
                     if self.fault == "generation":
                         return str(uuid.uuid4())
@@ -124,25 +138,34 @@ def exercise(base, old, new, container, password):
     guest = Guest(base, base / "unit")
     original = guest.identity("algora")
     assert original["version"] == 18
-    for fault in ("dump", "truncated", "migration", "after", "generation", "restore", "old-health", "kill", ""):
+    for fault in ("dump", "truncated", "migration", "after", "generation", "restore", "old-health",
+                  "kill", "kill-restore", ""):
         guest.fault = fault
-        if fault == "kill":
+        guest.migrated = False
+        if fault.startswith("kill"):
             pid = os.fork()
             if not pid:
                 guest.install(new, "2" * 64, base)
                 os._exit(1)
             assert os.waitpid(pid, 0)[1] == 79 << 8
         else:
-            try:
-                guest.install(new, "2" * 64, base)
-            except (OSError, RuntimeError, subprocess.CalledProcessError) as error:
-                assert fault, error
-                print("Injected:", fault, error)
-            else:
-                assert not fault
-        if fault in ("restore", "old-health", "kill"):
+            with contextlib.redirect_stderr(io.StringIO()) as messages:
+                try:
+                    guest.install(new, "2" * 64, base)
+                except (OSError, RuntimeError, subprocess.CalledProcessError) as error:
+                    assert fault, error
+                    print("Injected:", fault, error)
+                else:
+                    assert not fault
+            assert guest.migrated == (fault not in ("dump", "truncated"))
+            if fault in ("restore", "old-health"):
+                assert "Se recuperó" not in messages.getvalue() and "repite update" in messages.getvalue()
+            elif fault:
+                assert "Se recuperó" in messages.getvalue()
+        if fault in ("restore", "old-health", "kill", "kill-restore"):
             assert guest.pending.exists()
-            if fault != "kill":
+            assert b"pendiente" in (base / "control").read_bytes()
+            if not fault.startswith("kill"):
                 assert not guest.running
             guest.fault = ""
             guest.recover()
@@ -151,7 +174,11 @@ def exercise(base, old, new, container, password):
         assert guest.identity("algora")["version"] == (18 if fault else 19)
         print("PASS", fault or "retry/upgrade", guest.identity("algora"), flush=True)
     assert guest.identity("algora")["oid"] != original["oid"]
-    assert list(base.glob("backup-*.dump"))
+    backups = list(base.glob("backup-*.dump"))
+    assert len(backups) == 9
+    for dump in backups:
+        assert dump.stat().st_mode & 0o077 == 0
+        assert hashlib.sha256(dump.read_bytes()).hexdigest() == dump.with_suffix(".sha256").read_text().split()[0]
 
 
 if __name__ == "__main__":
@@ -163,8 +190,8 @@ if __name__ == "__main__":
         parser.error("Enable assertions")
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
+        assert hashlib.sha256(args.old.read_bytes()).hexdigest() in PREVIOUS.values()
         previous = extract(args.old, root)
-        assert previous in PREVIOUS.values()
         candidate = extract(args.new, root)
         print("Testing", previous, "->", candidate, flush=True)
         secret = secrets.token_hex(32)

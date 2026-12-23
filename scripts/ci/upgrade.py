@@ -33,7 +33,7 @@ def wait(probe):
 
 
 @contextmanager
-def backend(jar, container, password, database):
+def backend(jar, container, password, database, user="postgres"):
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         api = sock.getsockname()[1]
@@ -41,7 +41,7 @@ def backend(jar, container, password, database):
             if container else os.environ["PGPORT"])
     env = dict(LANG="C.UTF-8", PATH=os.environ["PATH"], HOME=str(jar.parent), RETOLAB_API_PORT=str(api),
                RETOLAB_JDBC_URL=f"jdbc:postgresql://127.0.0.1:{port}/{database}",
-               RETOLAB_DB_USER="postgres", RETOLAB_DB_PASSWORD=password,
+               RETOLAB_DB_USER=user, RETOLAB_DB_PASSWORD=password,
                RETOLAB_LOAD_SAMPLES="false", RETOLAB_RUNNER_PORT="1", RETOLAB_RUNNER_TOKEN=secrets.token_hex())
     process = subprocess.Popen(["java", "-jar", str(jar)], cwd=jar.parent, env=env, stdout=subprocess.DEVNULL)
 

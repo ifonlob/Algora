@@ -38,7 +38,7 @@ No borres `~/.algora` si necesitas recuperarlos. `update` se ejecuta desde
 el ZIP nuevo cuando ya hay una instalación portable. No ejecutes el lanzador
 como root ni abras los puertos en el cortafuegos.
 
-### Actualizar desde 1.0.0 y volver atrás
+### Actualizar desde 1.0.0 o 1.1.0 y volver atrás
 
 1. Exporta el cuaderno desde Ajustes y guarda una copia privada fuera del
    directorio de instalación. Guarda aparte `.env`, credenciales y la versión
@@ -52,6 +52,41 @@ como root ni abras los puertos en el cortafuegos.
    o restaura una copia anterior en un volumen vacío. No arranques el binario
    antiguo sobre una base migrada. La recuperación de activación del ZIP no
    sustituye un backup de los datos. No se exportan claves externas.
+
+#### Actualización del ZIP desde 1.1.0
+
+Ejecuta `bash Algora.command update` desde la carpeta del **nuevo** ZIP.
+Cierra las pestañas y no uses el cuaderno hasta que termine. Mantén espacio
+libre en el invitado para otra base completa, el volcado y el registro de
+PostgreSQL. Si desinstalaste la aplicación y conservaste la base, reinstala
+primero la versión de origen. La versión 1.0.0 se distribuyó solo como tarball:
+para pasar al ZIP usa la exportación e importación del apartado anterior.
+
+El instalador detiene el servicio y guarda `backup-<id>.dump` y su SHA-256
+en `/opt/algora` dentro del invitado Debian. Antes de migrar, restaura el
+volcado en otra base y compara versión de esquema, generación y contenido de
+las tablas. Intercambia los nombres en una sola transacción. Flyway actúa
+sobre la copia. La base anterior queda aislada como `algora_saved_<id>`.
+Se conservan los volcados y el historial de cambios; contienen datos privados.
+
+Si falla la activación, el instalador intenta devolver el nombre `algora`
+a la base original y aparta la migrada como `algora_failed_<id>`. Solo tras
+comprobar la identidad de la base, versión, servicio, perfiles y generación
+anuncia la recuperación. El comando de actualización devuelve error aunque
+se haya recuperado la instalación anterior.
+
+Si ves «Recuperación pendiente», **no arranques ni desinstales** el programa.
+Conserva `/opt/algora/pending`, los directorios de las versiones y los volcados.
+Comprueba el espacio, PostgreSQL y `journalctl -u algora` dentro del invitado.
+Repite `bash Algora.command update` con el mismo ZIP: con un diario pendiente
+esa ejecución solo recupera la versión anterior. Comprueba los datos antes
+de volver a ejecutar `update` para actualizar. Si persiste el error, deja
+el servicio detenido y solicita ayuda sin compartir copias ni credenciales.
+
+Con V19, conserva la exportación original. Reexportarla con 1.0.0 o 1.1.0
+elimina `close_fingerprint_v1`. Al restaurar esa reexportación se conservan
+los resultados, pero el reintento de una operación sin huella da `409` porque
+no se puede comprobar que los datos de cierre coincidan.
 
 ### Evidencias y límites
 

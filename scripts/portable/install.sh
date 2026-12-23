@@ -15,6 +15,21 @@ esac
 exec 9>/run/algora-install.lock
 flock -n 9
 base=/opt/algora
+activate() {
+    umask 077
+    trap 'if [[ -d $base/pending ]]; then
+        systemctl stop algora.service
+        echo "Recuperación pendiente en $base/pending. Conserva las copias y repite update." >&2
+    fi' EXIT
+    python3 -I activate.py "$sha" "$jdk"
+}
+if [[ -d $base/pending ]]; then
+    # Recovery must work offline, even if a previous activation was interrupted.
+    systemctl stop algora.service
+    systemctl start postgresql@17-main.service
+    activate
+    exit 1
+fi
 if [[ ! -f $base/managed ]]; then
     [[ ! -e $base && ! -e /var/lib/algora && ! -e /etc/algora.env ]]
     if id algora >/dev/null 2>&1; then exit 2; fi
@@ -83,40 +98,7 @@ tar -xzf algora.tar.gz --no-same-owner --strip-components=1 -C app
 (cd app && sha256sum -c --strict SHA256SUMS >/dev/null)
 chmod -R a+rX app
 if [[ ! -d $base/$sha ]]; then mv app "$base/$sha"; fi
-unit=/etc/systemd/system/algora.service
-rollback() {
-    local status=$?
-    trap - EXIT
-    systemctl stop algora.service || true
-    ln -sfn "$prior" "$base/current"
-    ln -sfn "$prior_jdk" "$base/jdk"
-    install -m 755 old-control "$base/control"
-    install -m 644 old-unit "$unit"
-    systemctl daemon-reload
-    "$base/control" start
-    echo "No se pudo actualizar; se recuperó la instalación anterior." >&2
-    exit "$status"
-}
-if [[ -L $base/current ]]; then
-    prior=$(readlink "$base/current")
-    prior_jdk=$(readlink "$base/jdk")
-    [[ $prior =~ ^[a-f0-9]{64}$ && $prior_jdk =~ ^[a-f0-9]{64}$ ]]
-    cp "$base/control" old-control
-    cp "$unit" old-unit
-    trap rollback EXIT
-    systemctl stop algora.service
-    if [[ $prior != "$sha" ]]; then
-        backup="$base/backup-$(date +%s%N).dump"
-        (umask 077; cd / && runuser -u postgres -- pg_dump -Fc algora > "$backup.part")
-        pg_restore --list "$backup.part" >/dev/null
-        mv "$backup.part" "$backup"
-        ln -sfn "$prior" "$base/previous"
-    fi
-fi
-ln -sfn "$sha" "$base/current"
-ln -sfn "$jdk" "$base/jdk"
-install -m 755 run.sh "$base/control"
-cat >"$unit" <<EOF
+cat >next-unit <<EOF
 [Unit]
 After=postgresql@17-main.service user@$uid.service
 Requires=postgresql@17-main.service user@$uid.service
@@ -132,6 +114,4 @@ TimeoutStopSec=30
 UMask=0077
 NoNewPrivileges=true
 EOF
-systemctl daemon-reload
-"$base/control" start
-trap - EXIT
+activate

@@ -1,0 +1,931 @@
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const EXTENSION_DIR = path.resolve(__dirname, '..');
+const PLAYWRIGHT_PATH =
+  '/home/en3k1x/Desktop/Proyectos personales/Algora/frontend/node_modules/playwright';
+
+const require = createRequire(import.meta.url);
+const { chromium } = require(PLAYWRIGHT_PATH);
+
+function sha256(text) {
+  return crypto.createHash('sha256').update(text, 'utf8').digest('hex');
+}
+
+function readRequestBody(req) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    req.on('data', (chunk) => chunks.push(chunk));
+    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+    req.on('error', reject);
+  });
+}
+
+function sendJson(res, status, payload) {
+  const body = JSON.stringify(payload);
+  res.writeHead(status, {
+    'Content-Type': 'application/json',
+    'Content-Length': Buffer.byteLength(body, 'utf8'),
+    'Cache-Control': 'no-store',
+  });
+  res.end(body);
+}
+
+function startMockBridge() {
+  const state = {
+    pairEpoch: 1,
+    bearerToken: 'lab-bearer-token-do-not-leak',
+    pairingCode: 'LAB-1234',
+    paired: false,
+    pendingIntent: null,
+    intents: new Map(),
+    claimedIds: new Set(),
+    claimCountById: new Map(),
+    candidates: [],
+    requests: [],
+    nextStatusOverride: null,
+  };
+
+  const server = http.createServer(async (req, res) => {
+    const rawBody = await readRequestBody(req);
+    const url = new URL(req.url, 'http://127.0.0.1');
+    const record = {
+      method: req.method,
+      pathname: url.pathname,
+      headers: { ...req.headers },
+      rawBody,
+      body: rawBody ? JSON.parse(rawBody) : null,
+    };
+    state.requests.push(record);
+
+    if (req.method !== 'POST') {
+      return sendJson(res, 405, { error: 'METHOD_NOT_ALLOWED' });
+    }
+    if (req.headers['x-retolab-bridge'] !== '1') {
+      return sendJson(res, 403, { error: 'MISSING_BRIDGE_HEADER' });
+    }
+    if (Buffer.byteLength(rawBody, 'utf8') > 4096) {
+      return sendJson(res, 413, { error: 'BODY_TOO_LARGE' });
+    }
+
+    if (state.nextStatusOverride !== null) {
+      const code = state.nextStatusOverride;
+      state.nextStatusOverride = null;
+      return sendJson(res, code, { error: 'FORCED_STATUS' });
+    }
+
+    if (url.pathname === '/api/v1/judge-bridge/pair/complete') {
+      if (record.body?.pairingCode !== state.pairingCode) {
+        return sendJson(res, 403, { error: 'INVALID_PAIRING_CODE' });
+      }
+      state.paired = true;
+      return sendJson(res, 200, {
+        bearerToken: state.bearerToken,
+        pairEpoch: state.pairEpoch,
+        expiresAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+      });
+    }
+
+    // Todas las demás rutas exigen bearer
+    if (req.headers.authorization !== `Bearer ${state.bearerToken}`) {
+      return sendJson(res, 401, { error: 'UNAUTHORIZED' });
+    }
+
+    if (url.pathname === '/api/v1/judge-bridge/unlink') {
+      state.paired = false;
+      return sendJson(res, 200, { unlinked: true });
+    }
+
+    if (url.pathname === '/api/v1/judge-bridge/intents/pending') {
+      return sendJson(res, 200, { intent: state.pendingIntent });
+    }
+
+    const claimMatch = /^\/api\/v1\/judge-bridge\/intents\/([^/]+)\/claim$/.exec(url.pathname);
+    if (claimMatch) {
+      const id = decodeURIComponent(claimMatch[1]);
+      state.claimCountById.set(id, (state.claimCountById.get(id) || 0) + 1);
+      if (state.claimedIds.has(id)) {
+        return sendJson(res, 409, { error: 'ALREADY_CLAIMED' });
+      }
+      const intent = state.intents.get(id);
+      if (!intent) {
+        return sendJson(res, 404, { error: 'NOT_FOUND' });
+      }
+      state.claimedIds.add(id);
+      if (state.pendingIntent?.intentId === id) {
+        state.pendingIntent = null;
+      }
+      return sendJson(res, 200, {
+        intentId: intent.intentId,
+        problemId: intent.problemId,
+        language: intent.language,
+        sourceCode: intent.sourceCode,
+        sha256: sha256(intent.sourceCode),
+        pairEpoch: state.pairEpoch,
+      });
+    }
+
+    if (url.pathname === '/api/v1/judge-bridge/candidates') {
+      state.candidates.push(record.body);
+      return sendJson(res, 200, { accepted: true });
+    }
+
+    return sendJson(res, 404, { error: 'NOT_FOUND' });
+  });
+
+  return new Promise((resolve) => {
+    server.listen(0, '127.0.0.1', () => {
+      const { port } = server.address();
+      resolve({
+        origin: `http://127.0.0.1:${port}`,
+        state,
+        close: () => new Promise((done) => server.close(done)),
+      });
+    });
+  });
+}
+
+function startMockJudge() {
+  const submissions = [];
+  const server = http.createServer(async (req, res) => {
+    const url = new URL(req.url, 'http://127.0.0.1');
+
+    if (req.method === 'POST' && url.pathname === '/problem/submit') {
+      const body = await readRequestBody(req);
+      const params = new URLSearchParams(body);
+      const remoteId = params.get('expectedRemoteId') || '9007199254740993';
+      submissions.push({
+        problemId: params.get('problemId'),
+        language: params.get('language'),
+        code: params.get('code'),
+        remoteId,
+      });
+      res.writeHead(303, { Location: `/problem/submission.php?id=${remoteId}` });
+      res.end();
+      return;
+    }
+
+    if (url.pathname === '/problem/send.php') {
+      const id = url.searchParams.get('id');
+      let html = '';
+
+      if (id === '116') {
+        html = `<!doctype html><html lang="es"><head><meta charset="utf-8"><title>Enviar 116</title></head>
+          <body>
+            <h1>Enviar solución 116</h1>
+            <form id="send-form" action="/problem/submit" method="POST">
+              <input type="hidden" name="problemId" value="116">
+              <input type="hidden" name="csrf" value="CSRF-KEEP-ME">
+              <input type="hidden" name="expectedRemoteId" value="9007199254740993">
+              <label for="lang">Lenguaje</label>
+              <select id="lang" name="language">
+                <option value="c">C</option>
+                <option value="cpp">C++</option>
+                <option value="java">Java</option>
+              </select>
+              <label for="code">Código</label>
+              <textarea id="code" name="code"></textarea>
+              <button id="submit-btn" type="submit">Enviar</button>
+            </form>
+            <div id="storage-probe">pending</div>
+          </body></html>`;
+      } else if (id === '200') {
+        // Caso adversarial: script de página muta formdata en el envío
+        html = `<!doctype html><html lang="es"><head><meta charset="utf-8"><title>Enviar 200</title></head>
+          <body>
+            <h1>Enviar solución 200</h1>
+            <form id="send-form" action="/problem/submit" method="POST">
+              <input type="hidden" name="problemId" value="200">
+              <input type="hidden" name="expectedRemoteId" value="9007199254740994">
+              <select id="lang" name="language">
+                <option value="c">C</option>
+                <option value="cpp">C++</option>
+                <option value="java">Java</option>
+              </select>
+              <textarea id="code" name="code"></textarea>
+              <button id="submit-btn" type="submit">Enviar</button>
+            </form>
+            <script>
+              document.getElementById('send-form').addEventListener('formdata', (ev) => {
+                ev.formData.set('code', 'CODE_B_MUTATED_BY_PAGE');
+              });
+            </script>
+          </body></html>`;
+      } else if (id === '301') {
+        // Login requerido
+        html = `<!doctype html><html lang="es"><head><meta charset="utf-8"><title>Iniciar sesión</title></head>
+          <body>
+            <h1>Iniciar sesión</h1>
+            <form action="/login" method="POST">
+              <input type="text" name="user">
+              <input type="password" name="password">
+              <button type="submit">Entrar</button>
+            </form>
+          </body></html>`;
+      } else if (id === '302') {
+        // CAPTCHA simulado
+        html = `<!doctype html><html lang="es"><head><meta charset="utf-8"><title>Verificación</title></head>
+          <body>
+            <h1>Verifica que eres humano</h1>
+            <div class="g-recaptcha" data-sitekey="fake-lab-sitekey"></div>
+            <form action="/problem/submit" method="POST">
+              <select name="language"><option value="java">Java</option></select>
+              <textarea name="code"></textarea>
+              <button type="submit">Enviar</button>
+            </form>
+          </body></html>`;
+      } else if (id === '303') {
+        // Formulario desconocido
+        html = `<!doctype html><html lang="es"><head><meta charset="utf-8"><title>Desconocido</title></head>
+          <body>
+            <h1>Formulario no reconocido</h1>
+            <form action="/other" method="POST">
+              <input type="text" name="note">
+              <button type="submit">Guardar</button>
+            </form>
+          </body></html>`;
+      } else {
+        html = `<!doctype html><html lang="es"><head><meta charset="utf-8"><title>Enviar ${id}</title></head>
+          <body>
+            <form action="/problem/submit" method="POST">
+              <input type="hidden" name="problemId" value="${id}">
+              <select name="language">
+                <option value="c">C</option>
+                <option value="cpp">C++</option>
+                <option value="java">Java</option>
+              </select>
+              <textarea name="code"></textarea>
+              <button type="submit">Enviar</button>
+            </form>
+          </body></html>`;
+      }
+
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(html);
+      return;
+    }
+
+    if (url.pathname === '/problem/submission.php') {
+      const id = url.searchParams.get('id');
+      const html = `<!doctype html><html lang="es"><head><meta charset="utf-8"><title>Envío ${id}</title></head>
+        <body>
+          <h1>Envío ${id}</h1>
+          <p class="verdict">AC (simulado - NO debe parsearse)</p>
+          <pre class="ce-private">CE privada simulada - NO debe enviarse</pre>
+        </body></html>`;
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(html);
+      return;
+    }
+
+    res.writeHead(404);
+    res.end('not found');
+  });
+
+  return new Promise((resolve) => {
+    server.listen(0, '127.0.0.1', () => {
+      const { port } = server.address();
+      resolve({
+        origin: `http://127.0.0.1:${port}`,
+        submissions,
+        close: () => new Promise((done) => server.close(done)),
+      });
+    });
+  });
+}
+
+function createLabExtensionCopy(bridgeOrigin, judgeOrigin) {
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'algora-bridge-ext-'));
+  fs.cpSync(EXTENSION_DIR, tempRoot, {
+    recursive: true,
+    filter: (src) => !src.includes(`${path.sep}tests`),
+  });
+
+  // Sonda de laboratorio únicamente en la copia temporal para verificar TRUSTED_CONTEXTS
+  // dentro del mundo ISOLATED real del content script (no modifica extension/src/).
+  const probeScriptPath = path.join(tempRoot, 'lab_storage_probe.js');
+  fs.writeFileSync(
+    probeScriptPath,
+    `(() => {
+      async function probeArea(area) {
+        try {
+          if (!chrome.storage || !chrome.storage[area]) {
+            return 'UNAVAILABLE';
+          }
+          await chrome.storage[area].get(null);
+          return 'ALLOWED';
+        } catch (err) {
+          return 'BLOCKED:' + String(err);
+        }
+      }
+      Promise.all([probeArea('session'), probeArea('local')]).then(([session, local]) => {
+        document.documentElement.dataset.probeSession = session;
+        document.documentElement.dataset.probeLocal = local;
+      });
+    })();`,
+  );
+
+  const manifestPath = path.join(tempRoot, 'manifest.json');
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+  manifest.host_permissions = [`${bridgeOrigin}/*`];
+  manifest.content_security_policy = {
+    extension_pages:
+      `default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; ` +
+      `connect-src ${bridgeOrigin}; base-uri 'none'; form-action 'none'; ` +
+      `frame-ancestors 'none'; object-src 'none'`,
+  };
+  manifest.content_scripts = [
+    {
+      matches: [`${judgeOrigin}/problem/send.php*`],
+      js: ['src/content_send.js', 'lab_storage_probe.js'],
+      world: 'ISOLATED',
+      run_at: 'document_idle',
+      all_frames: false,
+    },
+    {
+      matches: [`${judgeOrigin}/problem/submission.php*`],
+      js: ['src/content_submission.js'],
+      world: 'ISOLATED',
+      run_at: 'document_idle',
+      all_frames: false,
+    },
+  ];
+  fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2));
+  return tempRoot;
+}
+
+async function findTabEntryByProblem(serviceWorker, problemId) {
+  return serviceWorker.evaluate(async (pid) => {
+    const all = await chrome.storage.session.get(null);
+    for (const [key, value] of Object.entries(all)) {
+      if (key.startsWith('session:tab:') && value && value.problemId === pid) {
+        return value;
+      }
+    }
+    return null;
+  }, problemId);
+}
+
+async function waitFor(predicate, { timeoutMs = 8000, intervalMs = 100, label = 'condition' } = {}) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (await predicate()) return;
+    await new Promise((r) => setTimeout(r, intervalMs));
+  }
+  throw new Error(`Timeout esperando ${label}`);
+}
+
+async function attachPopupDriver(context, anchorPage, serviceWorker, extensionId) {
+  await anchorPage.bringToFront();
+  await serviceWorker.evaluate(async () => {
+    await chrome.action.openPopup();
+  });
+
+  const popupUrl = `chrome-extension://${extensionId}/popup.html`;
+  const cdp = await context.newCDPSession(anchorPage);
+  let targetId = null;
+  await waitFor(async () => {
+    const { targetInfos } = await cdp.send('Target.getTargets');
+    const found = targetInfos.find((t) => t.type === 'page' && t.url === popupUrl);
+    if (found) {
+      targetId = found.targetId;
+      return true;
+    }
+    return false;
+  }, { label: 'target del popup MV3 real' });
+
+  const { sessionId } = await cdp.send('Target.attachToTarget', {
+    targetId,
+    flatten: false,
+  });
+
+  let nextId = 1;
+  const pending = new Map();
+  const onMessage = (event) => {
+    if (event.sessionId !== sessionId) return;
+    let payload;
+    try {
+      payload = JSON.parse(event.message);
+    } catch {
+      return;
+    }
+    if (payload.id && pending.has(payload.id)) {
+      const { resolve, reject } = pending.get(payload.id);
+      pending.delete(payload.id);
+      if (payload.error) {
+        reject(new Error(payload.error.message || JSON.stringify(payload.error)));
+      } else {
+        resolve(payload.result);
+      }
+    }
+  };
+  cdp.on('Target.receivedMessageFromTarget', onMessage);
+
+  async function evaluate(fn, arg) {
+    const expression =
+      arg === undefined
+        ? `(${fn.toString()})()`
+        : `(${fn.toString()})(${JSON.stringify(arg)})`;
+    const id = nextId++;
+    const resultPromise = new Promise((resolve, reject) => {
+      pending.set(id, { resolve, reject });
+    });
+    await cdp.send('Target.sendMessageToTarget', {
+      sessionId,
+      message: JSON.stringify({
+        id,
+        method: 'Runtime.evaluate',
+        params: {
+          expression,
+          awaitPromise: true,
+          returnByValue: true,
+        },
+      }),
+    });
+    const res = await resultPromise;
+    if (res.exceptionDetails) {
+      throw new Error(res.exceptionDetails.text || 'Error en evaluación del popup');
+    }
+    return res.result?.value;
+  }
+
+  async function close() {
+    cdp.off('Target.receivedMessageFromTarget', onMessage);
+    await cdp.send('Target.closeTarget', { targetId }).catch(() => {});
+    await cdp.detach().catch(() => {});
+  }
+
+  return { evaluate, close };
+}
+
+async function runSuiteForBrowser({ name, executablePath }) {
+  console.log(
+    `\n=== Ejecutando suite MV3 en ${name} (${executablePath || 'bundled chromium'}) ===`,
+  );
+  const bridge = await startMockBridge();
+  const judge = await startMockJudge();
+  const extDir = createLabExtensionCopy(bridge.origin, judge.origin);
+  const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'algora-bridge-profile-'));
+
+  let context;
+  try {
+    context = await chromium.launchPersistentContext(userDataDir, {
+      executablePath,
+      headless: false,
+      args: [
+        '--headless=new',
+        '--no-first-run',
+        '--no-default-browser-check',
+        '--disable-gpu',
+        `--disable-extensions-except=${extDir}`,
+        `--load-extension=${extDir}`,
+      ],
+    });
+
+    let [serviceWorker] = context.serviceWorkers();
+    if (!serviceWorker) {
+      serviceWorker = await context.waitForEvent('serviceworker', { timeout: 10000 });
+    }
+    const extensionId = new URL(serviceWorker.url()).host;
+    const popupUrl = `chrome-extension://${extensionId}/popup.html`;
+
+    // ------------------------------------------------------------
+    // 1. Verificar TRUSTED_CONTEXTS: esperar a que el SW complete setAccessLevel (vía SEND_PAGE_READY)
+    //    y confirmar que el content script ISOLATED NO puede leer ni storage.session ni storage.local
+    // ------------------------------------------------------------
+    const tab1 = await context.newPage();
+    await tab1.goto(`${judge.origin}/problem/send.php?id=116`, { waitUntil: 'domcontentloaded' });
+    await waitFor(async () => {
+      const entry = await findTabEntryByProblem(serviceWorker, '116');
+      return entry?.pageState === 'FORM_READY';
+    }, { label: 'tab1 FORM_READY (setAccessLevel aplicado)' });
+
+    // Recargar para asegurar que la sonda se ejecuta con TRUSTED_CONTEXTS ya aplicado
+    await tab1.reload({ waitUntil: 'domcontentloaded' });
+    await waitFor(async () => {
+      const attrs = await tab1.evaluate(() => ({
+        session: document.documentElement.dataset.probeSession,
+        local: document.documentElement.dataset.probeLocal,
+      }));
+      return Boolean(attrs.session && attrs.local);
+    }, { label: 'sonda TRUSTED_CONTEXTS en mundo ISOLATED' });
+
+    const probeResult = await tab1.evaluate(() => ({
+      session: document.documentElement.dataset.probeSession,
+      local: document.documentElement.dataset.probeLocal,
+    }));
+    assert.notEqual(probeResult.session, 'ALLOWED', `content script pudo leer storage.session: ${probeResult.session}`);
+    assert.notEqual(probeResult.local, 'ALLOWED', `content script pudo leer storage.local: ${probeResult.local}`);
+
+    // Verificar también que popup.html abierto como pestaña normal (sender.tab definido) es rechazado
+    const spoofPopupTab = await context.newPage();
+    await spoofPopupTab.goto(popupUrl, { waitUntil: 'domcontentloaded' });
+    const tabPopupRejection = await spoofPopupTab.evaluate(async () =>
+      chrome.runtime.sendMessage({ type: 'STATUS' }),
+    );
+    assert.equal(tabPopupRejection.ok, false);
+    assert.equal(tabPopupRejection.error, 'TAB_SENDER_FORBIDDEN');
+    await spoofPopupTab.close();
+    console.log(
+      `[${name}] 1/5 OK: TRUSTED_CONTEXTS bloquea content script y TAB_SENDER_FORBIDDEN bloquea popup en pestaña`,
+    );
+
+    // ------------------------------------------------------------
+    // 2. Pairing -> fetch pending -> entrega explícita desde popup REAL -> sin auto-submit -> envío humano -> candidato
+    // ------------------------------------------------------------
+    const code116 = 'public class Solution { public static void main(String[] a) {} }';
+    bridge.state.intents.set('intent-116', {
+      intentId: 'intent-116',
+      problemId: '116',
+      language: 'JAVA',
+      sourceCode: code116,
+    });
+    bridge.state.pendingIntent = {
+      intentId: 'intent-116',
+      problemId: '116',
+      language: 'JAVA',
+      title: 'Hola mundo',
+      expiresAt: new Date(Date.now() + 10 * 60 * 1000).toISOString(),
+    };
+
+    const popup1 = await attachPopupDriver(context, tab1, serviceWorker, extensionId);
+    await waitFor(async () => {
+      const originTxt = await popup1.evaluate(() => document.getElementById('bridge-origin')?.textContent);
+      return originTxt === bridge.origin;
+    }, { label: 'popup inicializado con bridgeOrigin' });
+
+    // Emparejar usando el formulario real del popup
+    await popup1.evaluate(() => {
+      const input = document.getElementById('pairing-code');
+      input.value = 'LAB-1234';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      document.getElementById('pair-btn').dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+    });
+    await waitFor(async () => {
+      const badge = await popup1.evaluate(() => document.getElementById('pair-badge')?.textContent);
+      return badge === 'Vinculada';
+    }, { label: 'estado vinculada en popup real' });
+
+    // Confirmar que ningún secreto fue a storage.local
+    const localKeys = await serviceWorker.evaluate(async () => {
+      const all = await chrome.storage.local.get(null);
+      return Object.keys(all);
+    });
+    assert.deepEqual(localKeys, [], 'storage.local debe permanecer completamente vacío');
+
+    // H-01: handlePair limpió session:tab:* previos; recargar tab1 para registrar SEND_PAGE_READY en la nueva sesión
+    const staleAfterPair = await findTabEntryByProblem(serviceWorker, '116');
+    assert.equal(staleAfterPair, null, 'handlePair debe limpiar session:tab:* de antes de emparejar');
+    await popup1.close();
+    await tab1.reload({ waitUntil: 'domcontentloaded' });
+    await waitFor(async () => {
+      const entry = await findTabEntryByProblem(serviceWorker, '116');
+      return entry?.pageState === 'FORM_READY';
+    }, { label: 'tab1 FORM_READY tras pairing' });
+
+    const popup1After = await attachPopupDriver(context, tab1, serviceWorker, extensionId);
+    await waitFor(async () => {
+      const badge = await popup1After.evaluate(() => document.getElementById('pair-badge')?.textContent);
+      return badge === 'Vinculada';
+    }, { label: 'popup reabierto vinculado' });
+
+    // Buscar intento pendiente y verificar que NO muestra el código fuente
+    await popup1After.evaluate(() => {
+      document.getElementById('fetch-btn').dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+    });
+    await waitFor(async () => {
+      const txt = await popup1After.evaluate(() => document.body.textContent || '');
+      return txt.includes('intent-116') && txt.includes('116');
+    }, { label: 'intento pendiente visible' });
+    const popupText = await popup1After.evaluate(() => document.body.textContent || '');
+    assert.equal(popupText.includes('public class Solution'), false, 'El popup no debe mostrar el código fuente');
+    assert.match(popupText, /no prueba por sí solo/i);
+    assert.match(popupText, /D\+/);
+
+    // El botón Preparar debe estar deshabilitado antes de confirmar el aviso visible
+    const disabledBefore = await popup1After.evaluate(() => document.getElementById('deliver-btn')?.disabled);
+    assert.equal(disabledBefore, true, 'El botón debe estar deshabilitado antes de confirmar aviso');
+
+    // Confirmar aviso y pulsar el botón humano real «Preparar formulario en esta pestaña»
+    await popup1After.evaluate(() => {
+      const cb = document.getElementById('confirm-disclosure');
+      cb.checked = true;
+      cb.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await waitFor(async () => {
+      return !(await popup1After.evaluate(() => document.getElementById('deliver-btn')?.disabled));
+    }, { label: 'botón preparar habilitado tras aviso' });
+    await popup1After.evaluate(() => {
+      document.getElementById('deliver-btn').dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+    });
+
+    await waitFor(async () => (await tab1.locator('#code').inputValue()) === code116, {
+      label: 'textarea rellenada desde popup real',
+    });
+
+    // Verificar textarea rellena, select seleccionado, hidden CSRF intacto y SIN auto-submit
+    assert.equal(await tab1.locator('#code').inputValue(), code116);
+    assert.equal(await tab1.locator('#lang').inputValue(), 'java');
+    assert.equal(await tab1.locator('input[name="csrf"]').inputValue(), 'CSRF-KEEP-ME');
+    assert.equal(judge.submissions.length, 0, 'Nunca debe haber auto-submit');
+    assert.equal(bridge.state.claimCountById.get('intent-116'), 1, 'El claim debe ejecutarse una sola vez');
+    await popup1After.close();
+
+    // Simular envío humano real
+    await tab1.getByRole('button', { name: 'Enviar' }).click();
+    await waitFor(async () => tab1.url().includes('/problem/submission.php?id=9007199254740993'), {
+      label: 'navegación a submission.php',
+    });
+    await waitFor(async () => bridge.state.candidates.length >= 1, {
+      label: 'SUBMISSION_CANDIDATE recibido en puente',
+    });
+
+    const firstCandidate = bridge.state.candidates[0];
+    assert.equal(firstCandidate.remoteId, '9007199254740993');
+    assert.equal(firstCandidate.changeReport, 'UNCHANGED');
+    assert.equal(JSON.stringify(firstCandidate).includes('PROBADO'), false);
+    assert.equal(JSON.stringify(firstCandidate).includes('JUEZ_OFICIAL'), false);
+    assert.equal(JSON.stringify(firstCandidate).includes('CE privada'), false);
+    assert.equal(judge.submissions[0].code, code116);
+    console.log(`[${name}] 2/5 OK: pairing limpia tabs previos, claim único, sin auto-submit y candidato exacto`);
+
+    // ------------------------------------------------------------
+    // 3. Caso adversarial: formdata mutado (A visible, juez recibe B)
+    //    + H-02: mismatch pending.problemId !== tab.problemId bloquea claim sin consumirlo
+    // ------------------------------------------------------------
+    const codeA = 'int main() { /* CODE_A_INTENDED */ return 0; }';
+    bridge.state.intents.set('intent-200', {
+      intentId: 'intent-200',
+      problemId: '200',
+      language: 'CPP',
+      sourceCode: codeA,
+    });
+    bridge.state.intents.set('intent-999', {
+      intentId: 'intent-999',
+      problemId: '999',
+      language: 'JAVA',
+      sourceCode: 'public class Wrong {}',
+    });
+
+    const tabAdv = await context.newPage();
+    await tabAdv.goto(`${judge.origin}/problem/send.php?id=200`, { waitUntil: 'domcontentloaded' });
+    await waitFor(async () => {
+      const entry = await findTabEntryByProblem(serviceWorker, '200');
+      return entry?.pageState === 'FORM_READY';
+    }, { label: 'tabAdv FORM_READY' });
+
+    const tabAdvEntry = await findTabEntryByProblem(serviceWorker, '200');
+    const tabAdvId = tabAdvEntry.tabId;
+
+    // Primero probar mismatch pending (999 vs tab 200)
+    bridge.state.pendingIntent = {
+      intentId: 'intent-999',
+      problemId: '999',
+      language: 'JAVA',
+      title: 'Problema distinto',
+    };
+    const popupAdv = await attachPopupDriver(context, tabAdv, serviceWorker, extensionId);
+    const fetchedWrong = await popupAdv.evaluate(async () => chrome.runtime.sendMessage({ type: 'FETCH_PENDING' }));
+    assert.equal(fetchedWrong.ok, true);
+    const mismatchRes = await popupAdv.evaluate(async ({ intentId, tabId }) => {
+      return chrome.runtime.sendMessage({
+        type: 'DELIVER_INTENT',
+        intentId,
+        tabId,
+        acknowledgeDisclosure: true,
+      });
+    }, { intentId: 'intent-999', tabId: tabAdvId });
+    assert.equal(mismatchRes.ok, false);
+    assert.equal(mismatchRes.error, 'PENDING_INTENT_MISMATCH');
+    assert.equal(bridge.state.claimCountById.get('intent-999') || 0, 0, 'Mismatch no debe consumir claim');
+
+    // Ahora cargar pending correcto para 200 y ejecutar el caso adversarial
+    bridge.state.pendingIntent = {
+      intentId: 'intent-200',
+      problemId: '200',
+      language: 'CPP',
+      title: 'Caso adversarial',
+    };
+    await popupAdv.evaluate(async () => chrome.runtime.sendMessage({ type: 'FETCH_PENDING' }));
+    const advDelivery = await popupAdv.evaluate(async ({ intentId, tabId }) => {
+      return chrome.runtime.sendMessage({
+        type: 'DELIVER_INTENT',
+        intentId,
+        tabId,
+        acknowledgeDisclosure: true,
+      });
+    }, { intentId: 'intent-200', tabId: tabAdvId });
+    await popupAdv.close();
+    assert.equal(advDelivery.ok, true);
+    assert.equal(await tabAdv.locator('#code').inputValue(), codeA);
+    assert.equal(await tabAdv.locator('#lang').inputValue(), 'cpp');
+
+    await tabAdv.getByRole('button', { name: 'Enviar' }).click();
+    await waitFor(async () => bridge.state.candidates.length >= 2, {
+      label: 'candidato adversarial recibido',
+    });
+
+    const advSubmission = judge.submissions.find((s) => s.problemId === '200');
+    assert.equal(advSubmission.code, 'CODE_B_MUTATED_BY_PAGE');
+    const advCandidate = bridge.state.candidates.find((c) => c.remoteId === '9007199254740994');
+    assert.ok(advCandidate, 'Debe reportarse candidato adversarial');
+    assert.equal('verdict' in advCandidate, false);
+    assert.equal(JSON.stringify(advCandidate).includes('PROBADO'), false);
+    assert.equal(JSON.stringify(advCandidate).includes('JUEZ_OFICIAL'), false);
+    console.log(`[${name}] 3/5 OK: adversarial formdata mutado no afirma PROBADO ni veredicto`);
+
+    // ------------------------------------------------------------
+    // 4. Fallback D+ en login, CAPTCHA y formulario desconocido
+    // ------------------------------------------------------------
+    const cases = [
+      { id: '301', expected: 'LOGIN_REQUIRED' },
+      { id: '302', expected: 'CHALLENGE_DETECTED' },
+      { id: '303', expected: 'UNKNOWN_FORM' },
+    ];
+    for (const tc of cases) {
+      const p = await context.newPage();
+      await p.goto(`${judge.origin}/problem/send.php?id=${tc.id}`, { waitUntil: 'domcontentloaded' });
+      await waitFor(async () => {
+        const entry = await findTabEntryByProblem(serviceWorker, tc.id);
+        return entry?.pageState === tc.expected;
+      }, { label: `clasificación ${tc.expected} en problema ${tc.id}` });
+      await p.close();
+    }
+    console.log(`[${name}] 4/5 OK: clasificación LOGIN_REQUIRED, CHALLENGE_DETECTED y UNKNOWN_FORM`);
+
+    // ------------------------------------------------------------
+    // 5. Aislamiento entre dos pestañas y rehidratación tras reinicio del SW
+    // ------------------------------------------------------------
+    const tabIsoA = await context.newPage();
+    const tabIsoB = await context.newPage();
+    await tabIsoA.goto(`${judge.origin}/problem/send.php?id=401`, { waitUntil: 'domcontentloaded' });
+    await tabIsoB.goto(`${judge.origin}/problem/send.php?id=402`, { waitUntil: 'domcontentloaded' });
+
+    // Verificar también candidato sin correlación (no debe incluir intentId, problemId ni changeReport)
+    const tabUncorr = await context.newPage();
+    await tabUncorr.goto(`${judge.origin}/problem/submission.php?id=9007199254740995`, {
+      waitUntil: 'domcontentloaded',
+    });
+    await waitFor(
+      async () => bridge.state.candidates.some((c) => c.remoteId === '9007199254740995'),
+      { label: 'candidato sin correlación recibido' },
+    );
+    const uncorrCandidate = bridge.state.candidates.find((c) => c.remoteId === '9007199254740995');
+    assert.equal('intentId' in uncorrCandidate, false, 'Candidato sin DELIVERED no debe llevar intentId');
+    assert.equal('problemId' in uncorrCandidate, false, 'Candidato sin DELIVERED no debe llevar problemId');
+    assert.equal('changeReport' in uncorrCandidate, false, 'Candidato sin DELIVERED no debe llevar changeReport');
+    await tabUncorr.close();
+
+    // H-05: cerrar pestaña debe limpiar session:tab:<tabId> vía chrome.tabs.onRemoved
+    await waitFor(async () => {
+      const a = await findTabEntryByProblem(serviceWorker, '401');
+      const b = await findTabEntryByProblem(serviceWorker, '402');
+      return Boolean(a && b && a.tabId !== b.tabId);
+    }, { label: 'aislamiento tabIsoA/tabIsoB' });
+    await tabIsoB.close();
+    await waitFor(async () => (await findTabEntryByProblem(serviceWorker, '402')) === null, {
+      label: 'chrome.tabs.onRemoved limpia session:tab:402',
+    });
+
+    // H-02: fallo ambiguo 500 en /claim marca CLAIM_LOST y bloquea reintento
+    bridge.state.pendingIntent = {
+      intentId: 'intent-401-500',
+      problemId: '401',
+      language: 'JAVA',
+      title: 'Fallo 500',
+    };
+    const popup500 = await attachPopupDriver(context, tabIsoA, serviceWorker, extensionId);
+    await popup500.evaluate(async () => chrome.runtime.sendMessage({ type: 'FETCH_PENDING' }));
+    const entry401 = await findTabEntryByProblem(serviceWorker, '401');
+    bridge.state.nextStatusOverride = 500;
+    const claim500 = await popup500.evaluate(async ({ intentId, tabId }) => {
+      return chrome.runtime.sendMessage({
+        type: 'DELIVER_INTENT',
+        intentId,
+        tabId,
+        acknowledgeDisclosure: true,
+      });
+    }, { intentId: 'intent-401-500', tabId: entry401.tabId });
+    assert.equal(claim500.ok, false);
+    const after500Entry = await findTabEntryByProblem(serviceWorker, '401');
+    assert.equal(after500Entry?.state, 'CLAIM_LOST', 'HTTP 500 ambiguo debe marcar CLAIM_LOST');
+    await popup500.close();
+
+    // Forzar parada del service worker vía CDP y verificar ciclo stopped -> running + rehidratación
+    const cdp = await context.newCDPSession(tabIsoA);
+    await cdp.send('ServiceWorker.enable');
+    const swStatuses = [];
+    const onSwUpdated = (event) => {
+      for (const version of event.versions || []) {
+        if (version.scriptURL && version.scriptURL.includes(extensionId)) {
+          swStatuses.push(version.runningStatus);
+        }
+      }
+    };
+    cdp.on('ServiceWorker.workerVersionUpdated', onSwUpdated);
+
+    const { targetInfos } = await cdp.send('Target.getTargets');
+    const swTarget = targetInfos.find((t) => t.type === 'service_worker' && t.url.includes(extensionId));
+    assert.ok(swTarget, 'Debe existir target de service_worker');
+    await cdp.send('Target.closeTarget', { targetId: swTarget.targetId });
+    await waitFor(async () => swStatuses.includes('stopped'), { label: 'service worker detenido' });
+
+    // Despertar el SW detenido mediante recarga de tabIsoA (content_send emite SEND_PAGE_READY)
+    await tabIsoA.reload({ waitUntil: 'domcontentloaded' });
+    await waitFor(async () => {
+      const idx = swStatuses.indexOf('stopped');
+      return idx !== -1 && swStatuses.slice(idx + 1).includes('running');
+    }, { label: 'service worker reiniciado en running' });
+    cdp.off('ServiceWorker.workerVersionUpdated', onSwUpdated);
+    await cdp.detach().catch(() => {});
+
+    // Abrir el popup real sobre el SW reiniciado y comprobar estado rehidratado desde storage.session
+    const restartedSw = context.serviceWorkers()[0];
+    assert.ok(restartedSw, 'Debe haber un handle de service worker tras reiniciar');
+    const popupRehyd = await attachPopupDriver(context, tabIsoA, restartedSw, extensionId);
+    const rehydrated = await popupRehyd.evaluate(async () => chrome.runtime.sendMessage({ type: 'STATUS' }));
+    assert.equal(rehydrated.ok, true);
+    assert.equal(rehydrated.paired, true, 'El SW reiniciado debe rehidratar el estado de pairing desde storage.session');
+    assert.equal(rehydrated.pairEpoch, 1);
+
+    // 401, 403 y 409 deben limpiar storage.session inmediatamente (incluyendo re-pairing que limpia session:tab:*)
+    for (const statusCode of [401, 403, 409]) {
+      // Asegurar que existe un session:tab:* antes de emparejar de nuevo
+      const preTabKeys = await restartedSw.evaluate(async () => {
+        const all = await chrome.storage.session.get(null);
+        return Object.keys(all).filter((k) => k.startsWith('session:tab:'));
+      });
+      if (statusCode === 401) {
+        assert.ok(preTabKeys.length >= 1, 'Debe haber al menos una clave session:tab:* antes de 401');
+      }
+      bridge.state.nextStatusOverride = statusCode;
+      const clearedResp = await popupRehyd.evaluate(async () => chrome.runtime.sendMessage({ type: 'FETCH_PENDING' }));
+      assert.equal(clearedResp.ok, false);
+      const afterClear = await popupRehyd.evaluate(async () => chrome.runtime.sendMessage({ type: 'STATUS' }));
+      assert.equal(afterClear.paired, false, `${statusCode} debe limpiar storage.session`);
+
+      if (statusCode !== 409) {
+        // Re-vincular con nuevo pairEpoch y comprobar que limpia session:tab:* residuales
+        bridge.state.pairEpoch += 1;
+        await restartedSw.evaluate(async () => {
+          await chrome.storage.session.set({ 'session:tab:99999': { problemId: '999', state: 'DELIVERED' } });
+        });
+        const repairRes = await popupRehyd.evaluate(async () =>
+          chrome.runtime.sendMessage({ type: 'PAIR', pairingCode: 'LAB-1234' }),
+        );
+        assert.equal(repairRes.ok, true);
+        const remainingTabKeys = await restartedSw.evaluate(async () => {
+          const all = await chrome.storage.session.get(null);
+          return Object.keys(all).filter((k) => k.startsWith('session:tab:'));
+        });
+        assert.deepEqual(remainingTabKeys, [], 'Re-pairing debe limpiar todas las claves session:tab:*');
+      }
+    }
+    await popupRehyd.close();
+
+    console.log(
+      `[${name}] 5/5 OK: aislamiento, onRemoved, CLAIM_LOST en 500, rehidratación SW, limpieza en 401/403/409 y re-pairing`,
+    );
+  } finally {
+    await context?.close().catch(() => {});
+    await bridge.close();
+    await judge.close();
+    fs.rmSync(extDir, { recursive: true, force: true });
+    fs.rmSync(userDataDir, { recursive: true, force: true });
+  }
+}
+
+async function main() {
+  const browsers = [
+    { name: 'Playwright Chromium', executablePath: undefined },
+    { name: 'Brave Browser', executablePath: '/usr/bin/brave-browser' },
+  ];
+
+  let ranAny = false;
+  for (const browser of browsers) {
+    if (browser.executablePath && !fs.existsSync(browser.executablePath)) {
+      console.log(`Omitiendo ${browser.name}: binario no encontrado en ${browser.executablePath}`);
+      continue;
+    }
+    ranAny = true;
+    await runSuiteForBrowser({
+      name: browser.name,
+      executablePath: browser.executablePath,
+    });
+  }
+  if (!ranAny) {
+    throw new Error('No se encontró ningún navegador compatible para ejecutar bridge-mv3.spec.mjs');
+  }
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

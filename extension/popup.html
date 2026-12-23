@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Algora Judge Bridge</title>
+    <link rel="stylesheet" href="popup.css">
+  </head>
+  <body>
+    <main class="popup">
+      <header class="popup-header">
+        <div>
+          <h1>Algora Judge Bridge</h1>
+          <p class="subtitle">Puente local opcional para preparar envíos manuales</p>
+        </div>
+        <span id="pair-badge" class="badge badge-muted">Sin vincular</span>
+      </header>
+
+      <div id="status-banner" class="status-banner" role="status" aria-live="polite">
+        Comprobando estado del puente local…
+      </div>
+
+      <section class="panel" aria-labelledby="heading-pairing">
+        <h2 id="heading-pairing">Conexión local</h2>
+        <dl class="meta-grid">
+          <dt>Puerto</dt>
+          <dd id="bridge-origin" class="mono">—</dd>
+          <dt>Caducidad</dt>
+          <dd id="pair-expiry">—</dd>
+        </dl>
+
+        <form id="pair-form" class="stack" novalidate>
+          <div class="field">
+            <label for="pairing-code">Código de emparejamiento de un uso</label>
+            <input
+              id="pairing-code"
+              name="pairingCode"
+              type="text"
+              autocomplete="off"
+              spellcheck="false"
+              maxlength="128"
+              placeholder="Ej.: AB12-CD34"
+              required
+            >
+          </div>
+          <button id="pair-btn" type="submit" class="btn btn-primary">Vincular</button>
+        </form>
+
+        <div id="paired-actions" class="actions-row" hidden>
+          <button id="fetch-btn" type="button" class="btn btn-secondary">
+            Buscar intento pendiente
+          </button>
+          <button id="unlink-btn" type="button" class="btn btn-danger">
+            Desvincular
+          </button>
+        </div>
+      </section>
+
+      <section class="panel" aria-labelledby="heading-tab">
+        <h2 id="heading-tab">Pestaña actual</h2>
+        <p id="tab-state-text" class="tab-state">Sin página de envío detectada.</p>
+        <p id="fallback-notice" class="callout callout-warn" hidden>
+          Esta página no admite preparación automática segura. Usa el flujo manual
+          <strong>D+</strong> directamente en Algora.
+        </p>
+        <p id="candidate-notice" class="callout callout-info" hidden></p>
+      </section>
+
+      <section id="intent-panel" class="panel" aria-labelledby="heading-intent" hidden>
+        <h2 id="heading-intent">Intento pendiente (sin código)</h2>
+        <dl class="meta-grid">
+          <dt>Referencia</dt>
+          <dd id="intent-id" class="mono">—</dd>
+          <dt>Problema</dt>
+          <dd id="intent-problem" class="mono">—</dd>
+          <dt>Lenguaje</dt>
+          <dd id="intent-lang">—</dd>
+          <dt>Título</dt>
+          <dd id="intent-title">—</dd>
+        </dl>
+
+        <p class="callout callout-warn">
+          <strong>Aviso antes de rellenar:</strong> al entregar manualmente el formulario,
+          el sitio del juez verá el código preparado. La extensión nunca pulsa Enviar por ti.
+        </p>
+
+        <label class="checkbox-row" for="confirm-disclosure">
+          <input id="confirm-disclosure" type="checkbox">
+          <span>He leído el aviso y quiero preparar este formulario manualmente.</span>
+        </label>
+
+        <button id="deliver-btn" type="button" class="btn btn-primary" disabled>
+          Preparar formulario en esta pestaña
+        </button>
+      </section>
+
+      <footer class="popup-footer">
+        <p>
+          El flujo manual <strong>D+</strong> siempre sigue disponible en Algora.
+        </p>
+        <p>
+          Un resultado consultado <strong>no prueba por sí solo</strong> qué código recibió el juez.
+        </p>
+      </footer>
+    </main>
+
+    <script type="module" src="popup.js"></script>
+  </body>
+</html>

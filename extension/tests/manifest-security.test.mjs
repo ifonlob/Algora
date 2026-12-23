@@ -1,0 +1,189 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const EXTENSION_DIR = path.resolve(__dirname, '..');
+const SRC_DIR = path.join(EXTENSION_DIR, 'src');
+
+const FORBIDDEN_PERMISSIONS = [
+  'cookies',
+  'tabs',
+  'activeTab',
+  'webRequest',
+  'webRequestBlocking',
+  'declarativeNetRequest',
+  'debugger',
+  'nativeMessaging',
+  'clipboardRead',
+  'clipboardWrite',
+  'scripting',
+  'history',
+  'downloads',
+  'management',
+];
+
+const FORBIDDEN_PATTERNS = [
+  { name: '.submit(', regex: /\.submit\s*\(/ },
+  { name: '.requestSubmit(', regex: /\.requestSubmit\s*\(/ },
+  { name: '.click(', regex: /\.click\s*\(/ },
+  { name: 'document.cookie', regex: /\bdocument\.cookie\b/ },
+  { name: 'window.postMessage', regex: /\bwindow\.postMessage\b/ },
+  { name: 'onMessageExternal', regex: /\bonMessageExternal\b/ },
+  { name: 'innerHTML', regex: /\binnerHTML\b/ },
+  { name: 'eval(', regex: /\beval\s*\(/ },
+  { name: 'new Function', regex: /\bnew\s+Function\b/ },
+];
+
+function readManifest(filename) {
+  const fullPath = path.join(EXTENSION_DIR, filename);
+  return JSON.parse(fs.readFileSync(fullPath, 'utf8'));
+}
+
+function assertStrictManifest(manifest, expectedPort) {
+  const expectedOrigin = `http://127.0.0.1:${expectedPort}`;
+  assert.equal(manifest.manifest_version, 3);
+  assert.equal(manifest.name, 'Algora Judge Bridge');
+  assert.equal(manifest.version, '0.1.0');
+
+  // Solo permiso storage
+  assert.deepEqual(manifest.permissions, ['storage']);
+  for (const forbidden of FORBIDDEN_PERMISSIONS) {
+    assert.equal(
+      manifest.permissions.includes(forbidden),
+      false,
+      `Permiso prohibido detectado: ${forbidden}`,
+    );
+  }
+
+  // Solo origen loopback exacto del puente
+  assert.deepEqual(manifest.host_permissions, [`${expectedOrigin}/*`]);
+  assert.equal(
+    JSON.stringify(manifest.host_permissions).includes('aceptaelreto.com'),
+    false,
+  );
+  assert.equal(
+    JSON.stringify(manifest.host_permissions).includes('localhost'),
+    false,
+  );
+
+  // Sin superficies externas ni recursos web accesibles
+  assert.equal('externally_connectable' in manifest, false);
+  assert.equal('web_accessible_resources' in manifest, false);
+  assert.equal('optional_permissions' in manifest, false);
+  assert.equal('optional_host_permissions' in manifest, false);
+
+  // CSP estricta
+  const expectedCsp =
+    `default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; ` +
+    `connect-src ${expectedOrigin}; base-uri 'none'; form-action 'none'; ` +
+    `frame-ancestors 'none'; object-src 'none'`;
+  assert.deepEqual(manifest.content_security_policy, {
+    extension_pages: expectedCsp,
+  });
+
+  // Service worker y popup
+  assert.deepEqual(manifest.background, {
+    service_worker: 'src/service_worker.js',
+    type: 'module',
+  });
+  assert.deepEqual(manifest.action, {
+    default_popup: 'popup.html',
+    default_title: 'Algora Judge Bridge',
+  });
+
+  // Content scripts aislados, idle, solo marco principal
+  assert.ok(Array.isArray(manifest.content_scripts));
+  assert.equal(manifest.content_scripts.length, 2);
+
+  const [sendScript, submissionScript] = manifest.content_scripts;
+  assert.deepEqual(sendScript, {
+    matches: ['https://aceptaelreto.com/problem/send.php*'],
+    js: ['src/content_send.js'],
+    world: 'ISOLATED',
+    run_at: 'document_idle',
+    all_frames: false,
+  });
+  assert.deepEqual(submissionScript, {
+    matches: ['https://aceptaelreto.com/problem/submission.php*'],
+    js: ['src/content_submission.js'],
+    world: 'ISOLATED',
+    run_at: 'document_idle',
+    all_frames: false,
+  });
+  // Ni manifest.json ni manifest.portable.json deben contener orígenes loopback en content_scripts
+  const csJson = JSON.stringify(manifest.content_scripts);
+  assert.equal(csJson.includes('127.0.0.1'), false, 'content_scripts no debe incluir 127.0.0.1');
+  assert.equal(csJson.includes('localhost'), false, 'content_scripts no debe incluir localhost');
+}
+
+test('manifest.json cumple permisos mínimos, CSP estricta y puerto nativo 8741', () => {
+  const manifest = readManifest('manifest.json');
+  assertStrictManifest(manifest, 8741);
+});
+
+test('manifest.portable.json cumple permisos mínimos, CSP estricta y puerto portátil 18741', () => {
+  const manifest = readManifest('manifest.portable.json');
+  assertStrictManifest(manifest, 18741);
+});
+
+test('escaneo estático de extension/src/ y popup.js rechaza APIs peligrosas y autoenvío', () => {
+  assert.equal(fs.existsSync(SRC_DIR), true, 'extension/src/ no existe');
+  const srcFiles = fs
+    .readdirSync(SRC_DIR)
+    .filter((file) => file.endsWith('.js') || file.endsWith('.mjs'))
+    .map((file) => path.join(SRC_DIR, file));
+
+  assert.ok(srcFiles.length >= 4, 'Faltan módulos esperados en extension/src/');
+  const popupJs = path.join(EXTENSION_DIR, 'popup.js');
+  assert.equal(fs.existsSync(popupJs), true, 'extension/popup.js no existe');
+
+  for (const filePath of [...srcFiles, popupJs]) {
+    const content = fs.readFileSync(filePath, 'utf8');
+    for (const pattern of FORBIDDEN_PATTERNS) {
+      assert.equal(
+        pattern.regex.test(content),
+        false,
+        `Patrón prohibido "${pattern.name}" detectado en ${path.relative(EXTENSION_DIR, filePath)}`,
+      );
+    }
+  }
+});
+
+test('popup.html no contiene scripts ni estilos inline y enlaza popup.js/popup.css', () => {
+  const popupHtmlPath = path.join(EXTENSION_DIR, 'popup.html');
+  assert.equal(fs.existsSync(popupHtmlPath), true, 'extension/popup.html no existe');
+  const html = fs.readFileSync(popupHtmlPath, 'utf8');
+
+  assert.match(html, /<html[^>]*lang="es"/i);
+  assert.match(html, /<link[^>]*rel="stylesheet"[^>]*href="popup\.css"/i);
+  assert.match(html, /<script[^>]*type="module"[^>]*src="popup\.js"[^>]*><\/script>/i);
+  assert.equal(/<script(?![^>]*\bsrc=)[^>]*>/i.test(html), false, 'Script inline prohibido');
+  assert.equal(/<style\b/i.test(html), false, 'Etiqueta <style> inline prohibida');
+  assert.equal(/\sstyle\s*=/i.test(html), false, 'Atributo style inline prohibido');
+  assert.equal(/\son[a-z]+\s*=/i.test(html), false, 'Manejador on* inline prohibido');
+});
+
+test('service_worker.js no guarda secretos en chrome.storage.local y aplica TRUSTED_CONTEXTS', () => {
+  const swPath = path.join(SRC_DIR, 'service_worker.js');
+  const sw = fs.readFileSync(swPath, 'utf8');
+  assert.match(sw, /chrome\.storage\.session\.setAccessLevel/);
+  assert.match(sw, /chrome\.storage\.local\.setAccessLevel/);
+  assert.match(sw, /TRUSTED_CONTEXTS/);
+  assert.equal(
+    /chrome\.storage\.local\.(?:set|get|remove|clear)\b/.test(sw),
+    false,
+    'service_worker.js no debe leer ni escribir datos en chrome.storage.local',
+  );
+  assert.match(sw, /credentials:\s*['"]omit['"]/);
+  assert.match(sw, /redirect:\s*['"]error['"]/);
+  assert.match(sw, /X-RetoLab-Bridge/);
+  // Regresiones H-01..H-05
+  assert.match(sw, /function\s+readMatchingPairing\s*\(/);
+  assert.match(sw, /chrome\.tabs\.onRemoved\.addListener/);
+  assert.match(sw, /PENDING_INTENT_MISMATCH/);
+  assert.match(sw, /PAIR_EPOCH_MISMATCH/);
+  assert.match(sw, /RESPONSE_TOO_LARGE/);
+});

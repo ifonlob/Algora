@@ -18,6 +18,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.core.Ordered;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
@@ -187,6 +189,125 @@ class WorkspaceProviderRevocationTest {
     private Tutor newTutor() {
         var catalog = new Catalog(db, practice);
         return new Tutor(db, practice, catalog, null, learning, provider);
+    }
+
+    // Pausa después del COMMIT físico y antes de afterCompletion, sin simular JDBC.
+    private static class CommitGate implements TransactionSynchronization {
+        private final CountDownLatch reached = new CountDownLatch(1);
+        private final CountDownLatch release = new CountDownLatch(1);
+
+        void install() { TransactionSynchronizationManager.registerSynchronization(this); }
+        @Override public int getOrder() { return Ordered.HIGHEST_PRECEDENCE; }
+        @Override public void afterCommit() {
+            reached.countDown();
+            try {
+                if (!release.await(20, TimeUnit.SECONDS)) throw new AssertionError("commit retenido");
+            } catch (InterruptedException error) {
+                Thread.currentThread().interrupt();
+                throw new AssertionError(error);
+            }
+        }
+        void awaitCommit() throws InterruptedException { assertThat(reached.await(10, TimeUnit.SECONDS)).isTrue(); }
+        void open() { release.countDown(); }
+    }
+
+    @ParameterizedTest(name = "B1 restore={0}, remove={1}, limpieza primero={2}")
+    @CsvSource({"false,false,false", "false,false,true", "true,false,false", "true,false,true",
+                "false,true,false", "false,true,true", "true,true,false", "true,true,true"})
+    void replacementCommittedBeforePublicationRejectsStaleChange(
+            boolean restore, boolean remove, boolean cleanupFirst) throws Exception {
+        var g1 = currentGeneration();
+        var copy = backup.export();
+        var changeGate = new CommitGate();
+        var cleanupGate = new CommitGate();
+        var ds = jdbc.getDataSource();
+        // Instalar en la transacción propia del PUT/DELETE; su retorno es definitivo.
+        var gated = new Db(jdbc, db.json, new TransactionTemplate(new DataSourceTransactionManager(ds))) {
+            @Override <T> T write(UUID generation, java.util.function.Supplier<T> operation) {
+                return super.write(generation, () -> {
+                    if (Thread.currentThread().getName().equals("change-t05")) changeGate.install();
+                    return operation.get();
+                });
+            }
+        };
+        var chat = new ChatProvider(localSettings(), gated);
+        var replacing = new Backup(db, learning, chat);
+        var before = chat.configure(g1, new ChatProvider.Change(chat.info().version(),
+                ChatProvider.Source.SERVER, "old-temp", "clave-1"));
+        try (var changes = Executors.newSingleThreadExecutor(r -> new Thread(r, "change-t05"));
+             var replacements = Executors.newSingleThreadExecutor()) {
+            try {
+                var change = changes.submit(() -> remove ? chat.remove(g1, before.version()) :
+                        chat.configure(g1, new ChatProvider.Change(before.version(),
+                                ChatProvider.Source.SERVER, "pending-temp", "clave-2")));
+                changeGate.awaitCommit();
+                var replacement = replacements.submit(() -> db.transaction(() -> {
+                    cleanupGate.install();
+                    return restore ? replacing.restore(g1, copy) : replacing.delete(g1, "BORRAR");
+                }));
+                cleanupGate.awaitCommit();
+                assertThat(currentGeneration()).isNotEqualTo(g1);
+                var fixed = chat.info();
+                assertThat(fixed.temporary()).isFalse();
+                if (cleanupFirst) {
+                    cleanupGate.open();
+                    replacement.get(10, TimeUnit.SECONDS);
+                }
+                changeGate.open();
+                assertThatThrownBy(() -> change.get(10, TimeUnit.SECONDS))
+                        .cause().isInstanceOfSatisfying(Api.class, e -> {
+                            assertThat(e.status).isEqualTo(409);
+                            assertThat(e.code).isEqualTo("espacio_cambiado");
+                        });
+                cleanupGate.open();
+                replacement.get(10, TimeUnit.SECONDS);
+                assertThat(chat.info()).isEqualTo(fixed);
+            } finally {
+                changeGate.open();
+                cleanupGate.open();
+            }
+        }
+    }
+
+    @ParameterizedTest(name = "B2 restore={0}, limpieza local={1}")
+    @CsvSource({"false,false", "false,true", "true,false", "true,true"})
+    void advertisedServerCompletesWorkBeforeOrWithoutCleanup(boolean restore, boolean localCleanup) throws Exception {
+        var g1 = currentGeneration();
+        seedProblem(701004);
+        var copy = backup.export();
+        var replacing = localCleanup ? backup : new Backup(db, learning);
+        var old = provider.configure(g1, new ChatProvider.Change(provider.info().version(),
+                ChatProvider.Source.SERVER, "old-temp", "clave-1"));
+        var cleanup = new CommitGate();
+        try (var executor = Executors.newSingleThreadExecutor()) {
+            try {
+                var replaced = executor.submit(() -> db.transaction(() -> {
+                    cleanup.install();
+                    return restore ? replacing.restore(g1, copy) : replacing.delete(g1, "BORRAR");
+                }));
+                cleanup.awaitCommit();
+                var g2 = currentGeneration();
+                var fixed = provider.info();
+                assertThat(fixed.temporary()).isFalse();
+                assertThat(fixed.version()).isNotEqualTo(old.version());
+                assertThat(fixed.model()).isEqualTo("server-base");
+                enableAi(g2);
+                servedModel.set("server-base");
+                var tutor = newTutor();
+                var job = tutor.ask(701004, g2, new Tutor.Ask(Tutor.Action.HINT, 3, "ayuda", "// code",
+                        null, null, true, false, Language.JAVA, fixed.version()));
+                assertThat(job.state()).isEqualTo("QUEUED");
+                tutor.work();
+                assertThat(tutor.get(job.id()).state()).isEqualTo("DONE");
+                assertThat(calls.get()).isEqualTo(2);
+                assertThat(completionsCalls.get()).isOne();
+                cleanup.open();
+                replaced.get(10, TimeUnit.SECONDS);
+                assertThat(provider.info()).isEqualTo(fixed);
+            } finally {
+                cleanup.open();
+            }
+        }
     }
 
     // P2-1 (Astra 9fa2c26): si el commit de configure falla en un constraint trigger

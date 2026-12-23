@@ -1,0 +1,383 @@
+package es.retolab;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.transaction.support.TransactionTemplate;
+import org.testcontainers.containers.PostgreSQLContainer;
+import org.testcontainers.junit.jupiter.Container;
+import org.testcontainers.junit.jupiter.Testcontainers;
+
+/** T07, T10–T12, T14–T15: seguridad, TTLs, carreras, cubos aislados y nonces de J-06. */
+@Testcontainers
+class JudgeBridgeSecurityTest {
+
+    @Container
+    static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:17")
+            .withDatabaseName("testdb")
+            .withUsername("test")
+            .withPassword("test");
+
+    private static final String EXT_A = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    private static final String EXT_B = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    private static final int PORT = 8741;
+
+    private static JdbcTemplate jdbc;
+    private static ObjectMapper json;
+    private static Db db;
+    private static Practice practice;
+    private static Catalog catalog;
+    private static Learning learning;
+
+    private MutableClock clock;
+
+    static final class MutableClock extends Clock {
+        private Instant current;
+        private final ZoneId zone;
+
+        MutableClock(Instant initial, ZoneId zone) {
+            this.current = initial;
+            this.zone = zone;
+        }
+
+        void advance(Duration duration) {
+            current = current.plus(duration);
+        }
+
+        @Override public ZoneId getZone() { return zone; }
+        @Override public Clock withZone(ZoneId zone) { return new MutableClock(current, zone); }
+        @Override public Instant instant() { return current; }
+    }
+
+    @BeforeAll
+    static void setupDatabase() {
+        postgres.start();
+        var ds = new DriverManagerDataSource(
+                postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword());
+        jdbc = new JdbcTemplate(ds);
+        json = new ObjectMapper().findAndRegisterModules();
+        var tx = new TransactionTemplate(new DataSourceTransactionManager(ds));
+        org.flywaydb.core.Flyway.configure()
+                .dataSource(postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword())
+                .locations("classpath:db/migration").load().migrate();
+        db = new Db(jdbc, json, tx);
+        practice = new Practice(db);
+        catalog = new Catalog(db, practice);
+        learning = new Learning(db, catalog, practice);
+    }
+
+    @AfterAll
+    static void teardown() {
+        if (postgres != null) postgres.stop();
+    }
+
+    @BeforeEach
+    void reset() {
+        clock = new MutableClock(Instant.parse("2026-12-23T12:00:00Z"), ZoneOffset.UTC);
+        jdbc.update("DELETE FROM judge_intent_event");
+        jdbc.update("DELETE FROM judge_intent");
+        jdbc.update("DELETE FROM judge_profile");
+    }
+
+    private UUID generation() {
+        return jdbc.queryForObject("SELECT generation FROM workspace", UUID.class);
+    }
+
+    private JudgeBridgeSecurity enabledSecurity(Set<String> ids) {
+        return new JudgeBridgeSecurity(db, true, ids, clock, PORT);
+    }
+
+    @Test
+    void failClosedWhenDisabledOrNoValidExtensionIds() {
+        var disabled = new JudgeBridgeSecurity(db, false, Set.of(EXT_A), clock, PORT);
+        assertThat(disabled.isEnabled()).isFalse();
+        assertThat(disabled.contribute().assist()).isFalse();
+        assertThat(disabled.contribute().lookup()).isFalse();
+        assertThat(disabled.contribute().receipt()).isFalse();
+        assertThat(disabled.contribute().reason()).contains("G1");
+        assertThatThrownBy(() -> disabled.startPairing(generation(), EXT_A))
+                .isInstanceOf(Api.class)
+                .hasFieldOrPropertyWithValue("status", 403);
+
+        var emptyIds = enabledSecurity(Set.of());
+        assertThat(emptyIds.isEnabled()).isFalse();
+        assertThat(emptyIds.contribute().assist()).isFalse();
+
+        var invalidOnly = enabledSecurity(Set.of("INVALID", "qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq", "aaaa"));
+        assertThat(invalidOnly.isEnabled()).isFalse();
+        assertThat(invalidOnly.allowedExtensionIds()).isEmpty();
+
+        var parsed = JudgeBridgeSecurity.parseExtensionIds(" " + EXT_A + " , bad-id , " + EXT_B + " , qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq ");
+        assertThat(parsed).containsExactlyInAnyOrder(EXT_A, EXT_B);
+
+        var active = enabledSecurity(Set.of(EXT_A));
+        assertThat(active.isEnabled()).isTrue();
+        assertThat(active.contribute().assist()).isTrue();
+        assertThat(active.contribute().reason()).isNull();
+    }
+
+    @Test
+    void pairingTtlIs90SecondsAndSingleUse() {
+        var security = enabledSecurity(Set.of(EXT_A, EXT_B));
+        UUID gen = generation();
+
+        var issued = security.startPairing(gen, EXT_A);
+        assertThat(issued.code()).matches("^[A-Za-z0-9_-]{43}$");
+        assertThat(issued.port()).isEqualTo(PORT);
+        assertThat(issued.expiresAt().toInstant()).isEqualTo(clock.instant().plusSeconds(90));
+
+        // Extensión o puerto erróneo rechazan sin consumir el reto.
+        assertThatThrownBy(() -> security.completePairing(issued.code(), EXT_B, PORT))
+                .isInstanceOf(Api.class).hasFieldOrPropertyWithValue("status", 401);
+        assertThatThrownBy(() -> security.completePairing(issued.code(), EXT_A, PORT + 1))
+                .isInstanceOf(Api.class).hasFieldOrPropertyWithValue("status", 401);
+        assertThatThrownBy(() -> security.completePairing("wrong-code", EXT_A, PORT))
+                .isInstanceOf(Api.class).hasFieldOrPropertyWithValue("status", 401);
+
+        // Un solo uso exitoso.
+        var session = security.completePairing(issued.code(), EXT_A, PORT);
+        assertThat(session.token()).matches("^[A-Za-z0-9_-]{43}$");
+        assertThatThrownBy(() -> security.completePairing(issued.code(), EXT_A, PORT))
+                .isInstanceOf(Api.class).hasFieldOrPropertyWithValue("status", 401);
+
+        // Caducidad exacta a los 90 segundos.
+        var expiring = security.startPairing(gen, EXT_A);
+        clock.advance(Duration.ofSeconds(90));
+        assertThatThrownBy(() -> security.completePairing(expiring.code(), EXT_A, PORT))
+                .isInstanceOf(Api.class).hasFieldOrPropertyWithValue("status", 401);
+    }
+
+    @Test
+    void completePairingConcurrentRaceAllowsExactlyOneWinner() throws Exception {
+        var security = enabledSecurity(Set.of(EXT_A));
+        var issued = security.startPairing(generation(), EXT_A);
+
+        var ready = new CountDownLatch(2);
+        var start = new CountDownLatch(1);
+        var successes = new AtomicInteger();
+        var failures = new AtomicInteger();
+
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            for (int i = 0; i < 2; i++) {
+                pool.submit(() -> {
+                    ready.countDown();
+                    try {
+                        start.await();
+                        security.completePairing(issued.code(), EXT_A, PORT);
+                        successes.incrementAndGet();
+                    } catch (Api api) {
+                        if (api.status == 401) failures.incrementAndGet();
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                });
+            }
+            assertThat(ready.await(5, TimeUnit.SECONDS)).isTrue();
+            start.countDown();
+            pool.shutdown();
+            assertThat(pool.awaitTermination(5, TimeUnit.SECONDS)).isTrue();
+        }
+        assertThat(successes.get()).isEqualTo(1);
+        assertThat(failures.get()).isEqualTo(1);
+    }
+
+    @Test
+    void sessionIdle10mAndAbsolute30mTtlNotExtendedByFailuresOrOptions() {
+        var security = enabledSecurity(Set.of(EXT_A));
+        Instant t0 = clock.instant();
+        var issued = security.startPairing(generation(), EXT_A);
+        var session = security.completePairing(issued.code(), EXT_A, PORT);
+        String bearer = "Bearer " + session.token();
+
+        assertThat(session.idleExpiresAt().toInstant()).isEqualTo(t0.plus(Duration.ofMinutes(10)));
+        assertThat(session.expiresAt().toInstant()).isEqualTo(t0.plus(Duration.ofMinutes(30)));
+
+        // Petición válida a +5m desliza inactivo a +15m, pero no absoluto (+30m).
+        clock.advance(Duration.ofMinutes(5));
+        var view = security.authenticate(bearer, EXT_A, PORT);
+        assertThat(view.idleExpiresAt()).isEqualTo(t0.plus(Duration.ofMinutes(15)));
+        assertThat(view.expiresAt()).isEqualTo(t0.plus(Duration.ofMinutes(30)));
+
+        // Fallos y OPTIONS a +13m NO extienden TTL.
+        clock.advance(Duration.ofMinutes(8));
+        assertThatThrownBy(() -> security.authenticate("Bearer invalid-token", EXT_A, PORT))
+                .isInstanceOf(Api.class).hasFieldOrPropertyWithValue("status", 401);
+        assertThat(security.allowOptionsRequest()).isTrue();
+        assertThat(security.status().idleExpiresAt().toInstant()).isEqualTo(t0.plus(Duration.ofMinutes(15)));
+
+        // A +15m 1s ya caducó por inactividad.
+        clock.advance(Duration.ofMinutes(2).plusSeconds(1));
+        assertThatThrownBy(() -> security.authenticate(bearer, EXT_A, PORT))
+                .isInstanceOf(Api.class).hasFieldOrPropertyWithValue("status", 401);
+        assertThat(security.status().paired()).isFalse();
+
+        // Nueva sesión: el deslizamiento jamás supera createdAt + 30m.
+        Instant t1 = clock.instant();
+        var second = security.completePairing(security.startPairing(generation(), EXT_A).code(), EXT_A, PORT);
+        String bearer2 = "Bearer " + second.token();
+        clock.advance(Duration.ofMinutes(8));
+        security.authenticate(bearer2, EXT_A, PORT);
+        clock.advance(Duration.ofMinutes(8));
+        security.authenticate(bearer2, EXT_A, PORT);
+        clock.advance(Duration.ofMinutes(8)); // t1 + 24m
+        var nearEnd = security.authenticate(bearer2, EXT_A, PORT);
+        assertThat(nearEnd.idleExpiresAt()).isEqualTo(t1.plus(Duration.ofMinutes(30)));
+        assertThat(nearEnd.expiresAt()).isEqualTo(t1.plus(Duration.ofMinutes(30)));
+
+        clock.advance(Duration.ofMinutes(6)); // t1 + 30m exacto
+        assertThatThrownBy(() -> security.authenticate(bearer2, EXT_A, PORT))
+                .isInstanceOf(Api.class).hasFieldOrPropertyWithValue("status", 401);
+    }
+
+    @Test
+    void anonymousFailuresNeverRevokeOrThrottleLegitimatePair() {
+        var security = enabledSecurity(Set.of(EXT_A));
+        var issued = security.startPairing(generation(), EXT_A);
+        var session = security.completePairing(issued.code(), EXT_A, PORT);
+        String validBearer = "Bearer " + session.token();
+
+        int count401 = 0;
+        int count429 = 0;
+        for (int i = 0; i < 15; i++) {
+            try {
+                security.authenticate("Bearer bad-" + i, EXT_A, PORT);
+            } catch (Api api) {
+                if (api.status == 401) count401++;
+                else if (api.status == 429) count429++;
+            }
+        }
+        assertThat(count401).isEqualTo(10);
+        assertThat(count429).isEqualTo(5);
+
+        // El par legítimo sigue activo y su cubo no se vio afectado.
+        var authenticated = security.authenticate(validBearer, EXT_A, PORT);
+        assertThat(authenticated.extensionId()).isEqualTo(EXT_A);
+        assertThat(security.status().paired()).isTrue();
+    }
+
+    @Test
+    void tenAnonymousBearerFailuresDoNotBlockValidCompletePairing() {
+        var security = enabledSecurity(Set.of(EXT_A));
+        UUID gen = generation();
+
+        for (int i = 0; i < 10; i++) {
+            String bad = "Bearer bad-" + i;
+            assertThatThrownBy(() -> security.authenticate(bad, EXT_A, PORT))
+                    .isInstanceOf(Api.class).hasFieldOrPropertyWithValue("status", 401);
+        }
+        assertThatThrownBy(() -> security.authenticate("Bearer bad-overflow", EXT_A, PORT))
+                .isInstanceOf(Api.class).hasFieldOrPropertyWithValue("status", 429);
+
+        // El cubo de emparejamiento es independiente: un completePairing legítimo sigue funcionando.
+        var issued = security.startPairing(gen, EXT_A);
+        var session = security.completePairing(issued.code(), EXT_A, PORT);
+        assertThat(session.token()).matches("^[A-Za-z0-9_-]{43}$");
+        assertThat(security.status().paired()).isTrue();
+    }
+
+    @Test
+    void noncesAreSingleUseAndHardCappedAt2048PerPair() {
+        var security = enabledSecurity(Set.of(EXT_A));
+        var session = security.completePairing(security.startPairing(generation(), EXT_A).code(), EXT_A, PORT);
+        var view = security.authenticate("Bearer " + session.token(), EXT_A, PORT);
+
+        assertThatThrownBy(() -> security.consumeNonce(view, "short"))
+                .isInstanceOf(Api.class).hasFieldOrPropertyWithValue("status", 400);
+        assertThatThrownBy(() -> security.consumeNonce(view, "bad nonce with space"))
+                .isInstanceOf(Api.class).hasFieldOrPropertyWithValue("status", 400);
+        assertThatThrownBy(() -> security.consumeNonce(view, "a".repeat(65)))
+                .isInstanceOf(Api.class).hasFieldOrPropertyWithValue("status", 400);
+
+        security.consumeNonce(view, "nonce_0000");
+        assertThatThrownBy(() -> security.consumeNonce(view, "nonce_0000"))
+                .isInstanceOf(Api.class).hasFieldOrPropertyWithValue("status", 409);
+
+        for (int i = 1; i < 2048; i++) {
+            security.consumeNonce(view, "nonce_" + String.format("%04d", i));
+        }
+        assertThatThrownBy(() -> security.consumeNonce(view, "nonce_overflow"))
+                .isInstanceOf(Api.class).hasFieldOrPropertyWithValue("status", 429);
+
+        // Tras revocar y volver a emparejar, los nonces se purgan.
+        security.revoke(generation());
+        var second = security.completePairing(security.startPairing(generation(), EXT_A).code(), EXT_A, PORT);
+        var view2 = security.authenticate("Bearer " + second.token(), EXT_A, PORT);
+        security.consumeNonce(view2, "nonce_0000");
+    }
+
+    @Test
+    void secretDtosRedactToStringAndHideWriteOnlyFields() throws Exception {
+        var security = enabledSecurity(Set.of(EXT_A));
+        var pairing = security.startPairing(generation(), EXT_A);
+        assertThat(pairing.toString()).doesNotContain(pairing.code());
+
+        var completeReq = new JudgeBridgeSecurity.CompletePairingRequest(pairing.code());
+        assertThat(completeReq.toString()).doesNotContain(pairing.code());
+        assertThat(json.writeValueAsString(completeReq)).doesNotContain(pairing.code());
+
+        var session = security.completePairing(pairing.code(), EXT_A, PORT);
+        assertThat(session.toString()).doesNotContain(session.token());
+
+        String secretCode = "public class Main { /* SECRET_SENTINEL */ }";
+        var claim = new JudgeBridgeApi.ClaimResponse(
+                UUID.randomUUID(), 116, UUID.randomUUID(), Language.JAVA,
+                secretCode, secretCode.length(), "a".repeat(64), 1L);
+        assertThat(claim.toString()).doesNotContain("SECRET_SENTINEL");
+
+        String statusJson = json.writeValueAsString(security.status());
+        assertThat(statusJson).doesNotContain(pairing.code());
+        assertThat(statusJson).doesNotContain(session.token());
+        assertThat(statusJson).doesNotContain("Hash");
+    }
+
+    @Test
+    void revokesOnHookAndRejectsMidPairingEpochOrWorkspaceChange() {
+        var security = enabledSecurity(Set.of(EXT_A));
+        var judge = new JudgeSubmissions(db, practice, learning, java.util.List.of(security));
+        UUID gen = generation();
+
+        var session = security.completePairing(security.startPairing(gen, EXT_A).code(), EXT_A, PORT);
+        security.onWorkspaceReplaced(gen);
+        security.onWorkspaceReplaced(gen); // idempotente
+        assertThat(security.status().paired()).isFalse();
+        assertThatThrownBy(() -> security.authenticate("Bearer " + session.token(), EXT_A, PORT))
+                .isInstanceOf(Api.class).hasFieldOrPropertyWithValue("status", 401);
+
+        // Cambio de perfil vía servicio revoca el reto inmediatamente vía hook (401).
+        var pairingHook = security.startPairing(gen, EXT_A);
+        judge.updateProfile(gen, "12345");
+        assertThatThrownBy(() -> security.completePairing(pairingHook.code(), EXT_A, PORT))
+                .isInstanceOf(Api.class).hasFieldOrPropertyWithValue("status", 401);
+
+        // Cambio de época en BD sin hook (carrera TOCTOU) rechaza en withCommittedWorkspace con 409.
+        var pairingEpoch = security.startPairing(gen, EXT_A);
+        jdbc.update("UPDATE judge_profile SET epoch = epoch + 1 WHERE id = 1");
+        assertThatThrownBy(() -> security.completePairing(pairingEpoch.code(), EXT_A, PORT))
+                .isInstanceOf(Api.class).hasFieldOrPropertyWithValue("status", 409);
+
+        // Cambio de generación de espacio en BD sin hook rechaza en withCommittedWorkspace con 409.
+        var pairingGen = security.startPairing(gen, EXT_A);
+        jdbc.update("UPDATE workspace SET generation = gen_random_uuid()");
+        assertThatThrownBy(() -> security.completePairing(pairingGen.code(), EXT_A, PORT))
+                .isInstanceOf(Api.class).hasFieldOrPropertyWithValue("status", 409);
+    }
+}

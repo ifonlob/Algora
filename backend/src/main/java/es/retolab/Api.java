@@ -95,6 +95,7 @@ class ApiErrors {
 }
 
 @Component
+@org.springframework.core.annotation.Order(org.springframework.core.Ordered.HIGHEST_PRECEDENCE + 20)
 class LocalApiFilter extends OncePerRequestFilter {
     private static final Pattern SESSION_TRANSITION =
             Pattern.compile("/api/v1/sessions/[0-9a-fA-F-]{36}/(?:pause|resume)");
@@ -153,6 +154,11 @@ class LocalApiFilter extends OncePerRequestFilter {
     }
 
     @Override
+    protected boolean shouldNotFilter(HttpServletRequest request) {
+        return Boolean.TRUE.equals(request.getAttribute(JudgeBridgeFilter.VERIFIED_BRIDGE_ATTR));
+    }
+
+    @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
             throws IOException, ServletException {
         response.setHeader("X-Content-Type-Options", "nosniff");
@@ -173,7 +179,8 @@ class LocalApiFilter extends OncePerRequestFilter {
                         configuredWebPort != null ? new int[]{effectiveApiPort, configuredWebPort}
                                 : new int[]{effectiveApiPort}));
         boolean fetchSiteOk = fetchSite == null || "same-origin".equals(fetchSite) || "none".equals(fetchSite);
-        if (!hostOk || !originOk || !fetchSiteOk) {
+        boolean bridgeHeaderPresent = request.getHeaders("X-RetoLab-Bridge").hasMoreElements();
+        if (bridgeHeaderPresent || !hostOk || !originOk || !fetchSiteOk) {
             reject(response, new Api(403, "solo_local", "Abre Algora desde su dirección local."));
             return;
         }

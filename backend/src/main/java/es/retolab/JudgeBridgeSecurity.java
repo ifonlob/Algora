@@ -1,0 +1,548 @@
+package es.retolab;
+
+import com.fasterxml.jackson.annotation.JsonProperty;
+import jakarta.validation.constraints.NotBlank;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.security.SecureRandom;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
+import java.util.ArrayDeque;
+import java.util.Base64;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
+import java.util.Objects;
+import java.util.Set;
+import java.util.UUID;
+import java.util.regex.Pattern;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.stereotype.Service;
+
+@Service
+class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContributor {
+    static final Pattern EXTENSION_ID_PATTERN = Pattern.compile("^[a-p]{32}$");
+    static final Pattern NONCE_PATTERN = Pattern.compile("^[A-Za-z0-9_-]{8,64}$");
+    static final Duration PAIRING_TTL = Duration.ofSeconds(90);
+    static final Duration SESSION_IDLE_TTL = Duration.ofMinutes(10);
+    static final Duration SESSION_ABSOLUTE_TTL = Duration.ofMinutes(30);
+    static final int MAX_NONCES_PER_PAIR = 2048;
+
+    private static final int SECRET_BYTES = 32;
+    private static final int UNAUTH_LIMIT_PER_MIN = 10;
+    private static final int PAIRING_LIMIT_PER_MIN = 10;
+    private static final int PAIR_LIMIT_PER_MIN = 60;
+    private static final int GLOBAL_AUTH_LIMIT_PER_MIN = 120;
+    private static final int OPTIONS_LIMIT_PER_MIN = 60;
+    private static final Duration RATE_WINDOW = Duration.ofMinutes(1);
+    private static final SecureRandom RANDOM = new SecureRandom();
+    private static final Base64.Encoder BASE64URL = Base64.getUrlEncoder().withoutPadding();
+
+    record StartPairingRequest(@NotBlank String extensionId) {}
+
+    record CompletePairingRequest(
+            @JsonProperty(access = JsonProperty.Access.WRITE_ONLY) @NotBlank String code) {
+        @Override public String toString() { return "CompletePairingRequest[redacted]"; }
+    }
+
+    record PairingIssued(String code, int port, UUID instanceId, long judgeEpoch, OffsetDateTime expiresAt) {
+        @Override public String toString() {
+            return "PairingIssued[port=" + port + ", instanceId=" + instanceId
+                    + ", judgeEpoch=" + judgeEpoch + ", expiresAt=" + expiresAt + ", code=redacted]";
+        }
+    }
+
+    record SessionIssued(String token, long pairEpoch, OffsetDateTime expiresAt, OffsetDateTime idleExpiresAt) {
+        @Override public String toString() {
+            return "SessionIssued[pairEpoch=" + pairEpoch + ", expiresAt=" + expiresAt
+                    + ", idleExpiresAt=" + idleExpiresAt + ", token=redacted]";
+        }
+    }
+
+    record BridgeStatus(boolean enabled, boolean paired, String extensionId,
+                        OffsetDateTime expiresAt, OffsetDateTime idleExpiresAt,
+                        UUID instanceId, Set<String> allowedExtensionIds) {}
+
+    record BridgeSessionView(UUID pairId, UUID workspaceGeneration, String extensionId, long judgeEpoch,
+                             Instant createdAt, Instant expiresAt, Instant idleExpiresAt) {}
+
+    private record PairingChallenge(byte[] codeHash, UUID instanceId, int port, UUID workspaceGeneration,
+                                    String extensionId, long judgeEpoch, Instant createdAt, Instant expiresAt) {}
+
+    private static final class BridgeSession {
+        final UUID pairId;
+        final byte[] tokenHash;
+        final UUID instanceId;
+        final int port;
+        final UUID workspaceGeneration;
+        final String extensionId;
+        final long judgeEpoch;
+        final Instant createdAt;
+        final Instant expiresAt;
+        final RateBucket pairBucket;
+        final Set<String> usedNonces = new HashSet<>();
+        Instant lastUsedAt;
+
+        BridgeSession(UUID pairId, byte[] tokenHash, UUID instanceId, int port,
+                      UUID workspaceGeneration, String extensionId, long judgeEpoch,
+                      Instant createdAt, Instant expiresAt, RateBucket pairBucket) {
+            this.pairId = pairId;
+            this.tokenHash = tokenHash;
+            this.instanceId = instanceId;
+            this.port = port;
+            this.workspaceGeneration = workspaceGeneration;
+            this.extensionId = extensionId;
+            this.judgeEpoch = judgeEpoch;
+            this.createdAt = createdAt;
+            this.expiresAt = expiresAt;
+            this.pairBucket = pairBucket;
+            this.lastUsedAt = createdAt;
+        }
+
+        Instant idleExpiresAt() {
+            Instant candidate = lastUsedAt.plus(SESSION_IDLE_TTL);
+            return candidate.isBefore(expiresAt) ? candidate : expiresAt;
+        }
+
+        boolean isExpired(Instant now) {
+            return !now.isBefore(expiresAt) || !now.isBefore(idleExpiresAt());
+        }
+
+        BridgeSessionView view() {
+            return new BridgeSessionView(pairId, workspaceGeneration, extensionId, judgeEpoch,
+                    createdAt, expiresAt, idleExpiresAt());
+        }
+
+        @Override public String toString() {
+            return "BridgeSession[pairId=" + pairId + ", extensionId=" + extensionId + ", token=redacted]";
+        }
+    }
+
+    private static final class RateBucket {
+        private final int maxRequests;
+        private final Duration window;
+        private final Clock clock;
+        private final ArrayDeque<Instant> timestamps = new ArrayDeque<>();
+
+        RateBucket(int maxRequests, Duration window, Clock clock) {
+            this.maxRequests = maxRequests;
+            this.window = window;
+            this.clock = clock;
+        }
+
+        synchronized boolean tryAcquire() {
+            return acquire() != null;
+        }
+
+        synchronized Instant acquire() {
+            Instant now = clock.instant();
+            Instant cutoff = now.minus(window);
+            while (!timestamps.isEmpty() && !timestamps.peekFirst().isAfter(cutoff)) {
+                timestamps.pollFirst();
+            }
+            if (timestamps.size() >= maxRequests) return null;
+            timestamps.addLast(now);
+            return now;
+        }
+
+        synchronized void refund(Instant stamp) {
+            if (stamp != null) {
+                timestamps.removeFirstOccurrence(stamp);
+            }
+        }
+    }
+
+    private final Db db;
+    private final boolean enabledFlag;
+    private final Set<String> allowedExtensionIds;
+    private final Clock clock;
+    private final int instancePort;
+    private final UUID instanceId;
+    private final RateBucket unauthBucket;
+    private final RateBucket pairingBucket;
+    private final RateBucket globalAuthBucket;
+    private final RateBucket optionsBucket;
+    private final Object stateLock = new Object();
+
+    private PairingChallenge pendingPairing;
+    private BridgeSession activeSession;
+    private long revocationEpoch;
+
+    @Autowired
+    JudgeBridgeSecurity(Db db,
+                        @Value("${retolab.judge.bridge-enabled:false}") boolean enabled,
+                        @Value("${retolab.judge.bridge-extension-ids:}") String rawAllowedExtensionIds,
+                        @Value("${server.port:8741}") int instancePort) {
+        this(db, enabled, parseExtensionIds(rawAllowedExtensionIds), Clock.systemUTC(), instancePort);
+    }
+
+    JudgeBridgeSecurity(Db db, boolean enabled, Set<String> allowedExtensionIds, Clock clock, int instancePort) {
+        this.db = Objects.requireNonNull(db);
+        this.enabledFlag = enabled;
+        this.allowedExtensionIds = sanitizeExtensionIds(allowedExtensionIds);
+        this.clock = Objects.requireNonNull(clock);
+        this.instancePort = instancePort;
+        this.instanceId = UUID.randomUUID();
+        this.unauthBucket = new RateBucket(UNAUTH_LIMIT_PER_MIN, RATE_WINDOW, clock);
+        this.pairingBucket = new RateBucket(PAIRING_LIMIT_PER_MIN, RATE_WINDOW, clock);
+        this.globalAuthBucket = new RateBucket(GLOBAL_AUTH_LIMIT_PER_MIN, RATE_WINDOW, clock);
+        this.optionsBucket = new RateBucket(OPTIONS_LIMIT_PER_MIN, RATE_WINDOW, clock);
+    }
+
+    static Set<String> parseExtensionIds(String raw) {
+        if (raw == null || raw.isBlank()) return Set.of();
+        Set<String> valid = new LinkedHashSet<>();
+        for (String part : raw.split(",")) {
+            String candidate = part.strip();
+            if (EXTENSION_ID_PATTERN.matcher(candidate).matches()) {
+                valid.add(candidate);
+            }
+        }
+        return Collections.unmodifiableSet(valid);
+    }
+
+    private static Set<String> sanitizeExtensionIds(Set<String> raw) {
+        if (raw == null || raw.isEmpty()) return Set.of();
+        Set<String> valid = new LinkedHashSet<>();
+        for (String item : raw) {
+            if (item != null && EXTENSION_ID_PATTERN.matcher(item).matches()) {
+                valid.add(item);
+            }
+        }
+        return Collections.unmodifiableSet(valid);
+    }
+
+    boolean isEnabled() {
+        return enabledFlag && !allowedExtensionIds.isEmpty();
+    }
+
+    Set<String> allowedExtensionIds() {
+        return allowedExtensionIds;
+    }
+
+    UUID instanceId() {
+        return instanceId;
+    }
+
+    int instancePort() {
+        return instancePort;
+    }
+
+    @Override
+    public JudgeCapabilities contribute() {
+        boolean active = isEnabled();
+        return new JudgeCapabilities(false, active, false,
+                active ? null : "El puente local de extensión está desactivado hasta autorización (G1).");
+    }
+
+    PairingIssued startPairing(UUID workspace, String extensionId) {
+        requireEnabled();
+        if (extensionId == null || !EXTENSION_ID_PATTERN.matcher(extensionId).matches()
+                || !allowedExtensionIds.contains(extensionId)) {
+            throw new Api(403, "extension_no_autorizada", "La extensión no está en la lista autorizada.");
+        }
+        record WorkspaceSnapshot(UUID generation, long judgeEpoch) {}
+        WorkspaceSnapshot snap = db.write(workspace, () -> {
+            UUID currentGen = currentGeneration();
+            long epoch = currentEpoch();
+            return new WorkspaceSnapshot(currentGen, epoch);
+        });
+        String rawCode = generateSecret();
+        byte[] codeHash = sha256(rawCode);
+        Instant now = clock.instant();
+        Instant expiresAt = now.plus(PAIRING_TTL);
+        synchronized (stateLock) {
+            pendingPairing = new PairingChallenge(codeHash, instanceId, instancePort,
+                    snap.generation(), extensionId, snap.judgeEpoch(), now, expiresAt);
+        }
+        return new PairingIssued(rawCode, instancePort, instanceId, snap.judgeEpoch(),
+                OffsetDateTime.ofInstant(expiresAt, ZoneOffset.UTC));
+    }
+
+    SessionIssued completePairing(String rawCode, String extensionId, int port) {
+        requireEnabled();
+        Instant bucketSlot = pairingBucket.acquire();
+        if (bucketSlot == null) {
+            throw new Api(429, "demasiadas_solicitudes", "Demasiados intentos de emparejamiento. Espera un minuto.");
+        }
+        if (rawCode == null || rawCode.isBlank()) {
+            throw unauthorized();
+        }
+        byte[] candidateHash = sha256(rawCode);
+        Instant now = clock.instant();
+        PairingChallenge challenge;
+        long observedRevocation;
+        synchronized (stateLock) {
+            if (pendingPairing == null) {
+                throw unauthorized();
+            }
+            if (!now.isBefore(pendingPairing.expiresAt())) {
+                pendingPairing = null;
+                throw unauthorized();
+            }
+            boolean hashMatches = MessageDigest.isEqual(pendingPairing.codeHash(), candidateHash);
+            boolean bindingMatches = pendingPairing.instanceId().equals(instanceId)
+                    && pendingPairing.port() == port
+                    && pendingPairing.extensionId().equals(extensionId);
+            if (!hashMatches || !bindingMatches) {
+                throw unauthorized();
+            }
+            challenge = pendingPairing;
+            pendingPairing = null;
+            observedRevocation = revocationEpoch;
+        }
+
+        Instant createdAt = clock.instant();
+        Instant expiresAt = createdAt.plus(SESSION_ABSOLUTE_TTL);
+        String rawToken = generateSecret();
+        byte[] tokenHash = sha256(rawToken);
+        BridgeSession created = new BridgeSession(UUID.randomUUID(), tokenHash, instanceId, port,
+                challenge.workspaceGeneration(), challenge.extensionId(), challenge.judgeEpoch(),
+                createdAt, expiresAt, new RateBucket(PAIR_LIMIT_PER_MIN, RATE_WINDOW, clock));
+
+        db.withCommittedWorkspace(challenge.workspaceGeneration(), () -> {
+            long currentEpoch = currentEpoch();
+            if (currentEpoch != challenge.judgeEpoch()) {
+                throw new Api(409, "perfil_cambiado",
+                        "El perfil de Acepta el Reto cambió durante el emparejamiento. Vuelve a emparejar.");
+            }
+            synchronized (stateLock) {
+                if (revocationEpoch != observedRevocation) {
+                    throw new Api(409, "espacio_cambiado",
+                            "El espacio de trabajo cambió durante el emparejamiento. Vuelve a emparejar.");
+                }
+                revokeSessionLocked();
+                activeSession = created;
+            }
+        });
+        pairingBucket.refund(bucketSlot);
+
+        return new SessionIssued(rawToken, challenge.judgeEpoch(),
+                OffsetDateTime.ofInstant(expiresAt, ZoneOffset.UTC),
+                OffsetDateTime.ofInstant(created.idleExpiresAt(), ZoneOffset.UTC));
+    }
+
+    BridgeSessionView authenticate(String authorizationHeader, String originExtensionId, int port) {
+        if (!isEnabled()) {
+            throw new Api(403, "puente_desactivado",
+                    "El puente local de extensión está desactivado hasta autorización (G1).");
+        }
+        String rawToken = parseBearerToken(authorizationHeader);
+        byte[] candidateHash = rawToken == null ? new byte[32] : sha256(rawToken);
+        Instant now = clock.instant();
+
+        BridgeSession session;
+        synchronized (stateLock) {
+            session = activeSession;
+            if (session == null || rawToken == null) {
+                throw authFailure();
+            }
+            if (session.isExpired(now)) {
+                revokeSessionLocked();
+                throw authFailure();
+            }
+            boolean hashMatches = MessageDigest.isEqual(session.tokenHash, candidateHash);
+            boolean originMatches = session.extensionId.equals(originExtensionId) && session.port == port;
+            if (!hashMatches || !originMatches) {
+                throw authFailure();
+            }
+        }
+
+        Instant pairSlot = session.pairBucket.acquire();
+        if (pairSlot == null) {
+            throw new Api(429, "demasiadas_solicitudes", "Demasiadas solicitudes autenticadas. Espera un momento.");
+        }
+        if (!globalAuthBucket.tryAcquire()) {
+            session.pairBucket.refund(pairSlot);
+            throw new Api(429, "demasiadas_solicitudes", "Demasiadas solicitudes autenticadas. Espera un momento.");
+        }
+
+        synchronized (stateLock) {
+            if (activeSession != session || session.isExpired(now)) {
+                if (activeSession == session) revokeSessionLocked();
+                throw authFailure();
+            }
+            session.lastUsedAt = now;
+            return session.view();
+        }
+    }
+
+    Api recordAuthFailure() {
+        return authFailure();
+    }
+
+    void consumeNonce(BridgeSessionView sessionView, String nonce) {
+        if (sessionView == null) throw unauthorized();
+        if (nonce == null || !NONCE_PATTERN.matcher(nonce).matches()) {
+            throw Api.invalid("El nonce no tiene un formato válido.");
+        }
+        Instant now = clock.instant();
+        synchronized (stateLock) {
+            BridgeSession session = activeSession;
+            if (session == null || !session.pairId.equals(sessionView.pairId())) {
+                throw unauthorized();
+            }
+            if (session.isExpired(now)) {
+                revokeSessionLocked();
+                throw unauthorized();
+            }
+            if (session.usedNonces.contains(nonce)) {
+                throw new Api(409, "nonce_repetido", "El nonce ya se ha utilizado.");
+            }
+            if (session.usedNonces.size() >= MAX_NONCES_PER_PAIR) {
+                throw new Api(429, "limite_nonces",
+                        "Se alcanzó el límite de solicitudes de esta sesión. Vuelve a emparejar.");
+            }
+            session.usedNonces.add(nonce);
+        }
+    }
+
+    void requireMatchingWorkspace(BridgeSessionView sessionView) {
+        UUID currentGen = currentGeneration();
+        long currentEpoch = currentEpoch();
+        if (!Objects.equals(sessionView.workspaceGeneration(), currentGen)
+                || currentEpoch != sessionView.judgeEpoch()) {
+            revokeIfCurrent(sessionView.pairId());
+            throw new Api(409, "espacio_cambiado",
+                    "El espacio de trabajo o el perfil de Acepta el Reto cambió. Vuelve a emparejar.");
+        }
+    }
+
+    boolean allowOptionsRequest() {
+        return optionsBucket.tryAcquire();
+    }
+
+    boolean allowsCorsOrigin(String extensionId) {
+        if (!isEnabled() || extensionId == null || !allowedExtensionIds.contains(extensionId)) {
+            return false;
+        }
+        Instant now = clock.instant();
+        synchronized (stateLock) {
+            if (activeSession != null) {
+                if (activeSession.isExpired(now)) {
+                    revokeSessionLocked();
+                    return true;
+                }
+                return activeSession.extensionId.equals(extensionId);
+            }
+            return true;
+        }
+    }
+
+    BridgeStatus status() {
+        Instant now = clock.instant();
+        synchronized (stateLock) {
+            if (activeSession != null && activeSession.isExpired(now)) {
+                revokeSessionLocked();
+            }
+            boolean paired = activeSession != null;
+            return new BridgeStatus(
+                    isEnabled(),
+                    paired,
+                    paired ? activeSession.extensionId : null,
+                    paired ? OffsetDateTime.ofInstant(activeSession.expiresAt, ZoneOffset.UTC) : null,
+                    paired ? OffsetDateTime.ofInstant(activeSession.idleExpiresAt(), ZoneOffset.UTC) : null,
+                    instanceId,
+                    allowedExtensionIds);
+        }
+    }
+
+    void revoke(UUID workspaceGeneration) {
+        db.write(workspaceGeneration, () -> {
+            synchronized (stateLock) {
+                revocationEpoch++;
+                pendingPairing = null;
+                revokeSessionLocked();
+            }
+            return null;
+        });
+    }
+
+    void revokeIfCurrent(UUID pairId) {
+        synchronized (stateLock) {
+            if (activeSession != null && activeSession.pairId.equals(pairId)) {
+                revocationEpoch++;
+                revokeSessionLocked();
+            }
+        }
+    }
+
+    @Override
+    public void onWorkspaceReplaced(UUID previousGeneration) {
+        synchronized (stateLock) {
+            revocationEpoch++;
+            if (pendingPairing != null
+                    && (previousGeneration == null || previousGeneration.equals(pendingPairing.workspaceGeneration()))) {
+                pendingPairing = null;
+            }
+            if (activeSession != null
+                    && (previousGeneration == null || previousGeneration.equals(activeSession.workspaceGeneration))) {
+                revokeSessionLocked();
+            }
+        }
+    }
+
+    private void revokeSessionLocked() {
+        if (activeSession != null) {
+            activeSession.usedNonces.clear();
+            activeSession = null;
+        }
+    }
+
+    private void requireEnabled() {
+        if (!isEnabled()) {
+            throw new Api(403, "puente_desactivado",
+                    "El puente local de extensión está desactivado hasta autorización (G1).");
+        }
+    }
+
+    private Api authFailure() {
+        if (!unauthBucket.tryAcquire()) {
+            return new Api(429, "demasiadas_solicitudes", "Demasiados intentos no autorizados. Espera un minuto.");
+        }
+        return unauthorized();
+    }
+
+    private static Api unauthorized() {
+        return new Api(401, "no_autorizado", "Emparejamiento o token del puente no válido.");
+    }
+
+    private UUID currentGeneration() {
+        return db.sql.queryForObject("SELECT generation FROM workspace", UUID.class);
+    }
+
+    private long currentEpoch() {
+        Long epoch = db.one("SELECT epoch FROM judge_profile WHERE id = 1", (r, n) -> r.getLong(1));
+        return epoch == null ? 0L : epoch;
+    }
+
+    private static String parseBearerToken(String header) {
+        if (header == null || !header.startsWith("Bearer ")) return null;
+        String token = header.substring(7);
+        if (token.isEmpty() || token.length() > 128) return null;
+        for (int i = 0; i < token.length(); i++) {
+            char c = token.charAt(i);
+            if (c <= ' ' || c >= 0x7f) return null;
+        }
+        return token;
+    }
+
+    private static String generateSecret() {
+        byte[] bytes = new byte[SECRET_BYTES];
+        RANDOM.nextBytes(bytes);
+        return BASE64URL.encodeToString(bytes);
+    }
+
+    private static byte[] sha256(String value) {
+        try {
+            return MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8));
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+}

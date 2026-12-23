@@ -20,6 +20,7 @@ on:
       - 'scripts/*-release.sh'
       - 'scripts/portable/**'
       - 'scripts/tests/portable.py'
+      - 'scripts/tests/portable_rollback.py'
       - 'scripts/ci/candidate.py'
       - 'scripts/ci/publication.py'
       - 'docs/distribucion.md'
@@ -89,6 +90,32 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  rollback:
+    name: PostgreSQL · rollback desde ${{ matrix.version }}
+    needs: paquete
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ['1.0.0', '1.1.0']
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53
+        with:
+          name: algora-distribucion
+          path: entrega
+      - name: Inducir fallos de migración, activación y recuperación
+        env:
+          OLD: ${{ matrix.version }}
+        run: |
+          export PATH="$JAVA_HOME_21_X64/bin:$PATH"
+          curl -fsSL "https://github.com/ifonlob/Algora/releases/download/v$OLD/algora-$OLD.tar.gz" -o old.tar.gz
+          (cd entrega && sha256sum --strict -c SHA256SUMS)
+          python3 -Bu scripts/tests/portable_rollback.py old.tar.gz entrega/algora-*.tar.gz
+
   host:
     name: Lanzador y web (${{ matrix.os }})
     needs: paquete
@@ -126,7 +153,7 @@ jobs:
       matrix:
         os: [ubuntu-24.04]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 35
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -156,9 +183,14 @@ jobs:
         run: |
           curl -fsSL https://github.com/ifonlob/Algora/releases/download/v1.0.0/algora-1.0.0.tar.gz -o old.tar.gz
           echo '51e23c5ce3db90a148184a649792a92dc996b98179acc1ad71661968a9d21dc9  old.tar.gz' | sha256sum -c -
+          mkdir previous
+          curl -fsSL https://github.com/ifonlob/Algora/releases/download/v1.1.0/algora-1.1.0-linux-x86_64.zip \
+            -o previous/algora-1.1.0-linux-x86_64.zip
+          echo '519d1cc472a38cd9a949f3b151b8daf45b674b8afe4d2b80da435d4f15de7332  algora-1.1.0-linux-x86_64.zip' > previous/SHA256SUMS
+          (cd previous && sha256sum --strict -c SHA256SUMS)
           extra=()
           if [[ $FROZEN == true ]]; then extra=(--frozen); fi
-          python scripts/ci/candidate.py vm --folder entrega --legacy old.tar.gz "${extra[@]}"
+          python scripts/ci/candidate.py vm --folder entrega --upgrade-from previous --legacy old.tar.gz "${extra[@]}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always() && inputs.frozen
         with:

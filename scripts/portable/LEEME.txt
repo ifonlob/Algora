@@ -1,4 +1,4 @@
-Algora 1.1.0 · @SYSTEM@ @ARCH@ · soporte del ZIP: Ubuntu 24.04 LTS x86-64
+Algora · @SYSTEM@ @ARCH@ · soporte del ZIP: Ubuntu 24.04 LTS x86-64
 
 Verifica el archivo ZIP con SHA256SUMS antes de extraerlo en una carpeta
 privada. Necesitas conexión durante la instalación, 6 GiB para la máquina
@@ -14,6 +14,14 @@ Abre http://127.0.0.1:18741. Para volver a abrir, añade start al comando;
 stop detiene la máquina; doctor comprueba el paquete y el anfitrión;
 update desde la carpeta nueva actualiza la aplicación; uninstall retira
 la aplicación sin borrar datos. Conserva la VM y una copia privada externa.
+
+Antes de update exporta el cuaderno, cierra las pestañas y reserva espacio
+para una copia de la base y un volcado. Si queda una recuperación pendiente,
+no arranques ni desinstales. Conserva /opt/algora/pending y backup-*.dump
+en el invitado. Revisa espacio, PostgreSQL y journalctl -u algora. Repite
+update con el mismo ZIP para recuperar. Comprueba los datos antes de volver
+a actualizar. No reexportes una copia V19 con versiones anteriores: se pierde
+la huella necesaria para reconocer reintentos de declaraciones oficiales.
 
 Desde 1.0.0 exporta primero tu cuaderno en Ajustes y guarda tu .env aparte.
 Restaura la copia en el cuaderno nuevo vacío y verifica historial y preferencias

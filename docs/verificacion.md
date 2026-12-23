@@ -113,6 +113,23 @@ python3 scripts/verificar.py --url http://127.0.0.1:8744 --base-desechable
 
 La prueba exige un espacio personal vacío. Crea y borra datos sintéticos: comprueba guardado y conflictos, Java real, atribución de resultados, restauración de revisión, dos importaciones idempotentes, seguimiento y restauración JSON. Para el escenario `--solo-fallo-ejecutor`, usa otra base nueva y arranca solo el JAR que construyó Maven, con los mismos ajustes de base y API, pero sin runner ni `RETOLAB_RUNNER_TOKEN`; verifica fallo sin veredicto y conservación de la revisión. Para repetir cualquier recorrido usa un proyecto y volumen nuevos. `Ctrl+C` detiene el arranque de desarrollo; `docker compose stop db` con el proyecto de prueba seleccionado conserva su volumen. Nunca borres un volumen personal para preparar una prueba.
 
+## Instalador portable: actualización y recuperación (#129)
+
+Con Docker, JDK 21 y cada tarball publicado de 1.0.0 y 1.1.0, ejecuta
+`python3 -Bu scripts/tests/portable_rollback.py ANTERIOR.tar.gz CANDIDATO.tar.gz`.
+La prueba verifica el SHA-256 anterior y usa los dos JAR por HTTP, un PostgreSQL
+17 desechable y el código de activación del ZIP. Sustituye el gestor de servicios
+y redirige las herramientas PostgreSQL al contenedor. Inyecta fallos al copiar,
+restaurar, ejecutar DDL, activar, comprobar generación y recuperar. Interrumpe
+el proceso inmediatamente después de ambos intercambios. Comprueba OID, esquema,
+generación, tablas exportadas, BKT, Elo, reintento y sumas de los volcados.
+
+El flujo manual **Preparar distribución** instala el ZIP publicado de 1.1.0
+en un invitado real sobre Ubuntu 24.04 x86-64 con KVM. Induce el fallo solo
+después de que respondan los perfiles y PostgreSQL confirme V19, comprueba la
+vuelta al OID original en V18 y reintenta con el ZIP candidato sin instrumentar.
+El tarball 1.0.0 se prueba además con `upgrade.py` en otro clúster del invitado.
+
 ## Estrategia de pruebas
 
 Elige la prueba más pequeña que observe el requisito. Ante un defecto reproducible, comprueba primero que falla por la causa esperada y luego que el mismo caso pasa. Usa dobles para ordenar respuestas y simular desconexiones; usa PostgreSQL 17 real para restricciones, carreras y rollback, Chromium para coordinación entre pestañas, y el sandbox para límites y limpieza efectivos. Para fechas y estados asíncronos, fija el reloj o las filas y espera eventos, no pausas arbitrarias. Completa cambios visuales con ambos temas, teclado, foco y anchuras representativas según [los criterios de diseño](../DESIGN.md#26-verificación-visual-y-definition-of-done).

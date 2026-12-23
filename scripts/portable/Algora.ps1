@@ -36,7 +36,7 @@ if ($Action -eq 'install' -or $Action -eq 'update') {
     # Native byte streams: PowerShell 5 pipelines would recode the archive as text.
     $info = New-Object System.Diagnostics.ProcessStartInfo
     $info.FileName = $tar
-    $info.Arguments = '-cf - install.sh run.sh algora.tar.gz'
+    $info.Arguments = '-cf - install.sh activate.py run.sh algora.tar.gz'
     $info.WorkingDirectory = $PSScriptRoot
     $info.UseShellExecute = $false
     $info.RedirectStandardOutput = $true

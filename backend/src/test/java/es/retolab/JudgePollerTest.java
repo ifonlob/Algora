@@ -359,29 +359,34 @@ class JudgePollerTest {
                 Practice.Verdict.AC, java.time.LocalDate.now(), "r", null, false, null, false, false, null));
         var exported = backup.export();
 
-        // Dos pollers concurrentes reciben 429(60s) y 403 -> domina 403 permanente.
+        // Dos pollers concurrentes reciben 429(60s) y 403 simultáneamente -> domina 403 permanente sin enmascarar.
         createPollingIntent(116, Language.JAVA, "42", "611");
         createPollingIntent(116, Language.JAVA, "42", "612");
-        server.onRequest(req -> req.path().endsWith("611")
-                ? SimulatedJudgeServer.MockResponse.status(429, Map.of("Retry-After", List.of("60")))
-                : SimulatedJudgeServer.MockResponse.status(403, Map.of()));
+        var bothInServer = new CountDownLatch(2);
+        server.onRequest(req -> {
+            bothInServer.countDown();
+            try {
+                bothInServer.await(5, TimeUnit.SECONDS);
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            }
+            return req.path().endsWith("611")
+                    ? SimulatedJudgeServer.MockResponse.status(429, Map.of("Retry-After", List.of("60")))
+                    : SimulatedJudgeServer.MockResponse.status(403, Map.of());
+        });
         var p1 = new JudgePoller(submissions, client, true, clock, Duration.ofSeconds(10), "p-conc-1");
         var p2 = new JudgePoller(submissions, client, true, clock, Duration.ofSeconds(10), "p-conc-2");
-        var ready = new CountDownLatch(2);
-        var go = new CountDownLatch(1);
         try (var pool = Executors.newFixedThreadPool(2)) {
-            var f1 = pool.submit(() -> { ready.countDown(); go.await(5, TimeUnit.SECONDS); return p1.pollOnce(); });
-            var f2 = pool.submit(() -> { ready.countDown(); go.await(5, TimeUnit.SECONDS); return p2.pollOnce(); });
-            assertThat(ready.await(5, TimeUnit.SECONDS)).isTrue();
-            go.countDown();
-            f1.get(10, TimeUnit.SECONDS);
-            f2.get(10, TimeUnit.SECONDS);
+            var f1 = pool.submit(p1::pollOnce);
+            var f2 = pool.submit(p2::pollOnce);
+            assertThat(f1.get(10, TimeUnit.SECONDS)).isTrue();
+            assertThat(f2.get(10, TimeUnit.SECONDS)).isTrue();
         }
-        // Si uno ganó antes de que el otro viera scopeStopped, forzar ambos para validar persistencia ante BORRAR/restore.
-        if (submissions.scopeState(clock.instant()).httpStatus() == null
-                || submissions.scopeState(clock.instant()).httpStatus() != 403) {
-            submissions.recordScopeStop(403, null, "403");
-        }
+        assertThat(server.requestCount()).isEqualTo(2);
+        var afterRace = submissions.scopeState(clock.instant());
+        assertThat(afterRace.stopped()).isTrue();
+        assertThat(afterRace.httpStatus()).isEqualTo(403);
+        assertThat(afterRace.blockedUntil()).isNull();
         backup.delete(g, "BORRAR");
         assertThat(p1.isScopeStopped()).isTrue();
         assertThat(submissions.scopeState(clock.instant().plus(Duration.ofDays(30))).httpStatus()).isEqualTo(403);

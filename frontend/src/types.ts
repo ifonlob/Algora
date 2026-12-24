@@ -129,14 +129,6 @@ export interface RunnerProfile {
   tasks: number;
   cpu: string;
 }
-export interface JudgeStatus {
-  manual: boolean;
-  lookup: boolean;
-  assist: boolean;
-  receipt: boolean;
-  reviewRatingSupported: boolean;
-  reason: string | null;
-}
 export interface JudgePollScope {
   stopped: boolean;
   httpStatus: number | null;

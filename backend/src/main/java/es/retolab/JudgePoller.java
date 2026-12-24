@@ -48,8 +48,6 @@ class JudgePoller implements JudgeCapabilityContributor {
 
     private final AtomicBoolean inFlight = new AtomicBoolean(false);
     private final AtomicReference<Instant> nextGlobalAllowed = new AtomicReference<>(Instant.EPOCH);
-    private volatile boolean scopeStopped;
-    private volatile Instant blockedUntil;
 
     @Autowired
     JudgePoller(JudgePollStore store,
@@ -85,8 +83,9 @@ class JudgePoller implements JudgeCapabilityContributor {
 
     @Override
     public JudgeCapabilities contribute() {
-        boolean active = lookupEnabled && !scopeStopped;
-        String reason = !lookupEnabled ? DISABLED_REASON : (scopeStopped ? STOPPED_REASON : null);
+        JudgePollStore.PollScopeState scope = store.scopeState(clock.instant());
+        boolean active = lookupEnabled && !scope.stopped();
+        String reason = !lookupEnabled ? DISABLED_REASON : (scope.stopped() ? STOPPED_REASON : null);
         return new JudgeCapabilities(active, false, false, reason);
     }
 
@@ -104,15 +103,15 @@ class JudgePoller implements JudgeCapabilityContributor {
     }
 
     boolean isScopeStopped() {
-        return scopeStopped;
+        return store.scopeState(clock.instant()).stopped();
     }
 
     Instant blockedUntil() {
-        return blockedUntil;
+        return store.scopeState(clock.instant()).blockedUntil();
     }
 
     boolean pollOnce() {
-        if (!lookupEnabled || scopeStopped) {
+        if (!lookupEnabled || store.scopeState(clock.instant()).stopped()) {
             return false;
         }
         Instant now = clock.instant();
@@ -123,7 +122,7 @@ class JudgePoller implements JudgeCapabilityContributor {
             return false;
         }
         try {
-            if (scopeStopped) {
+            if (store.scopeState(clock.instant()).stopped()) {
                 return false;
             }
             Instant start = clock.instant();
@@ -155,16 +154,16 @@ class JudgePoller implements JudgeCapabilityContributor {
                     handleSuccess(task, expectedLanguage, success.submission());
             case JudgeWsClient.FetchResult.HttpStop stop -> {
                 if (stop.status() == 403 || stop.status() == 429) {
-                    scopeStopped = true;
                     Duration retryAfter = stop.retryAfter();
-                    blockedUntil = (retryAfter != null && !retryAfter.isNegative() && !retryAfter.isZero())
+                    Instant until = (stop.status() == 429 && retryAfter != null
+                            && !retryAfter.isNegative() && !retryAfter.isZero())
                             ? clock.instant().plus(retryAfter)
                             : null;
+                    String reason = "El juez detuvo las consultas automáticas (HTTP " + stop.status() + ").";
                     LOG.warn("judge_poller evento=ambito_detenido http={}", stop.status());
                     store.recordPollError(task.intentId(), task.version(), owner,
-                            "http_" + stop.status(),
-                            "El juez detuvo las consultas automáticas (HTTP " + stop.status() + ").",
-                            true, null);
+                            "http_" + stop.status(), reason, true, null);
+                    store.recordScopeStop(stop.status(), until, reason);
                 } else {
                     store.recordPollError(task.intentId(), task.version(), owner,
                             "http_" + stop.status(),

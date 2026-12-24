@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.List;
@@ -94,6 +95,7 @@ class JudgePollerTest {
 
     @BeforeEach
     void setUp() throws Exception {
+        jdbc.update("DELETE FROM judge_poll_scope");
         jdbc.update("DELETE FROM judge_intent_event");
         jdbc.update("DELETE FROM judge_intent");
         jdbc.update("DELETE FROM judge_profile");
@@ -105,7 +107,7 @@ class JudgePollerTest {
         jdbc.update("DELETE FROM problem");
         server = new SimulatedJudgeServer();
         client = new JudgeWsClient(server.baseUri(), json, true);
-        clock = new MutableClock(Instant.now(), ZoneOffset.UTC);
+        clock = new MutableClock(Instant.now().truncatedTo(ChronoUnit.MICROS), ZoneOffset.UTC);
     }
 
     @AfterEach
@@ -283,6 +285,7 @@ class JudgePollerTest {
                 Map.of("Retry-After", List.of("60"))));
         JudgePoller poller = new JudgePoller(submissions, client, true, clock, Duration.ofSeconds(10), "poller-test");
 
+        // Persistente (F2): 429 con Retry-After=60s sobrevive a un reinicio (nueva instancia poller2).
         Instant before = clock.instant();
         assertThat(poller.pollOnce()).isTrue();
         assertThat(poller.isScopeStopped()).isTrue();
@@ -290,23 +293,30 @@ class JudgePollerTest {
         assertThat(submissions.get(intent1.id()).state()).isEqualTo("RECONCILE");
         assertThat(server.requestCount()).isEqualTo(1);
 
-        // Even well past Retry-After, no automatic resume happens
-        clock.advance(Duration.ofHours(1));
-        assertThat(poller.pollOnce()).isFalse();
+        JudgePoller restarted = new JudgePoller(submissions, client, true, clock, Duration.ofSeconds(10), "poller-restarted");
+        assertThat(restarted.isScopeStopped()).isTrue();
+        assertThat(restarted.blockedUntil()).isEqualTo(before.plusSeconds(60));
+        assertThat(restarted.contribute().lookup()).isFalse();
+        assertThat(restarted.pollOnce()).isFalse();
         assertThat(server.requestCount()).isEqualTo(1);
 
-        // Also verify 403 stops scope even with large HTML body (> 64 KiB)
-        byte[] largeHtml = ("<html>" + "x".repeat(65537) + "</html>").getBytes(java.nio.charset.StandardCharsets.UTF_8);
-        JudgePoller poller403 = new JudgePoller(submissions, client, true, clock, Duration.ofSeconds(10), "poller-403");
-        server.onRequest(req -> SimulatedJudgeServer.MockResponse.raw(403, "text/html", largeHtml, Map.of()));
-        assertThat(poller403.pollOnce()).isTrue();
-        assertThat(poller403.isScopeStopped()).isTrue();
-        // F4: contribute() reflects stopped scope
-        assertThat(poller403.contribute().lookup()).isFalse();
-        assertThat(poller403.contribute().reason()).isNotBlank();
+        // Tras expirar Retry-After: se reabre el ámbito, pero el intento previo sigue en RECONCILE.
+        clock.advance(Duration.ofSeconds(61));
+        assertThat(restarted.isScopeStopped()).isFalse();
+        assertThat(restarted.contribute().lookup()).isTrue();
+        assertThat(submissions.get(intent1.id()).state()).isEqualTo("RECONCILE");
 
-        // F1: 429 with large HTML body (> 64 KiB) also stops scope
+        // Un nuevo intento sí puede consultarse tras expirar el 429.
+        var freshAfter429 = createPollingIntent(116, Language.JAVA, "42", "602");
+        server.onRequest(req -> SimulatedJudgeServer.MockResponse.json(200,
+                SimulatedJudgeServer.submissionJson("602", "42", "116", "JAVA", "AC", 1, 100, 1, "1700000000")));
+        assertThat(restarted.pollOnce()).isTrue();
+        assertThat(submissions.get(freshAfter429.id()).state()).isEqualTo("OBSERVED");
+
+        // F1: 429 con HTML grande (> 64 KiB) también persiste bloqueo.
+        byte[] largeHtml = ("<html>" + "x".repeat(65537) + "</html>").getBytes(java.nio.charset.StandardCharsets.UTF_8);
         var intent429 = createPollingIntent(116, Language.JAVA, "42", "603");
+        clock.advance(Duration.ofSeconds(10));
         JudgePoller poller429 = new JudgePoller(submissions, client, true, clock, Duration.ofSeconds(10), "poller-429");
         server.onRequest(req -> SimulatedJudgeServer.MockResponse.raw(429, "text/html", largeHtml,
                 Map.of("Retry-After", List.of("45"))));
@@ -316,6 +326,69 @@ class JudgePollerTest {
         assertThat(poller429.contribute().lookup()).isFalse();
         assertThat(submissions.get(intent429.id()).state()).isEqualTo("RECONCILE");
         assertThat(submissions.get(intent429.id()).remoteErrorCode()).isEqualTo("http_429");
+        submissions.clearScopeStop();
+
+        // F1 + F2: 403 con HTML grande (> 64 KiB) detiene de forma permanente incluso tras reinicio y +365 días.
+        createPollingIntent(116, Language.JAVA, "42", "604");
+        JudgePoller poller403 = new JudgePoller(submissions, client, true, clock, Duration.ofSeconds(10), "poller-403");
+        server.onRequest(req -> SimulatedJudgeServer.MockResponse.raw(403, "text/html", largeHtml, Map.of()));
+        assertThat(poller403.pollOnce()).isTrue();
+        assertThat(poller403.isScopeStopped()).isTrue();
+        assertThat(poller403.blockedUntil()).isNull();
+        assertThat(poller403.contribute().lookup()).isFalse();
+        assertThat(poller403.contribute().reason()).isNotBlank();
+
+        clock.advance(Duration.ofDays(365));
+        JudgePoller afterRestart403 = new JudgePoller(submissions, client, true, clock, Duration.ofSeconds(10), "poller-403-b");
+        assertThat(afterRestart403.isScopeStopped()).isTrue();
+        assertThat(afterRestart403.contribute().lookup()).isFalse();
+        assertThat(afterRestart403.pollOnce()).isFalse();
+        submissions.clearScopeStop();
+        assertThat(afterRestart403.isScopeStopped()).isFalse();
+    }
+
+    @Test
+    void persistentPollScopeSurvivesBackupDeleteRestoreAndConcurrent403Vs429() throws Exception {
+        seedProblem(116);
+        var backup = new Backup(db, learning);
+        UUID g = generation();
+        var intent = submissions.prepare(116, g, new JudgeSubmissions.PrepareRequest(
+                UUID.randomUUID(), null, "class PollBackup{}", Language.JAVA, null, "D_PLUS")).intent();
+        submissions.confirm(intent.id(), g, new JudgeSubmissions.ConfirmRequest(
+                intent.version(), UUID.randomUUID(), true, "610",
+                Practice.Verdict.AC, java.time.LocalDate.now(), "r", null, false, null, false, false, null));
+        var exported = backup.export();
+
+        // Dos pollers concurrentes reciben 429(60s) y 403 -> domina 403 permanente.
+        createPollingIntent(116, Language.JAVA, "42", "611");
+        createPollingIntent(116, Language.JAVA, "42", "612");
+        server.onRequest(req -> req.path().endsWith("611")
+                ? SimulatedJudgeServer.MockResponse.status(429, Map.of("Retry-After", List.of("60")))
+                : SimulatedJudgeServer.MockResponse.status(403, Map.of()));
+        var p1 = new JudgePoller(submissions, client, true, clock, Duration.ofSeconds(10), "p-conc-1");
+        var p2 = new JudgePoller(submissions, client, true, clock, Duration.ofSeconds(10), "p-conc-2");
+        var ready = new CountDownLatch(2);
+        var go = new CountDownLatch(1);
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            var f1 = pool.submit(() -> { ready.countDown(); go.await(5, TimeUnit.SECONDS); return p1.pollOnce(); });
+            var f2 = pool.submit(() -> { ready.countDown(); go.await(5, TimeUnit.SECONDS); return p2.pollOnce(); });
+            assertThat(ready.await(5, TimeUnit.SECONDS)).isTrue();
+            go.countDown();
+            f1.get(10, TimeUnit.SECONDS);
+            f2.get(10, TimeUnit.SECONDS);
+        }
+        // Si uno ganó antes de que el otro viera scopeStopped, forzar ambos para validar persistencia ante BORRAR/restore.
+        if (submissions.scopeState(clock.instant()).httpStatus() == null
+                || submissions.scopeState(clock.instant()).httpStatus() != 403) {
+            submissions.recordScopeStop(403, null, "403");
+        }
+        backup.delete(g, "BORRAR");
+        assertThat(p1.isScopeStopped()).isTrue();
+        assertThat(submissions.scopeState(clock.instant().plus(Duration.ofDays(30))).httpStatus()).isEqualTo(403);
+        backup.restore(generation(), exported);
+        assertThat(p2.isScopeStopped()).isTrue();
+        assertThat(p2.contribute().lookup()).isFalse();
+        assertThat(exported.path("tables").has("judge_poll_scope")).isFalse();
     }
 
     @Test
@@ -355,6 +428,14 @@ class JudgePollerTest {
             }
             @Override
             public int recoverExpiredLeases() { return 0; }
+            @Override
+            public PollScopeState scopeState(Instant now) { return PollScopeState.open(); }
+            @Override
+            public PollScopeState recordScopeStop(int httpStatus, Instant blockedUntil, String reason) {
+                return new PollScopeState(true, httpStatus, blockedUntil, reason);
+            }
+            @Override
+            public void clearScopeStop() {}
         };
         server.onRequest(req -> SimulatedJudgeServer.MockResponse.json(200,
                 SimulatedJudgeServer.submissionJson("651", "42", "116", "JAVA", "AC", 5, 100, 1, "1700000000")));

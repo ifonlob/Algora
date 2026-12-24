@@ -138,11 +138,12 @@ export interface JudgeStatus {
   reason: string | null;
 }
 export interface JudgeProfile {
+  configured: boolean;
   judge: string;
-  accountId: string;
+  accountId: string | null;
   epoch: number;
   lookupEnabled: boolean;
-  updatedAt: string;
+  updatedAt: string | null;
 }
 export type JudgeIntentState =
   | 'PREPARED'

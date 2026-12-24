@@ -137,6 +137,37 @@ export interface JudgeStatus {
   reviewRatingSupported: boolean;
   reason: string | null;
 }
+export interface JudgePollScope {
+  stopped: boolean;
+  httpStatus: number | null;
+  blockedUntil: string | null;
+  reason: string | null;
+}
+export interface JudgeStatus {
+  manual: boolean;
+  lookup: boolean;
+  assist: boolean;
+  receipt: boolean;
+  reviewRatingSupported: boolean;
+  reason: string | null;
+  pollScope?: JudgePollScope | null;
+}
+export interface JudgeBridgeStatus {
+  enabled: boolean;
+  paired: boolean;
+  extensionId: string | null;
+  expiresAt: string | null;
+  idleExpiresAt: string | null;
+  instanceId: string | null;
+  allowedExtensionIds: string[];
+}
+export interface JudgePairingIssued {
+  code: string;
+  port: number;
+  instanceId: string;
+  judgeEpoch: number;
+  expiresAt: string;
+}
 export interface JudgeProfile {
   configured: boolean;
   judge: string;

@@ -1,11 +1,12 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ArrowDownToLine, CheckCircle2, Copy, ExternalLink, Hash, Link2, SearchCheck, ShieldAlert, XCircle,
 } from 'lucide-react';
 import { api, ApiError, download, message, stored, writeStored } from './api';
 import { languages } from './languages';
 import type {
-  Dashboard, JudgeConfirmResult, JudgeIntent, JudgeIntentState, Language, Official, ReviewRating, Revision, Verdict,
+  Dashboard, JudgeBridgeStatus, JudgeConfirmResult, JudgeIntent, JudgeIntentState, JudgeStatus,
+  Language, Official, ReviewRating, Revision, Verdict,
 } from './types';
 import { Chip, dateInput, Notice } from './ui';
 
@@ -22,6 +23,7 @@ type Submission = {
 
 const REMOTE_ID_RE = /^[1-9][0-9]{0,15}$/;
 const SEND_URL_PREFIX = 'https://aceptaelreto.com/problem/send.php?id=';
+const SUBMISSION_URL_PREFIX = 'https://aceptaelreto.com/problem/submission.php?id=';
 const VERDICTS: ReadonlyArray<Verdict> = ['AC', 'WA', 'PE', 'CE', 'RTE', 'TLE', 'MLE', 'RF', 'OTRO'];
 const REVIEW_RATINGS: ReadonlyArray<{ value: ReviewRating; label: string }> = [
   { value: 'AGAIN', label: 'Otra vez · No pude recordar el enfoque' },
@@ -130,9 +132,9 @@ function removeIfMatches(key: string, opId: string) {
   }
 }
 
-export function JudgeActions({ id, generation, language, code, sessionId, review, disabled, onOfficial }: {
+export function JudgeActions({ id, generation, language, code, sessionId, review, disabled, judgeStatus, onOfficial }: {
   id: number; generation: string; language: Language; code: string; sessionId: string | null;
-  review: boolean; disabled: boolean; onOfficial: () => void;
+  review: boolean; disabled: boolean; judgeStatus?: JudgeStatus; onOfficial: () => void;
 }) {
   const base = `/problems/${id}`;
   const scope = review ? sessionId ?? 'review' : 'practice';
@@ -171,11 +173,61 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
   const [status, setStatus] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [bridgePaired, setBridgePaired] = useState(false);
+  const suggestedVerdictRef = useRef<string | null>(null);
   const dialog = useRef<HTMLDialogElement>(null);
   const pendingPrepareRef = useRef<{ key: string; clientOperationId: string } | null>(null);
   const confirmOpRef = useRef<{ key: string; clientOperationId: string } | null>(null);
   const write = { generation, method: 'POST' };
   const defaultUrl = `${SEND_URL_PREFIX}${id}`;
+
+  useEffect(() => {
+    if (!judgeStatus?.assist) {
+      setBridgePaired(false);
+      return;
+    }
+    let active = true;
+    void api<JudgeBridgeStatus>('/judge/bridge/pair')
+      .then(info => { if (active) setBridgePaired(!!info.enabled && !!info.paired); })
+      .catch(() => { if (active) setBridgePaired(false); });
+    return () => { active = false; };
+  }, [judgeStatus?.assist, generation]);
+
+  const polledIntentId = last?.intent?.id ?? null;
+  const polledIntentState = last?.intent?.state ?? null;
+  useEffect(() => {
+    if (!polledIntentId || !polledIntentState) return;
+    if (polledIntentState !== 'PREPARED' && polledIntentState !== 'CLAIMED' && polledIntentState !== 'POLLING') return;
+    if (last?.intent?.channel !== 'BRIDGE' && polledIntentState !== 'POLLING') return;
+    let active = true;
+    const timer = window.setInterval(() => {
+      void api<JudgeIntent>(`/judge-submissions/${encodeURIComponent(polledIntentId)}`)
+        .then(fresh => {
+          if (!active) return;
+          setLast(prev => {
+            if (!prev || prev.intent?.id !== fresh.id || prev.intent?.version === fresh.version) return prev;
+            const nextSub: Submission = { ...prev, intent: fresh };
+            persistOperation(nextSub);
+            return nextSub;
+          });
+          setSelected(prev => {
+            if (!prev?.submission?.intent || prev.submission.intent.id !== fresh.id) return prev;
+            if (prev.submission.intent.version === fresh.version) return prev;
+            return { ...prev, submission: { ...prev.submission, intent: fresh } };
+          });
+          if (fresh.observedRemoteId) {
+            setRemoteInput(prev => prev || fresh.observedRemoteId || '');
+          }
+          if (fresh.remoteEvidence === 'WS_CONTRASTED' && fresh.remoteVerdict
+              && suggestedVerdictRef.current !== `${fresh.id}:${fresh.version}`) {
+            suggestedVerdictRef.current = `${fresh.id}:${fresh.version}`;
+            setVerdict(fresh.remoteVerdict);
+          }
+        })
+        .catch(() => { /* Ignorar errores transitorios de sondeo local. */ });
+    }, 2500);
+    return () => { active = false; window.clearInterval(timer); };
+  }, [polledIntentId, polledIntentState, last?.intent?.channel]);
 
   function persistOperation(submission: Submission): boolean {
     const okOp = writeStored(opPrefix + submission.clientOperationId, submission);
@@ -270,10 +322,10 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
     }
   }
 
-  async function prepare() {
+  async function prepare(channel: 'D_PLUS' | 'BRIDGE' = 'D_PLUS') {
     setBusy(true); setError(''); setStatus('');
     const source = code;
-    const clientOperationId = prepareOperationId(source);
+    const clientOperationId = prepareOperationId(`${channel}:${source}`);
     // Reservar la pestaña con el gesto del usuario; no enviar código al juez.
     const tab = window.open('about:blank', '_blank');
     if (tab) tab.opener = null;
@@ -287,7 +339,7 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
             code: source,
             language,
             sessionId: sessionId ?? null,
-            channel: 'D_PLUS',
+            channel,
           },
         });
         submission = {
@@ -302,7 +354,7 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
         };
       } catch (issue) {
         // Fallback limpio solo si el backend aún no expone el contrato J-03.
-        if (issue instanceof ApiError && (issue.status === 404 || issue.status === 405)) {
+        if (channel === 'D_PLUS' && issue instanceof ApiError && (issue.status === 404 || issue.status === 405)) {
           const revision = await api<Revision>(`${base}/revisions`, {
             ...write,
             data: { language, code: source, name: 'Código preparado para el juez' },
@@ -328,8 +380,10 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
       const targetUrl = safeSendUrl(submission.sendUrl, defaultUrl);
       if (tab && !tab.closed) tab.location.replace(targetUrl);
       const shaLabel = submission.codeSha256 ? ` · SHA-256 ${submission.codeSha256.slice(0, 12)}` : '';
-      setStatus(`Revisión ${submission.revisionId.slice(0, 8)}${shaLabel} preparada (${languages[language].label}). ` +
-        'Completa el envío manualmente en Acepta el Reto. El juez no certifica qué código recibió.');
+      const channelHint = channel === 'BRIDGE'
+        ? 'Abre el popup de Algora Judge Bridge en esa pestaña para autorrellenar el formulario y pulsa Enviar manualmente.'
+        : 'Completa el envío manualmente en Acepta el Reto.';
+      setStatus(`Revisión ${submission.revisionId.slice(0, 8)}${shaLabel} preparada (${languages[language].label}). ${channelHint} El juez no certifica qué código recibió.`);
     } catch (issue) {
       tab?.close();
       setError(message(issue));
@@ -597,8 +651,12 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
   const confirmDisabled = busy || (!!activeIntent && (!attested || intentTerminal));
 
   return <>
-    <button className="button" disabled={busy || disabled || !code.trim()} onClick={() => void prepare()}>
+    <button className="button" disabled={busy || disabled || !code.trim()} onClick={() => void prepare('D_PLUS')}>
       <ExternalLink size={16} aria-hidden="true"/> Enviar al juez</button>
+    {bridgePaired && (
+      <button className="button" disabled={busy || disabled || !code.trim()} onClick={() => void prepare('BRIDGE')}>
+        <Link2 size={16} aria-hidden="true"/> Preparar con extensión</button>
+    )}
     <button className="button" disabled={busy || disabled || (!last && !code.trim())}
       title="Registrar manualmente la aceptación del juez" onClick={() => void choose(last)}>Confirmar AC</button>
     {(status || last) && <Notice>
@@ -624,7 +682,13 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
       {selected && <>
         <h2>{activeIntent ? 'Confirmar veredicto del juez' : '¿El juez aceptó esta revisión?'}</h2>
         <div className="actions wrap">
-          <Chip tone="neutral">{activeIntent ? 'Declarado por mí · Canal D+' : 'Declaración manual'}</Chip>
+          <Chip tone="neutral">
+            {activeIntent
+              ? activeIntent.channel === 'BRIDGE'
+                ? 'Declarado por mí · Canal Bridge'
+                : 'Declarado por mí · Canal D+'
+              : 'Declaración manual'}
+          </Chip>
           {activeIntent && <Chip tone={activeIntent.state === 'DECLARED' ? 'ok' : activeIntent.state === 'CANCELED' || activeIntent.state === 'FAILED' ? 'danger' : 'blue'}>
             {activeIntent.state === 'DECLARED' && <CheckCircle2 size={13} aria-hidden="true"/>}
             {(activeIntent.state === 'CANCELED' || activeIntent.state === 'FAILED') && <XCircle size={13} aria-hidden="true"/>}
@@ -642,6 +706,13 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
           <strong>Declaración manual, sin verificación automática.</strong>{' '}
           El juez no certifica qué código recibió; confirma únicamente si enviaste exactamente esta revisión.
         </Notice>
+        {activeIntent?.observedChange === 'CHANGED' && (
+          <Notice error>
+            <ShieldAlert size={15} aria-hidden="true"/>{' '}
+            <strong>Se detectó un cambio en el formulario antes del envío.</strong>{' '}
+            Comprueba qué código recibiste realmente en Acepta el Reto antes de confirmar esta revisión.
+          </Notice>
+        )}
         {activeIntent?.observedRemoteId && (
           <div className="actions wrap">
             {activeIntent.remoteEvidence === 'WS_CONTRASTED' ? <>
@@ -660,6 +731,11 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
             </> : <>
               <Chip tone="neutral"><Hash size={13} aria-hidden="true"/> Envío #{activeIntent.observedRemoteId} observado · código sin confirmar</Chip>
             </>}
+            {REMOTE_ID_RE.test(activeIntent.observedRemoteId) && (
+              <a className="inline-link" href={`${SUBMISSION_URL_PREFIX}${activeIntent.observedRemoteId}`}
+                target="_blank" rel="noopener noreferrer">
+                Ver envío oficial <ExternalLink size={13} aria-hidden="true"/></a>
+            )}
           </div>
         )}
         <pre className="code-diff">{selected.code}</pre>

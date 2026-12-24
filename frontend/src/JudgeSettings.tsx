@@ -1,0 +1,296 @@
+import { useEffect, useState } from 'react';
+import { Copy, Link2, ShieldAlert, Trash2, Unlink } from 'lucide-react';
+import { api, message, useRemote } from './api';
+import type { JudgeBridgeStatus, JudgePairingIssued, JudgeProfile, JudgeStatus, Workspace } from './types';
+import { Chip, Notice, timestamp } from './ui';
+
+const ACCOUNT_ID_RE = /^[1-9][0-9]{0,15}$/;
+const EXTENSION_ID_RE = /^[a-p]{32}$/;
+
+export function JudgeSettings({ workspace, judge, reloadServices, loading }: {
+  workspace: Workspace;
+  judge?: JudgeStatus;
+  reloadServices: () => void;
+  loading: boolean;
+}) {
+  const profile = useRemote<JudgeProfile>('/judge/profile');
+  const bridge = useRemote<JudgeBridgeStatus>('/judge/bridge/pair');
+
+  const [accountInput, setAccountInput] = useState('');
+  const [lookupInput, setLookupInput] = useState(false);
+  const [extensionInput, setExtensionInput] = useState('');
+  const [pairing, setPairing] = useState<JudgePairingIssued | null>(null);
+  const [secondsLeft, setSecondsLeft] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState<{ text: string; error?: boolean } | null>(null);
+
+  useEffect(() => {
+    if (!profile.value) return;
+    setAccountInput(profile.value.accountId ?? '');
+    setLookupInput(profile.value.lookupEnabled);
+  }, [profile.value?.accountId, profile.value?.lookupEnabled]);
+
+  useEffect(() => {
+    if (!bridge.value) return;
+    if (!extensionInput && bridge.value.allowedExtensionIds.length === 1) {
+      setExtensionInput(bridge.value.allowedExtensionIds[0]);
+    }
+  }, [bridge.value?.allowedExtensionIds.join(',')]);
+
+  useEffect(() => {
+    if (!pairing) {
+      setSecondsLeft(0);
+      return;
+    }
+    const update = () => {
+      const remaining = Math.max(0, Math.ceil((Date.parse(pairing.expiresAt) - Date.now()) / 1000));
+      setSecondsLeft(remaining);
+      if (remaining === 0) setPairing(null);
+    };
+    update();
+    const timer = window.setInterval(update, 1000);
+    return () => window.clearInterval(timer);
+  }, [pairing]);
+
+  const scope = judge?.pollScope ?? null;
+  const serverLookupActive = !!judge?.lookup;
+  const bridgeEnabled = !!bridge.value?.enabled;
+
+  async function saveProfile(event: React.FormEvent) {
+    event.preventDefault();
+    const candidate = accountInput.trim();
+    if (!ACCOUNT_ID_RE.test(candidate)) {
+      setNotice({ text: 'Introduce un ID numérico de Acepta el Reto válido sin ceros iniciales.', error: true });
+      return;
+    }
+    setBusy(true);
+    setNotice(null);
+    try {
+      await api<JudgeProfile>('/judge/profile', {
+        method: 'PUT',
+        generation: workspace.generation,
+        data: {
+          accountId: candidate,
+          lookupEnabled: serverLookupActive ? lookupInput : false,
+        },
+      });
+      setPairing(null);
+      profile.reload();
+      bridge.reload();
+      reloadServices();
+      setNotice({
+        text: 'Perfil de Acepta el Reto guardado. Por seguridad, cualquier intento pendiente y emparejamiento previo se han invalidado.',
+      });
+    } catch (issue) {
+      setNotice({ text: message(issue), error: true });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function removeProfile() {
+    setBusy(true);
+    setNotice(null);
+    try {
+      await api<void>('/judge/profile', { method: 'DELETE', generation: workspace.generation });
+      setAccountInput('');
+      setLookupInput(false);
+      setPairing(null);
+      profile.reload();
+      bridge.reload();
+      reloadServices();
+      setNotice({ text: 'Perfil de Acepta el Reto eliminado. El modo manual D+ sigue disponible.' });
+    } catch (issue) {
+      setNotice({ text: message(issue), error: true });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function startPairing(event: React.FormEvent) {
+    event.preventDefault();
+    const candidate = extensionInput.trim();
+    if (!EXTENSION_ID_RE.test(candidate)) {
+      setNotice({ text: 'El identificador de extensión MV3 debe tener exactamente 32 letras minúsculas entre «a» y «p».', error: true });
+      return;
+    }
+    setBusy(true);
+    setNotice(null);
+    try {
+      const issued = await api<JudgePairingIssued>('/judge/bridge/pair', {
+        method: 'POST',
+        generation: workspace.generation,
+        data: { extensionId: candidate },
+      });
+      setPairing(issued);
+      bridge.reload();
+      setNotice({ text: 'Código de emparejamiento generado (un solo uso, caduca en 90 segundos). Pégalo en el popup de Algora Judge Bridge.' });
+    } catch (issue) {
+      setNotice({ text: message(issue), error: true });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function revokePairing() {
+    setBusy(true);
+    setNotice(null);
+    try {
+      await api<void>('/judge/bridge/pair', { method: 'DELETE', generation: workspace.generation });
+      setPairing(null);
+      bridge.reload();
+      setNotice({ text: 'Extensión desvinculada. El token en memoria se ha revocado inmediatamente.' });
+    } catch (issue) {
+      setNotice({ text: message(issue), error: true });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function copyPairingCode() {
+    if (!pairing) return;
+    try {
+      if (!navigator.clipboard?.writeText) {
+        setNotice({ text: 'No se pudo copiar automáticamente. Selecciona y copia el código manualmente.', error: true });
+        return;
+      }
+      await navigator.clipboard.writeText(pairing.code);
+      setNotice({ text: 'Código de emparejamiento copiado al portapapeles.' });
+    } catch {
+      setNotice({ text: 'No se pudo copiar automáticamente. Selecciona y copia el código manualmente.', error: true });
+    }
+  }
+
+  return <section aria-labelledby="judge-settings-heading">
+    <h2 id="judge-settings-heading">Juez oficial (¡Acepta el reto!)</h2>
+    <p>
+      El flujo manual <strong>D+</strong> está siempre disponible sin cuenta vinculada, sin extensión y sin red.
+      La extensión local <strong>Algora Judge Bridge</strong> y la consulta WS de solo lectura requieren las puertas
+      de autorización <strong>G0</strong>, <strong>G1</strong> y <strong>G2</strong>.
+    </p>
+    <div className="actions wrap">
+      <Chip tone="ok">Manual D+: disponible</Chip>
+      <Chip tone={bridgeEnabled ? 'blue' : 'neutral'}>
+        Puente MV3: {loading ? 'comprobando…' : bridgeEnabled ? 'habilitado' : 'desactivado (G1)'}
+      </Chip>
+      <Chip tone={serverLookupActive ? 'blue' : 'neutral'}>
+        Consulta WS: {loading ? 'comprobando…' : serverLookupActive ? 'habilitada' : 'desactivada (G1)'}
+      </Chip>
+    </div>
+
+    {judge?.reason && !scope?.stopped && <Notice>
+      <ShieldAlert size={15} aria-hidden="true"/> {judge.reason}
+    </Notice>}
+
+    {scope?.stopped && <Notice error>
+      <ShieldAlert size={15} aria-hidden="true"/>{' '}
+      <strong>Consulta WS detenida (HTTP {scope.httpStatus ?? 'desconocido'}).</strong>{' '}
+      {scope.httpStatus === 403
+        ? 'La parada por HTTP 403 es permanente y no se reanuda automáticamente desde la interfaz.'
+        : scope.blockedUntil
+          ? `Límite temporal activo hasta ${timestamp(scope.blockedUntil)}.`
+          : 'Límite temporal sin plazo (requiere revisión manual).'}
+      {scope.reason ? ` Motivo: ${scope.reason}` : ''}{' '}
+      El modo manual D+ sigue disponible. Consulta la guía de autorización y operación para el procedimiento de levantamiento autorizado.
+    </Notice>}
+
+    <h3>Cuenta autodeclarada</h3>
+    <p className="muted">
+      Se usa únicamente como referencia local y para contrastar que el ID de envío consultado coincide con tu perfil.
+      Algora no solicita ni guarda contraseñas ni cookies de ¡Acepta el reto!.
+    </p>
+    {profile.error ? <Notice error>{profile.error} <button className="button compact" type="button" onClick={profile.reload}>Reintentar</button></Notice>
+      : <form className="stack" onSubmit={event => void saveProfile(event)}>
+        <div className="form-grid">
+          <label>ID numérico de usuario
+            <input inputMode="numeric" placeholder="Ejemplo: 12345" maxLength={16}
+              value={accountInput} onChange={event => setAccountInput(event.target.value)}/>
+          </label>
+          <label className="check">
+            <input type="checkbox" checked={serverLookupActive ? lookupInput : false}
+              disabled={!serverLookupActive || busy}
+              onChange={event => setLookupInput(event.target.checked)}/>
+            Permitir consulta WS de solo lectura para mis intentos conciliados
+          </label>
+        </div>
+        <div className="actions wrap">
+          <button className="button" type="submit" disabled={busy || !accountInput.trim()}>Guardar perfil</button>
+          {profile.value?.configured && (
+            <button className="button danger" type="button" disabled={busy} onClick={() => void removeProfile()}>
+              <Trash2 size={14} aria-hidden="true"/> Eliminar perfil
+            </button>
+          )}
+        </div>
+        {profile.value?.configured && (
+          <p className="muted">
+            Perfil actual: <span className="mono">#{profile.value.accountId}</span> · época {profile.value.epoch}
+            {profile.value.updatedAt ? ` · actualizado ${timestamp(profile.value.updatedAt)}` : ''}.
+          </p>
+        )}
+      </form>}
+
+    <h3>Extensión Algora Judge Bridge (Chrome y Brave)</h3>
+    {bridge.error ? <Notice error>{bridge.error} <button className="button compact" type="button" onClick={bridge.reload}>Reintentar</button></Notice>
+      : bridge.value && <>
+        <div className="actions wrap">
+          <Chip tone={bridge.value.paired ? 'ok' : 'neutral'}>
+            {bridge.value.paired ? `Emparejada (${bridge.value.extensionId?.slice(0, 8)}…)` : 'No emparejada'}
+          </Chip>
+          {bridge.value.paired && bridge.value.expiresAt && (
+            <span className="muted">Sesión hasta {timestamp(bridge.value.expiresAt)}</span>
+          )}
+        </div>
+        {bridge.value.enabled ? <>
+          <form className="stack" onSubmit={event => void startPairing(event)}>
+            <label>ID de la extensión instalada (32 letras a–p)
+              <input className="mono" maxLength={32} placeholder="abcdefghijklmnopabcdefghijklmnop"
+                value={extensionInput} onChange={event => setExtensionInput(event.target.value)}/>
+            </label>
+            {bridge.value.allowedExtensionIds.length > 0 && (
+              <p className="muted">
+                IDs autorizados por el servidor: <span className="mono">{bridge.value.allowedExtensionIds.join(', ')}</span>
+              </p>
+            )}
+            <div className="actions wrap">
+              <button className="button" type="submit" disabled={busy || !extensionInput.trim()}>
+                <Link2 size={14} aria-hidden="true"/> Generar código de emparejamiento
+              </button>
+              {bridge.value.paired && (
+                <button className="button danger" type="button" disabled={busy} onClick={() => void revokePairing()}>
+                  <Unlink size={14} aria-hidden="true"/> Desvincular extensión
+                </button>
+              )}
+            </div>
+          </form>
+          {pairing && <Notice>
+            <p>
+              Código de un solo uso (caduca en <strong>{secondsLeft} s</strong>, puerto <span className="mono">{pairing.port}</span>):{' '}
+              <code className="mono">{pairing.code}</code>
+            </p>
+            <button className="button compact" type="button" onClick={() => void copyPairingCode()}>
+              <Copy size={14} aria-hidden="true"/> Copiar código
+            </button>
+          </Notice>}
+        </> : (
+          <p className="muted">
+            El puente local permanece apagado por defecto hasta completar las puertas <strong>G0</strong>, <strong>G1</strong> y <strong>G2</strong>.
+            Para habilitarlo en un entorno autorizado, inicia Algora con <code>--retolab.judge.bridge-enabled=true</code> y
+            <code> --retolab.judge.bridge-extension-ids=&lt;id&gt;</code>.
+          </p>
+        )}
+      </>}
+
+    <details>
+      <summary>Cómo instalar y emparejar la extensión en Chrome o Brave</summary>
+      <ol>
+        <li>Abre <code>chrome://extensions</code> (Chrome) o <code>brave://extensions</code> (Brave) y activa el <strong>Modo de desarrollador</strong>.</li>
+        <li>Pulsa <strong>Cargar descomprimida</strong> y selecciona la carpeta <code>extension/</code> del repositorio (perfil nativo <code>127.0.0.1:8741</code>; usa <code>manifest.portable.json</code> como <code>manifest.json</code> para la edición portátil en <code>127.0.0.1:18741</code>).</li>
+        <li>Copia el ID de 32 letras asignado a <em>Algora Judge Bridge</em> y configúralo en <code>RETOLAB_JUDGE_BRIDGE_EXTENSION_IDS</code> (o <code>--retolab.judge.bridge-extension-ids</code>) cuando el entorno esté autorizado.</li>
+        <li>En esta pantalla, genera un código de emparejamiento (90 s), abre el popup de la extensión, pega el código y confirma el emparejamiento.</li>
+        <li>La extensión nunca envía automáticamente ni lee contraseñas o cookies: prepara código y lenguaje en <code>send.php</code> para que revises y pulses Enviar tú mismo.</li>
+      </ol>
+    </details>
+
+    {notice && <Notice error={notice.error}>{notice.text}</Notice>}
+  </section>;
+}

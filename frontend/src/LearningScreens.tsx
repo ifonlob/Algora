@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { useSessionSwitch } from './SessionSwitch';
+import { JudgeSettings } from './JudgeSettings';
 import type { FormEvent } from 'react';
 import { ArrowRight, Download, Play, RotateCcw, Upload } from 'lucide-react';
 import { api, ApiError, download, message, useRemote } from './api';
@@ -575,6 +576,8 @@ export function Settings({ workspace, services, display, onDisplay, onWorkspace,
         <p>Java usa la clase <code>solution</code> sin paquete; C y C++ usan <code>main</code>. Los límites y la arquitectura locales pueden diferir de los del juez.</p>
       </section>
     <ImportCenter workspace={workspace}/>
+    <JudgeSettings workspace={workspace} judge={services?.judge}
+      reloadServices={reloadServices} loading={servicesLoading}/>
     <TutorSettings workspace={workspace} onWorkspace={onWorkspace} ai={services?.ai}
       reloadServices={reloadServices} loading={servicesLoading}/>
     <section>

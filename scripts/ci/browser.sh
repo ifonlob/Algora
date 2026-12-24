@@ -36,7 +36,7 @@ curl -fsS "$RETOLAB_E2E_URL/api/v1/problems/116" | jq -e '.problem.id == 116'
 generation=$(psql -XAt -v ON_ERROR_STOP=1 -c 'SELECT generation FROM workspace')
 ALGORA_CI_FRESH_GENERATION="$generation" python3 ../scripts/ci/persistence.py
 psql -X -v ON_ERROR_STOP=1 -f ../scripts/ci/catalog-fixture.sql
-./node_modules/.bin/playwright test tests/confirm-ac.spec.ts tests/judge-d-plus.spec.ts tests/adaptive-decision.spec.ts tests/practice-flow.spec.ts tests/audit-regressions.spec.ts tests/catalogo.spec.ts tests/ci-tutor.spec.ts tests/templates-schemes.spec.ts \
+./node_modules/.bin/playwright test tests/confirm-ac.spec.ts tests/judge-d-plus.spec.ts tests/judge-bridge-settings.spec.ts tests/judge-bridge-ui.spec.ts tests/adaptive-decision.spec.ts tests/practice-flow.spec.ts tests/audit-regressions.spec.ts tests/catalogo.spec.ts tests/ci-tutor.spec.ts tests/templates-schemes.spec.ts \
   --forbid-only --retries=0
 ./node_modules/.bin/playwright test tests/practica.spec.ts tests/editor-intelligence.spec.ts tests/editor-queue.spec.ts --grep @sin-runner \
   --forbid-only --retries=0
@@ -45,3 +45,19 @@ curl -q --noproxy '*' -fsS "http://127.0.0.1:$RETOLAB_API_PORT/api/v1/dashboard"
   | bash ../scripts/ci/learning-chronology.sh
 ALGORA_CI_FRESH_GENERATION=$(psql -XAt -v ON_ERROR_STOP=1 -c 'SELECT generation FROM workspace') \
   python3 ../scripts/ci/run_snapshot.py
+
+# Contrato real Spring Boot + PG17 + extensión MV3 sin modificar (base dedicada)
+psql -X -v ON_ERROR_STOP=1 -c 'CREATE DATABASE algora_bridge_ci'
+bridge_jar=""
+for candidate in ../backend/target/retolab-*.jar; do
+  [[ "$candidate" == *.original ]] && continue
+  bridge_jar="$candidate"
+  break
+done
+[[ -n "$bridge_jar" && -f "$bridge_jar" ]]
+ALGORA_CI_JAR="$bridge_jar" \
+  ALGORA_CI_JDBC_URL="jdbc:postgresql://$PGHOST:$PGPORT/algora_bridge_ci" \
+  ALGORA_CI_PGDATABASE=algora_bridge_ci \
+  ALGORA_CI_DB_USER="$PGUSER" \
+  ALGORA_CI_DB_PASSWORD="$PGPASSWORD" \
+  node ../extension/tests/real-bridge-contract.spec.mjs

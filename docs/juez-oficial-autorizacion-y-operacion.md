@@ -3,6 +3,7 @@
 > **Estado actual: `NO-GO` para activación externa y publicación de `v1.2.0`.**
 > Los flags `retolab.judge.bridge-enabled` y `retolab.judge.lookup-enabled` permanecen en **`false`** por defecto.
 > El flujo manual **`D+`** funciona siempre sin cuenta vinculada, sin extensión y sin red.
+> Para instalar, emparejar y operar la extensión en Chrome o Brave, consulta la [Guía de instalación y uso de Algora Judge Bridge](guia-extension-juez-bridge.md).
 
 ---
 

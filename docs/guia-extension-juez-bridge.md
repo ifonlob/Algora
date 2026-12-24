@@ -1,0 +1,128 @@
+# Guía de instalación y uso de Algora Judge Bridge (Chrome y Brave)
+
+> **Estado: `NO-GO` para uso en producción hasta completar las puertas `G0`, `G1` y `G2`.**
+> Por defecto, Algora arranca con `retolab.judge.bridge-enabled=false` y `retolab.judge.lookup-enabled=false`. El flujo manual **`D+`** funciona siempre sin extensión, sin cuenta vinculada y sin conexión externa.
+
+---
+
+## 1. Qué hace (y qué no hace) Algora Judge Bridge
+
+- **Qué hace:** tras un clic explícito del usuario en el popup de la extensión, solicita un único reclamo (`claim`) al servidor local de Algora, comprueba el `SHA-256` del código y **rellena** el `textarea` y el `select` de lenguaje en `https://aceptaelreto.com/problem/send.php?id=<n>`. Tras el envío **manual** del usuario, observa únicamente el parámetro numérico `id` en `/problem/submission.php?id=<n>` y el indicador local de cambio en el formulario (`UNCHANGED` / `CHANGED` / `UNKNOWN`).
+- **Qué no hace:** nunca envía soluciones automáticamente, no inicia sesión, no lee ni almacena contraseñas ni cookies, no elude CAPTCHA/anti-bot y no extrae errores privados de compilación (`CE`) ni HTML de terceros.
+- **Honestidad epistémica:** el juez oficial no certifica qué código recibió. Un veredicto consultado mediante WS (`WS_CONTRASTED`) aparece siempre como **código sin confirmar** hasta que el usuario confirma explícitamente (`attested: true`).
+
+---
+
+## 2. Elegir el perfil adecuado (nativo vs portátil)
+
+| Perfil | Archivo ZIP generado | Origen permitido | Cuándo usarlo |
+|---|---|---|---|
+| **Nativo** | `algora-judge-bridge-native-<versión>.zip` | `http://127.0.0.1:8741` | Desarrollo o instalación estándar (`./scripts/dev`) |
+| **Portátil** | `algora-judge-bridge-portable-<versión>.zip` | `http://127.0.0.1:18741` | Paquete portátil de Algora |
+
+Para generar ambos paquetes ZIP deterministas (sin `tests/`) y sus sumas SHA-256:
+
+```bash
+./scripts/package-extension.sh
+# Opcional: indicar referencia Git y carpeta de salida
+./scripts/package-extension.sh --ref HEAD --out dist/extension
+```
+
+Verifica la integridad antes de descomprimir:
+
+```bash
+cd dist/extension
+sha256sum -c SHA256SUMS
+```
+
+---
+
+## 3. Instalación en Chrome y Brave
+
+1. Descomprime el ZIP del perfil correspondiente en una carpeta **permanente** (por ejemplo, `~/Algora/judge-bridge`). Si borras o mueves esa carpeta, el navegador desactivará la extensión.
+2. Abre la página de extensiones:
+   - **Chrome:** `chrome://extensions`
+   - **Brave:** `brave://extensions`
+3. Activa el interruptor **Modo de desarrollador** (esquina superior derecha).
+4. Pulsa **Cargar descomprimida** y selecciona la carpeta descomprimida (la que contiene directamente `manifest.json`).
+5. Comprueba que aparece **Algora Judge Bridge** con un único permiso declarado (`storage`) y sin errores de carga.
+6. Copia el **ID de 32 letras minúsculas (`a`–`p`)** que asigna el navegador debajo del nombre de la extensión.
+
+> **Sugerencia:** fija el icono de *Algora Judge Bridge* en la barra de herramientas para abrir el popup rápidamente desde `send.php`.
+
+### Notas específicas de Brave y Brave Shields
+
+- Brave usa Chromium MV3, pero **Brave Shields** añade protecciones de fingerprinting y bloqueos de red/almacenamiento de terceros.
+- *Algora Judge Bridge* solo se comunica con `http://127.0.0.1:8741` (o `:18741`) desde el *service worker* de la extensión (`host_permissions`), nunca desde un script de página; no añade excepciones ni desactiva Shields en `aceptaelreto.com`.
+- Si durante una prueba autorizada (`G2`) Brave Shields bloqueara el envío o la redirección del propio sitio, compruébalo en la barra de Shields y regístralo como incidencia; **nunca** modifiques la política de seguridad del puente para sortear un bloqueo del navegador.
+- El **ID de 32 letras** puede ser distinto en Chrome y en Brave (y si cambias la ruta de la carpeta). Configura todos los IDs autorizados separados por comas en `RETOLAB_JUDGE_BRIDGE_EXTENSION_IDS`.
+
+---
+
+## 4. Configurar Algora (solo en entornos autorizados tras G0–G2)
+
+Arranca Algora indicando explícitamente el ID o los IDs de 32 letras de tu extensión:
+
+```bash
+export RETOLAB_JUDGE_BRIDGE_EXTENSION_IDS="abcdefghijklmnopabcdefghijklmnop"
+# O mediante argumentos de arranque Spring Boot:
+# --retolab.judge.bridge-enabled=true
+# --retolab.judge.bridge-extension-ids=abcdefghijklmnopabcdefghijklmnop
+```
+
+> Mientras `G1` y `G2` sigan pendientes, **no** actives `lookup-enabled` ni `bridge-enabled` contra el juez real.
+
+---
+
+## 5. Emparejamiento inicial (código de un solo uso, 90 s)
+
+1. Abre Algora en `http://127.0.0.1:5173` y ve a **Ajustes → Juez oficial (¡Acepta el reto!)**.
+2. Introduce tu **ID numérico de usuario** (solo dígitos, sin ceros iniciales) y guarda el perfil.
+3. En la sección **Extensión Algora Judge Bridge**, verifica o pega el ID de 32 letras de la extensión y pulsa **Generar código de emparejamiento**.
+4. Antes de que caduque (**90 segundos**, un solo uso), haz clic en el icono de **Algora Judge Bridge** en la barra del navegador.
+5. Pega el código en el popup y pulsa **Emparejar**.
+6. La sesión se guarda **exclusivamente en memoria de sesión (`chrome.storage.session`)** con `TRUSTED_CONTEXTS`: caduca tras **10 min** de inactividad o **30 min** absolutos, y se borra al cerrar el navegador.
+
+---
+
+## 6. Flujo diario de uso
+
+1. En el editor de Algora, elige tu lenguaje (**Java**, **C** o **C++**) y pulsa **Preparar con extensión** (el botón **Enviar al juez** conserva siempre el canal manual `D+`).
+2. Algora congela una revisión exacta con su `SHA-256` y abre `https://aceptaelreto.com/problem/send.php?id=<n>` en una pestaña nueva.
+3. En esa pestaña, abre el popup de **Algora Judge Bridge**:
+   - Pulsa **Buscar intento pendiente** (`FETCH_PENDING`).
+   - Lee el aviso de privacidad, marca la casilla de confirmación y pulsa **Preparar formulario en esta pestaña**.
+   - El código fuente **nunca** se muestra dentro del popup.
+4. Verifica visualmente el código y el lenguaje en `send.php`, y **pulsa «Enviar» manualmente**.
+5. Al redirigir a `submission.php?id=<num>`, la extensión reporta únicamente el `id` numérico y el informe local de cambio (`UNCHANGED` / `CHANGED` / `UNKNOWN`). Si el navegador **no** pasó por un `submit` real, la extensión **no** llama a `/observed`.
+6. De vuelta en Algora, el diálogo **Confirmar AC** se actualiza automáticamente cuando hay un resultado `WS_CONTRASTED` (veredicto y métricas cuando aplican; `OL`/`OLE`, `IR`/`IE`, `TL`/`TLE`, `ML`/`MLE` sin métricas de tiempo/memoria/ranking).
+7. Revisa el veredicto en Acepta el Reto, ajusta el desplegable si procede, marca la casilla de confirmación manual (`attested`) y pulsa **Confirmar** para guardar el resultado oficial y actualizar el seguimiento.
+
+### Nota técnica sobre saltos de línea (`LF` → `CRLF`)
+
+Al enviar un formulario HTML `<textarea>` con `application/x-www-form-urlencoded`, Chromium y Brave convierten los saltos `\n` (LF) en `\r\n` (CRLF) en el cuerpo HTTP enviado al servidor, aunque la extensión inyecte los bytes exactos en LF. Esto es un comportamiento estándar del navegador (no altera el código fuente en Algora ni la huella `SHA-256` de la revisión guardada).
+
+---
+
+## 7. Errores habituales y cómo resolverlos
+
+| Situación / Código | Qué significa | Acción recomendada |
+|---|---|---|
+| **`401` (no autorizado)** | Sesión MV3 caducada, desvinculada o reinicio del backend | Vuelve a generar un código de emparejamiento en **Ajustes → Juez oficial**. |
+| **`403` (prohibido)** | En el puente: `Origin` o `X-RetoLab-Bridge` inválido, puente apagado o ID no permitido. En WS (`judge_poll_scope`): parada **permanente** por HTTP `403` del operador | Verifica el ID de 32 letras y flags. Si es un `403` de WS, **no** lo levantes sin autorización; usa **D+**. |
+| **`409 espacio_cambiado` / `perfil_cambiado` / `nonce_repetido`** | Cambió el espacio de trabajo o el perfil numérico, o se repitió un nonce | La extensión borra la sesión automáticamente. Empareja de nuevo desde Ajustes. |
+| **`409 reclamo_rechazado` / `integridad_codigo`** | El intento ya fue reclamado/no es reclamable o falló la comprobación del código | El emparejamiento **se conserva**. Prepara un intento nuevo o usa **D+**. |
+| **`429` (límite de frecuencia)** | Demasiadas peticiones locales o `Retry-After` remoto activo | Si tiene plazo, espera a `blockedUntil`. Si es indefinido, revisa logs y el procedimiento autorizado en [`juez-oficial-autorizacion-y-operacion.md`](juez-oficial-autorizacion-y-operacion.md). |
+| **Aviso `CHANGED`** | El contenido del formulario cambió entre el autorrelleno y el evento `submit` | Comprueba manualmente qué código recibió Acepta el Reto antes de confirmar la revisión en Algora. |
+| **Error de compilación (`CE`)** | La extensión **no** raspa el mensaje privado de compilación | Pulsa el enlace **Ver envío oficial** (`submission.php?id=<n>`) para consultarlo directamente en Acepta el Reto. |
+| **Login, CAPTCHA o formulario desconocido** | La extensión no toca la página | Completa el envío manualmente usando **D+** (`Descargar` / `Copiar código`). |
+| **`CLAIM_LOST` o tiempo de espera agotado (`BRIDGE_TIMEOUT`)** | Un `claim` no recibió respuesta clara en 10 s | Nunca se reintenta un `claim` perdido. Comprueba el estado en Algora y, si procede, cancela o usa **D+**. |
+
+---
+
+## 8. Desvincular la extensión y volver al flujo manual `D+`
+
+1. En **Ajustes → Juez oficial**, pulsa **Desvincular extensión** (o usa el botón de desvinculación en el popup). El token en memoria se invalida al instante (`204 No Content` → siguientes llamadas devuelven `401`).
+2. Opcionalmente, desactiva o elimina la extensión en `chrome://extensions` o `brave://extensions`.
+3. Opcionalmente, pulsa **Eliminar perfil** en Ajustes.
+4. Todo tu historial confirmado (`official_result`, `judge_link`, sesiones y aprendizaje) permanece intacto y **D+** sigue disponible siempre.

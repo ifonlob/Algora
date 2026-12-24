@@ -37,3 +37,8 @@ node extension/tests/bridge-mv3.spec.mjs
 ```
 
 Las pruebas E2E crean copias temporales con puertos efímeros en `127.0.0.1` y perfiles aislados de navegador; nunca hacen peticiones a `aceptaelreto.com`.
+
+## Empaquetado y guía de uso
+
+- Empaquetar perfiles nativo (`:8741`) y portátil (`:18741`) con sumas SHA-256: `./scripts/package-extension.sh`
+- Guía completa para Chrome y Brave (instalación, Shields, emparejamiento, errores y vuelta a `D+`): [`../docs/guia-extension-juez-bridge.md`](../docs/guia-extension-juez-bridge.md)

@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.util.List;
@@ -20,9 +21,14 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.request.MockMvcRequestBuilders;
+import org.springframework.test.web.servlet.result.MockMvcResultMatchers;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
@@ -769,6 +775,198 @@ class JudgeSubmissionsTest {
             assertThat(r1.intent().revisionId()).isEqualTo(r2.intent().revisionId());
             assertThat(jdbc.queryForObject("SELECT count(*) FROM revision WHERE problem_id=116", Integer.class))
                     .isEqualTo(1);
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
+    void claimOneWithPostClaimVersionAndNonPreparedStatesReturnsEmpty() {
+        fixture(116, FP_116);
+        UUID g = generation();
+        judge.updateProfile(g, "12345");
+        long epoch = judge.profile().epoch();
+
+        // Caso principal (mata mutA): reclamar de nuevo con la versión posterior al primer claim.
+        var bridge = judge.prepare(116, g, new JudgeSubmissions.PrepareRequest(
+                UUID.randomUUID(), null, "class ClaimOnce{}", Language.JAVA, null, "BRIDGE")).intent();
+        var first = judge.claimOne(g, epoch, bridge.id(), bridge.version()).orElseThrow();
+        assertThat(first.state()).isEqualTo("CLAIMED");
+        assertThat(first.version()).isEqualTo(bridge.version() + 1);
+        var beforeRetry = judge.get(bridge.id());
+        assertThat(beforeRetry.claimedAt()).isNotNull();
+
+        assertThat(judge.claimOne(g, epoch, bridge.id(), first.version())).isEmpty();
+        var afterRetry = judge.get(bridge.id());
+        assertThat(afterRetry.version()).isEqualTo(first.version());
+        assertThat(afterRetry.state()).isEqualTo("CLAIMED");
+        assertThat(afterRetry.claimedAt()).isEqualTo(beforeRetry.claimedAt());
+
+        // Estados no-PREPARED con su versión vigente tampoco pueden reclamarse.
+        for (String state : List.of("CANDIDATE", "RECONCILE", "OBSERVED", "CANCELED")) {
+            var other = judge.prepare(116, g, new JudgeSubmissions.PrepareRequest(
+                    UUID.randomUUID(), null, "class S_" + state + "{}", Language.JAVA, null, "BRIDGE")).intent();
+            jdbc.update("UPDATE judge_intent SET state = ?, version = version + 1 WHERE id = ?", state, other.id());
+            var updated = judge.get(other.id());
+            assertThat(judge.claimOne(g, epoch, updated.id(), updated.version()))
+                    .as("state=%s con version vigente no debe reclamarse", state)
+                    .isEmpty();
+        }
+    }
+
+    @Test
+    void emptyProfileReturns200JsonContract() throws Exception {
+        MockMvc mvc = MockMvcBuilders.standaloneSetup(new JudgeApi(judge))
+                .setControllerAdvice(new ApiErrors())
+                .build();
+        UUID g = generation();
+
+        // Sin fila en judge_profile: 200 OK con JSON explícito (nunca cuerpo vacío).
+        mvc.perform(MockMvcRequestBuilders.get("/api/v1/judge/profile"))
+                .andExpect(MockMvcResultMatchers.status().isOk())
+                .andExpect(MockMvcResultMatchers.content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON))
+                .andExpect(MockMvcResultMatchers.jsonPath("$.configured").value(false))
+                .andExpect(MockMvcResultMatchers.jsonPath("$.judge").value("ACEPTA_EL_RETO"))
+                .andExpect(MockMvcResultMatchers.jsonPath("$.accountId").doesNotExist())
+                .andExpect(MockMvcResultMatchers.jsonPath("$.epoch").value(0))
+                .andExpect(MockMvcResultMatchers.jsonPath("$.lookupEnabled").value(false))
+                .andExpect(MockMvcResultMatchers.jsonPath("$.updatedAt").doesNotExist());
+
+        // Tras PUT: configured=true, epoch=1.
+        mvc.perform(MockMvcRequestBuilders.put("/api/v1/judge/profile")
+                        .header(Api.WORKSPACE, g.toString())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"accountId\":\"12345\"}"))
+                .andExpect(MockMvcResultMatchers.status().isOk())
+                .andExpect(MockMvcResultMatchers.jsonPath("$.configured").value(true))
+                .andExpect(MockMvcResultMatchers.jsonPath("$.accountId").value("12345"))
+                .andExpect(MockMvcResultMatchers.jsonPath("$.epoch").value(1));
+
+        mvc.perform(MockMvcRequestBuilders.get("/api/v1/judge/profile"))
+                .andExpect(MockMvcResultMatchers.status().isOk())
+                .andExpect(MockMvcResultMatchers.jsonPath("$.configured").value(true))
+                .andExpect(MockMvcResultMatchers.jsonPath("$.accountId").value("12345"))
+                .andExpect(MockMvcResultMatchers.jsonPath("$.epoch").value(1));
+
+        // Tras DELETE (204): GET vuelve a devolver 200 con configured=false.
+        mvc.perform(MockMvcRequestBuilders.delete("/api/v1/judge/profile")
+                        .header(Api.WORKSPACE, g.toString()))
+                .andExpect(MockMvcResultMatchers.status().isNoContent());
+
+        mvc.perform(MockMvcRequestBuilders.get("/api/v1/judge/profile"))
+                .andExpect(MockMvcResultMatchers.status().isOk())
+                .andExpect(MockMvcResultMatchers.jsonPath("$.configured").value(false))
+                .andExpect(MockMvcResultMatchers.jsonPath("$.epoch").value(0));
+    }
+
+    @Test
+    void pollScopeStopPersistenceExpirationAndConcurrency() throws Exception {
+        fixture(116, FP_116);
+        UUID g = generation();
+        Instant t0 = Instant.parse("2026-12-24T12:00:00Z");
+
+        var pollingIntent = judge.prepare(116, g, new JudgeSubmissions.PrepareRequest(
+                UUID.randomUUID(), null, "class PollScope{}", Language.JAVA, null, "D_PLUS")).intent();
+        jdbc.update("""
+                UPDATE judge_intent SET state='POLLING', observed_remote_id='424242',
+                    next_poll_at=statement_timestamp()-interval '1 second',
+                    poll_started_at=statement_timestamp(),
+                    poll_expires_at=statement_timestamp()+interval '5 minutes'
+                WHERE id=?
+                """, pollingIntent.id());
+
+        // Estado inicial abierto.
+        assertThat(judge.scopeState(t0).stopped()).isFalse();
+
+        // 429 con Retry-After acotado: persiste, pasa otros POLLING a RECONCILE y bloquea claimNextDue.
+        Instant until120 = t0.plusSeconds(120);
+        var stopped429 = judge.recordScopeStop(429, until120, "Rate limit");
+        assertThat(stopped429.stopped()).isTrue();
+        assertThat(stopped429.httpStatus()).isEqualTo(429);
+        assertThat(stopped429.blockedUntil()).isEqualTo(until120);
+        assertThat(judge.get(pollingIntent.id()).state()).isEqualTo("RECONCILE");
+
+        jdbc.update("""
+                UPDATE judge_intent SET state='POLLING',
+                    next_poll_at=statement_timestamp()-interval '1 second',
+                    poll_expires_at=statement_timestamp()+interval '5 minutes'
+                WHERE id=?
+                """, pollingIntent.id());
+        assertThat(judge.claimNextDue("w-blocked", Duration.ofSeconds(30))).isEmpty();
+        assertThat(judge.scopeState(t0.plusSeconds(119)).stopped()).isTrue();
+
+        // Expiración limpia el bloqueo 429 automáticamente.
+        assertThat(judge.scopeState(t0.plusSeconds(120)).stopped()).isFalse();
+        assertThat(judge.claimNextDue("w-open", Duration.ofSeconds(30))).isPresent();
+
+        // Concurrencia: 429(60s) vs 429(300s) conserva el mayor (300s).
+        var pool = Executors.newFixedThreadPool(2);
+        try {
+            var r1 = new CountDownLatch(2);
+            var go1 = new CountDownLatch(1);
+            var f1 = pool.submit(() -> {
+                r1.countDown();
+                go1.await(5, TimeUnit.SECONDS);
+                return judge.recordScopeStop(429, t0.plusSeconds(60), "Short");
+            });
+            var f2 = pool.submit(() -> {
+                r1.countDown();
+                go1.await(5, TimeUnit.SECONDS);
+                return judge.recordScopeStop(429, t0.plusSeconds(300), "Long");
+            });
+            assertThat(r1.await(5, TimeUnit.SECONDS)).isTrue();
+            go1.countDown();
+            f1.get(10, TimeUnit.SECONDS);
+            f2.get(10, TimeUnit.SECONDS);
+            assertThat(judge.scopeState(t0).blockedUntil()).isEqualTo(t0.plusSeconds(300));
+
+            // 429(300s) vs 429(null) => blocked_until null (indefinido domina).
+            var r2 = new CountDownLatch(2);
+            var go2 = new CountDownLatch(1);
+            var g1 = pool.submit(() -> {
+                r2.countDown();
+                go2.await(5, TimeUnit.SECONDS);
+                return judge.recordScopeStop(429, t0.plusSeconds(300), "Bounded");
+            });
+            var g2 = pool.submit(() -> {
+                r2.countDown();
+                go2.await(5, TimeUnit.SECONDS);
+                return judge.recordScopeStop(429, null, "Unbounded");
+            });
+            assertThat(r2.await(5, TimeUnit.SECONDS)).isTrue();
+            go2.countDown();
+            g1.get(10, TimeUnit.SECONDS);
+            g2.get(10, TimeUnit.SECONDS);
+            var unbounded = judge.scopeState(t0.plus(Duration.ofDays(365)));
+            assertThat(unbounded.stopped()).isTrue();
+            assertThat(unbounded.blockedUntil()).isNull();
+
+            // 403 vs 429(300s) => 403 permanente (blocked_until null, 403 domina).
+            judge.clearScopeStop();
+            var r3 = new CountDownLatch(2);
+            var go3 = new CountDownLatch(1);
+            var h1 = pool.submit(() -> {
+                r3.countDown();
+                go3.await(5, TimeUnit.SECONDS);
+                return judge.recordScopeStop(403, null, "Forbidden");
+            });
+            var h2 = pool.submit(() -> {
+                r3.countDown();
+                go3.await(5, TimeUnit.SECONDS);
+                return judge.recordScopeStop(429, t0.plusSeconds(300), "Rate limit");
+            });
+            assertThat(r3.await(5, TimeUnit.SECONDS)).isTrue();
+            go3.countDown();
+            h1.get(10, TimeUnit.SECONDS);
+            h2.get(10, TimeUnit.SECONDS);
+            var forbidden = judge.scopeState(t0.plus(Duration.ofDays(365)));
+            assertThat(forbidden.stopped()).isTrue();
+            assertThat(forbidden.httpStatus()).isEqualTo(403);
+            assertThat(forbidden.blockedUntil()).isNull();
+
+            // clearScopeStop reabre explícitamente.
+            judge.clearScopeStop();
+            assertThat(judge.scopeState(t0).stopped()).isFalse();
         } finally {
             pool.shutdownNow();
         }

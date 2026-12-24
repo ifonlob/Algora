@@ -1,6 +1,7 @@
 package es.retolab;
 
 import java.time.Duration;
+import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.util.Optional;
 import java.util.UUID;
@@ -15,6 +16,12 @@ interface JudgePollStore {
                       Integer ranking, OffsetDateTime remoteSubmittedAt, String observedPhase,
                       String remoteEvidence) {}
 
+    record PollScopeState(boolean stopped, Integer httpStatus, Instant blockedUntil, String reason) {
+        static PollScopeState open() {
+            return new PollScopeState(false, null, null, null);
+        }
+    }
+
     Optional<PollTask> claimNextDue(String owner, Duration lease);
 
     boolean recordPollResult(UUID intentId, long expectedVersion, String leaseOwner, PollResult result,
@@ -25,4 +32,10 @@ interface JudgePollStore {
                             boolean exhausted, OffsetDateTime nextPollAt);
 
     int recoverExpiredLeases();
+
+    PollScopeState scopeState(Instant now);
+
+    PollScopeState recordScopeStop(int httpStatus, Instant blockedUntil, String reason);
+
+    void clearScopeStop();
 }

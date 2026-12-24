@@ -19,6 +19,14 @@ expresan objetivos y criterios de decisión, no fechas de entrega.
 | **M7 · Visual Lab** | Explorar visualizaciones interactivas de algoritmos en incrementos independientes. | Una visualización accesible por teclado que ayude a anticipar un paso y explicar su efecto. No forma parte de v1.0.0. |
 | **M8 · Integraciones y acceso remoto** | Alcance opcional; requiere una decisión de producto separada. | Permisos de integración, modelo de amenazas, autenticación, aislamiento, recuperación y pruebas previas. No forma parte de v1.0.0. |
 
+### Estado v1.2.0 · Algora Judge Bridge (puertas G0–G4)
+
+- **G0 (Propuesta redactada, pendiente de ratificación del propietario):** enmiendas propuestas en `SPEC.md` (`F-011`), `ARCHITECTURE.md` (`INV-04`/`INV-15`), `PRODUCT.md`, `DESIGN.md`, `docs/arquitectura.md` (`R-201`) y [dossier operativo](docs/juez-oficial-autorizacion-y-operacion.md).
+- **G1 (Pendiente de respuesta del operador):** borrador de solicitud preparado en [docs/juez-oficial-autorizacion-y-operacion.md](docs/juez-oficial-autorizacion-y-operacion.md#2-dossier-g1--autorizaciones-necesarias-y-borrador-para-el-operador). Flags `lookup-enabled` y `bridge-enabled` permanecen en `false`.
+- **G2 (Pendiente de sesión autenticada autorizada):** validación real pendiente en Chrome y Brave con Shields activo; pruebas simuladas locales y en CI no acreditan G2.
+- **G3 (En curso):** alineamiento de contratos backend ↔ extensión MV3, experiencia de Ajustes/Editor y cobertura E2E sobre el árbol `43f6bbcc` en verificación.
+- **G4 (Fuera de alcance):** envío directo automático al juez oficial excluido de `v1.2.0`.
+
 ## Editor
 
 - **#102 · M3/M7:** [depuración interactiva local](docs/depurador.md) en Java, C y C++.

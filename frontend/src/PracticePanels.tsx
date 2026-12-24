@@ -1,9 +1,9 @@
-import { useEffect, useState } from 'react';
-import { Bot, Check, Clock3, FlaskConical, GitCompare, Plus, RotateCcw, Square, Terminal } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { Archive, Bot, Check, Clock3, FlaskConical, GitCompare, Hash, Plus, RotateCcw, SearchCheck, Square, Terminal } from 'lucide-react';
 import { api, ApiError, message, useRemote } from './api';
 import { languages } from './languages';
 import type {
-  Attempt, Classification, Language, Official, Origin, ProblemDetail, Revision, Run, RunDetail, Scheme, Services, Study,
+  Attempt, Classification, JudgeLink, Language, Official, Origin, ProblemDetail, Revision, Run, RunDetail, Scheme, Services, Study,
   TestCase, TutorAction, TutorReview, Verdict, Workspace,
 } from './types';
 import { profileCompatibility } from './types';
@@ -83,6 +83,19 @@ export function Notebook({ study, onSave, detail, blind, savingStudy }: {
 
 function tags(input: string) { return [...new Set(input.split(',').map(value => value.trim()).filter(Boolean))].slice(0, 12); }
 
+function formatVerdictRaw(raw: string | null): string | null {
+  if (!raw) return null;
+  if (raw === 'OL') return 'OLE';
+  if (raw === 'IR') return 'IE';
+  if (raw === 'TL') return 'TLE';
+  if (raw === 'ML') return 'MLE';
+  return raw;
+}
+
+function isMetricVerdict(verdict: string | null): boolean {
+  return verdict === 'AC' || verdict === 'PE' || verdict === 'WA';
+}
+
 export function History({ id, workspace, language, draftCode, canRestore, onRestore, onRun, reviewMode, official,
   sessionId }: {
   id: number; workspace: Workspace; language: Language; draftCode: (language: Language) => string;
@@ -96,6 +109,17 @@ export function History({ id, workspace, language, draftCode, canRestore, onRest
   const [show, setShow] = useState(!reviewMode);
   const revisions = useRemote<Revision[]>(show ? `${base}/revisions?page=${page}` : null);
   const runs = useRemote<Run[]>(show ? `${base}/runs?page=${page}` : null);
+  const officialLinks = useRemote<JudgeLink[]>(`${base}/official-links`);
+  const linkByOfficial = new Map((officialLinks.value ?? []).map(link => [link.officialResultId, link]));
+  const lastOfficialSig = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (!official.value) return;
+    const sig = official.value.map(item => item.id).join(',');
+    if (lastOfficialSig.current !== undefined && lastOfficialSig.current !== sig) {
+      officialLinks.reload();
+    }
+    lastOfficialSig.current = sig;
+  }, [official.value, officialLinks.reload]);
   const [selection, select] = useState('');
   const revision = useRemote<Revision>(selection ? `${base}/revisions/${selection}` : null);
   const selected = revision.value;
@@ -132,7 +156,7 @@ export function History({ id, workspace, language, draftCode, canRestore, onRest
         reference: 'Confirmación rápida desde el editor', clientOperationId,
         ...(sessionId ? { sessionId, reflection: '', autonomous: false, scheduleReview: false } : {}),
       } });
-      official.reload(); setConfirmQuickAc(false); setQuickOperation(null);
+      official.reload(); officialLinks.reload(); setConfirmQuickAc(false); setQuickOperation(null);
       setStatus({ error: false, text: `Aceptación del juez (AC) registrada para la revisión ${selection.slice(0, 8)}, con fecha de hoy. `
         + `Si había una sesión abierta vinculada, se ha cerrado con esta revisión. Ya aparece en la lista oficial.` });
     } catch (issue) { setStatus({ error: true, text: message(issue) }); }
@@ -185,10 +209,46 @@ export function History({ id, workspace, language, draftCode, canRestore, onRest
     {official.error ? <LoadState error={official.error} retry={official.reload}/> :
       !official.value ? <p className="muted" role="status">Consultando resultados oficiales…</p> :
       !official.value.length ? <p className="muted">No hay un resultado oficial registrado.</p> :
-      <ul className="records">{official.value.map(item => <li key={item.id}>
-        <div><strong>{item.verdict} · Declarado por mí</strong><p>{item.date} · {item.reference}</p>
-          <small className="mono">Revisión {item.revisionId.slice(0, 8)}</small></div>
-      </li>)}</ul>}
+      <ul className="records">{official.value.map(item => {
+        const link = linkByOfficial.get(item.id);
+        const rawLabel = link ? formatVerdictRaw(link.verdictRaw) : null;
+        const effectiveVerdict = link?.verdict ?? item.verdict;
+        const showRaw = !!rawLabel && (rawLabel !== item.verdict || link?.verdictRaw === 'OL' || link?.verdictRaw === 'IR' || link?.verdictRaw === 'TL' || link?.verdictRaw === 'ML');
+        return <li key={item.id}>
+          <div className="stack">
+            <div className="actions wrap">
+              <strong>{item.verdict} · Declarado por mí</strong>
+              {link?.remoteEvidence === 'WS_CONTRASTED' && (
+                <Chip tone="blue"><SearchCheck size={13} aria-hidden="true"/> Resultado consultado · código sin confirmar</Chip>
+              )}
+              {link?.remoteEvidence === 'OBSERVED_ID' && (
+                <Chip tone="neutral"><Hash size={13} aria-hidden="true"/> Envío #{link.remoteId} observado · código sin confirmar</Chip>
+              )}
+              {link?.importedHistory && (
+                <Chip tone="warn"><Archive size={13} aria-hidden="true"/> histórico importado</Chip>
+              )}
+            </div>
+            <p>{item.date} · {item.reference}</p>
+            {link && (
+              <small className="muted actions wrap">
+                <span className="mono">Envío #{link.remoteId}</span>
+                {showRaw && <span>· {rawLabel}{link.verdictRaw && link.verdictRaw !== rawLabel ? ` (${link.verdictRaw})` : ''}</span>}
+                {link.remoteEvidence === 'WS_CONTRASTED' && isMetricVerdict(effectiveVerdict) && link.executionMs != null && (
+                  <span>· {link.executionMs} ms</span>
+                )}
+                {link.remoteEvidence === 'WS_CONTRASTED' && isMetricVerdict(effectiveVerdict) && link.memoryKib != null && (
+                  <span>· {link.memoryKib} KiB</span>
+                )}
+                {link.remoteEvidence === 'WS_CONTRASTED' && effectiveVerdict === 'AC' && link.ranking != null && (
+                  <span>· puesto #{link.ranking}</span>
+                )}
+              </small>
+            )}
+            <small className="mono">Revisión {item.revisionId.slice(0, 8)}</small>
+          </div>
+        </li>;
+      })}</ul>}
+    {officialLinks.error && <small className="muted" role="status">No se pudo consultar el detalle de vínculos con el juez.</small>}
     <div className="stack">
       <button className="button primary" type="button" disabled={!selection || working}
         onClick={() => setConfirmQuickAc(true)}>Confirmar aceptación del juez</button>
@@ -207,7 +267,7 @@ export function History({ id, workspace, language, draftCode, canRestore, onRest
         await api(`${base}/official`, { ...write, data: { revisionId: selection, verdict, date, reference,
           clientOperationId, ...(sessionId ? { sessionId, reflection: '', autonomous: false, scheduleReview: false } : {}) } });
         setDeclareOperation(null);
-        official.reload(); setReference('');
+        official.reload(); officialLinks.reload(); setReference('');
       }, 'Resultado oficial declarado.'); }}>
         <p className="muted">Selecciona arriba la revisión exacta que enviaste al juez.</p>
         <div className="form-grid">

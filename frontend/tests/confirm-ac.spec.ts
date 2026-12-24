@@ -68,13 +68,21 @@ test('confirmar AC tras preparar el envío sin sesión: re-vincula, cierra y cap
   await expect.poll(async () => (await get('/dashboard')).active).toBeTruthy();
   const session = (await get('/dashboard')).active;
   await page.getByRole('button', { name: 'Confirmar AC', exact: true }).click();
-  await expect(page.getByText(/Al registrar el AC se cerrará la sesión actual/)).toBeVisible();
+  await expect(page.getByText(/Al registrar el AC se (?:intentará cerrar|cerrará) la sesión actual/)).toBeVisible();
   await page.getByRole('dialog').getByLabel(/Reflexión \(opcional\)/).fill('Reflexión sintética del AC confirmado.');
-  const response = page.waitForResponse(r => r.url().endsWith('/official') && r.request().method() === 'POST');
-  await page.getByRole('button', { name: 'Sí, registrar AC de hoy' }).click();
-  const officialResponse = await response;
-  const payload = officialResponse.request().postDataJSON();
-  expect(payload).toMatchObject({ verdict: 'AC', sessionId: session.id, autonomous: false, scheduleReview: false });
+  await page.getByRole('dialog').getByLabel(/Confirmo que revisé el veredicto/).check();
+  const response = page.waitForResponse(r => r.url().endsWith('/confirm') && r.request().method() === 'POST');
+  await page.getByRole('dialog').getByRole('button', { name: 'Sí, registrar AC de hoy' }).click();
+  const confirmResponse = await response;
+  const payload = confirmResponse.request().postDataJSON();
+  expect(payload).toMatchObject({
+    attested: true,
+    verdict: 'AC',
+    sessionId: session.id,
+    close: true,
+    autonomous: false,
+    scheduleReview: false,
+  });
   expect(payload.clientOperationId).toBeTruthy();
 
   // La sesión se cerró con la confirmación: sin barra de cierre ni activa.
@@ -93,8 +101,8 @@ test('confirmar AC tras preparar el envío sin sesión: re-vincula, cierra y cap
   expect((await get('/learning/elo/shadow')).counts.applied).toBe(eloBefore + 1);
 
   // Reintento idempotente: ni otro oficial ni otra observación/BKT.
-  const retry = await request.post(officialResponse.url(), { headers, data: payload });
-  expect((await retry.json()).id).toBe((await officialResponse.json()).id);
+  const retry = await request.post(confirmResponse.url(), { headers, data: payload });
+  expect((await retry.json()).official.id).toBe((await confirmResponse.json()).official.id);
   expect(await get('/problems/595/official')).toHaveLength(officialsBefore + 1);
   expect(await get('/learning-observations?problemId=595')).toHaveLength(observationsBefore + 1);
 

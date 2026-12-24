@@ -1,67 +1,455 @@
 import { useRef, useState } from 'react';
-import { ExternalLink } from 'lucide-react';
-import { api, message, stored, writeStored } from './api';
-import type { Language, Official, Revision } from './types';
-import { dateInput, Notice } from './ui';
+import {
+  ArrowDownToLine, CheckCircle2, Copy, ExternalLink, Hash, Link2, SearchCheck, ShieldAlert, XCircle,
+} from 'lucide-react';
+import { api, ApiError, download, message, stored, writeStored } from './api';
+import { languages } from './languages';
+import type {
+  Dashboard, JudgeConfirmResult, JudgeIntent, JudgeIntentState, Language, Official, ReviewRating, Revision, Verdict,
+} from './types';
+import { Chip, dateInput, Notice } from './ui';
 
 type Submission = {
-  revisionId: string; sessionId: string | null; clientOperationId: string; date: string;
+  revisionId: string;
+  sessionId: string | null;
+  clientOperationId: string;
+  date: string;
+  language?: Language;
+  codeSha256?: string;
+  sendUrl?: string;
+  intent?: JudgeIntent;
 };
+
+const REMOTE_ID_RE = /^[1-9][0-9]{0,15}$/;
+const SEND_URL_PREFIX = 'https://aceptaelreto.com/problem/send.php?id=';
+const VERDICTS: ReadonlyArray<Verdict> = ['AC', 'WA', 'PE', 'CE', 'RTE', 'TLE', 'MLE', 'RF', 'OTRO'];
+const REVIEW_RATINGS: ReadonlyArray<{ value: ReviewRating; label: string }> = [
+  { value: 'AGAIN', label: 'Otra vez · No pude recordar el enfoque' },
+  { value: 'HARD', label: 'Difícil · Lo recordé con dificultad' },
+  { value: 'GOOD', label: 'Bien · Lo recordé con algo de esfuerzo' },
+  { value: 'EASY', label: 'Fácil · Lo recordé con facilidad' },
+];
+const INTENT_STATE_LABEL: Record<JudgeIntentState, string> = {
+  PREPARED: 'Preparado',
+  CLAIMED: 'En preparación',
+  OBSERVED: 'Envío observado',
+  CANDIDATE: 'Candidato vinculado',
+  RECONCILE: 'Pendiente de conciliar',
+  POLLING: 'Consultando estado',
+  DECLARED: 'Declarado',
+  CANCELED: 'Seguimiento cancelado',
+  EXPIRED: 'Expirado',
+  FAILED: 'Fallido',
+};
+
+function isTerminalState(state: JudgeIntentState): boolean {
+  return state === 'DECLARED' || state === 'CANCELED' || state === 'EXPIRED' || state === 'FAILED';
+}
+
+function formatVerdictRaw(raw: string | null): string | null {
+  if (!raw) return null;
+  if (raw === 'OL') return 'OLE';
+  if (raw === 'IR') return 'IE';
+  if (raw === 'TL') return 'TLE';
+  if (raw === 'ML') return 'MLE';
+  return raw;
+}
+
+function isMetricVerdict(verdict: string | null): boolean {
+  return verdict === 'AC' || verdict === 'PE' || verdict === 'WA';
+}
+
+function safeSendUrl(candidate: string | undefined, fallback: string): string {
+  return candidate && candidate.startsWith(SEND_URL_PREFIX) ? candidate : fallback;
+}
+
+function describeCloseStatus(closedSessionId: string | null, closeReason: string | null): string {
+  if (closedSessionId || closeReason === 'CLOSED') {
+    return 'La sesión actual se ha cerrado con la revisión enviada.';
+  }
+  switch (closeReason) {
+    case 'PAUSED':
+      return 'La sesión está pausada y NO se ha cerrado.';
+    case 'ALREADY_CLOSED':
+      return 'La sesión ya estaba cerrada y NO se ha modificado.';
+    case 'CHRONOLOGY_INELIGIBLE':
+      return 'La sesión no era elegible por cronología y NO se ha cerrado.';
+    case 'NO_CODE':
+      return 'La revisión enviada no tiene código utilizable y la sesión NO se ha cerrado.';
+    case 'OTHER_PROBLEM':
+      return 'La sesión pertenecía a otro reto y NO se ha cerrado.';
+    case 'NOT_AC':
+      return 'El veredicto no es AC; la sesión NO se ha cerrado.';
+    case 'REPLAY':
+      return 'Confirmación ya registrada anteriormente (sin cambios adicionales en sesiones).';
+    case 'NO_SESSION':
+      return 'No se atribuye a ninguna sesión.';
+    default:
+      return 'No se confirmó el cierre de la sesión.';
+  }
+}
+
+function readTabPointer(key: string): string | null {
+  try {
+    return sessionStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function writeTabPointer(key: string, value: string): boolean {
+  try {
+    sessionStorage.setItem(key, value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function removeTabPointer(key: string) {
+  try {
+    sessionStorage.removeItem(key);
+  } catch {
+    /* Sin sessionStorage, el estado en memoria sigue limpio. */
+  }
+}
+
+function readLastPointer(key: string): string | null {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function removeIfMatches(key: string, opId: string) {
+  try {
+    if (localStorage.getItem(key) === opId) localStorage.removeItem(key);
+  } catch {
+    /* Sin almacenamiento, no hay puntero que limpiar. */
+  }
+}
 
 export function JudgeActions({ id, generation, language, code, sessionId, review, disabled, onOfficial }: {
   id: number; generation: string; language: Language; code: string; sessionId: string | null;
   review: boolean; disabled: boolean; onOfficial: () => void;
 }) {
   const base = `/problems/${id}`;
-  const storage = `algora:submission:${generation}:${id}:${language}:${review ? sessionId : 'practice'}`;
-  const [last, setLast] = useState(() => stored<Submission | null>(storage, null));
+  const scope = review ? sessionId ?? 'review' : 'practice';
+  const opPrefix = `algora:judge-op:${generation}:${id}:${language}:${scope}:`;
+  const tabPointerKey = `algora:judge-tab:${generation}:${id}:${language}:${scope}`;
+  const lastPointerKey = `algora:judge-last:${generation}:${id}:${language}:${scope}`;
+  const legacyKey = `algora:submission:${generation}:${id}:${language}:${scope}`;
+
+  const loadInitialSubmission = (): Submission | null => {
+    const tabOp = readTabPointer(tabPointerKey);
+    if (tabOp) {
+      const fromTab = stored<Submission | null>(opPrefix + tabOp, null);
+      if (fromTab) return fromTab;
+    }
+    const lastOp = readLastPointer(lastPointerKey);
+    if (lastOp) {
+      const fromLast = stored<Submission | null>(opPrefix + lastOp, null);
+      if (fromLast) return fromLast;
+    }
+    return stored<Submission | null>(legacyKey, null);
+  };
+
+  const [last, setLast] = useState<Submission | null>(loadInitialSubmission);
+  const [lastCode, setLastCode] = useState<string | null>(null);
   const [selected, setSelected] = useState<{ submission: Submission | null; code: string }>();
+  const [verdict, setVerdict] = useState<Verdict>('AC');
+  const [date, setDate] = useState(dateInput);
+  const [reference, setReference] = useState('Confirmación manual desde el editor');
+  const [remoteInput, setRemoteInput] = useState('');
+  const [remoteError, setRemoteError] = useState('');
+  const [attested, setAttested] = useState(false);
   const [reflection, setReflection] = useState('');
   const [autonomous, setAutonomous] = useState(false);
   const [scheduleReview, setScheduleReview] = useState(false);
+  const [reviewRating, setReviewRating] = useState<ReviewRating | ''>('');
   const [status, setStatus] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const dialog = useRef<HTMLDialogElement>(null);
+  const pendingPrepareRef = useRef<{ key: string; clientOperationId: string } | null>(null);
+  const confirmOpRef = useRef<{ key: string; clientOperationId: string } | null>(null);
   const write = { generation, method: 'POST' };
-  const url = `https://aceptaelreto.com/problem/send.php?id=${id}`;
+  const defaultUrl = `${SEND_URL_PREFIX}${id}`;
 
-  async function snapshot(source: string) {
-    const revision = await api<Revision>(`${base}/revisions`, { ...write,
-      data: { language, code: source, name: 'Código preparado para el juez' } });
-    const submission = { revisionId: revision.id, sessionId, clientOperationId: crypto.randomUUID(), date: dateInput() };
-    setLast(submission);
-    if (!writeStored(storage, submission)) setError('No se pudo recordar el envío al recargar. La revisión está en Historial.');
-    return submission;
+  function persistOperation(submission: Submission): boolean {
+    const okOp = writeStored(opPrefix + submission.clientOperationId, submission);
+    writeTabPointer(tabPointerKey, submission.clientOperationId);
+    try {
+      localStorage.setItem(lastPointerKey, submission.clientOperationId);
+    } catch {
+      return false;
+    }
+    return okOp;
+  }
+
+  function clearOperation(submission: Submission) {
+    try {
+      localStorage.removeItem(opPrefix + submission.clientOperationId);
+    } catch {
+      /* Sin almacenamiento, el estado ya quedó limpio. */
+    }
+    if (readTabPointer(tabPointerKey) === submission.clientOperationId) {
+      removeTabPointer(tabPointerKey);
+    }
+    removeIfMatches(lastPointerKey, submission.clientOperationId);
+    try {
+      const legacy = stored<Submission | null>(legacyKey, null);
+      if (legacy?.clientOperationId === submission.clientOperationId) localStorage.removeItem(legacyKey);
+    } catch {
+      /* Ignorar errores de almacenamiento. */
+    }
+  }
+
+  function prepareOperationId(source: string): string {
+    const key = `${id}:${language}:${sessionId ?? ''}:${source}`;
+    if (pendingPrepareRef.current?.key === key) {
+      return pendingPrepareRef.current.clientOperationId;
+    }
+    const clientOperationId = crypto.randomUUID();
+    pendingPrepareRef.current = { key, clientOperationId };
+    return clientOperationId;
+  }
+
+  function confirmOperationId(fingerprint: string): string {
+    if (confirmOpRef.current?.key === fingerprint) {
+      return confirmOpRef.current.clientOperationId;
+    }
+    const clientOperationId = crypto.randomUUID();
+    confirmOpRef.current = { key: fingerprint, clientOperationId };
+    return clientOperationId;
+  }
+
+  async function resolveSnapshotCode(submission: Submission): Promise<string | null> {
+    if (last && last.revisionId === submission.revisionId && lastCode != null) return lastCode;
+    const rev = await api<Revision>(`${base}/revisions/${encodeURIComponent(submission.revisionId)}`);
+    if (!rev || rev.code == null) return null;
+    setLastCode(rev.code);
+    return rev.code;
+  }
+
+  async function handleDownloadSnapshot() {
+    if (!last || busy) return;
+    setError('');
+    try {
+      const source = await resolveSnapshotCode(last);
+      if (source == null) {
+        setError('No se pudo recuperar el código de esa revisión. Comprueba Historial.');
+        return;
+      }
+      const targetLang = last.intent?.language ?? last.language ?? language;
+      download(languages[targetLang].file, source);
+    } catch (issue) {
+      setError(message(issue));
+    }
+  }
+
+  async function handleCopySnapshot() {
+    if (!last || busy) return;
+    setError('');
+    const targetLang = last.intent?.language ?? last.language ?? language;
+    try {
+      const source = await resolveSnapshotCode(last);
+      if (source == null) {
+        setError('No se pudo recuperar el código de esa revisión. Comprueba Historial.');
+        return;
+      }
+      if (!navigator.clipboard?.writeText) {
+        setError(`No se pudo copiar al portapapeles. Descarga ${languages[targetLang].file}.`);
+        return;
+      }
+      await navigator.clipboard.writeText(source);
+      setStatus(`Código de la revisión ${last.revisionId.slice(0, 8)} copiado al portapapeles. El juez no certifica qué código recibió.`);
+    } catch {
+      setError(`No se pudo copiar al portapapeles. Descarga ${languages[targetLang].file}.`);
+    }
   }
 
   async function prepare() {
     setBusy(true); setError(''); setStatus('');
+    const source = code;
+    const clientOperationId = prepareOperationId(source);
     // Reservar la pestaña con el gesto del usuario; no enviar código al juez.
     const tab = window.open('about:blank', '_blank');
     if (tab) tab.opener = null;
     try {
-      const { revisionId } = await snapshot(code);
-      if (tab && !tab.closed) tab.location.replace(url);
-      setStatus(`Revisión ${revisionId.slice(0, 8)} preparada. Completa el envío manualmente en el juez.`);
-    } catch (issue) { tab?.close(); setError(message(issue)); }
-    finally { setBusy(false); }
+      let submission: Submission;
+      try {
+        const intent = await api<JudgeIntent>(`${base}/judge-submissions`, {
+          ...write,
+          data: {
+            clientOperationId,
+            code: source,
+            language,
+            sessionId: sessionId ?? null,
+            channel: 'D_PLUS',
+          },
+        });
+        submission = {
+          revisionId: intent.revisionId,
+          sessionId: intent.sessionId,
+          clientOperationId: intent.clientOperationId,
+          date: dateInput(),
+          language: intent.language,
+          codeSha256: intent.codeSha256,
+          sendUrl: safeSendUrl(intent.sendUrl, defaultUrl),
+          intent,
+        };
+      } catch (issue) {
+        // Fallback limpio solo si el backend aún no expone el contrato J-03.
+        if (issue instanceof ApiError && (issue.status === 404 || issue.status === 405)) {
+          const revision = await api<Revision>(`${base}/revisions`, {
+            ...write,
+            data: { language, code: source, name: 'Código preparado para el juez' },
+          });
+          submission = {
+            revisionId: revision.id,
+            sessionId,
+            clientOperationId,
+            date: dateInput(),
+            language,
+            sendUrl: defaultUrl,
+          };
+        } else {
+          throw issue;
+        }
+      }
+      pendingPrepareRef.current = null;
+      setLast(submission);
+      setLastCode(source);
+      if (!persistOperation(submission)) {
+        setError('No se pudo recordar el envío al recargar. La revisión está en Historial.');
+      }
+      const targetUrl = safeSendUrl(submission.sendUrl, defaultUrl);
+      if (tab && !tab.closed) tab.location.replace(targetUrl);
+      const shaLabel = submission.codeSha256 ? ` · SHA-256 ${submission.codeSha256.slice(0, 12)}` : '';
+      setStatus(`Revisión ${submission.revisionId.slice(0, 8)}${shaLabel} preparada (${languages[language].label}). ` +
+        'Completa el envío manualmente en Acepta el Reto. El juez no certifica qué código recibió.');
+    } catch (issue) {
+      tab?.close();
+      setError(message(issue));
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function choose(submission: Submission | null) {
     setBusy(true); setError(''); setStatus('');
-    setReflection(''); setAutonomous(false); setScheduleReview(false);
+    setVerdict('AC');
+    setDate(submission?.date ?? dateInput());
+    setReference('Confirmación manual desde el editor');
+    setRemoteError('');
+    setAttested(false);
+    setReflection('');
+    setAutonomous(false);
+    setScheduleReview(false);
+    setReviewRating('');
+    confirmOpRef.current = null;
     try {
-      const revision = submission ? await api<Revision>(
-        `${base}/revisions/${encodeURIComponent(submission.revisionId)}`) : null;
-      if (submission && (!revision || revision.language !== language || revision.code == null)) {
+      let current = submission;
+      if (current?.intent) {
+        try {
+          const refreshed = await api<JudgeIntent>(`/judge-submissions/${encodeURIComponent(current.intent.id)}`);
+          current = {
+            ...current,
+            intent: refreshed,
+            revisionId: refreshed.revisionId,
+            language: refreshed.language,
+            codeSha256: refreshed.codeSha256,
+            sendUrl: safeSendUrl(refreshed.sendUrl, defaultUrl),
+          };
+          setLast(current);
+          persistOperation(current);
+        } catch (issue) {
+          if (issue instanceof ApiError && issue.status === 404) {
+            setError('No se encontró ese intento en el servidor. Puedes registrar el resultado manualmente.');
+          }
+          // En errores transitorios se conserva la instantánea local congelada.
+        }
+      }
+      const revision = current ? await api<Revision>(
+        `${base}/revisions/${encodeURIComponent(current.revisionId)}`) : null;
+      if (current && (!revision || revision.language !== language || revision.code == null)) {
         setError('No se pudo comprobar el código enviado. Comprueba la revisión en Historial.');
         return;
       }
-      setSelected({ submission, code: revision?.code ?? code });
+      setRemoteInput(current?.intent?.observedRemoteId ?? '');
+      setSelected({ submission: current, code: revision?.code ?? code });
       if (!dialog.current?.open) dialog.current?.showModal();
-    } catch (issue) { setError(message(issue)); }
-    finally { setBusy(false); }
+    } catch (issue) {
+      setError(message(issue));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function reconcileRemoteId() {
+    const intent = selected?.submission?.intent;
+    if (!intent || busy || isTerminalState(intent.state)) return;
+    const candidate = remoteInput.trim();
+    if (!REMOTE_ID_RE.test(candidate)) {
+      setRemoteError('Introduce un identificador numérico válido sin ceros iniciales (ejemplo: 7654321).');
+      return;
+    }
+    setBusy(true); setRemoteError(''); setError('');
+    try {
+      const updated = await api<JudgeIntent>(`/judge-submissions/${encodeURIComponent(intent.id)}/reconcile`, {
+        ...write,
+        data: { version: intent.version, remoteId: candidate },
+      });
+      const updatedSubmission: Submission = {
+        ...selected.submission!,
+        intent: updated,
+        codeSha256: updated.codeSha256,
+      };
+      setLast(updatedSubmission);
+      setSelected({ ...selected, submission: updatedSubmission });
+      persistOperation(updatedSubmission);
+      confirmOpRef.current = null;
+    } catch (issue) {
+      if (issue instanceof ApiError && issue.status === 409) {
+        try {
+          const latest = await api<JudgeIntent>(`/judge-submissions/${encodeURIComponent(intent.id)}`);
+          const updatedSubmission: Submission = { ...selected.submission!, intent: latest };
+          setLast(updatedSubmission);
+          setSelected({ ...selected, submission: updatedSubmission });
+          persistOperation(updatedSubmission);
+        } catch {
+          /* Conservar el error original de conflicto. */
+        }
+      }
+      setError(message(issue));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function cancelIntent() {
+    const submission = selected?.submission;
+    const intent = submission?.intent;
+    if (!submission || !intent || busy || isTerminalState(intent.state)) return;
+    setBusy(true); setError('');
+    try {
+      const canceled = await api<JudgeIntent>(`/judge-submissions/${encodeURIComponent(intent.id)}`, {
+        generation,
+        method: 'DELETE',
+      });
+      clearOperation(submission);
+      setLast(null);
+      setLastCode(null);
+      setSelected(undefined);
+      dialog.current?.close();
+      setStatus(`Seguimiento cancelado (${INTENT_STATE_LABEL[canceled.state]}). No se borró el envío en Acepta el Reto ni la revisión ${intent.revisionId.slice(0, 8)}.`);
+    } catch (issue) {
+      setError(message(issue));
+    } finally {
+      setBusy(false);
+    }
   }
 
   // La instantánea pudo prepararse sin sesión o en una anterior (#108): si el
@@ -71,52 +459,243 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
     return sessionId && sentCode === code ? sessionId : submission?.sessionId ?? null;
   }
 
+  async function verifyManualCloseStatus(expectedSessionId: string | null, expectedClose: boolean): Promise<string> {
+    if (!expectedClose || !expectedSessionId) return 'No se atribuye a una nueva sesión.';
+    try {
+      const dashboard = await api<Dashboard>('/dashboard');
+      if (dashboard.active?.id === expectedSessionId) {
+        return dashboard.active.pausedAt
+          ? 'La sesión está pausada y NO se ha cerrado.'
+          : 'La sesión sigue abierta.';
+      }
+      return 'La sesión actual se ha cerrado con la revisión enviada.';
+    } catch {
+      return 'No se pudo comprobar si la sesión se cerró. Recarga la página para verificarlo.';
+    }
+  }
+
   async function confirm() {
     if (busy || !selected) return;
-    setBusy(true); setError('');
+    const activeIntent = selected.submission?.intent;
+    const trimmedRemote = remoteInput.trim();
+    if (activeIntent) {
+      if (!attested) {
+        setError('Debes confirmar que revisaste el veredicto en Acepta el Reto.');
+        return;
+      }
+      if (trimmedRemote && !REMOTE_ID_RE.test(trimmedRemote)) {
+        setRemoteError('Introduce un identificador numérico válido sin ceros iniciales o déjalo vacío.');
+        return;
+      }
+    }
+    setBusy(true); setError(''); setRemoteError('');
     try {
-      const submission = selected.submission ?? await snapshot(selected.code);
-      setSelected({ ...selected, submission });
+      if (activeIntent && selected.submission) {
+        if (isTerminalState(activeIntent.state)) {
+          setError(`Este intento ya está en estado terminal (${INTENT_STATE_LABEL[activeIntent.state]}).`);
+          return;
+        }
+        const effectiveSessionId = linkedSessionId(selected.submission, selected.code);
+        const closesSession = !!sessionId && effectiveSessionId === sessionId && verdict === 'AC';
+        const effectiveRef = reference.trim() || 'Confirmación manual desde el editor';
+        const effectiveRating = closesSession && review && reviewRating ? reviewRating : undefined;
+        const effectiveRemoteId = trimmedRemote || activeIntent.observedRemoteId || null;
+        const fingerprint = JSON.stringify([
+          activeIntent.id, activeIntent.version, effectiveRemoteId, verdict, date, effectiveRef,
+          effectiveSessionId, closesSession, reflection, autonomous, scheduleReview, effectiveRating ?? '',
+        ]);
+        const clientOperationId = confirmOperationId(fingerprint);
+        const result = await api<JudgeConfirmResult>(`/judge-submissions/${encodeURIComponent(activeIntent.id)}/confirm`, {
+          ...write,
+          data: {
+            version: activeIntent.version,
+            clientOperationId,
+            attested: true,
+            remoteId: effectiveRemoteId,
+            verdict,
+            date,
+            reference: effectiveRef,
+            sessionId: effectiveSessionId,
+            ...(verdict === 'AC' && closesSession ? {
+              close: true,
+              reflection,
+              autonomous,
+              scheduleReview,
+              ...(effectiveRating ? { reviewRating: effectiveRating } : {}),
+            } : {}),
+          },
+        });
+        clearOperation(selected.submission);
+        confirmOpRef.current = null;
+        setLast(null);
+        setLastCode(null);
+        const closeText = describeCloseStatus(result.closedSessionId, result.closeReason);
+        const remoteText = result.judgeLink ? ` Envío #${result.judgeLink.remoteId} vinculado (código sin confirmar).` : '';
+        const verdictText = result.official.verdict === 'AC'
+          ? `Aceptación del juez (AC) registrada para la revisión ${result.official.revisionId.slice(0, 8)}.`
+          : `Veredicto ${result.official.verdict} declarado para la revisión ${result.official.revisionId.slice(0, 8)}.`;
+        setStatus(`${verdictText}${remoteText} ${closeText}`);
+        dialog.current?.close();
+        setSelected(undefined);
+        onOfficial();
+        return;
+      }
+
+      // Flujo manual heredado (cuando aún no hay intento preparado o backend sin J-03).
+      let submission = selected.submission;
+      if (!submission) {
+        const revision = await api<Revision>(`${base}/revisions`, {
+          ...write,
+          data: { language, code: selected.code, name: 'Código preparado para el juez' },
+        });
+        submission = { revisionId: revision.id, sessionId, clientOperationId: crypto.randomUUID(), date: dateInput(), language };
+        setSelected({ ...selected, submission });
+      }
       const effectiveSessionId = linkedSessionId(submission, selected.code);
-      const closesSession = !!sessionId && effectiveSessionId === sessionId;
-      const result = await api<Official>(`${base}/official`, { ...write, data: {
-        ...submission, sessionId: effectiveSessionId, verdict: 'AC',
-        reference: 'Confirmación manual desde el editor',
-        ...(closesSession ? { reflection, autonomous, scheduleReview } : {}),
-      } });
+      const closesSession = !!sessionId && effectiveSessionId === sessionId && verdict === 'AC';
+      const effectiveRating = closesSession && review && reviewRating ? reviewRating : undefined;
+      const result = await api<Official>(`${base}/official`, {
+        ...write,
+        data: {
+          revisionId: submission.revisionId,
+          sessionId: effectiveSessionId,
+          clientOperationId: submission.clientOperationId,
+          date: submission.date,
+          verdict,
+          reference: reference.trim() || 'Confirmación manual desde el editor',
+          ...(closesSession ? {
+            reflection,
+            autonomous,
+            scheduleReview,
+            ...(effectiveRating ? { reviewRating: effectiveRating } : {}),
+          } : {}),
+        },
+      });
+      const closeText = await verifyManualCloseStatus(effectiveSessionId, closesSession);
+      clearOperation(submission);
       setLast(null);
-      try { localStorage.removeItem(storage); } catch { /* Sin almacenamiento, el estado ya quedó limpio. */ }
-      setStatus(`Aceptación del juez (AC) registrada para la revisión ${result.revisionId.slice(0, 8)}. ` +
-        (closesSession
-          ? 'La sesión actual se ha cerrado con la revisión enviada.'
-          : 'No se atribuye a una nueva sesión.'));
+      setLastCode(null);
+      setStatus(`Aceptación del juez (${result.verdict}) registrada para la revisión ${result.revisionId.slice(0, 8)}. ${closeText}`);
       dialog.current?.close();
       setSelected(undefined);
       onOfficial();
-    } catch (issue) { setError(message(issue)); }
-    finally { setBusy(false); }
+    } catch (issue) {
+      setError(message(issue));
+    } finally {
+      setBusy(false);
+    }
   }
 
+  const activeIntent = selected?.submission?.intent ?? null;
+  const intentTerminal = !!activeIntent && isTerminalState(activeIntent.state);
   const willCloseSession = !!selected && !!sessionId
-    && linkedSessionId(selected.submission, selected.code) === sessionId;
+    && linkedSessionId(selected.submission, selected.code) === sessionId
+    && verdict === 'AC';
+  const lastTargetUrl = safeSendUrl(last?.sendUrl, defaultUrl);
+  const lastFile = languages[last?.intent?.language ?? last?.language ?? language].file;
+  const rawVerdictLabel = activeIntent ? formatVerdictRaw(activeIntent.remoteVerdictRaw) : null;
+  const confirmDisabled = busy || (!!activeIntent && (!attested || intentTerminal));
 
   return <>
     <button className="button" disabled={busy || disabled || !code.trim()} onClick={() => void prepare()}>
-      <ExternalLink size={16}/> Enviar al juez</button>
+      <ExternalLink size={16} aria-hidden="true"/> Enviar al juez</button>
     <button className="button" disabled={busy || disabled || (!last && !code.trim())}
       title="Registrar manualmente la aceptación del juez" onClick={() => void choose(last)}>Confirmar AC</button>
-    {status && <Notice>{status} <a href={url} target="_blank" rel="noreferrer">Abrir juez</a></Notice>}
+    {(status || last) && <Notice>
+      {status ? <p>{status}</p> : last && <p>
+        Revisión <span className="mono">{last.revisionId.slice(0, 8)}</span>
+        {last.codeSha256 ? <> · <span className="mono">SHA-256 {last.codeSha256.slice(0, 12)}</span></> : null}
+        {' '}preparada. Completa el envío manualmente en Acepta el Reto. El juez no certifica qué código recibió.
+      </p>}
+      <div className="actions wrap">
+        {last && <>
+          <button className="button compact" type="button" disabled={busy} onClick={() => void handleDownloadSnapshot()}>
+            <ArrowDownToLine size={14} aria-hidden="true"/> Descargar {lastFile}</button>
+          <button className="button compact" type="button" disabled={busy} onClick={() => void handleCopySnapshot()}>
+            <Copy size={14} aria-hidden="true"/> Copiar código</button>
+        </>}
+        <a className="inline-link" href={lastTargetUrl} target="_blank" rel="noopener noreferrer">
+          Abrir juez <ExternalLink size={14} aria-hidden="true"/></a>
+      </div>
+    </Notice>}
     {error && !dialog.current?.open && <Notice error>{error}</Notice>}
-    <dialog ref={dialog} className="practice-dialog" aria-label="Declarar aceptación manual"
-      onCancel={event => { if (busy) event.preventDefault(); else setSelected(undefined); }}>
+    <dialog ref={dialog} className="practice-dialog" aria-label="Declarar veredicto del juez"
+      onCancel={event => { if (busy) event.preventDefault(); else { setSelected(undefined); setError(''); setRemoteError(''); } }}>
       {selected && <>
-        <h2>¿El juez aceptó esta revisión?</h2>
-        <p>{selected.code === code ? 'Revisión actual' : 'Revisión anterior'} · {selected.submission?.revisionId.slice(0, 8) ?? 'Se guardará al confirmar'}
-          {' · '}{language} · {selected.submission?.date ?? dateInput()}</p>
-        <p>Declaración manual, sin verificación automática. Confirma solo si enviaste exactamente este código y recibiste AC.</p>
+        <h2>{activeIntent ? 'Confirmar veredicto del juez' : '¿El juez aceptó esta revisión?'}</h2>
+        <div className="actions wrap">
+          <Chip tone="neutral">{activeIntent ? 'Declarado por mí · Canal D+' : 'Declaración manual'}</Chip>
+          {activeIntent && <Chip tone={activeIntent.state === 'DECLARED' ? 'ok' : activeIntent.state === 'CANCELED' || activeIntent.state === 'FAILED' ? 'danger' : 'blue'}>
+            {activeIntent.state === 'DECLARED' && <CheckCircle2 size={13} aria-hidden="true"/>}
+            {(activeIntent.state === 'CANCELED' || activeIntent.state === 'FAILED') && <XCircle size={13} aria-hidden="true"/>}
+            {INTENT_STATE_LABEL[activeIntent.state]}
+          </Chip>}
+        </div>
+        <p>
+          {selected.code === code ? 'Revisión actual' : 'Revisión anterior'} ·{' '}
+          <span className="mono">{selected.submission?.revisionId.slice(0, 8) ?? 'Se guardará al confirmar'}</span>
+          {activeIntent?.codeSha256 && <> · <span className="mono">SHA-256 {activeIntent.codeSha256.slice(0, 12)}</span></>}
+          {' · '}{languages[activeIntent?.language ?? language].label} · {date}
+        </p>
+        <Notice>
+          <ShieldAlert size={15} aria-hidden="true"/>{' '}
+          <strong>Declaración manual, sin verificación automática.</strong>{' '}
+          El juez no certifica qué código recibió; confirma únicamente si enviaste exactamente esta revisión.
+        </Notice>
+        {activeIntent?.observedRemoteId && (
+          <div className="actions wrap">
+            {activeIntent.remoteEvidence === 'WS_CONTRASTED' ? <>
+              <Chip tone="blue"><SearchCheck size={13} aria-hidden="true"/> Resultado consultado · código sin confirmar</Chip>
+              <span className="mono">Envío #{activeIntent.observedRemoteId}</span>
+              {rawVerdictLabel && <span>Veredicto remoto: <strong>{rawVerdictLabel}</strong></span>}
+              {isMetricVerdict(activeIntent.remoteVerdict) && activeIntent.remoteExecutionMs != null && (
+                <span>{activeIntent.remoteExecutionMs} ms</span>
+              )}
+              {isMetricVerdict(activeIntent.remoteVerdict) && activeIntent.remoteMemoryKib != null && (
+                <span>{activeIntent.remoteMemoryKib} KiB</span>
+              )}
+              {activeIntent.remoteVerdict === 'AC' && activeIntent.remoteRanking != null && (
+                <span>Puesto #{activeIntent.remoteRanking}</span>
+              )}
+            </> : <>
+              <Chip tone="neutral"><Hash size={13} aria-hidden="true"/> Envío #{activeIntent.observedRemoteId} observado · código sin confirmar</Chip>
+            </>}
+          </div>
+        )}
         <pre className="code-diff">{selected.code}</pre>
+        {activeIntent && !intentTerminal && (
+          <div className="stack">
+            <label htmlFor={`remote-id-${activeIntent.id}`}>ID de envío en Acepta el Reto (opcional)
+              <input id={`remote-id-${activeIntent.id}`} inputMode="numeric" placeholder="Ejemplo: 7654321"
+                value={remoteInput} aria-invalid={!!remoteError}
+                aria-describedby={remoteError ? `remote-err-${activeIntent.id}` : undefined}
+                onChange={event => { setRemoteInput(event.target.value); setRemoteError(''); }}/>
+            </label>
+            {remoteError && <Notice error><span id={`remote-err-${activeIntent.id}`}>{remoteError}</span></Notice>}
+            <button className="button compact" type="button" disabled={busy || !remoteInput.trim()}
+              onClick={() => void reconcileRemoteId()}>
+              <Link2 size={14} aria-hidden="true"/> Vincular ID de envío</button>
+          </div>
+        )}
+        {activeIntent && (
+          <div className="form-grid">
+            <label>Veredicto
+              <select value={verdict} onChange={event => setVerdict(event.target.value as Verdict)}>
+                {VERDICTS.map(item => <option key={item} value={item}>{item}</option>)}
+              </select>
+            </label>
+            <label>Fecha del envío
+              <input type="date" max={dateInput()} value={date} onChange={event => setDate(event.target.value)}/>
+            </label>
+          </div>
+        )}
+        {activeIntent && (
+          <label>Referencia
+            <input maxLength={250} value={reference} onChange={event => setReference(event.target.value)}/>
+          </label>
+        )}
         {willCloseSession ? <>
-          <p>Al registrar el AC se cerrará la sesión actual con esta revisión enviada.</p>
+          <p>Al registrar el AC se intentará cerrar la sesión actual con esta revisión enviada.</p>
           <label>Reflexión (opcional)<textarea rows={3} maxLength={4000} value={reflection}
             onChange={event => setReflection(event.target.value)}
             placeholder="¿Qué aprendí, qué error corregí y qué quiero practicar?"/></label>
@@ -125,18 +704,47 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
             Puedo volver a explicar y aplicar el enfoque por mi cuenta</label>
           <label className="check"><input type="checkbox" checked={scheduleReview}
             onChange={event => setScheduleReview(event.target.checked)}/> Programar el próximo repaso</label>
+          {review && (
+            <label>Valoración de recuerdo (opcional)
+              <select value={reviewRating} onChange={event => {
+                const value = event.target.value;
+                setReviewRating(REVIEW_RATINGS.find(opt => opt.value === value)?.value ?? '');
+              }}>
+                <option value="">Sin valorar</option>
+                {REVIEW_RATINGS.map(opt => <option key={opt.value} value={opt.value}>{opt.label}</option>)}
+              </select>
+              <span className="muted">No se preselecciona ni se deduce. Solo se registra si la eliges.</span>
+            </label>
+          )}
         </> : (selected.submission && selected.submission.sessionId !== sessionId) || !sessionId
-          ? <p>Este envío no está vinculado a la sesión actual. El registro no reescribe sesiones cerradas.</p> : null}
+          ? <p>Este envío no está vinculado a la sesión actual. El registro no reescribe sesiones cerradas.</p>
+          : verdict !== 'AC' ? <p>Al declarar un veredicto distinto de AC, la sesión actual no se cerrará.</p> : null}
+        {activeIntent && !intentTerminal && (
+          <label className="check"><input type="checkbox" checked={attested}
+            onChange={event => setAttested(event.target.checked)}/>
+            Confirmo que revisé el veredicto en Acepta el Reto y que corresponde a este envío.</label>
+        )}
         {error && <Notice error>{error}</Notice>}
         <div className="actions wrap">
-          <button className="button primary" disabled={busy} onClick={() => void confirm()}>
-            {!selected.submission || selected.submission.date === dateInput() ? 'Sí, registrar AC de hoy' : 'Sí, registrar AC de esa fecha'}</button>
+          <button className="button primary" disabled={confirmDisabled} onClick={() => void confirm()}>
+            {verdict !== 'AC'
+              ? `Confirmar ${verdict}`
+              : !selected.submission || date === dateInput()
+                ? 'Sí, registrar AC de hoy'
+                : 'Sí, registrar AC de esa fecha'}</button>
           {code.trim() && selected.submission && (selected.code !== code || selected.submission.sessionId !== sessionId) &&
             <button className="button" disabled={busy} onClick={() => void choose(null)}>Usar código actual</button>}
+          {activeIntent && !intentTerminal && (
+            <button className="button danger" disabled={busy} onClick={() => void cancelIntent()}>
+              <XCircle size={14} aria-hidden="true"/> Cancelar seguimiento</button>
+          )}
           <button className="button" disabled={busy} onClick={() => {
-            dialog.current?.close(); setSelected(undefined); setError('');
+            dialog.current?.close(); setSelected(undefined); setError(''); setRemoteError('');
           }}>Cancelar</button>
         </div>
+        {activeIntent && !intentTerminal && (
+          <p className="muted">Cancelar seguimiento solo detiene el registro local en Algora; no borra el envío en Acepta el Reto ni la revisión guardada.</p>
+        )}
         <p>Para otra revisión o fecha, usa Historial → Resultado oficial.</p>
       </>}
     </dialog>

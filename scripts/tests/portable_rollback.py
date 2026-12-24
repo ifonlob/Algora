@@ -5,6 +5,7 @@ import hashlib
 import io
 import os
 from pathlib import Path
+import re
 import secrets
 import subprocess
 import sys
@@ -19,6 +20,11 @@ import activate
 import upgrade
 
 PREVIOUS = {"1.0.0": upgrade.OLD, "1.1.0": "f55f8ec5f2048611900b5273f59593d6ae8fbfc1246a21a9103829f3db0cb0b2"}
+CANDIDATE_VERSION = max(
+    int(match.group(1))
+    for path in (ROOT / "backend/src/main/resources/db/migration").glob("V*__*.sql")
+    if (match := re.match(r"^V(\d+)__", path.name))
+)
 
 
 def extract(archive, base):
@@ -126,7 +132,7 @@ def exercise(base, old, new, container, password):
                 assert api("workspace") == ws
                 upgrade.compare(before, api("backup"))
                 assert upgrade.adaptive(api) == model
-                assert self.identity("algora")["version"] == (18 if binary == old else 19)
+                assert self.identity("algora")["version"] == (18 if binary == old else CANDIDATE_VERSION)
                 if binary == new:
                     self.migrated = True
                 if binary == new and self.fault:
@@ -171,7 +177,7 @@ def exercise(base, old, new, container, password):
             guest.recover()
         assert not guest.pending.exists() and guest.running
         assert os.readlink(base / "current") == (old if fault else new)
-        assert guest.identity("algora")["version"] == (18 if fault else 19)
+        assert guest.identity("algora")["version"] == (18 if fault else CANDIDATE_VERSION)
         print("PASS", fault or "retry/upgrade", guest.identity("algora"), flush=True)
     assert guest.identity("algora")["oid"] != original["oid"]
     backups = list(base.glob("backup-*.dump"))

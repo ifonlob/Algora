@@ -9,6 +9,7 @@ import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -18,7 +19,13 @@ import org.springframework.web.bind.annotation.*;
 @RequestMapping("/api/v1")
 class WorkspaceApi {
     record RunnerStatus(boolean available, CodeRunner.Profile profile, Map<Language, CodeRunner.Profile> profiles, String message) {}
-    record Services(RunnerStatus runner, AIProvider.Info ai) {}
+    record JudgeStatus(boolean manual, boolean lookup, boolean assist, boolean receipt,
+                       boolean reviewRatingSupported, String reason) {}
+    record Services(RunnerStatus runner, AIProvider.Info ai, JudgeStatus judge) {
+        Services(RunnerStatus runner, AIProvider.Info ai) {
+            this(runner, ai, new JudgeStatus(true, false, false, false, true, null));
+        }
+    }
     record DeleteData(@Size(max = 12) String confirmation) {}
     private final Catalog catalog;
     private final Practice practice;
@@ -37,12 +44,32 @@ class WorkspaceApi {
     private final HybridShadow hybridShadow;
     private final PrerequisiteGraph prerequisiteGraph;
     private final TemporalTrials temporalTrials;
+    private final List<JudgeCapabilityContributor> judgeCapabilities;
 
     @Autowired
     WorkspaceApi(Catalog catalog, Practice practice, Importer importer, Runs runs, Learning learning, Tutor tutor,
                  Backup backup, CodeRunner runner, ChatProvider chatProvider, ClassificationReview classificationReview,
                  BktShadow bktShadow, BktEvaluation bktEvaluation, EloShadow eloShadow, FsrsShadow fsrsShadow,
+                 HybridShadow hybridShadow, PrerequisiteGraph prerequisiteGraph, TemporalTrials temporalTrials,
+                 ObjectProvider<JudgeCapabilityContributor> judgeCapabilities) {
+        this(catalog, practice, importer, runs, learning, tutor, backup, runner, chatProvider, classificationReview,
+                bktShadow, bktEvaluation, eloShadow, fsrsShadow, hybridShadow, prerequisiteGraph, temporalTrials,
+                judgeCapabilities == null ? List.of() : judgeCapabilities.orderedStream().toList());
+    }
+
+    WorkspaceApi(Catalog catalog, Practice practice, Importer importer, Runs runs, Learning learning, Tutor tutor,
+                 Backup backup, CodeRunner runner, ChatProvider chatProvider, ClassificationReview classificationReview,
+                 BktShadow bktShadow, BktEvaluation bktEvaluation, EloShadow eloShadow, FsrsShadow fsrsShadow,
                  HybridShadow hybridShadow, PrerequisiteGraph prerequisiteGraph, TemporalTrials temporalTrials) {
+        this(catalog, practice, importer, runs, learning, tutor, backup, runner, chatProvider, classificationReview,
+                bktShadow, bktEvaluation, eloShadow, fsrsShadow, hybridShadow, prerequisiteGraph, temporalTrials, List.of());
+    }
+
+    WorkspaceApi(Catalog catalog, Practice practice, Importer importer, Runs runs, Learning learning, Tutor tutor,
+                 Backup backup, CodeRunner runner, ChatProvider chatProvider, ClassificationReview classificationReview,
+                 BktShadow bktShadow, BktEvaluation bktEvaluation, EloShadow eloShadow, FsrsShadow fsrsShadow,
+                 HybridShadow hybridShadow, PrerequisiteGraph prerequisiteGraph, TemporalTrials temporalTrials,
+                 List<JudgeCapabilityContributor> judgeCapabilities) {
         this.catalog = catalog;
         this.practice = practice;
         this.importer = importer;
@@ -60,6 +87,7 @@ class WorkspaceApi {
         this.hybridShadow = hybridShadow;
         this.prerequisiteGraph = prerequisiteGraph;
         this.temporalTrials = temporalTrials;
+        this.judgeCapabilities = judgeCapabilities == null ? List.of() : List.copyOf(judgeCapabilities);
     }
 
     /** Conservado para las pruebas existentes que montan la API sin el servicio temporal. */
@@ -97,7 +125,20 @@ class WorkspaceApi {
             Thread.currentThread().interrupt();
             status = new RunnerStatus(false, null, Map.of(), "No se pudo consultar el ejecutor.");
         }
-        return new Services(status, tutor.info());
+        boolean lookup = false;
+        boolean assist = false;
+        boolean receipt = false;
+        String reason = null;
+        for (JudgeCapabilityContributor contributor : judgeCapabilities) {
+            if (contributor == null) continue;
+            var cap = contributor.contribute();
+            if (cap == null) continue;
+            lookup |= cap.lookup();
+            assist |= cap.assist();
+            receipt |= cap.receipt();
+            if (reason == null && cap.reason() != null) reason = cap.reason();
+        }
+        return new Services(status, tutor.info(), new JudgeStatus(true, lookup, assist, receipt, true, reason));
     }
 
     @GetMapping("/catalog")

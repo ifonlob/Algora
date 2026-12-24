@@ -452,16 +452,34 @@ class Learning {
      * cierre o sin vínculo no cierran ni reescriben nada: se conserva el
      * comportamiento histórico de las oportunidades-v2.
      */
+    record OfficialDeclareResult(Practice.Official official, boolean fresh, UUID closedSessionId, String closeReason) {}
+    private record CloseOutcome(UUID closedSessionId, String reason) {}
+
     Practice.Official declareOfficial(int problem, UUID generation, Practice.Declare request) {
+        return declareOfficialWithCloseStatus(problem, generation, request).official();
+    }
+
+    OfficialDeclareResult declareOfficialWithCloseStatus(int problem, UUID generation, Practice.Declare request) {
         Db.checkedText(request.reflection(), 16000, "La reflexión");
+        ReviewRating rating = parseReviewRating(request.reviewRating());
+        if (rating != null && (request.verdict() != Practice.Verdict.AC || request.sessionId() == null)) {
+            throw Api.invalid("La valoración del repaso solo se registra al cerrar un repaso con un AC vinculado a su sesión.");
+        }
         return db.write(generation, () -> {
             var outcome = practice.declareOutcome(problem, generation, request);
-            if (outcome.fresh() && request.verdict() == Practice.Verdict.AC && request.sessionId() != null) {
-                closeSessionWithSentRevision(problem, generation, request.sessionId(), outcome.official().id(),
-                        request.revisionId(), request.reflection(), Boolean.TRUE.equals(request.autonomous()),
-                        Boolean.TRUE.equals(request.scheduleReview()));
+            if (!outcome.fresh()) {
+                return new OfficialDeclareResult(outcome.official(), false, null, "REPLAY");
             }
-            return outcome.official();
+            if (request.verdict() != Practice.Verdict.AC) {
+                return new OfficialDeclareResult(outcome.official(), true, null, "NOT_AC");
+            }
+            if (request.sessionId() == null) {
+                return new OfficialDeclareResult(outcome.official(), true, null, "NO_SESSION");
+            }
+            CloseOutcome closed = closeSessionWithSentRevision(problem, generation, request.sessionId(),
+                    outcome.official().id(), request.revisionId(), request.reflection(),
+                    Boolean.TRUE.equals(request.autonomous()), Boolean.TRUE.equals(request.scheduleReview()), rating);
+            return new OfficialDeclareResult(outcome.official(), true, closed.closedSessionId(), closed.reason());
         });
     }
 
@@ -492,21 +510,45 @@ class Learning {
      * revisión enviada no tiene código utilizable. La transacción es la del
      * llamante ({@code endSession} participa en ella).
      */
-    private boolean closeSessionWithSentRevision(int problem, UUID generation, UUID sessionId, UUID officialId,
-                                                 UUID revisionId, String reflection, boolean autonomous,
-                                                 boolean scheduleReview) {
+    private CloseOutcome closeSessionWithSentRevision(int problem, UUID generation, UUID sessionId, UUID officialId,
+                                                    UUID revisionId, String reflection, boolean autonomous,
+                                                    boolean scheduleReview, ReviewRating rating) {
         Session current = lockSession(sessionId);
-        if (current.finishedAt() != null || current.pausedAt() != null || current.problemId() != problem) {
-            return false;
+        if (current.problemId() != problem) {
+            if (rating != null) throw Api.invalid("La sesión indicada no pertenece a este reto.");
+            return new CloseOutcome(null, "OTHER_PROBLEM");
+        }
+        if (rating != null && !current.review()) {
+            throw Api.invalid("La valoración AGAIN/HARD/GOOD/EASY solo se registra al cerrar un repaso.");
+        }
+        if (current.finishedAt() != null) {
+            if (rating != null) {
+                throw Api.conflict("La sesión de repaso ya está cerrada; no se pudo registrar la valoración.");
+            }
+            return new CloseOutcome(null, "ALREADY_CLOSED");
+        }
+        if (current.pausedAt() != null) {
+            if (rating != null) {
+                throw Api.conflict("Reanuda la sesión de repaso antes de registrar la valoración.");
+            }
+            return new CloseOutcome(null, "PAUSED");
         }
         if (!isOfficialEligibleForOpenSession(sessionId, officialId)) {
-            return false;
+            if (rating != null) {
+                throw Api.conflict("La sesión de repaso no es elegible para registrar la valoración.");
+            }
+            return new CloseOutcome(null, "CHRONOLOGY_INELIGIBLE");
         }
         Practice.Revision sent = practice.revision(problem, revisionId);
-        if (sent.code() == null || sent.code().isBlank()) return false;
+        if (sent.code() == null || sent.code().isBlank()) {
+            if (rating != null) {
+                throw Api.conflict("La revisión enviada no tiene código utilizable para cerrar el repaso.");
+            }
+            return new CloseOutcome(null, "NO_CODE");
+        }
         endSession(sessionId, generation, new EndSession(reflection == null ? "" : reflection,
-                autonomous, scheduleReview, sent.code(), sent.language(), null));
-        return true;
+                autonomous, scheduleReview, sent.code(), sent.language(), rating == null ? null : rating.name()));
+        return new CloseOutcome(sessionId, "CLOSED");
     }
 
     /**
@@ -548,7 +590,7 @@ class Learning {
                 if (current.finishedAt() != null || current.pausedAt() != null) continue;
                 for (var candidate : entry.getValue()) {
                     if (closeSessionWithSentRevision(current.problemId(), generation, candidate.sessionId(),
-                            candidate.officialId(), candidate.revisionId(), "", false, false)) {
+                            candidate.officialId(), candidate.revisionId(), "", false, false, null).closedSessionId() != null) {
                         closed.add(candidate.sessionId());
                         break;
                     }
@@ -1496,7 +1538,7 @@ class Learning {
         return new Challenge(row.getInt("id"), row.getString("title"), row.getObject("review_at", LocalDate.class));
     }
 
-    private static ReviewRating parseReviewRating(String value) {
+    static ReviewRating parseReviewRating(String value) {
         if (value == null) return null;
         try {
             return ReviewRating.valueOf(value);

@@ -1,0 +1,347 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import {
+  ALLOWED_BRIDGE_ORIGINS,
+  MAX_CODE_UTF8_BYTES,
+  isAllowedBridgeOrigin,
+  isCanonicalRemoteId,
+  isValidLanguage,
+  isValidSha256Hex,
+  isValidSourceCode,
+  parseJudgeSendUrl,
+  parseJudgeSubmissionUrl,
+  sha256Hex,
+  validateContentMessage,
+  validatePopupMessage,
+  validateSender,
+  validateSwToContentMessage,
+} from '../src/protocol.js';
+
+const EXT_ID = 'abcdefghijklmnopabcdefghijklmnop';
+const POPUP_URL = `chrome-extension://${EXT_ID}/popup.html`;
+
+test('ALLOWED_BRIDGE_ORIGINS admite solo 127.0.0.1:8741 y 127.0.0.1:18741', () => {
+  assert.deepEqual(ALLOWED_BRIDGE_ORIGINS, [
+    'http://127.0.0.1:8741',
+    'http://127.0.0.1:18741',
+  ]);
+  assert.equal(isAllowedBridgeOrigin('http://127.0.0.1:8741'), true);
+  assert.equal(isAllowedBridgeOrigin('http://127.0.0.1:18741'), true);
+  assert.equal(isAllowedBridgeOrigin('http://localhost:8741'), false);
+  assert.equal(isAllowedBridgeOrigin('https://127.0.0.1:8741'), false);
+  assert.equal(isAllowedBridgeOrigin('http://127.0.0.1:8742'), false);
+  assert.equal(isAllowedBridgeOrigin('http://127.0.0.1:8741/'), false);
+});
+
+test('isCanonicalRemoteId acepta solo cadenas decimales canónicas 1..16 dígitos y rechaza >2^53 numérico', () => {
+  assert.equal(isCanonicalRemoteId('1'), true);
+  assert.equal(isCanonicalRemoteId('100'), true);
+  assert.equal(isCanonicalRemoteId('9007199254740993'), true);
+  assert.equal(isCanonicalRemoteId('9999999999999999'), true);
+
+  assert.equal(isCanonicalRemoteId(100), false);
+  assert.equal(isCanonicalRemoteId(9007199254740993), false);
+  assert.equal(isCanonicalRemoteId('0'), false);
+  assert.equal(isCanonicalRemoteId('01'), false);
+  assert.equal(isCanonicalRemoteId('-1'), false);
+  assert.equal(isCanonicalRemoteId('+1'), false);
+  assert.equal(isCanonicalRemoteId('12a'), false);
+  assert.equal(isCanonicalRemoteId('99999999999999999'), false);
+  assert.equal(isCanonicalRemoteId(' 123'), false);
+  assert.equal(isCanonicalRemoteId('123 '), false);
+  assert.equal(isCanonicalRemoteId(''), false);
+});
+
+test('parseJudgeSendUrl acepta URLs canónicas de producción y rechaza spoofing, puertos y parámetros extra', () => {
+  const ok = parseJudgeSendUrl('https://aceptaelreto.com/problem/send.php?id=116');
+  assert.equal(ok.ok, true);
+  assert.equal(ok.remoteId, '116');
+
+  // Puerto por defecto 443 normalizado por URL
+  const okDefaultPort = parseJudgeSendUrl('https://aceptaelreto.com:443/problem/send.php?id=116');
+  assert.equal(okDefaultPort.ok, true);
+  assert.equal(okDefaultPort.remoteId, '116');
+
+  const rejected = [
+    'http://aceptaelreto.com/problem/send.php?id=116',
+    'https://aceptaelreto.com.evil.com/problem/send.php?id=116',
+    'https://www.aceptaelreto.com/problem/send.php?id=116',
+    'https://user:pass@aceptaelreto.com/problem/send.php?id=116',
+    'https://aceptaelreto.com:8443/problem/send.php?id=116',
+    'https://aceptaelreto.com/problem/submission.php?id=116',
+    'https://aceptaelreto.com/problem/send.php?id=116&extra=1',
+    'https://aceptaelreto.com/problem/send.php?id=116&id=117',
+    'https://aceptaelreto.com/problem/send.php?id=0116',
+    'https://aceptaelreto.com/problem/send.php?id=116#fragment',
+    'https://aceptaelreto.com/problem/send.php?%69d=116',
+    'https://aceptaelreto.com/problem/send.php',
+    'javascript:alert(1)',
+  ];
+  for (const url of rejected) {
+    assert.equal(parseJudgeSendUrl(url).ok, false, `Debió rechazar ${url}`);
+  }
+});
+
+test('parseJudgeSubmissionUrl valida ruta exacta, ID > 2^53 y modo loopback explícito', () => {
+  const prod = parseJudgeSubmissionUrl(
+    'https://aceptaelreto.com/problem/submission.php?id=9007199254740993',
+  );
+  assert.equal(prod.ok, true);
+  assert.equal(prod.remoteId, '9007199254740993');
+
+  assert.equal(
+    parseJudgeSubmissionUrl('http://127.0.0.1:41234/problem/submission.php?id=42').ok,
+    false,
+    'No debe aceptar loopback sin allowedOrigin explícito',
+  );
+
+  const lab = parseJudgeSubmissionUrl(
+    'http://127.0.0.1:41234/problem/submission.php?id=9007199254740993',
+    'http://127.0.0.1:41234',
+  );
+  assert.equal(lab.ok, true);
+  assert.equal(lab.remoteId, '9007199254740993');
+
+  assert.equal(
+    parseJudgeSubmissionUrl(
+      'http://127.0.0.1:41235/problem/submission.php?id=42',
+      'http://127.0.0.1:41234',
+    ).ok,
+    false,
+  );
+  assert.equal(
+    parseJudgeSubmissionUrl(
+      'http://localhost:41234/problem/submission.php?id=42',
+      'http://localhost:41234',
+    ).ok,
+    false,
+  );
+});
+
+test('validación de lenguaje, tamaño UTF-8 y SHA-256 hex', async () => {
+  assert.equal(isValidLanguage('JAVA'), true);
+  assert.equal(isValidLanguage('C'), true);
+  assert.equal(isValidLanguage('CPP'), true);
+  assert.equal(isValidLanguage('PYTHON'), false);
+  assert.equal(isValidLanguage('java'), false);
+
+  assert.equal(isValidSourceCode('int main() { return 0; }'), true);
+  assert.equal(isValidSourceCode(''), false);
+
+  // Exactamente 65536 bytes UTF-8 pasa; 65537 falla (probando caracteres multibyte)
+  const exact = 'a'.repeat(MAX_CODE_UTF8_BYTES);
+  assert.equal(isValidSourceCode(exact), true);
+  assert.equal(isValidSourceCode(`${exact}a`), false);
+  const multibyteOverflow = 'é'.repeat(MAX_CODE_UTF8_BYTES / 2 + 1);
+  assert.equal(isValidSourceCode(multibyteOverflow), false);
+
+  const digest = await sha256Hex('hola');
+  assert.equal(isValidSha256Hex(digest), true);
+  assert.equal(isValidSha256Hex(digest.toUpperCase()), false);
+  assert.equal(isValidSha256Hex('deadbeef'), false);
+});
+
+test('esquemas cerrados rechazan claves extra y términos PROBADO/JUEZ_OFICIAL', async () => {
+  assert.equal(validatePopupMessage({ type: 'STATUS' }).ok, true);
+  assert.equal(validatePopupMessage({ type: 'STATUS', tabId: 3 }).ok, true);
+  assert.equal(validatePopupMessage({ type: 'STATUS', extra: true }).ok, false);
+  assert.equal(validatePopupMessage({ type: 'PAIR', pairingCode: 'AB12-CD34' }).ok, true);
+  assert.equal(validatePopupMessage({ type: 'PAIR', pairingCode: '   ' }).ok, false);
+  assert.equal(
+    validatePopupMessage({
+      type: 'DELIVER_INTENT',
+      intentId: 'intent-1',
+      tabId: 1,
+      acknowledgeDisclosure: true,
+    }).ok,
+    true,
+  );
+  assert.equal(
+    validatePopupMessage({
+      type: 'DELIVER_INTENT',
+      intentId: 'intent-1',
+      tabId: 1,
+      acknowledgeDisclosure: false,
+    }).ok,
+    false,
+  );
+
+  assert.equal(
+    validateContentMessage({
+      type: 'SEND_PAGE_READY',
+      problemId: '116',
+      pageState: 'FORM_READY',
+      navigationEpoch: 1,
+      detectedLanguage: 'JAVA',
+    }).ok,
+    true,
+  );
+  assert.equal(
+    validateContentMessage({
+      type: 'SEND_CHANGE_REPORT',
+      problemId: '116',
+      navigationEpoch: 1,
+      report: 'PROBADO',
+    }).ok,
+    false,
+  );
+  assert.equal(
+    validateContentMessage({
+      type: 'SUBMISSION_CANDIDATE',
+      remoteId: '9007199254740993',
+      navigationEpoch: 1,
+    }).ok,
+    true,
+  );
+  assert.equal(
+    validateContentMessage({
+      type: 'SUBMISSION_CANDIDATE',
+      remoteId: '9007199254740993',
+      navigationEpoch: 1,
+      verdict: 'AC',
+    }).ok,
+    false,
+  );
+  assert.equal(
+    validateContentMessage({
+      type: 'SUBMISSION_CANDIDATE',
+      remoteId: '9007199254740993',
+      navigationEpoch: 1,
+      evidence: 'JUEZ_OFICIAL',
+    }).ok,
+    false,
+  );
+
+  const code = 'public class Solution {}';
+  const digest = await sha256Hex(code);
+  assert.equal(
+    validateSwToContentMessage({
+      type: 'FILL_INTENT',
+      intentId: 'intent-1',
+      problemId: '116',
+      language: 'JAVA',
+      sourceCode: code,
+      sha256: digest,
+      pairEpoch: 1,
+      navigationEpoch: 1,
+    }).ok,
+    true,
+  );
+  assert.equal(
+    validateSwToContentMessage({
+      type: 'FILL_INTENT',
+      intentId: 'intent-1',
+      problemId: '116',
+      language: 'JAVA',
+      sourceCode: code,
+      sha256: digest,
+      pairEpoch: 1,
+      navigationEpoch: 1,
+      autoSubmit: true,
+    }).ok,
+    false,
+  );
+});
+
+test('validateSender diferencia estrictamente popup, content script, iframe, extensión ajena y URL no autorizada', () => {
+  // Popup válido
+  assert.equal(
+    validateSender({
+      sender: { id: EXT_ID, url: POPUP_URL },
+      messageType: 'PAIR',
+      extensionId: EXT_ID,
+      popupUrl: POPUP_URL,
+    }).ok,
+    true,
+  );
+
+  // Content script intentando acción privilegiada
+  assert.equal(
+    validateSender({
+      sender: {
+        id: EXT_ID,
+        url: 'https://aceptaelreto.com/problem/send.php?id=116',
+        tab: { id: 2 },
+        frameId: 0,
+        documentId: 'DOC-1',
+      },
+      messageType: 'PAIR',
+      extensionId: EXT_ID,
+      popupUrl: POPUP_URL,
+    }).ok,
+    false,
+  );
+
+  // ID de extensión ajena
+  assert.equal(
+    validateSender({
+      sender: { id: 'zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz', url: POPUP_URL },
+      messageType: 'STATUS',
+      extensionId: EXT_ID,
+      popupUrl: POPUP_URL,
+    }).ok,
+    false,
+  );
+
+  // URL no autorizada en contexto sin tab
+  assert.equal(
+    validateSender({
+      sender: { id: EXT_ID, url: `chrome-extension://${EXT_ID}/other.html` },
+      messageType: 'DELIVER_INTENT',
+      extensionId: EXT_ID,
+      popupUrl: POPUP_URL,
+    }).ok,
+    false,
+  );
+
+  // Content script válido en frameId 0
+  assert.equal(
+    validateSender({
+      sender: {
+        id: EXT_ID,
+        url: 'https://aceptaelreto.com/problem/send.php?id=116',
+        tab: { id: 5 },
+        frameId: 0,
+        documentId: 'DOC-5',
+      },
+      messageType: 'SEND_PAGE_READY',
+      extensionId: EXT_ID,
+      popupUrl: POPUP_URL,
+    }).ok,
+    true,
+  );
+
+  // Iframe (frameId !== 0) rechazado
+  assert.equal(
+    validateSender({
+      sender: {
+        id: EXT_ID,
+        url: 'https://aceptaelreto.com/problem/send.php?id=116',
+        tab: { id: 5 },
+        frameId: 1,
+        documentId: 'DOC-5',
+      },
+      messageType: 'SEND_PAGE_READY',
+      extensionId: EXT_ID,
+      popupUrl: POPUP_URL,
+    }).ok,
+    false,
+  );
+
+  // Falta documentId rechazado
+  assert.equal(
+    validateSender({
+      sender: {
+        id: EXT_ID,
+        url: 'https://aceptaelreto.com/problem/submission.php?id=999',
+        tab: { id: 5 },
+        frameId: 0,
+      },
+      messageType: 'SUBMISSION_CANDIDATE',
+      extensionId: EXT_ID,
+      popupUrl: POPUP_URL,
+    }).ok,
+    false,
+  );
+});

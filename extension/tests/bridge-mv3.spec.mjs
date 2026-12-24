@@ -221,6 +221,10 @@ function startMockJudge() {
     if (req.method === 'POST' && url.pathname === '/problem/submit') {
       const body = await readRequestBody(req);
       const params = new URLSearchParams(body);
+      if (params.get('problemId') === '508') {
+        // S8: simular latencia realista del servidor para que el SW detenido arranque al recibir SEND_CHANGE_REPORT.
+        await new Promise((r) => setTimeout(r, 250));
+      }
       const remoteId = params.get('expectedRemoteId') || '9007199254740993';
       submissions.push({
         problemId: params.get('problemId'),
@@ -312,6 +316,103 @@ function startMockJudge() {
               <button type="submit">Guardar</button>
             </form>
           </body></html>`;
+      } else if (id === '501') {
+        // S1: dual textarea (code + comment) y etiquetas realistas de compilador
+        html = `<!doctype html><html lang="es"><head><meta charset="utf-8"><title>Enviar 501</title></head>
+          <body>
+            <form id="send-form" action="/problem/submit" method="POST">
+              <input type="hidden" name="problemId" value="501">
+              <input type="hidden" name="expectedRemoteId" value="9007199254741501">
+              <select id="lang" name="language">
+                <option value="1">C (gcc 11)</option>
+                <option value="2">C++ (g++ -std=c++11)</option>
+                <option value="3">Java (OpenJDK 1.7)</option>
+              </select>
+              <textarea id="code" name="code"></textarea>
+              <textarea id="comment" name="comment">nota del usuario</textarea>
+              <button id="submit-btn" type="submit">Enviar</button>
+            </form>
+          </body></html>`;
+      } else if (id === '502') {
+        // S2: dos textareas ambiguos sin distinción code/comment
+        html = `<!doctype html><html lang="es"><head><meta charset="utf-8"><title>Enviar 502</title></head>
+          <body>
+            <form action="/problem/submit" method="POST">
+              <input type="hidden" name="problemId" value="502">
+              <select name="language"><option value="java">Java</option></select>
+              <textarea name="a"></textarea>
+              <textarea name="b"></textarea>
+              <button type="submit">Enviar</button>
+            </form>
+          </body></html>`;
+      } else if (id === '503' || id === '504') {
+        // S3/S4: textarea + input[type=file]
+        const remoteId = id === '503' ? '9007199254741503' : '9007199254741504';
+        html = `<!doctype html><html lang="es"><head><meta charset="utf-8"><title>Enviar ${id}</title></head>
+          <body>
+            <form id="send-form" action="/problem/submit" method="POST">
+              <input type="hidden" name="problemId" value="${id}">
+              <input type="hidden" name="expectedRemoteId" value="${remoteId}">
+              <select id="lang" name="language">
+                <option value="c">C</option>
+                <option value="cpp">C++</option>
+                <option value="java">Java</option>
+              </select>
+              <input id="file-input" type="file" name="file">
+              <textarea id="code" name="code"></textarea>
+              <button id="submit-btn" type="submit">Enviar</button>
+            </form>
+          </body></html>`;
+      } else if (id === '505') {
+        // S5: página sin sesión basada solo en texto (sin input[type=password] ni form de login)
+        html = `<!doctype html><html lang="es"><head><meta charset="utf-8"><title>Enviar 505</title></head>
+          <body>
+            <h1>Enviar solución</h1>
+            <p>Antes de enviar un problema debes hacer login.</p>
+            <a href="/user/login.php">Ir al acceso</a>
+          </body></html>`;
+      } else if (id === '506') {
+        // S6: selector ambiguo con dos opciones de C++
+        html = `<!doctype html><html lang="es"><head><meta charset="utf-8"><title>Enviar 506</title></head>
+          <body>
+            <form id="send-form" action="/problem/submit" method="POST">
+              <input type="hidden" name="problemId" value="506">
+              <select id="lang" name="language">
+                <option value="cpp11">C++11</option>
+                <option value="cpp17">C++17</option>
+                <option value="java">Java</option>
+              </select>
+              <textarea id="code" name="code"></textarea>
+              <button id="submit-btn" type="submit">Enviar</button>
+            </form>
+          </body></html>`;
+      } else if (id === '507') {
+        // S7: discrepancia de problemId en campo oculto
+        html = `<!doctype html><html lang="es"><head><meta charset="utf-8"><title>Enviar 507</title></head>
+          <body>
+            <form action="/problem/submit" method="POST">
+              <input type="hidden" name="problem" value="999">
+              <select name="language"><option value="java">Java</option></select>
+              <textarea name="code"></textarea>
+              <button type="submit">Enviar</button>
+            </form>
+          </body></html>`;
+      } else if (id === '508') {
+        // S8: formulario estándar para parada del SW entre DELIVER_INTENT y submit humano
+        html = `<!doctype html><html lang="es"><head><meta charset="utf-8"><title>Enviar 508</title></head>
+          <body>
+            <form id="send-form" action="/problem/submit" method="POST">
+              <input type="hidden" name="problemId" value="508">
+              <input type="hidden" name="expectedRemoteId" value="9007199254741508">
+              <select id="lang" name="language">
+                <option value="c">C</option>
+                <option value="cpp">C++</option>
+                <option value="java">Java</option>
+              </select>
+              <textarea id="code" name="code"></textarea>
+              <button id="submit-btn" type="submit">Enviar</button>
+            </form>
+          </body></html>`;
       } else {
         html = `<!doctype html><html lang="es"><head><meta charset="utf-8"><title>Enviar ${id}</title></head>
           <body>
@@ -328,6 +429,15 @@ function startMockJudge() {
           </body></html>`;
       }
 
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(html);
+      return;
+    }
+
+    if (url.pathname === '/statistics/submissions.php') {
+      const id = url.searchParams.get('id') || '116';
+      const html = `<!doctype html><html lang="es"><head><meta charset="utf-8"><title>Envíos públicos</title></head>
+        <body><h1>Listado público de envíos (${id})</h1><p>No es submission.php</p></body></html>`;
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
       res.end(html);
       return;
@@ -886,6 +996,188 @@ async function runSuiteForBrowser({ name, executablePath }) {
       await p.close();
     }
     console.log(`[${name}] 4/5 OK: clasificación LOGIN_REQUIRED, CHALLENGE_DETECTED y UNKNOWN_FORM`);
+
+    // ------------------------------------------------------------
+    // 4b. Contraste clean-room Sync v2.0 -> casos independientes S1–S9
+    // ------------------------------------------------------------
+    // S1 (501): dual textarea (code + comment) + etiqueta "C (gcc 11)"
+    const code501 = 'int main(void) { /* S1_C_GCC */ return 0; }';
+    bridge.state.intents.set('intent-501', {
+      id: 'intent-501', problemId: '501', language: 'C', version: 1, sourceCode: code501,
+    });
+    const tab501 = await context.newPage();
+    await tab501.goto(`${judge.origin}/problem/send.php?id=501`, { waitUntil: 'domcontentloaded' });
+    await waitFor(async () => (await findTabEntryByProblem(serviceWorker, '501'))?.pageState === 'FORM_READY', {
+      label: 'S1 501 FORM_READY',
+    });
+    const entry501 = await findTabEntryByProblem(serviceWorker, '501');
+    bridge.state.pendingIntent = { id: 'intent-501', problemId: 501, language: 'C', state: 'PREPARED', version: 1 };
+    const popup501 = await attachPopupDriver(context, tab501, serviceWorker, extensionId);
+    await popup501.evaluate(async () => chrome.runtime.sendMessage({ type: 'FETCH_PENDING' }));
+    const res501 = await popup501.evaluate(async ({ intentId, tabId }) => chrome.runtime.sendMessage({
+      type: 'DELIVER_INTENT', intentId, tabId, acknowledgeDisclosure: true,
+    }), { intentId: 'intent-501', tabId: entry501.tabId });
+    await popup501.close();
+    assert.equal(res501.ok, true, `S1 fallo: ${JSON.stringify(res501)}`);
+    assert.equal(await tab501.locator('#code').inputValue(), code501);
+    assert.equal(await tab501.locator('#comment').inputValue(), 'nota del usuario', 'No debe tocar comentario');
+    assert.equal(await tab501.locator('#lang').inputValue(), '1');
+    const before501 = bridge.state.candidates.length;
+    await tab501.getByRole('button', { name: 'Enviar' }).click();
+    await waitFor(async () => bridge.state.candidates.length > before501, { label: 'S1 candidato recibido' });
+    assert.equal(bridge.state.candidates[bridge.state.candidates.length - 1].change, 'UNCHANGED');
+    await tab501.close();
+
+    // S2 (502), S5 (505), S7 (507): clasificación estricta
+    for (const tc of [
+      { id: '502', expected: 'UNKNOWN_FORM' },
+      { id: '505', expected: 'LOGIN_REQUIRED' },
+      { id: '507', expected: 'UNKNOWN_FORM' },
+    ]) {
+      const p = await context.newPage();
+      await p.goto(`${judge.origin}/problem/send.php?id=${tc.id}`, { waitUntil: 'domcontentloaded' });
+      await waitFor(async () => (await findTabEntryByProblem(serviceWorker, tc.id))?.pageState === tc.expected, {
+        label: `clasificación ${tc.expected} en ${tc.id}`,
+      });
+      await p.close();
+    }
+
+    // S3 (503): adjuntar archivo tras rellenar -> debe reportar CHANGED
+    const code503 = 'public class solution { /* S3 */ }';
+    bridge.state.intents.set('intent-503', {
+      id: 'intent-503', problemId: '503', language: 'JAVA', version: 1, sourceCode: code503,
+    });
+    const tab503 = await context.newPage();
+    await tab503.goto(`${judge.origin}/problem/send.php?id=503`, { waitUntil: 'domcontentloaded' });
+    await waitFor(async () => (await findTabEntryByProblem(serviceWorker, '503'))?.pageState === 'FORM_READY', {
+      label: 'S3 503 FORM_READY',
+    });
+    const entry503 = await findTabEntryByProblem(serviceWorker, '503');
+    bridge.state.pendingIntent = { id: 'intent-503', problemId: 503, language: 'JAVA', state: 'PREPARED', version: 1 };
+    const popup503 = await attachPopupDriver(context, tab503, serviceWorker, extensionId);
+    await popup503.evaluate(async () => chrome.runtime.sendMessage({ type: 'FETCH_PENDING' }));
+    const res503 = await popup503.evaluate(async ({ intentId, tabId }) => chrome.runtime.sendMessage({
+      type: 'DELIVER_INTENT', intentId, tabId, acknowledgeDisclosure: true,
+    }), { intentId: 'intent-503', tabId: entry503.tabId });
+    await popup503.close();
+    assert.equal(res503.ok, true);
+    await tab503.locator('#file-input').setInputFiles({
+      name: 'solution.java', mimeType: 'text/plain', buffer: Buffer.from('class Other {}'),
+    });
+    const before503 = bridge.state.candidates.length;
+    await tab503.getByRole('button', { name: 'Enviar' }).click();
+    await waitFor(async () => bridge.state.candidates.length > before503, { label: 'S3 candidato recibido' });
+    assert.equal(bridge.state.candidates[bridge.state.candidates.length - 1].change, 'CHANGED',
+      'Adjuntar archivo tras rellenar debe reportar CHANGED');
+    await tab503.close();
+
+    // S4 (504): archivo ya adjunto antes de rellenar -> fail-closed FILE_INPUT_OCCUPIED
+    const code504 = 'public class solution { /* S4 */ }';
+    bridge.state.intents.set('intent-504', {
+      id: 'intent-504', problemId: '504', language: 'JAVA', version: 1, sourceCode: code504,
+    });
+    const tab504 = await context.newPage();
+    await tab504.goto(`${judge.origin}/problem/send.php?id=504`, { waitUntil: 'domcontentloaded' });
+    await waitFor(async () => (await findTabEntryByProblem(serviceWorker, '504'))?.pageState === 'FORM_READY', {
+      label: 'S4 504 FORM_READY',
+    });
+    await tab504.locator('#file-input').setInputFiles({
+      name: 'existing.java', mimeType: 'text/plain', buffer: Buffer.from('class Existing {}'),
+    });
+    const entry504 = await findTabEntryByProblem(serviceWorker, '504');
+    bridge.state.pendingIntent = { id: 'intent-504', problemId: 504, language: 'JAVA', state: 'PREPARED', version: 1 };
+    const popup504 = await attachPopupDriver(context, tab504, serviceWorker, extensionId);
+    await popup504.evaluate(async () => chrome.runtime.sendMessage({ type: 'FETCH_PENDING' }));
+    const res504 = await popup504.evaluate(async ({ intentId, tabId }) => chrome.runtime.sendMessage({
+      type: 'DELIVER_INTENT', intentId, tabId, acknowledgeDisclosure: true,
+    }), { intentId: 'intent-504', tabId: entry504.tabId });
+    await popup504.close();
+    assert.equal(res504.ok, false);
+    assert.equal(res504.error, 'FILE_INPUT_OCCUPIED');
+    assert.equal(await tab504.locator('#code').inputValue(), '');
+    await tab504.close();
+
+    // S6 (506): dos opciones C++ -> AMBIGUOUS_LANGUAGE_OPTION
+    const code506 = 'int main() { /* S6 */ return 0; }';
+    bridge.state.intents.set('intent-506', {
+      id: 'intent-506', problemId: '506', language: 'CPP', version: 1, sourceCode: code506,
+    });
+    const tab506 = await context.newPage();
+    await tab506.goto(`${judge.origin}/problem/send.php?id=506`, { waitUntil: 'domcontentloaded' });
+    await waitFor(async () => (await findTabEntryByProblem(serviceWorker, '506'))?.pageState === 'FORM_READY', {
+      label: 'S6 506 FORM_READY',
+    });
+    const entry506 = await findTabEntryByProblem(serviceWorker, '506');
+    bridge.state.pendingIntent = { id: 'intent-506', problemId: 506, language: 'CPP', state: 'PREPARED', version: 1 };
+    const popup506 = await attachPopupDriver(context, tab506, serviceWorker, extensionId);
+    await popup506.evaluate(async () => chrome.runtime.sendMessage({ type: 'FETCH_PENDING' }));
+    const res506 = await popup506.evaluate(async ({ intentId, tabId }) => chrome.runtime.sendMessage({
+      type: 'DELIVER_INTENT', intentId, tabId, acknowledgeDisclosure: true,
+    }), { intentId: 'intent-506', tabId: entry506.tabId });
+    await popup506.close();
+    assert.equal(res506.ok, false);
+    assert.equal(res506.error, 'AMBIGUOUS_LANGUAGE_OPTION');
+    assert.equal(await tab506.locator('#code').inputValue(), '');
+    await tab506.close();
+
+    // S8 (508): parada real del SW entre DELIVER_INTENT y submit humano -> SW despierta y reporta UNCHANGED
+    const code508 = 'int main() { /* S8_SW_STOP */ return 0; }';
+    bridge.state.intents.set('intent-508', {
+      id: 'intent-508', problemId: '508', language: 'CPP', version: 1, sourceCode: code508,
+    });
+    const tab508 = await context.newPage();
+    await tab508.goto(`${judge.origin}/problem/send.php?id=508`, { waitUntil: 'domcontentloaded' });
+    await waitFor(async () => (await findTabEntryByProblem(serviceWorker, '508'))?.pageState === 'FORM_READY', {
+      label: 'S8 508 FORM_READY',
+    });
+    const entry508 = await findTabEntryByProblem(serviceWorker, '508');
+    bridge.state.pendingIntent = { id: 'intent-508', problemId: 508, language: 'CPP', state: 'PREPARED', version: 1 };
+    const popup508 = await attachPopupDriver(context, tab508, serviceWorker, extensionId);
+    await popup508.evaluate(async () => chrome.runtime.sendMessage({ type: 'FETCH_PENDING' }));
+    const res508 = await popup508.evaluate(async ({ intentId, tabId }) => chrome.runtime.sendMessage({
+      type: 'DELIVER_INTENT', intentId, tabId, acknowledgeDisclosure: true,
+    }), { intentId: 'intent-508', tabId: entry508.tabId });
+    await popup508.close();
+    assert.equal(res508.ok, true);
+
+    const cdpS8 = await context.newCDPSession(tab508);
+    await cdpS8.send('ServiceWorker.enable');
+    const swStatusesS8 = [];
+    const onSwS8 = (ev) => {
+      for (const v of ev.versions || []) {
+        if (v.scriptURL && v.scriptURL.includes(extensionId)) swStatusesS8.push(v.runningStatus);
+      }
+    };
+    cdpS8.on('ServiceWorker.workerVersionUpdated', onSwS8);
+    const { targetInfos: targetsS8 } = await cdpS8.send('Target.getTargets');
+    const swTargetS8 = targetsS8.find((t) => t.type === 'service_worker' && t.url.includes(extensionId));
+    assert.ok(swTargetS8, 'Debe existir SW antes de S8');
+    await cdpS8.send('Target.closeTarget', { targetId: swTargetS8.targetId });
+    await waitFor(async () => swStatusesS8.includes('stopped'), { label: 'S8 SW detenido' });
+    const before508 = bridge.state.candidates.length;
+    await tab508.getByRole('button', { name: 'Enviar' }).click();
+    await waitFor(async () => bridge.state.candidates.length > before508, {
+      label: 'S8 SW despierta y reporta candidato',
+    });
+    const cand508 = bridge.state.candidates[bridge.state.candidates.length - 1];
+    assert.equal(cand508.remoteId, '9007199254741508');
+    assert.equal(cand508.change, 'UNCHANGED');
+    cdpS8.off('ServiceWorker.workerVersionUpdated', onSwS8);
+    await cdpS8.detach().catch(() => {});
+    await tab508.close();
+    serviceWorker = context.serviceWorkers()[0] || serviceWorker;
+
+    // S9 (/statistics/submissions.php?id=116): cero candidatos y cero /observed
+    const beforeS9 = bridge.state.candidates.length;
+    const tabS9 = await context.newPage();
+    await tabS9.goto(`${judge.origin}/statistics/submissions.php?id=116`, { waitUntil: 'domcontentloaded' });
+    await new Promise((r) => setTimeout(r, 300));
+    const s9Session = await serviceWorker.evaluate(async () => chrome.storage.session.get(null));
+    assert.equal(Object.values(s9Session).some((v) => v && v.remoteId === '116'), false,
+      'S9 listado público no debe crear candidato');
+    assert.equal(bridge.state.candidates.length, beforeS9, 'S9 no debe llamar /observed');
+    await tabS9.close();
+    console.log(`[${name}] 4b OK: casos clean-room S1–S9 verificados`);
 
     // ------------------------------------------------------------
     // 5. Aislamiento entre dos pestañas y rehidratación tras reinicio del SW

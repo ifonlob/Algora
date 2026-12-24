@@ -16,6 +16,11 @@
   const CHALLENGE_SRC_RE = /recaptcha|hcaptcha|turnstile|captcha|challenge/i;
   const CHALLENGE_TEXT_RE =
     /\b(?:captcha|recaptcha|hcaptcha|turnstile)\b|verifica(?:r)?\s+que\s+eres\s+humano|verify\s+you\s+are\s+human/i;
+  const TEXT_LOGIN_RE =
+    /debes\s+hacer\s+login|inicia(?:r)?\s+sesi[oó]n\s+para\s+enviar|must\s+log\s*in/i;
+  const PROBLEM_HIDDEN_KEY_RE = /^(?:id|problem|problemid|problema)$/i;
+  const COMMENT_FIELD_RE = /(?:^|[^a-z])(comment|coment|comentario|note|nota|search|buscar)(?:$|[^a-z])/i;
+  const CODE_FIELD_RE = /(?:^|[^a-z])(code|codigo|source|fuente|solution|solucion|program|programa)(?:$|[^a-z])/i;
 
   const encoder = new TextEncoder();
 
@@ -105,11 +110,21 @@
     return false;
   }
 
+  function detectTextLoginRequired() {
+    const nodes = document.querySelectorAll('h1, h2, h3, p, [role="alert"], .alert, .error, .warning, main');
+    for (const node of nodes) {
+      if (isVisible(node) && TEXT_LOGIN_RE.test(node.textContent || '')) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   function classifyOptionLanguage(option) {
     const value = (option.value || '').trim().toLowerCase();
     const label = (option.textContent || '').trim().toLowerCase();
 
-    if (value === 'cpp' || value === 'c++' || value === 'cxx' || /c\+\+/.test(label)) {
+    if (value === 'cpp' || value === 'c++' || value === 'cxx' || /c\+\+|\bg\+\+\b|\bcpp\b/.test(label)) {
       return 'CPP';
     }
     if (value === 'java' || /\bjava\b/.test(label)) {
@@ -117,8 +132,9 @@
     }
     if (
       value === 'c' ||
-      /\bansi\s*c\b|\bc99\b|\bc11\b|\bc17\b|\bc\s*\(gcc\)/.test(label) ||
-      label === 'c'
+      label === 'c' ||
+      /\b(?:ansi|gnu|iso)\s*c\b|\bc(?:89|90|99|11|17|23)\b/.test(label) ||
+      /^c\s*\([^)]*\)$/.test(label)
     ) {
       return 'C';
     }
@@ -126,12 +142,15 @@
   }
 
   function findLanguageOption(selectEl, targetLang) {
+    const matches = [];
     for (const option of selectEl.options) {
       if (classifyOptionLanguage(option) === targetLang) {
-        return option;
+        matches.push(option);
       }
     }
-    return null;
+    if (matches.length === 1) return { ok: true, option: matches[0] };
+    if (matches.length > 1) return { ok: false, reason: 'AMBIGUOUS_LANGUAGE_OPTION' };
+    return { ok: false, reason: 'LANGUAGE_OPTION_NOT_FOUND' };
   }
 
   function detectSelectedLanguage(selectEl) {
@@ -140,13 +159,67 @@
     return selected ? classifyOptionLanguage(selected) : null;
   }
 
-  function locateCandidateForm() {
+  function fieldTokens(el) {
+    return [
+      el.name,
+      el.id,
+      el.getAttribute('aria-label'),
+      el.getAttribute('placeholder'),
+    ].filter(Boolean).join(' ');
+  }
+
+  function hasMismatchedProblemId(form, expectedProblemId) {
+    if (!expectedProblemId) return false;
+    const hiddenInputs = form.querySelectorAll('input[type="hidden"]');
+    for (const input of hiddenInputs) {
+      const key = (input.name || input.id || '').trim();
+      if (!PROBLEM_HIDDEN_KEY_RE.test(key)) continue;
+      const val = (input.value || '').trim();
+      if (CANONICAL_ID_RE.test(val) && val !== expectedProblemId) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function hasAttachedFile(form) {
+    const fileInputs = form.querySelectorAll('input[type="file"]');
+    for (const input of fileInputs) {
+      if (input.files && input.files.length > 0) return true;
+    }
+    return false;
+  }
+
+  function selectCodeTextarea(textareas) {
+    if (textareas.length === 0) return null;
+    if (textareas.length === 1) {
+      return COMMENT_FIELD_RE.test(fieldTokens(textareas[0])) ? null : textareas[0];
+    }
+    const codeCandidates = [];
+    for (const ta of textareas) {
+      const tokens = fieldTokens(ta);
+      const isComment = COMMENT_FIELD_RE.test(tokens);
+      const isCode = CODE_FIELD_RE.test(tokens);
+      if (isCode && !isComment) {
+        codeCandidates.push(ta);
+      } else if (!isComment) {
+        return null;
+      }
+    }
+    return codeCandidates.length === 1 ? codeCandidates[0] : null;
+  }
+
+  function locateCandidateForm(expectedProblemId) {
     const forms = Array.from(document.querySelectorAll('form')).filter((form) => isVisible(form));
     const matches = [];
     for (const form of forms) {
+      if (hasMismatchedProblemId(form, expectedProblemId)) continue;
       const textareas = Array.from(form.querySelectorAll('textarea')).filter((t) => isVisible(t) && !t.disabled);
       const selects = Array.from(form.querySelectorAll('select')).filter((s) => isVisible(s) && !s.disabled);
-      if (textareas.length !== 1 || selects.length < 1) continue;
+      if (textareas.length < 1 || selects.length < 1) continue;
+
+      const codeTextarea = selectCodeTextarea(textareas);
+      if (!codeTextarea) continue;
 
       const langSelects = selects.filter((s) => {
         const opts = Array.from(s.options);
@@ -154,20 +227,23 @@
       });
       if (langSelects.length !== 1) continue;
 
-      matches.push({ form, textarea: textareas[0], select: langSelects[0] });
+      matches.push({ form, textarea: codeTextarea, select: langSelects[0] });
     }
     return matches.length === 1 ? matches[0] : null;
   }
 
-  function classifyPage() {
+  function classifyPage(expectedProblemId) {
     if (detectChallenge()) {
       return { pageState: 'CHALLENGE_DETECTED', target: null };
     }
     if (detectLoginRequired()) {
       return { pageState: 'LOGIN_REQUIRED', target: null };
     }
-    const target = locateCandidateForm();
+    const target = locateCandidateForm(expectedProblemId);
     if (!target) {
+      if (detectTextLoginRequired()) {
+        return { pageState: 'LOGIN_REQUIRED', target: null };
+      }
       return { pageState: 'UNKNOWN_FORM', target: null };
     }
     return { pageState: 'FORM_READY', target };
@@ -203,7 +279,7 @@
   let boundForm = null;
 
   function reportPageReady() {
-    const classified = classifyPage();
+    const classified = classifyPage(problemId);
     const detectedLanguage = classified.target ? detectSelectedLanguage(classified.target.select) : null;
     void chrome.runtime.sendMessage({
       type: 'SEND_PAGE_READY',
@@ -223,7 +299,9 @@
         if (!filledSnapshot) return;
         let report = 'UNKNOWN';
         const { textarea, select, expectedCode, expectedLanguage, intentId } = filledSnapshot;
-        if (textarea && select && document.contains(textarea) && document.contains(select)) {
+        if (hasAttachedFile(form)) {
+          report = 'CHANGED';
+        } else if (textarea && select && document.contains(textarea) && document.contains(select)) {
           const currentLang = detectSelectedLanguage(select);
           report =
             textarea.value === expectedCode && currentLang === expectedLanguage
@@ -292,20 +370,23 @@
         return { ok: false, reason: 'DIGEST_MISMATCH' };
       }
 
-      const classified = classifyPage();
+      const classified = classifyPage(problemId);
       if (classified.pageState !== 'FORM_READY' || !classified.target) {
         return { ok: false, reason: classified.pageState };
       }
 
       const { form, textarea, select } = classified.target;
-      const option = findLanguageOption(select, msg.language);
-      if (!option) {
-        return { ok: false, reason: 'LANGUAGE_OPTION_NOT_FOUND' };
+      if (hasAttachedFile(form)) {
+        return { ok: false, reason: 'FILE_INPUT_OCCUPIED' };
+      }
+      const langResult = findLanguageOption(select, msg.language);
+      if (!langResult.ok) {
+        return { ok: false, reason: langResult.reason };
       }
 
       // Rellenar exclusivamente textarea de código y select de lenguaje.
       // Nunca tocar campos ocultos, CSRF, contraseñas ni comentarios; nunca autoenviar.
-      setNativeValue(select, option.value);
+      setNativeValue(select, langResult.option.value);
       setNativeValue(textarea, msg.sourceCode);
 
       filledSnapshot = {

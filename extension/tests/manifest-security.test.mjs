@@ -33,6 +33,7 @@ const FORBIDDEN_PATTERNS = [
   { name: 'window.postMessage', regex: /\bwindow\.postMessage\b/ },
   { name: 'onMessageExternal', regex: /\bonMessageExternal\b/ },
   { name: 'innerHTML', regex: /\binnerHTML\b/ },
+  { name: 'location.reload(', regex: /\blocation\.reload\s*\(/ },
   { name: 'eval(', regex: /\beval\s*\(/ },
   { name: 'new Function', regex: /\bnew\s+Function\b/ },
 ];

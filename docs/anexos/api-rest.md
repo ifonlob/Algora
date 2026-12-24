@@ -39,9 +39,24 @@ Los errores incluyen `code`, `detail` y `diagnosticId`. `409` indica desactualiz
 | `/learning/fsrs/shadow[?problemId=…]` | GET | Prototipo FSRS-7 en sombra (R-605, `calibrado: false`) |
 | `/learning/hybrid/shadow` | GET | Híbrido en sombra (R-609, `calibrated: false`) |
 | `/learning/experiment/…` | GET / PUT | Captura y evaluación de decisiones adaptativas (R-610/611) |
+| `/judge/profile` | GET / PUT / DELETE | Perfil numérico declarado de ¡Acepta el reto! (siempre `200` JSON; ver detalle abajo) |
+| `/problems/{id}/judge-submissions` | GET / POST | Historial y preparación idempotente de intentos (`D+` / `BRIDGE`) |
+| `/judge-submissions/{id}`, `/reconcile`, `/confirm` | GET / POST / DELETE | Consulta, conciliación manual de `remoteId`, confirmación atómica (`attested: true`) y cancelación |
+| `/problems/{id}/official-links` | GET | Enlaces históricos `judge_link` (`binding: 'DECLARADO'`, metadatos separados de `official_result`) |
 | `/backup`, `/personal-data/deletion` | POST / DELETE | Exportar, restaurar y borrar datos personales |
 
 ## Detalle de contratos clave
+
+### Perfil y envíos de ¡Acepta el reto! (Judge Bridge v1.2.0)
+
+`GET /api/v1/judge/profile` devuelve siempre **`200 OK`** con cuerpo JSON (nunca cuerpo vacío):
+
+- Sin perfil configurado (0 filas en `judge_profile`): `{ "configured": false, "judge": "ACEPTA_EL_RETO", "accountId": null, "epoch": 0, "lookupEnabled": false, "updatedAt": null }`.
+- Con perfil configurado: `{ "configured": true, "judge": "ACEPTA_EL_RETO", "accountId": "<decimal>", "epoch": <n>, "lookupEnabled": false, "updatedAt": "<iso-8601>" }`.
+
+`PUT /api/v1/judge/profile` actualiza la cuenta numérica canónica (`^[1-9][0-9]{0,15}$`), incrementa `epoch`, cancela intentos no terminales y devuelve el mismo DTO con `configured: true`. `DELETE /api/v1/judge/profile` responde `204 No Content`.
+
+Por defecto las capacidades externas permanecen desactivadas (`retolab.judge.lookup-enabled=false` y `retolab.judge.bridge-enabled=false`) hasta completar las puertas externas `G0`–`G2`; `D+` manual permanece siempre disponible en `/api/v1/services` (`judge.manual=true`). La tabla operativa `judge_poll_scope` conserva las paradas `403`/`429` entre reinicios y no se exporta en copias ni se borra con `BORRAR`/restauración.
 
 ### Ejecuciones (`/problems/{id}/runs`)
 

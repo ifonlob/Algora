@@ -343,7 +343,7 @@ class Backup {
     // G3/G4: validación estructural y relacional completa ANTES de escribir.
     // La transacción de restauración es la red de seguridad (rollback), pero
     // un informe o una referencia inválidos se rechazan con error estable.
-    private static void validateCopiedTables(int version, JsonNode rows) {
+    static void validateCopiedTables(int version, JsonNode rows) {
         java.util.function.Supplier<Api> invalid = () -> Api.invalid("La copia no está completa o supera el límite de registros.");
         java.util.Set<String> problems = idsOf(rows, "problem", "id", invalid);
         java.util.Map<String, JsonNode> sessions = new java.util.HashMap<>();

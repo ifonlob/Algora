@@ -142,16 +142,19 @@ WHERE judge = 'ACEPTA_EL_RETO';
 |---|---|---|---|
 | 1. Instalación MV3 | Cargar `extension/` en `chrome://extensions`; anotar ID de 32 letras | Cargar `extension/` en `brave://extensions`; anotar ID de 32 letras | Captura sin cookies ni rutas personales |
 | 2. Emparejamiento | Ajustes → generar código (90 s) → popup → `Paired` | Igual, verificando si Shields bloquea loopback `127.0.0.1` | Resultado y avisos exactos sin relajar Shields |
-| 3. Selector `send.php` | Verificar `form`, `textarea`, `select` de lenguajes (Java/C/C++), codificación UTF-8/CRLF, campos ocultos y `action` real | Igual | Estructura anonimizada (sin valores de CSRF/sesión) |
-| 4. Precarga sin autoenvío | Abrir `/problem/send.php?id=<prueba>`, preparar `BRIDGE`, pulsar «Preparar formulario en esta pestaña» en popup; comprobar `submitCount=0` y código/lenguaje exactos | Igual | Confirmación visual + SHA-256 coincidente |
-| 5. Envío humano | Revisar y pulsar **Enviar** manualmente; comprobar redirección real a `/problem/submission.php?id=<num>` | Igual | ID anonimizado (`<ID>`) |
-| 6. Seguimiento WS | Si G1 autorizó `/ws/submission/{id}`, verificar JSON real: `num`, `user.id`, `problem.num`, `language`, `result`, `executionTime`, `memoryUsed`, `ranking`, `submissionDate` | Igual | JSON anonimizado (sin nick/avatar/nombre) |
+| 3. Selector `send.php` | Verificar `form`, si hay uno o dos `<textarea>` (código + comentario), presencia/precedencia de `<input type="file">`, `value`/`textContent` exactos del `<select>` (Java/C/C++ y si hay variantes múltiples como `C++11`/`C++17`), campos ocultos de ID (`problem`/`id`), dominio apex (`aceptaelreto.com` vs `www.`), codificación UTF-8/CRLF y `action` real | Igual | Estructura anonimizada (sin valores de CSRF/sesión) |
+| 4. Precarga sin autoenvío | Abrir `/problem/send.php?id=<prueba>`, preparar `BRIDGE`, pulsar «Preparar formulario en esta pestaña» en popup; comprobar `submitCount=0`, código/lenguaje exactos y que un posible comentario o `<input type="file">` no se altera (`FILE_INPUT_OCCUPIED` / `CHANGED`) | Igual | Confirmación visual + SHA-256 coincidente |
+| 5. Envío humano | Revisar y pulsar **Enviar** manualmente; comprobar URL exacta tras redirección (`/problem/submission.php?id=<num>`, sin parámetros extra ni `#`, y sin activación en `/statistics/submissions.php`) | Igual | ID anonimizado (`<ID>`) |
+| 6. Seguimiento WS | Si G1 autorizó `/ws/submission/{id}`, verificar JSON real: `num`, `user.id`, `problem.num`, `language`, `result`, **unidades reales de `executionTime` y `memoryUsed`** (frente a la presentación HTML en segundos), `ranking`, `submissionDate` y ausencia de recargas automáticas en `CE`/`RTE` | Igual | JSON anonimizado (sin nick/avatar/nombre) |
 | 7. Confirmación y aprendizaje | En Algora, comprobar estado `OBSERVED`/`WS_CONTRASTED`, marcar atestación humana, confirmar `AC` / no-`AC` (incl. `CE` con enlace directo), verificar sesión y observación única | Igual | Conteos SQL `official_result=1`, `learning_observation=1`, `binding='DECLARADO'` |
-| 8. Estados negativos | Comprobar detección de `LOGIN_REQUIRED` (sin sesión), `CHALLENGE_DETECTED` (si aparece) y `UNKNOWN_FORM` (fallback a `D+`) | Igual | Estado reportado en popup |
+| 8. Estados negativos | Comprobar detección de `LOGIN_REQUIRED` (incluyendo página solo con texto *«debes hacer login»*), `CHALLENGE_DETECTED` (si aparece) y `UNKNOWN_FORM` (fallback a `D+`) | Igual | Estado reportado en popup |
 | 9. `D+` sin extensión | Desvincular extensión y completar flujo manual completo | Igual | Estado `D+` operativo |
 
 ### Plantilla de discrepancias de selectores / WS (si se detectan en G2)
 
-- ¿El formulario real usa `<input type="file">`, `<select>` con valores numéricos (`1`/`2`/`3` vs `c`/`cpp`/`java`), radio buttons o múltiples `<textarea>`? → Adaptar `locateCandidateForm()` y `classifyOptionLanguage()` en `extension/src/content_send.js` con TDD y fixture anonimizada antes de re-ejecutar G2.
-- ¿La redirección tras enviar cae en `/problem/submission.php?id=...` o en `/problem/sent.php` / `/user/submissions.php`? → Ajustar `content_submission.js` / `manifest.json` solo con evidencia real.
+Los hallazgos del contraste diferencial *clean-room* con *AceptaElReto Sync v2.0* y su matriz de compatibilidad se detallan en [contraste-tecnico-juez-bridge-sync.md](contraste-tecnico-juez-bridge-sync.md).
+
+- ¿El formulario real usa solo `<input type="file">`, `<textarea>` dual (código + comentario) con otros atributos, `<select>` con múltiples variantes (`C++11`/`C++17`) o radio buttons? → Adaptar `locateCandidateForm()` y `findLanguageOption()` en `extension/src/content_send.js` con TDD y fixture anonimizada antes de re-ejecutar G2.
+- ¿La redirección tras enviar cae en `/problem/submission.php?id=...` o en `/problem/sent.php` / `/user/submissions.php` / con `#` o parámetros extra? → Ajustar `content_submission.js` / `manifest.json` solo con evidencia real.
+- ¿El dominio autenticado usa `www.aceptaelreto.com` en vez del apex `aceptaelreto.com`? → Verificar antes de ampliar ningún `matches`.
 - ¿Las unidades reales de `executionTime` (¿segundos o ms?) y `memoryUsed` (¿KiB o bytes?) coinciden con `JudgeVerdictMapper.java`? → Verificar con un `AC` real y añadir test de regresión.

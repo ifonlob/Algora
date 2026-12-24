@@ -126,3 +126,10 @@ Al enviar un formulario HTML `<textarea>` con `application/x-www-form-urlencoded
 2. Opcionalmente, desactiva o elimina la extensión en `chrome://extensions` o `brave://extensions`.
 3. Opcionalmente, pulsa **Eliminar perfil** en Ajustes.
 4. Todo tu historial confirmado (`official_result`, `judge_link`, sesiones y aprendizaje) permanece intacto y **D+** sigue disponible siempre.
+
+---
+
+## 9. Referencias
+
+- Para el contraste técnico *clean-room* frente a *AceptaElReto Sync v2.0*, la matriz de compatibilidad y los casos S1–S10, consulta [`contraste-tecnico-juez-bridge-sync.md`](contraste-tecnico-juez-bridge-sync.md).
+- Antes de habilitar la extensión en un entorno real, completa las puertas G0, G1 y el protocolo G2 en [`juez-oficial-autorizacion-y-operacion.md`](juez-oficial-autorizacion-y-operacion.md).

@@ -42,3 +42,4 @@ Las pruebas E2E crean copias temporales con puertos efímeros en `127.0.0.1` y p
 
 - Empaquetar perfiles nativo (`:8741`) y portátil (`:18741`) con sumas SHA-256: `./scripts/package-extension.sh`
 - Guía completa para Chrome y Brave (instalación, Shields, emparejamiento, errores y vuelta a `D+`): [`../docs/guia-extension-juez-bridge.md`](../docs/guia-extension-juez-bridge.md)
+- Contraste técnico *clean-room* con *AceptaElReto Sync v2.0* y matriz de compatibilidad G2: [`../docs/contraste-tecnico-juez-bridge-sync.md`](../docs/contraste-tecnico-juez-bridge-sync.md)

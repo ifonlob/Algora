@@ -50,6 +50,7 @@ Esta memoria documenta la versión publicada **v1.0.0** de Algora y, cuando se i
 | Distribución | [`docs/distribucion.md`](distribucion.md) | Preparación, instalación y recuperación de la distribución |
 | Guía Judge Bridge (Chrome/Brave) | [`docs/guia-extension-juez-bridge.md`](guia-extension-juez-bridge.md) | Instalación, emparejamiento, uso diario, errores y vuelta a D+ |
 | Autorización y operación del juez | [`docs/juez-oficial-autorizacion-y-operacion.md`](juez-oficial-autorizacion-y-operacion.md) | Enmiendas G0, dossier G1, bloqueos 403/429 y protocolo G2 |
+| Contraste Judge Bridge vs Sync v2.0 | [`docs/contraste-tecnico-juez-bridge-sync.md`](contraste-tecnico-juez-bridge-sync.md) | Contraste clean-room, matriz de compatibilidad y casos TDD S1–S10 |
 | Motor de aprendizaje | [`docs/learning-engine.md`](learning-engine.md) | Diseño del motor de aprendizaje adaptativo |
 | Flujo de contribución | [`docs/development-workflow.md`](development-workflow.md) | Ramas, PR, CI y desarrollo |
 

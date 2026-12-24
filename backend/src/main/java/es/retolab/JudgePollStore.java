@@ -35,6 +35,10 @@ interface JudgePollStore {
 
     PollScopeState scopeState(Instant now);
 
+    default PollScopeState scopeStateReadOnly(Instant now) {
+        return scopeState(now);
+    }
+
     PollScopeState recordScopeStop(int httpStatus, Instant blockedUntil, String reason);
 
     void clearScopeStop();

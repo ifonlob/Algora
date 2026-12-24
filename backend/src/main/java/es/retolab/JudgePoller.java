@@ -83,7 +83,8 @@ class JudgePoller implements JudgeCapabilityContributor {
 
     @Override
     public JudgeCapabilities contribute() {
-        JudgePollStore.PollScopeState scope = store.scopeState(clock.instant());
+        // Lectura pura (sin FOR UPDATE ni UPDATE lateral en GET /api/v1/services).
+        JudgePollStore.PollScopeState scope = store.scopeStateReadOnly(clock.instant());
         boolean active = lookupEnabled && !scope.stopped();
         String reason = !lookupEnabled ? DISABLED_REASON : (scope.stopped() ? STOPPED_REASON : null);
         var scopeView = new PollScopeView(scope.stopped(), scope.httpStatus(), scope.blockedUntil(), scope.reason());
@@ -166,6 +167,7 @@ class JudgePoller implements JudgeCapabilityContributor {
                             "http_" + stop.status(), reason, true, null);
                     store.recordScopeStop(stop.status(), until, reason);
                 } else {
+                    // HTTP 401 detiene solo este intento (RECONCILE); el ámbito global solo se detiene ante 403/429 (V22).
                     store.recordPollError(task.intentId(), task.version(), owner,
                             "http_" + stop.status(),
                             "El juez rechazó la consulta sin sesión (HTTP " + stop.status() + ").",

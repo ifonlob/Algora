@@ -623,6 +623,29 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
     }
 
     @Override
+    public PollScopeState scopeStateReadOnly(Instant now) {
+        Instant effectiveNow = now == null ? Instant.now() : now;
+        PollScopeState row = db.one("""
+                SELECT stopped, http_status, blocked_until, reason
+                FROM judge_poll_scope WHERE judge = ?
+                """, (rs, ignored) -> {
+            boolean stopped = rs.getBoolean("stopped");
+            Integer httpStatus = rs.getObject("http_status", Integer.class);
+            OffsetDateTime until = rs.getObject("blocked_until", OffsetDateTime.class);
+            String reason = rs.getString("reason");
+            return new PollScopeState(stopped, httpStatus, until == null ? null : until.toInstant(), reason);
+        }, JUDGE);
+        if (row == null || !row.stopped()) {
+            return PollScopeState.open();
+        }
+        if (row.httpStatus() != null && row.httpStatus() == 429
+                && row.blockedUntil() != null && !effectiveNow.isBefore(row.blockedUntil())) {
+            return PollScopeState.open();
+        }
+        return row;
+    }
+
+    @Override
     public PollScopeState recordScopeStop(int httpStatus, Instant blockedUntil, String reason) {
         if (httpStatus != 403 && httpStatus != 429) {
             throw Api.invalid("Estado HTTP no válido para detener el ámbito de sondeo.");
@@ -763,6 +786,9 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
             }
             Intent intent = lockIntent(intentId).intent();
             requireSameGeneration(intent);
+            if (!"BRIDGE".equals(intent.channel())) {
+                throw Api.conflict("Solo los intentos del canal BRIDGE aceptan observaciones del puente local.");
+            }
 
             boolean alreadySeen = Boolean.TRUE.equals(db.sql.queryForObject("""
                     SELECT EXISTS(SELECT 1 FROM judge_intent_event WHERE intent_id = ? AND event_id = ?)
@@ -824,9 +850,18 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
                         observed_change = ?,
                         observed_phase = COALESCE(?, observed_phase),
                         remote_evidence = CASE
+                            WHEN ? IS NOT NULL AND observed_remote_id IS DISTINCT FROM CAST(? AS text) THEN 'OBSERVED_ID'
                             WHEN ? IS NOT NULL AND remote_evidence = 'NONE' THEN 'OBSERVED_ID'
                             ELSE remote_evidence
                         END,
+                        remote_verdict_raw = CASE WHEN ? IS NOT NULL AND observed_remote_id IS DISTINCT FROM CAST(? AS text) THEN NULL ELSE remote_verdict_raw END,
+                        remote_verdict = CASE WHEN ? IS NOT NULL AND observed_remote_id IS DISTINCT FROM CAST(? AS text) THEN NULL ELSE remote_verdict END,
+                        remote_execution_ms = CASE WHEN ? IS NOT NULL AND observed_remote_id IS DISTINCT FROM CAST(? AS text) THEN NULL ELSE remote_execution_ms END,
+                        remote_memory_kib = CASE WHEN ? IS NOT NULL AND observed_remote_id IS DISTINCT FROM CAST(? AS text) THEN NULL ELSE remote_memory_kib END,
+                        remote_ranking = CASE WHEN ? IS NOT NULL AND observed_remote_id IS DISTINCT FROM CAST(? AS text) THEN NULL ELSE remote_ranking END,
+                        remote_submitted_at = CASE WHEN ? IS NOT NULL AND observed_remote_id IS DISTINCT FROM CAST(? AS text) THEN NULL ELSE remote_submitted_at END,
+                        remote_error_code = CASE WHEN ? IS NOT NULL AND observed_remote_id IS DISTINCT FROM CAST(? AS text) THEN NULL ELSE remote_error_code END,
+                        remote_error_message = CASE WHEN ? IS NOT NULL AND observed_remote_id IS DISTINCT FROM CAST(? AS text) THEN NULL ELSE remote_error_message END,
                         lease_owner = NULL,
                         lease_until = NULL,
                         next_poll_at = CASE WHEN ? THEN statement_timestamp() ELSE NULL END,
@@ -837,7 +872,16 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
                     WHERE id = ?
                     RETURNING *
                     """, this::intentRow, nextState, canonicalRemoteId, canonicalChange,
-                    finalPhase, canonicalRemoteId,
+                    finalPhase,
+                    canonicalRemoteId, canonicalRemoteId, canonicalRemoteId,
+                    canonicalRemoteId, canonicalRemoteId,
+                    canonicalRemoteId, canonicalRemoteId,
+                    canonicalRemoteId, canonicalRemoteId,
+                    canonicalRemoteId, canonicalRemoteId,
+                    canonicalRemoteId, canonicalRemoteId,
+                    canonicalRemoteId, canonicalRemoteId,
+                    canonicalRemoteId, canonicalRemoteId,
+                    canonicalRemoteId, canonicalRemoteId,
                     startPolling, startPolling, startPolling,
                     intentId);
             return new ObservedOutcome(true, false, updated.state(), updated.version(),

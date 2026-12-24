@@ -661,4 +661,110 @@ class JudgeBridgeApiTest {
                         .content("{\"nonce\":\"nonce_after_unlink\"}"))
                 .andExpect(status().isUnauthorized());
     }
+
+    @Test
+    void claimReturnsVersionUnlinkChecksWorkspaceAndOptionsEnforcesRateLimit() throws Exception {
+        fixture(116);
+        UUID gen = generation();
+        judge.updateProfile(gen, "12345");
+        String token = pairAndGetToken(EXT_A, ORIGIN_A);
+        var intent = judge.prepare(116, gen, new JudgeSubmissions.PrepareRequest(
+                UUID.randomUUID(), null, "class solution{}", Language.JAVA, null, "BRIDGE")).intent();
+
+        // P3-2: ClaimResponse incluye version exacta (version + 1).
+        mvc.perform(post("/api/v1/judge-bridge/intents/" + intent.id() + "/claim")
+                        .with(req -> { req.setLocalPort(API_PORT); return req; })
+                        .header("Host", HOST).header("Origin", ORIGIN_A)
+                        .header("Sec-Fetch-Site", "none").header("Sec-Fetch-Mode", "cors").header("Sec-Fetch-Dest", "empty")
+                        .header("X-RetoLab-Bridge", "1").header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"nonce\":\"nonce_claim_ver\",\"version\":" + intent.version() + "}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.version").value(intent.version() + 1))
+                .andExpect(jsonPath("$.pairEpoch").value(1));
+
+        // P3-4: si cambia la época del perfil, unlink devuelve 409 espacio_cambiado y revoca sesión.
+        jdbc.update("UPDATE judge_profile SET epoch = epoch + 1 WHERE id = 1");
+        mvc.perform(post("/api/v1/judge-bridge/unlink")
+                        .with(req -> { req.setLocalPort(API_PORT); return req; })
+                        .header("Host", HOST).header("Origin", ORIGIN_A)
+                        .header("Sec-Fetch-Site", "none").header("Sec-Fetch-Mode", "cors").header("Sec-Fetch-Dest", "empty")
+                        .header("X-RetoLab-Bridge", "1").header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"nonce\":\"nonce_unlink_stale\"}"))
+                .andExpect(status().isConflict());
+        assertThat(security.status().paired()).isFalse();
+
+        // QA-P2-5: bridgeEnabled=false -> 403 en /judge-bridge/*.
+        var disabledSecurity = new JudgeBridgeSecurity(db, false, Set.of(EXT_A), clock, API_PORT);
+        var disabledMvc = MockMvcBuilders.standaloneSetup(
+                        new JudgeBridgeApi(disabledSecurity, judge, practice, json))
+                .setControllerAdvice(new ApiErrors())
+                .addFilters(new JudgeBridgeFilter(disabledSecurity, json))
+                .build();
+        disabledMvc.perform(post("/api/v1/judge-bridge/pending")
+                        .with(req -> { req.setLocalPort(API_PORT); return req; })
+                        .header("Host", HOST).header("Origin", ORIGIN_A)
+                        .header("Sec-Fetch-Site", "none").header("Sec-Fetch-Mode", "cors").header("Sec-Fetch-Dest", "empty")
+                        .header("X-RetoLab-Bridge", "1").header("Authorization", "Bearer dummy")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"nonce\":\"nonce_dis_01\"}"))
+                .andExpect(status().isForbidden());
+
+        // QA-P2-5: OPTIONS excediendo cubo (60/min) -> 429.
+        int lastStatus = 204;
+        for (int i = 0; i < 65; i++) {
+            lastStatus = mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                            .options("/api/v1/judge-bridge/pending")
+                            .with(req -> { req.setLocalPort(API_PORT); return req; })
+                            .header("Host", HOST).header("Origin", ORIGIN_A)
+                            .header("Sec-Fetch-Site", "none").header("Sec-Fetch-Mode", "cors").header("Sec-Fetch-Dest", "empty"))
+                    .andReturn().getResponse().getStatus();
+            if (lastStatus == 429) break;
+        }
+        assertThat(lastStatus).isEqualTo(429);
+    }
+
+    @Test
+    void profileEndpointRejectsLookupEnabledWhenServerFlagDisabledAndObservedStartsPollingWhenEnabled() throws Exception {
+        fixture(116);
+        UUID gen = generation();
+        var judgeOn = new JudgeSubmissions(db, practice, learning, List.of(security), true);
+        var judgeOff = new JudgeSubmissions(db, practice, learning, List.of(security), false);
+
+        var offMvc = MockMvcBuilders.standaloneSetup(new JudgeApi(judgeOff))
+                .setControllerAdvice(new ApiErrors())
+                .build();
+        offMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put("/api/v1/judge/profile")
+                        .header(Api.WORKSPACE, gen.toString())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"accountId\":\"12345\",\"lookupEnabled\":true}"))
+                .andExpect(status().isForbidden());
+
+        judgeOn.updateProfile(gen, "12345", true);
+        String token = pairAndGetToken(EXT_A, ORIGIN_A);
+        var intent = judgeOn.prepare(116, gen, new JudgeSubmissions.PrepareRequest(
+                UUID.randomUUID(), null, "class solution{}", Language.JAVA, null, "BRIDGE")).intent();
+        var onBridgeMvc = MockMvcBuilders.standaloneSetup(new JudgeBridgeApi(security, judgeOn, practice, json))
+                .setControllerAdvice(new ApiErrors())
+                .addFilters(new JudgeBridgeFilter(security, json))
+                .build();
+        onBridgeMvc.perform(post("/api/v1/judge-bridge/intents/" + intent.id() + "/claim")
+                        .with(req -> { req.setLocalPort(API_PORT); return req; })
+                        .header("Host", HOST).header("Origin", ORIGIN_A)
+                        .header("Sec-Fetch-Site", "none").header("Sec-Fetch-Mode", "cors").header("Sec-Fetch-Dest", "empty")
+                        .header("X-RetoLab-Bridge", "1").header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"nonce\":\"nonce_on_claim\",\"version\":1}"))
+                .andExpect(status().isOk());
+        onBridgeMvc.perform(post("/api/v1/judge-bridge/intents/" + intent.id() + "/observed")
+                        .with(req -> { req.setLocalPort(API_PORT); return req; })
+                        .header("Host", HOST).header("Origin", ORIGIN_A)
+                        .header("Sec-Fetch-Site", "none").header("Sec-Fetch-Mode", "cors").header("Sec-Fetch-Dest", "empty")
+                        .header("X-RetoLab-Bridge", "1").header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"nonce\":\"nonce_on_obs\",\"eventId\":\"ev-poll-on\",\"version\":2,\"remoteId\":\"88001\",\"change\":\"UNCHANGED\",\"phase\":\"SUBMISSION_PAGE\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.state").value("POLLING"));
+    }
 }

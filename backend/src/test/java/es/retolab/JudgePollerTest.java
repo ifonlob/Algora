@@ -571,6 +571,9 @@ class JudgePollerTest {
         var reopenedCap = poller.contribute();
         assertThat(reopenedCap.lookup()).isTrue();
         assertThat(reopenedCap.pollScope().stopped()).isFalse();
+        // P3-1: contribute() usa lectura pura y NO muta la fila de judge_poll_scope.
+        assertThat(jdbc.queryForObject("SELECT stopped FROM judge_poll_scope WHERE judge='ACEPTA_EL_RETO'", Boolean.class))
+                .isTrue();
 
         // 403 permanente: stopped=true, httpStatus=403, blockedUntil=null.
         submissions.recordScopeStop(403, null, "Forbidden");
@@ -579,5 +582,21 @@ class JudgePollerTest {
         assertThat(forbiddenCap.pollScope().stopped()).isTrue();
         assertThat(forbiddenCap.pollScope().httpStatus()).isEqualTo(403);
         assertThat(forbiddenCap.pollScope().blockedUntil()).isNull();
+    }
+
+    @Test
+    void skipsPollingWhenPollExpiresAtAlreadyPassed() {
+        seedProblem(116);
+        var expired = createPollingIntent(116, Language.JAVA, "42", "905");
+        jdbc.update("""
+                UPDATE judge_intent
+                SET poll_expires_at = statement_timestamp() - interval '1 second',
+                    next_poll_at = statement_timestamp() - interval '2 seconds'
+                WHERE id = ?
+                """, expired.id());
+
+        JudgePoller poller = new JudgePoller(submissions, client, true, clock, Duration.ofSeconds(10), "poller-exp");
+        assertThat(poller.pollOnce()).isFalse();
+        assertThat(server.requestCount()).isEqualTo(0);
     }
 }

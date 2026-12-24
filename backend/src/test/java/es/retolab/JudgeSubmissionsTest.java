@@ -611,7 +611,7 @@ class JudgeSubmissionsTest {
         UUID g = generation();
         judge.updateProfile(g, "77");
         var intent = judge.prepare(116, g, new JudgeSubmissions.PrepareRequest(
-                UUID.randomUUID(), null, "int main(){}", Language.C, null, "D_PLUS")).intent();
+                UUID.randomUUID(), null, "int main(){}", Language.C, null, "BRIDGE")).intent();
         jdbc.update("""
                 UPDATE judge_intent SET state='RECONCILE', observed_remote_id='88100',
                     remote_evidence='WS_CONTRASTED', remote_verdict_raw='AC', remote_verdict='AC',
@@ -702,7 +702,7 @@ class JudgeSubmissionsTest {
         assertThat(afterErr.state()).isEqualTo("POLLING");
         assertThat(afterErr.remoteErrorCode()).isEqualTo("HTTP_503");
 
-        // Último intento (poll_count=8) con lease expirado -> recoverExpiredLeases pasa a RECONCILE
+        // Último intento (poll_count=8): recordPollError pasa a RECONCILE por agotamiento.
         var taskLast = judge.claimNextDue("w-b", Duration.ofSeconds(30)).orElseThrow();
         assertThat(taskLast.pollCount()).isEqualTo(8);
         assertThat(judge.recordPollError(taskLast.intentId(), taskLast.version(), "w-b", "X", "Y", false,
@@ -1025,5 +1025,86 @@ class JudgeSubmissionsTest {
         assertThat(o4.applied()).isTrue();
         assertThat(o4.state()).isEqualTo("OBSERVED");
         assertThat(judgeLookupOn.get(i4.id()).nextPollAt()).isNull();
+    }
+
+    @Test
+    void recordObservedHardeningRejectsDPlusClearsStaleMetadataAndRespectsReadOnlyScope() {
+        fixture(116, FP_116);
+        UUID g = generation();
+        var judgeLookupOn = new JudgeSubmissions(db, practice, learning, List.of(), true);
+        var prof = judgeLookupOn.updateProfile(g, "42", true);
+
+        // P2-2: recordObserved rechaza intentos D_PLUS con 409 Conflict.
+        var dPlus = judgeLookupOn.prepare(116, g, new JudgeSubmissions.PrepareRequest(
+                UUID.randomUUID(), null, "class solution{}", Language.JAVA, null, "D_PLUS")).intent();
+        assertThatThrownBy(() -> judgeLookupOn.recordObserved(g, prof.epoch(), dPlus.id(), "evt-dp",
+                dPlus.version(), "71000", "UNCHANGED", "SUBMISSION_PAGE"))
+                .isInstanceOf(Api.class)
+                .satisfies(e -> assertThat(((Api) e).status).isEqualTo(409));
+
+        // P2-1: cambiar observed_remote_id en recordObserved limpia remote_* previos y error_*.
+        var bridge = judgeLookupOn.prepare(116, g, new JudgeSubmissions.PrepareRequest(
+                UUID.randomUUID(), null, "int main(){return 0;}", Language.C, null, "BRIDGE")).intent();
+        var claimed = judgeLookupOn.claimOne(g, prof.epoch(), bridge.id(), 1L).orElseThrow();
+        jdbc.update("""
+                UPDATE judge_intent SET state='CANDIDATE', observed_remote_id='71001',
+                    remote_evidence='WS_CONTRASTED', remote_verdict_raw='AC', remote_verdict='AC',
+                    remote_execution_ms=15, remote_memory_kib=2048, remote_ranking=4,
+                    remote_submitted_at=statement_timestamp(),
+                    remote_error_code='http_500', remote_error_message='Viejo error'
+                WHERE id=?
+                """, bridge.id());
+        var changed = judgeLookupOn.recordObserved(g, prof.epoch(), bridge.id(), "evt-swap",
+                claimed.version(), "71002", "CHANGED", "SUBMISSION_PAGE");
+        assertThat(changed.applied()).isTrue();
+        assertThat(changed.observedRemoteId()).isEqualTo("71002");
+        var refreshed = judgeLookupOn.get(bridge.id());
+        assertThat(refreshed.remoteEvidence()).isEqualTo("OBSERVED_ID");
+        assertThat(refreshed.remoteVerdictRaw()).isNull();
+        assertThat(refreshed.remoteVerdict()).isNull();
+        assertThat(refreshed.remoteExecutionMs()).isNull();
+        assertThat(refreshed.remoteMemoryKib()).isNull();
+        assertThat(refreshed.remoteRanking()).isNull();
+        assertThat(refreshed.remoteSubmittedAt()).isNull();
+        assertThat(refreshed.remoteErrorCode()).isNull();
+        assertThat(refreshed.remoteErrorMessage()).isNull();
+
+        // P3-1: scopeStateReadOnly devuelve open si 429 acotado ya expiró SIN ejecutar UPDATE en BD.
+        Instant t0 = Instant.parse("2026-12-24T12:00:00Z");
+        judgeLookupOn.recordScopeStop(429, t0.plusSeconds(60), "Temporal");
+        var roExpired = judgeLookupOn.scopeStateReadOnly(t0.plusSeconds(61));
+        assertThat(roExpired.stopped()).isFalse();
+        assertThat(jdbc.queryForObject("SELECT stopped FROM judge_poll_scope WHERE judge='ACEPTA_EL_RETO'", Boolean.class))
+                .isTrue();
+
+        // QA-P2-3: tras expirar 429 acotado, UNCHANGED + remoteId y UNKNOWN + remoteId pasan a POLLING.
+        judgeLookupOn.recordScopeStop(429, Instant.now().minusSeconds(5), "Ya vencido");
+        var b2 = judgeLookupOn.prepare(116, g, new JudgeSubmissions.PrepareRequest(
+                UUID.randomUUID(), null, "int main(){return 1;}", Language.CPP, null, "BRIDGE")).intent();
+        var c2 = judgeLookupOn.claimOne(g, prof.epoch(), b2.id(), 1L).orElseThrow();
+        var o2 = judgeLookupOn.recordObserved(g, prof.epoch(), b2.id(), "evt-exp",
+                c2.version(), "71003", "UNKNOWN", "SUBMISSION_PAGE");
+        assertThat(o2.state()).isEqualTo("POLLING");
+        assertThat(judgeLookupOn.get(b2.id()).nextPollAt()).isNotNull();
+
+        // QA-P3: confirmar OL/IR/TL/ML preserva verdictRaw y mapea verdict canónico en judge_link.
+        String[][] cases = {{"OL", "OTRO"}, {"IR", "OTRO"}, {"TL", "TLE"}, {"ML", "MLE"}};
+        int idx = 0;
+        for (String[] pair : cases) {
+            idx++;
+            var it = judgeLookupOn.prepare(116, g, new JudgeSubmissions.PrepareRequest(
+                    UUID.randomUUID(), null, "int main(){return " + (10 + idx) + ";}", Language.C, null, "D_PLUS")).intent();
+            String rid = "7200" + idx;
+            jdbc.update("""
+                    UPDATE judge_intent SET state='OBSERVED', observed_remote_id=?,
+                        remote_evidence='WS_CONTRASTED', remote_verdict_raw=?, remote_verdict=?
+                    WHERE id=?
+                    """, rid, pair[0], pair[1], it.id());
+            var conf = judgeLookupOn.confirm(it.id(), g, new JudgeSubmissions.ConfirmRequest(
+                    it.version(), UUID.randomUUID(), true, rid, Practice.Verdict.valueOf(pair[1]),
+                    LocalDate.now(), "Mapeo " + pair[0], null, false, null, false, false, null));
+            assertThat(conf.judgeLink().verdictRaw()).isEqualTo(pair[0]);
+            assertThat(conf.judgeLink().verdict()).isEqualTo(pair[1]);
+        }
     }
 }

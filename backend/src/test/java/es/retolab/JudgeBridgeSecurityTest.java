@@ -340,7 +340,7 @@ class JudgeBridgeSecurityTest {
         String secretCode = "public class Main { /* SECRET_SENTINEL */ }";
         var claim = new JudgeBridgeApi.ClaimResponse(
                 UUID.randomUUID(), 116, UUID.randomUUID(), Language.JAVA,
-                secretCode, secretCode.length(), "a".repeat(64), 1L);
+                secretCode, secretCode.length(), "a".repeat(64), 1L, 2L);
         assertThat(claim.toString()).doesNotContain("SECRET_SENTINEL");
 
         String statusJson = json.writeValueAsString(security.status());

@@ -47,11 +47,11 @@ class JudgeBridgeApi {
     record ClaimRequest(@NotBlank String nonce, @NotNull @Min(1) Long version) {}
 
     record ClaimResponse(UUID id, int problemId, UUID revisionId, Language language,
-                         String code, int codeBytes, String codeSha256, long pairEpoch) {
+                         String code, int codeBytes, String codeSha256, long pairEpoch, long version) {
         @Override public String toString() {
             return "ClaimResponse[id=" + id + ", problemId=" + problemId + ", revisionId=" + revisionId
                     + ", language=" + language + ", codeBytes=" + codeBytes + ", pairEpoch=" + pairEpoch
-                    + ", code=redacted]";
+                    + ", version=" + version + ", code=redacted]";
         }
     }
 
@@ -155,7 +155,7 @@ class JudgeBridgeApi {
                     "La revisión no coincide con la huella preparada.");
         }
         var payload = new ClaimResponse(intent.id(), intent.problemId(), intent.revisionId(),
-                intent.language(), code, codeBytes.length, codeSha256, session.judgeEpoch());
+                intent.language(), code, codeBytes.length, codeSha256, session.judgeEpoch(), intent.version());
         byte[] serialized = encodeBytes(payload);
         if (serialized.length > MAX_CLAIM_RESPONSE_BYTES) {
             throw new Api(413, "tamano", "La respuesta supera el tamaño permitido.");
@@ -184,6 +184,7 @@ class JudgeBridgeApi {
                                 HttpServletRequest httpRequest) {
         var session = requireSession(httpRequest);
         security.consumeNonce(session, request.nonce());
+        security.requireMatchingWorkspace(session);
         security.revokeIfCurrent(session.pairId());
         return ResponseEntity.noContent().build();
     }

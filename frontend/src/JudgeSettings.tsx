@@ -24,18 +24,25 @@ export function JudgeSettings({ workspace, judge, reloadServices, loading }: {
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ text: string; error?: boolean } | null>(null);
 
-  useEffect(() => {
-    if (!profile.value) return;
-    setAccountInput(profile.value.accountId ?? '');
-    setLookupInput(profile.value.lookupEnabled);
-  }, [profile.value?.accountId, profile.value?.lookupEnabled]);
+  const allowedExtensionIds = bridge.value && !Array.isArray(bridge.value) && Array.isArray(bridge.value.allowedExtensionIds)
+    ? bridge.value.allowedExtensionIds
+    : [];
+  const allowedExtensionIdsKey = allowedExtensionIds.join(',');
+  const profileValid = !!profile.value && !Array.isArray(profile.value);
+  const bridgeValid = !!bridge.value && !Array.isArray(bridge.value);
 
   useEffect(() => {
-    if (!bridge.value) return;
-    if (!extensionInput && bridge.value.allowedExtensionIds.length === 1) {
-      setExtensionInput(bridge.value.allowedExtensionIds[0]);
+    if (!profileValid || !profile.value) return;
+    setAccountInput(profile.value.accountId ?? '');
+    setLookupInput(Boolean(profile.value.lookupEnabled));
+  }, [profileValid, profile.value?.accountId, profile.value?.lookupEnabled]);
+
+  useEffect(() => {
+    if (!bridgeValid) return;
+    if (!extensionInput && allowedExtensionIds.length === 1) {
+      setExtensionInput(allowedExtensionIds[0]);
     }
-  }, [bridge.value?.allowedExtensionIds.join(',')]);
+  }, [bridgeValid, allowedExtensionIdsKey]);
 
   useEffect(() => {
     if (!pairing) {
@@ -54,7 +61,7 @@ export function JudgeSettings({ workspace, judge, reloadServices, loading }: {
 
   const scope = judge?.pollScope ?? null;
   const serverLookupActive = !!judge?.lookup;
-  const bridgeEnabled = !!bridge.value?.enabled;
+  const bridgeEnabled = bridgeValid && !!bridge.value?.enabled;
 
   async function saveProfile(event: React.FormEvent) {
     event.preventDefault();
@@ -221,7 +228,7 @@ export function JudgeSettings({ workspace, judge, reloadServices, loading }: {
             </button>
           )}
         </div>
-        {profile.value?.configured && (
+        {profileValid && profile.value?.configured && (
           <p className="muted">
             Perfil actual: <span className="mono">#{profile.value.accountId}</span> · época {profile.value.epoch}
             {profile.value.updatedAt ? ` · actualizado ${timestamp(profile.value.updatedAt)}` : ''}.
@@ -231,7 +238,7 @@ export function JudgeSettings({ workspace, judge, reloadServices, loading }: {
 
     <h3>Extensión Algora Judge Bridge (Chrome y Brave)</h3>
     {bridge.error ? <Notice error>{bridge.error} <button className="button compact" type="button" onClick={bridge.reload}>Reintentar</button></Notice>
-      : bridge.value && <>
+      : bridgeValid && bridge.value && <>
         <div className="actions wrap">
           <Chip tone={bridge.value.paired ? 'ok' : 'neutral'}>
             {bridge.value.paired ? `Emparejada (${bridge.value.extensionId?.slice(0, 8)}…)` : 'No emparejada'}
@@ -246,9 +253,9 @@ export function JudgeSettings({ workspace, judge, reloadServices, loading }: {
               <input className="mono" maxLength={32} placeholder="abcdefghijklmnopabcdefghijklmnop"
                 value={extensionInput} onChange={event => setExtensionInput(event.target.value)}/>
             </label>
-            {bridge.value.allowedExtensionIds.length > 0 && (
+            {allowedExtensionIds.length > 0 && (
               <p className="muted">
-                IDs autorizados por el servidor: <span className="mono">{bridge.value.allowedExtensionIds.join(', ')}</span>
+                IDs autorizados por el servidor: <span className="mono">{allowedExtensionIds.join(', ')}</span>
               </p>
             )}
             <div className="actions wrap">

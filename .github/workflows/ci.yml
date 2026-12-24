@@ -51,6 +51,46 @@ jobs:
         working-directory: frontend
         run: npm audit --package-lock-only --omit=dev --audit-level=high
 
+  extension:
+    name: Extensión MV3
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Instalar dependencias y Chromium para pruebas MV3
+        run: |
+          (cd frontend && npm ci --no-audit --no-fund && ./node_modules/.bin/playwright install --with-deps chromium)
+      - name: Ejecutar pruebas unitarias, estáticas y E2E MV3 (juez simulado)
+        run: |
+          node --test extension/tests/manifest-security.test.mjs extension/tests/protocol.test.mjs extension/tests/popup-ux.test.mjs
+          node extension/tests/popup-ui.spec.mjs
+          node extension/tests/bridge-mv3.spec.mjs
+      - name: Verificar empaquetado determinista de la extensión (nativo y portátil)
+        run: |
+          tmp_out=$(mktemp -d)
+          trap 'rm -rf "$tmp_out"' EXIT
+          ./scripts/package-extension.sh --out "$tmp_out"
+          (cd "$tmp_out" && sha256sum -c SHA256SUMS)
+          python3 - "$tmp_out" <<'PY'
+          import glob, json, os, sys, zipfile
+          out = sys.argv[1]
+          for profile, port in (("native", "8741"), ("portable", "18741")):
+              matches = glob.glob(os.path.join(out, f"algora-judge-bridge-{profile}-*.zip"))
+              assert len(matches) == 1, matches
+              with zipfile.ZipFile(matches[0]) as zf:
+                  names = zf.namelist()
+                  assert not any(n.startswith("tests/") or "/tests/" in n for n in names), names
+                  manifest = json.loads(zf.read("manifest.json"))
+                  assert manifest["host_permissions"] == [f"http://127.0.0.1:{port}/*"], manifest["host_permissions"]
+          PY
+
   repository:
     name: Documentación y seguridad
     runs-on: ubuntu-24.04
@@ -62,7 +102,7 @@ jobs:
       - name: Revisar enlaces y detectar material privado versionado
         run: python3 scripts/ci/publication.py
       - name: Comprobar scripts de CI y distribución
-        run: shellcheck --severity=warning scripts/task scripts/ci/*.sh scripts/tests/*.sh scripts/*-release.sh
+        run: shellcheck --severity=warning scripts/task scripts/ci/*.sh scripts/tests/*.sh scripts/*-release.sh scripts/package-extension.sh
       - name: Verificar el flujo local con Git desechable y gh simulado
         env:
           GIT_CONFIG_GLOBAL: /dev/null
@@ -145,12 +185,12 @@ jobs:
     timeout-minutes: 5
     permissions: {}
     if: ${{ always() }}
-    needs: [backend, frontend, runner-static, integration, repository]
+    needs: [backend, frontend, extension, runner-static, integration, repository]
     steps:
       - name: Exigir éxito de todas las comprobaciones
         env:
           RESULTS: ${{ toJSON(needs) }}
         run: |
           jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<<"$RESULTS"
-          jq -e 'has("backend") and has("frontend") and has("runner-static") and has("integration")
+          jq -e 'has("backend") and has("frontend") and has("extension") and has("runner-static") and has("integration")
                  and has("repository") and all(.[]; .result == "success")' <<<"$RESULTS"

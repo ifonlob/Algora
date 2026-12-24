@@ -1,0 +1,418 @@
+// Content script aislado (document_idle, all_frames: false) para /problem/send.php.
+// Diseño clean-room: no importa módulos externos, no usa recursos web accesibles,
+// no escucha mensajes de la página y jamás ejecuta autoenvío.
+
+(() => {
+  'use strict';
+
+  const SEND_PATH = '/problem/send.php';
+  const MAX_CODE_UTF8_BYTES = 65536;
+  const CANONICAL_ID_RE = /^[1-9][0-9]{0,15}$/;
+  const RAW_QUERY_RE = /^\?id=[1-9][0-9]{0,15}$/;
+  const SHA256_RE = /^[0-9a-f]{64}$/;
+  const SAFE_ID_RE = /^[A-Za-z0-9._-]{1,128}$/;
+  const ALLOWED_LANGS = new Set(['JAVA', 'C', 'CPP']);
+  const LOOPBACK_SEND_MATCH_RE = /^(http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4})\/problem\/send\.php\*$/;
+  const CHALLENGE_SRC_RE = /recaptcha|hcaptcha|turnstile|captcha|challenge/i;
+  const CHALLENGE_TEXT_RE =
+    /\b(?:captcha|recaptcha|hcaptcha|turnstile)\b|verifica(?:r)?\s+que\s+eres\s+humano|verify\s+you\s+are\s+human/i;
+  const TEXT_LOGIN_RE =
+    /debes\s+hacer\s+login|inicia(?:r)?\s+sesi[oó]n\s+para\s+enviar|must\s+log\s*in/i;
+  const PROBLEM_HIDDEN_KEY_RE = /^(?:id|problem|problemid|problema)$/i;
+  const COMMENT_FIELD_RE = /(?:^|[^a-z])(comment|coment|comentario|note|nota|search|buscar)(?:$|[^a-z])/i;
+  const CODE_FIELD_RE = /(?:^|[^a-z])(code|codigo|source|fuente|solution|solucion|program|programa)(?:$|[^a-z])/i;
+
+  const encoder = new TextEncoder();
+
+  function getAllowedTestOrigin() {
+    try {
+      const manifest = chrome.runtime.getManifest();
+      const firstMatch = manifest.content_scripts?.[0]?.matches?.[0];
+      if (typeof firstMatch !== 'string') return null;
+      const match = LOOPBACK_SEND_MATCH_RE.exec(firstMatch);
+      return match ? match[1] : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function parseAllowedSendUrl(rawUrl) {
+    if (typeof rawUrl !== 'string' || rawUrl.includes('#') || /[\s\\\u0000-\u001f\u007f]/.test(rawUrl)) {
+      return null;
+    }
+    let parsed;
+    try {
+      parsed = new URL(rawUrl);
+    } catch {
+      return null;
+    }
+    if (parsed.username !== '' || parsed.password !== '') return null;
+    if (parsed.pathname !== SEND_PATH) return null;
+    if (!RAW_QUERY_RE.test(parsed.search)) return null;
+
+    const testOrigin = getAllowedTestOrigin();
+    if (testOrigin) {
+      if (parsed.origin !== testOrigin) return null;
+    } else {
+      if (parsed.protocol !== 'https:' || parsed.hostname !== 'aceptaelreto.com' || parsed.port !== '') {
+        return null;
+      }
+    }
+
+    const keys = Array.from(parsed.searchParams.keys());
+    if (keys.length !== 1 || keys[0] !== 'id') return null;
+    const problemId = parsed.searchParams.get('id');
+    if (!CANONICAL_ID_RE.test(problemId || '')) return null;
+    return problemId;
+  }
+
+  function isVisible(el) {
+    if (!(el instanceof Element)) return false;
+    if (el.hasAttribute('hidden')) return false;
+    const style = window.getComputedStyle(el);
+    if (style.display === 'none' || style.visibility === 'hidden') return false;
+    return true;
+  }
+
+  function detectChallenge() {
+    const iframes = document.querySelectorAll('iframe[src]');
+    for (const frame of iframes) {
+      if (CHALLENGE_SRC_RE.test(frame.getAttribute('src') || '')) {
+        return true;
+      }
+    }
+
+    const markers = document.querySelectorAll(
+      '[data-sitekey], .g-recaptcha, .h-captcha, .cf-turnstile, [id*="captcha" i], [class*="captcha" i], [data-testid*="captcha" i]',
+    );
+    for (const marker of markers) {
+      if (isVisible(marker)) return true;
+    }
+
+    const headings = document.querySelectorAll('h1, h2, [role="alert"]');
+    for (const node of headings) {
+      if (isVisible(node) && CHALLENGE_TEXT_RE.test(node.textContent || '')) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function detectLoginRequired() {
+    const passwords = document.querySelectorAll('input[type="password"]');
+    for (const field of passwords) {
+      if (isVisible(field)) return true;
+    }
+    const loginForms = document.querySelectorAll('form[action*="login" i], form[action*="signin" i]');
+    for (const form of loginForms) {
+      if (isVisible(form)) return true;
+    }
+    return false;
+  }
+
+  function detectTextLoginRequired() {
+    const nodes = document.querySelectorAll('h1, h2, h3, p, [role="alert"], .alert, .error, .warning, main');
+    for (const node of nodes) {
+      if (isVisible(node) && TEXT_LOGIN_RE.test(node.textContent || '')) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function classifyOptionLanguage(option) {
+    const value = (option.value || '').trim().toLowerCase();
+    const label = (option.textContent || '').trim().toLowerCase();
+
+    if (value === 'cpp' || value === 'c++' || value === 'cxx' || /c\+\+|\bg\+\+\b|\bcpp\b/.test(label)) {
+      return 'CPP';
+    }
+    if (value === 'java' || /\bjava\b/.test(label)) {
+      return 'JAVA';
+    }
+    if (
+      value === 'c' ||
+      label === 'c' ||
+      /\b(?:ansi|gnu|iso)\s*c\b|\bc(?:89|90|99|11|17|23)\b/.test(label) ||
+      /^c\s*\([^)]*\)$/.test(label)
+    ) {
+      return 'C';
+    }
+    return null;
+  }
+
+  function findLanguageOption(selectEl, targetLang) {
+    const matches = [];
+    for (const option of selectEl.options) {
+      if (classifyOptionLanguage(option) === targetLang) {
+        matches.push(option);
+      }
+    }
+    if (matches.length === 1) return { ok: true, option: matches[0] };
+    if (matches.length > 1) return { ok: false, reason: 'AMBIGUOUS_LANGUAGE_OPTION' };
+    return { ok: false, reason: 'LANGUAGE_OPTION_NOT_FOUND' };
+  }
+
+  function detectSelectedLanguage(selectEl) {
+    if (!selectEl) return null;
+    const selected = selectEl.options[selectEl.selectedIndex];
+    return selected ? classifyOptionLanguage(selected) : null;
+  }
+
+  function fieldTokens(el) {
+    return [
+      el.name,
+      el.id,
+      el.getAttribute('aria-label'),
+      el.getAttribute('placeholder'),
+    ].filter(Boolean).join(' ');
+  }
+
+  function hasMismatchedProblemId(form, expectedProblemId) {
+    if (!expectedProblemId) return false;
+    const hiddenInputs = form.querySelectorAll('input[type="hidden"]');
+    for (const input of hiddenInputs) {
+      const key = (input.name || input.id || '').trim();
+      if (!PROBLEM_HIDDEN_KEY_RE.test(key)) continue;
+      const val = (input.value || '').trim();
+      if (CANONICAL_ID_RE.test(val) && val !== expectedProblemId) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function hasAttachedFile(form) {
+    const fileInputs = form.querySelectorAll('input[type="file"]');
+    for (const input of fileInputs) {
+      if (input.files && input.files.length > 0) return true;
+    }
+    return false;
+  }
+
+  function selectCodeTextarea(textareas) {
+    if (textareas.length === 0) return null;
+    if (textareas.length === 1) {
+      return COMMENT_FIELD_RE.test(fieldTokens(textareas[0])) ? null : textareas[0];
+    }
+    const codeCandidates = [];
+    for (const ta of textareas) {
+      const tokens = fieldTokens(ta);
+      const isComment = COMMENT_FIELD_RE.test(tokens);
+      const isCode = CODE_FIELD_RE.test(tokens);
+      if (isCode && !isComment) {
+        codeCandidates.push(ta);
+      } else if (!isComment) {
+        return null;
+      }
+    }
+    return codeCandidates.length === 1 ? codeCandidates[0] : null;
+  }
+
+  function locateCandidateForm(expectedProblemId) {
+    const forms = Array.from(document.querySelectorAll('form')).filter((form) => isVisible(form));
+    const matches = [];
+    for (const form of forms) {
+      if (hasMismatchedProblemId(form, expectedProblemId)) continue;
+      const textareas = Array.from(form.querySelectorAll('textarea')).filter((t) => isVisible(t) && !t.disabled);
+      const selects = Array.from(form.querySelectorAll('select')).filter((s) => isVisible(s) && !s.disabled);
+      if (textareas.length < 1 || selects.length < 1) continue;
+
+      const codeTextarea = selectCodeTextarea(textareas);
+      if (!codeTextarea) continue;
+
+      const langSelects = selects.filter((s) => {
+        const opts = Array.from(s.options);
+        return opts.some((opt) => classifyOptionLanguage(opt) !== null);
+      });
+      if (langSelects.length !== 1) continue;
+
+      matches.push({ form, textarea: codeTextarea, select: langSelects[0] });
+    }
+    return matches.length === 1 ? matches[0] : null;
+  }
+
+  function classifyPage(expectedProblemId) {
+    if (detectChallenge()) {
+      return { pageState: 'CHALLENGE_DETECTED', target: null };
+    }
+    if (detectLoginRequired()) {
+      return { pageState: 'LOGIN_REQUIRED', target: null };
+    }
+    const target = locateCandidateForm(expectedProblemId);
+    if (!target) {
+      if (detectTextLoginRequired()) {
+        return { pageState: 'LOGIN_REQUIRED', target: null };
+      }
+      return { pageState: 'UNKNOWN_FORM', target: null };
+    }
+    return { pageState: 'FORM_READY', target };
+  }
+
+  async function sha256Hex(text) {
+    const digest = await crypto.subtle.digest('SHA-256', encoder.encode(text));
+    return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+  }
+
+  function setNativeValue(element, value) {
+    const proto =
+      element instanceof HTMLTextAreaElement
+        ? HTMLTextAreaElement.prototype
+        : HTMLSelectElement.prototype;
+    const descriptor = Object.getOwnPropertyDescriptor(proto, 'value');
+    if (descriptor && typeof descriptor.set === 'function') {
+      descriptor.set.call(element, value);
+    } else {
+      element.value = value;
+    }
+    element.dispatchEvent(new Event('input', { bubbles: true }));
+    element.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+
+  const problemId = parseAllowedSendUrl(window.location.href);
+  if (!problemId) {
+    return;
+  }
+
+  let navigationEpoch = 1;
+  let filledSnapshot = null;
+  let boundForm = null;
+
+  function reportPageReady() {
+    const classified = classifyPage(problemId);
+    const detectedLanguage = classified.target ? detectSelectedLanguage(classified.target.select) : null;
+    void chrome.runtime.sendMessage({
+      type: 'SEND_PAGE_READY',
+      problemId,
+      pageState: classified.pageState,
+      navigationEpoch,
+      detectedLanguage,
+    }).catch(() => {});
+  }
+
+  function bindSubmitObserver(form) {
+    if (boundForm === form) return;
+    boundForm = form;
+    form.addEventListener(
+      'submit',
+      () => {
+        if (!filledSnapshot) return;
+        let report = 'UNKNOWN';
+        const { textarea, select, expectedCode, expectedLanguage, intentId } = filledSnapshot;
+        if (hasAttachedFile(form)) {
+          report = 'CHANGED';
+        } else if (textarea && select && document.contains(textarea) && document.contains(select)) {
+          const currentLang = detectSelectedLanguage(select);
+          report =
+            textarea.value === expectedCode && currentLang === expectedLanguage
+              ? 'UNCHANGED'
+              : 'CHANGED';
+        }
+        // Solo diagnóstico: nunca prueba de autoría ni veredicto del juez.
+        void chrome.runtime.sendMessage({
+          type: 'SEND_CHANGE_REPORT',
+          problemId,
+          navigationEpoch,
+          report,
+          intentId,
+        }).catch(() => {});
+      },
+      { capture: true },
+    );
+  }
+
+  chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+    if (!sender || sender.id !== chrome.runtime.id || sender.tab !== undefined) {
+      return false;
+    }
+    if (!msg || typeof msg !== 'object' || msg.type !== 'FILL_INTENT') {
+      return false;
+    }
+
+    (async () => {
+      const allowedKeys = new Set([
+        'type',
+        'intentId',
+        'problemId',
+        'language',
+        'sourceCode',
+        'sha256',
+        'pairEpoch',
+        'navigationEpoch',
+      ]);
+      const keys = Object.keys(msg);
+      if (keys.length !== allowedKeys.size || keys.some((k) => !allowedKeys.has(k))) {
+        return { ok: false, reason: 'INVALID_FILL_KEYS' };
+      }
+      if (!SAFE_ID_RE.test(msg.intentId || '')) {
+        return { ok: false, reason: 'INVALID_INTENT_ID' };
+      }
+      if (msg.problemId !== problemId) {
+        return { ok: false, reason: 'PROBLEM_ID_MISMATCH' };
+      }
+      if (msg.navigationEpoch !== navigationEpoch) {
+        return { ok: false, reason: 'NAVIGATION_EPOCH_MISMATCH' };
+      }
+      if (!ALLOWED_LANGS.has(msg.language)) {
+        return { ok: false, reason: 'INVALID_LANGUAGE' };
+      }
+      if (typeof msg.sourceCode !== 'string' || msg.sourceCode.length === 0) {
+        return { ok: false, reason: 'EMPTY_SOURCE_CODE' };
+      }
+      if (encoder.encode(msg.sourceCode).byteLength > MAX_CODE_UTF8_BYTES) {
+        return { ok: false, reason: 'SOURCE_CODE_TOO_LARGE' };
+      }
+      if (!SHA256_RE.test(msg.sha256 || '')) {
+        return { ok: false, reason: 'INVALID_SHA256' };
+      }
+      const computed = await sha256Hex(msg.sourceCode);
+      if (computed !== msg.sha256) {
+        return { ok: false, reason: 'DIGEST_MISMATCH' };
+      }
+
+      const classified = classifyPage(problemId);
+      if (classified.pageState !== 'FORM_READY' || !classified.target) {
+        return { ok: false, reason: classified.pageState };
+      }
+
+      const { form, textarea, select } = classified.target;
+      if (hasAttachedFile(form)) {
+        return { ok: false, reason: 'FILE_INPUT_OCCUPIED' };
+      }
+      const langResult = findLanguageOption(select, msg.language);
+      if (!langResult.ok) {
+        return { ok: false, reason: langResult.reason };
+      }
+
+      // Rellenar exclusivamente textarea de código y select de lenguaje.
+      // Nunca tocar campos ocultos, CSRF, contraseñas ni comentarios; nunca autoenviar.
+      setNativeValue(select, langResult.option.value);
+      setNativeValue(textarea, msg.sourceCode);
+
+      filledSnapshot = {
+        intentId: msg.intentId,
+        textarea,
+        select,
+        expectedCode: msg.sourceCode,
+        expectedLanguage: msg.language,
+      };
+      bindSubmitObserver(form);
+
+      return { ok: true, filled: true, problemId, language: msg.language };
+    })()
+      .then((res) => sendResponse(res))
+      .catch(() => sendResponse({ ok: false, reason: 'FILL_ERROR' }));
+
+    return true;
+  });
+
+  window.addEventListener('pageshow', (event) => {
+    if (event.persisted) {
+      navigationEpoch += 1;
+      filledSnapshot = null;
+      reportPageReady();
+    }
+  });
+
+  reportPageReady();
+})();

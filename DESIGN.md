@@ -262,6 +262,8 @@ Usar bloques de código legibles, fórmulas accesibles y explicaciones progresiv
 
 En Ajustes → Tutor y privacidad, mostrar destino y duración antes de guardar una clave en un campo enmascarado. Distinguir el proveedor temporal del de arranque, separar el guardado del permiso de envío y mostrar el resultado de cada acción. En el cuaderno, un cambio de proveedor requiere confirmar el nuevo destino.
 
+En Ajustes → Juez oficial (¡Acepta el reto!), distinguir el modo manual `D+` (siempre disponible), el estado del puente local MV3 (emparejamiento con código efímero de 90 s, guía de instalación Chrome/Brave y desvinculación) y la consulta WS de solo lectura (bloqueada hasta G1). Si existe una parada persistente `403`/`429`, mostrar el estado y el motivo sin ofrecer botón de evasión. En el cuaderno, mantener separados el resultado local, el resultado consultado («código sin confirmar») y la confirmación humana declarada (`attested: true`), advirtiendo si el formulario cambió antes de enviar y enlazando a `submission.php?id=...` para inspeccionar detalles privados como `CE`.
+
 ## 17. Progreso y aprendizaje
 
 Priorizar respuestas accionables: qué he practicado, qué evidencia tengo de dominio, qué debo reforzar y qué reto conviene hacer después.

@@ -1,0 +1,1000 @@
+import {
+  CONTENT_ACTIONS,
+  MAX_BRIDGE_BODY_BYTES,
+  POPUP_ACTIONS,
+  isAllowedBridgeOrigin,
+  isCanonicalRemoteId,
+  isNonNegativeInt,
+  isPlainObject,
+  isSafeId,
+  isValidLanguage,
+  isValidLoopbackOrigin,
+  isValidSha256Hex,
+  isValidSourceCode,
+  sha256Hex,
+  utf8ByteLength,
+  validateContentMessage,
+  validatePopupMessage,
+  validateSender,
+  validateSwToContentMessage,
+} from './protocol.js';
+
+const PAIRING_KEY = 'session:pairing';
+const PENDING_KEY = 'session:pending';
+const TAB_KEY_PREFIX = 'session:tab:';
+
+const BRIDGE_HEADER_NAME = 'X-RetoLab-Bridge';
+const BRIDGE_HEADER_VALUE = '1';
+
+const MAX_CLAIM_RESPONSE_BYTES = 512 * 1024;
+const MAX_DEFAULT_RESPONSE_BYTES = 16 * 1024;
+const SAFE_ERROR_CODE_RE = /^[A-Za-z0-9_.:-]{1,64}$/;
+
+const HOST_PERM_LOOPBACK_RE = /^(http:\/\/127\.0\.0\.1:([1-9][0-9]{0,4}))\/\*$/;
+const PROD_SEND_MATCH = 'https://aceptaelreto.com/problem/send.php*';
+const PROD_SUB_MATCH = 'https://aceptaelreto.com/problem/submission.php*';
+const CONTENT_LOOPBACK_SEND_RE = /^(http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4})\/problem\/send\.php\*$/;
+const CONTENT_LOOPBACK_SUB_RE = /^(http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4})\/problem\/submission\.php\*$/;
+
+const keyLocks = new Map();
+let storageAccessPromise = null;
+let storageAccessReady = false;
+
+function tabStorageKey(tabId) {
+  return `${TAB_KEY_PREFIX}${tabId}`;
+}
+
+function withKeyLock(key, task) {
+  const prev = keyLocks.get(key) || Promise.resolve();
+  const current = prev.then(() => task(), () => task());
+  const cleanup = current.then(
+    () => {
+      if (keyLocks.get(key) === cleanup) {
+        keyLocks.delete(key);
+      }
+    },
+    () => {
+      if (keyLocks.get(key) === cleanup) {
+        keyLocks.delete(key);
+      }
+    },
+  );
+  keyLocks.set(key, cleanup);
+  return current;
+}
+
+function resolveRuntimeConfig() {
+  const manifest = chrome.runtime.getManifest();
+  const hostPerms = Array.isArray(manifest.host_permissions) ? manifest.host_permissions : [];
+  if (hostPerms.length !== 1) {
+    return { ok: false, reason: 'INVALID_HOST_PERMISSIONS' };
+  }
+  const hostMatch = HOST_PERM_LOOPBACK_RE.exec(hostPerms[0]);
+  if (!hostMatch || !isValidLoopbackOrigin(hostMatch[1])) {
+    return { ok: false, reason: 'INVALID_BRIDGE_ORIGIN' };
+  }
+  const bridgeOrigin = hostMatch[1];
+
+  let allowedJudgeOrigin = undefined;
+  const scripts = Array.isArray(manifest.content_scripts) ? manifest.content_scripts : [];
+  if (scripts.length !== 2) {
+    return { ok: false, reason: 'INVALID_CONTENT_SCRIPTS' };
+  }
+  const sendMatches = scripts[0]?.matches;
+  const subMatches = scripts[1]?.matches;
+  if (
+    !Array.isArray(sendMatches) ||
+    sendMatches.length !== 1 ||
+    !Array.isArray(subMatches) ||
+    subMatches.length !== 1
+  ) {
+    return { ok: false, reason: 'INVALID_CONTENT_SCRIPT_MATCHES' };
+  }
+  const sendMatchUrl = sendMatches[0];
+  const subMatchUrl = subMatches[0];
+  if (typeof sendMatchUrl !== 'string' || typeof subMatchUrl !== 'string') {
+    return { ok: false, reason: 'INVALID_CONTENT_SCRIPT_MATCHES' };
+  }
+
+  const isProdMatches = sendMatchUrl === PROD_SEND_MATCH && subMatchUrl === PROD_SUB_MATCH;
+  if (!isProdMatches) {
+    const sendLoop = CONTENT_LOOPBACK_SEND_RE.exec(sendMatchUrl);
+    const subLoop = CONTENT_LOOPBACK_SUB_RE.exec(subMatchUrl);
+    if (
+      !sendLoop ||
+      !subLoop ||
+      sendLoop[1] !== subLoop[1] ||
+      !isValidLoopbackOrigin(sendLoop[1])
+    ) {
+      return { ok: false, reason: 'INVALID_JUDGE_ORIGIN' };
+    }
+    allowedJudgeOrigin = sendLoop[1];
+  }
+
+  if (allowedJudgeOrigin === undefined && !isAllowedBridgeOrigin(bridgeOrigin)) {
+    return { ok: false, reason: 'UNAPPROVED_BRIDGE_ORIGIN' };
+  }
+
+  return {
+    ok: true,
+    bridgeOrigin,
+    allowedJudgeOrigin,
+    extensionId: chrome.runtime.id,
+    popupUrl: chrome.runtime.getURL('popup.html'),
+  };
+}
+
+async function applyTrustedContexts() {
+  if (
+    typeof chrome.storage?.session?.setAccessLevel !== 'function' ||
+    typeof chrome.storage?.local?.setAccessLevel !== 'function'
+  ) {
+    throw new Error('STORAGE_ACCESS_LEVEL_UNAVAILABLE');
+  }
+  await Promise.all([
+    chrome.storage.session.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' }),
+    chrome.storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' }),
+  ]);
+  storageAccessReady = true;
+}
+
+function ensureTrustedContexts() {
+  if (storageAccessReady) {
+    return Promise.resolve(true);
+  }
+  if (!storageAccessPromise) {
+    storageAccessPromise = applyTrustedContexts()
+      .then(() => true)
+      .catch(() => {
+        storageAccessReady = false;
+        storageAccessPromise = null;
+        return false;
+      });
+  }
+  return storageAccessPromise;
+}
+
+// Fail-closed desde el arranque y ante instalación/inicio del navegador.
+void ensureTrustedContexts();
+chrome.runtime.onInstalled.addListener(() => {
+  storageAccessReady = false;
+  storageAccessPromise = null;
+  void ensureTrustedContexts();
+});
+chrome.runtime.onStartup.addListener(() => {
+  storageAccessReady = false;
+  storageAccessPromise = null;
+  void ensureTrustedContexts();
+});
+chrome.tabs.onRemoved.addListener((tabId) => {
+  if (!isNonNegativeInt(tabId)) return;
+  void (async () => {
+    const ready = await ensureTrustedContexts();
+    if (!ready) return;
+    await withKeyLock(tabStorageKey(tabId), async () => {
+      await chrome.storage.session.remove(tabStorageKey(tabId));
+    });
+  })();
+});
+
+async function clearSessionState() {
+  return withKeyLock(PAIRING_KEY, async () => {
+    await chrome.storage.session.clear();
+  });
+}
+
+async function readPairing() {
+  const data = await chrome.storage.session.get(PAIRING_KEY);
+  const pairing = data[PAIRING_KEY];
+  if (!isPlainObject(pairing)) return null;
+  if (typeof pairing.bearerToken !== 'string' || pairing.bearerToken.length === 0) {
+    return null;
+  }
+  if (!isNonNegativeInt(pairing.pairEpoch)) return null;
+  if (typeof pairing.bridgeOrigin !== 'string' || !isValidLoopbackOrigin(pairing.bridgeOrigin)) {
+    return null;
+  }
+  if (typeof pairing.expiresAt === 'string') {
+    const expMs = Date.parse(pairing.expiresAt);
+    if (!Number.isFinite(expMs) || expMs <= Date.now()) {
+      await clearSessionState();
+      return null;
+    }
+  }
+  return pairing;
+}
+
+async function readMatchingPairing(config) {
+  const pairing = await readPairing();
+  if (!pairing) {
+    return { ok: false, error: 'NOT_PAIRED', pairing: null };
+  }
+  if (pairing.bridgeOrigin !== config.bridgeOrigin) {
+    await clearSessionState();
+    return { ok: false, error: 'BRIDGE_ORIGIN_MISMATCH', pairing: null };
+  }
+  return { ok: true, pairing };
+}
+
+async function readPending() {
+  const data = await chrome.storage.session.get(PENDING_KEY);
+  const pending = data[PENDING_KEY];
+  return isPlainObject(pending) ? pending : null;
+}
+
+async function readTabState(tabId) {
+  const key = tabStorageKey(tabId);
+  const data = await chrome.storage.session.get(key);
+  const state = data[key];
+  return isPlainObject(state) ? state : null;
+}
+
+async function writeTabState(tabId, value) {
+  const key = tabStorageKey(tabId);
+  await chrome.storage.session.set({ [key]: value });
+}
+
+function generateNonce() {
+  const bytes = new Uint8Array(24);
+  crypto.getRandomValues(bytes);
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 1) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function normalizeCanonicalProblemId(raw) {
+  if (typeof raw === 'number' && Number.isSafeInteger(raw) && raw > 0) {
+    const asStr = String(raw);
+    return isCanonicalRemoteId(asStr) ? asStr : null;
+  }
+  return isCanonicalRemoteId(raw) ? raw : null;
+}
+
+function buildObservedEventId(intentId, remoteId, navigationEpoch) {
+  const base = `${intentId}:${remoteId}:${navigationEpoch}`;
+  const cleaned = base.replace(/[^A-Za-z0-9._:-]/g, '_');
+  return cleaned.slice(0, 80);
+}
+
+function sanitizeErrorCode(rawError) {
+  if (typeof rawError !== 'string') return 'BRIDGE_ERROR';
+  const trimmed = rawError.trim().slice(0, 64);
+  return SAFE_ERROR_CODE_RE.test(trimmed) ? trimmed : 'BRIDGE_ERROR';
+}
+
+async function readBoundedText(response, maxBytes) {
+  const contentLengthHeader = response.headers?.get('content-length');
+  if (contentLengthHeader !== null && contentLengthHeader !== undefined) {
+    const declared = Number(contentLengthHeader);
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      return { ok: false, error: 'RESPONSE_TOO_LARGE' };
+    }
+  }
+
+  if (response.body && typeof response.body.getReader === 'function') {
+    const reader = response.body.getReader();
+    const chunks = [];
+    let total = 0;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        return { ok: false, error: 'RESPONSE_TOO_LARGE' };
+      }
+      chunks.push(value);
+    }
+    const merged = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) {
+      merged.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return { ok: true, text: new TextDecoder().decode(merged) };
+  }
+
+  const text = await response.text();
+  if (utf8ByteLength(text) > maxBytes) {
+    return { ok: false, error: 'RESPONSE_TOO_LARGE' };
+  }
+  return { ok: true, text };
+}
+
+const BRIDGE_TIMEOUT_MS = 10000;
+const SESSION_INVALIDATING_409_CODES = new Set([
+  'espacio_cambiado',
+  'perfil_cambiado',
+  'nonce_repetido',
+]);
+
+async function callBridge({
+  bridgeOrigin,
+  path,
+  body,
+  bearerToken,
+  maxResponseBytes = MAX_DEFAULT_RESPONSE_BYTES,
+}) {
+  const serialized = JSON.stringify(body ?? {});
+  if (utf8ByteLength(serialized) > MAX_BRIDGE_BODY_BYTES) {
+    return { ok: false, status: 0, error: 'REQUEST_BODY_TOO_LARGE' };
+  }
+
+  const headers = {
+    [BRIDGE_HEADER_NAME]: BRIDGE_HEADER_VALUE,
+    'Content-Type': 'application/json',
+  };
+  if (bearerToken) {
+    headers.Authorization = `Bearer ${bearerToken}`;
+  }
+
+  let response;
+  try {
+    response = await fetch(`${bridgeOrigin}${path}`, {
+      method: 'POST',
+      headers,
+      body: serialized,
+      credentials: 'omit',
+      redirect: 'error',
+      cache: 'no-store',
+      signal: AbortSignal.timeout(BRIDGE_TIMEOUT_MS),
+    });
+  } catch (err) {
+    if (err && (err.name === 'TimeoutError' || err.name === 'AbortError')) {
+      return { ok: false, status: 0, error: 'BRIDGE_TIMEOUT' };
+    }
+    return { ok: false, status: 0, error: 'BRIDGE_UNREACHABLE' };
+  }
+
+  if (response.status === 401 || response.status === 403) {
+    await clearSessionState();
+    return {
+      ok: false,
+      status: response.status,
+      error: 'SESSION_CLEARED',
+    };
+  }
+
+  if (response.status === 204) {
+    return { ok: true, status: 204, data: null };
+  }
+
+  const bounded = await readBoundedText(response, maxResponseBytes);
+  if (!bounded.ok) {
+    return { ok: false, status: response.status, error: bounded.error };
+  }
+
+  let data = null;
+  try {
+    data = JSON.parse(bounded.text);
+  } catch {
+    if (response.status === 409) {
+      await clearSessionState();
+      return { ok: false, status: 409, error: 'SESSION_CLEARED' };
+    }
+    return { ok: false, status: response.status, error: 'INVALID_BRIDGE_RESPONSE' };
+  }
+
+  if (response.status === 409) {
+    const rawCode = typeof data?.code === 'string' ? data.code : data?.error;
+    const sanitized = sanitizeErrorCode(rawCode);
+    if (SESSION_INVALIDATING_409_CODES.has(rawCode) || rawCode === undefined) {
+      await clearSessionState();
+      return {
+        ok: false,
+        status: 409,
+        error: 'SESSION_CLEARED',
+      };
+    }
+    return {
+      ok: false,
+      status: 409,
+      error: sanitized,
+    };
+  }
+
+  if (!response.ok) {
+    const rawCode = typeof data?.code === 'string' ? data.code : data?.error;
+    return {
+      ok: false,
+      status: response.status,
+      error: sanitizeErrorCode(rawCode),
+    };
+  }
+
+  return { ok: true, status: response.status, data };
+}
+
+function summarizePending(rawIntent) {
+  if (rawIntent === null || rawIntent === undefined) return null;
+  if (!isPlainObject(rawIntent)) return null;
+  const intentId = isSafeId(rawIntent.id) ? rawIntent.id : null;
+  const problemId = normalizeCanonicalProblemId(rawIntent.problemId);
+  const version =
+    typeof rawIntent.version === 'number' && Number.isSafeInteger(rawIntent.version) && rawIntent.version >= 1
+      ? rawIntent.version
+      : null;
+  if (
+    !intentId ||
+    !problemId ||
+    !version ||
+    !isValidLanguage(rawIntent.language)
+  ) {
+    return null;
+  }
+  const summary = {
+    intentId,
+    problemId,
+    language: rawIntent.language,
+    version,
+  };
+  if (typeof rawIntent.codeSha256 === 'string' && isValidSha256Hex(rawIntent.codeSha256)) {
+    summary.codeSha256 = rawIntent.codeSha256;
+  }
+  if (typeof rawIntent.expiresAt === 'string' && Number.isFinite(Date.parse(rawIntent.expiresAt))) {
+    summary.expiresAt = rawIntent.expiresAt;
+  }
+  return summary;
+}
+
+function buildPublicTabSummary(tabState) {
+  if (!tabState) return null;
+  return {
+    tabId: tabState.tabId,
+    problemId: tabState.problemId ?? null,
+    pageState: tabState.pageState ?? null,
+    state: tabState.state ?? null,
+    expectedLanguage: tabState.expectedLanguage ?? null,
+    intentId: tabState.intentId ?? null,
+    changeReport: tabState.changeReport ?? null,
+    remoteId: tabState.remoteId ?? null,
+    detectedLanguage: tabState.detectedLanguage ?? null,
+    observedError: tabState.observedError ?? null,
+  };
+}
+
+async function handleStatus(config, msg) {
+  const pairCheck = await readMatchingPairing(config);
+  const pairing = pairCheck.ok ? pairCheck.pairing : null;
+  const pending = pairing ? await readPending() : null;
+  const tabState = msg.tabId !== undefined ? await readTabState(msg.tabId) : null;
+
+  return {
+    ok: true,
+    bridgeOrigin: config.bridgeOrigin,
+    paired: Boolean(pairing),
+    pairEpoch: pairing?.pairEpoch ?? null,
+    expiresAt: pairing?.expiresAt ?? null,
+    pendingIntent: pending,
+    activeTab: buildPublicTabSummary(tabState),
+  };
+}
+
+async function handlePair(config, msg) {
+  return withKeyLock(PAIRING_KEY, async () => {
+    const result = await callBridge({
+      bridgeOrigin: config.bridgeOrigin,
+      path: '/api/v1/judge-bridge/pair/complete',
+      body: { code: msg.pairingCode },
+    });
+    if (!result.ok) {
+      return result;
+    }
+
+    const { token, pairEpoch, expiresAt } = result.data || {};
+    if (
+      typeof token !== 'string' ||
+      token.length === 0 ||
+      !isNonNegativeInt(pairEpoch) ||
+      typeof expiresAt !== 'string' ||
+      !Number.isFinite(Date.parse(expiresAt)) ||
+      Date.parse(expiresAt) <= Date.now()
+    ) {
+      await chrome.storage.session.clear();
+      return { ok: false, error: 'INVALID_PAIR_PAYLOAD' };
+    }
+
+    // Limpiar cualquier correlación previa (session:tab:*, session:pending, session:pairing) antes de guardar.
+    await chrome.storage.session.clear();
+
+    const pairing = {
+      bearerToken: token,
+      pairEpoch,
+      bridgeOrigin: config.bridgeOrigin,
+      expiresAt,
+      pairedAt: new Date().toISOString(),
+    };
+    await chrome.storage.session.set({ [PAIRING_KEY]: pairing });
+
+    return {
+      ok: true,
+      bridgeOrigin: config.bridgeOrigin,
+      paired: true,
+      pairEpoch,
+      expiresAt,
+    };
+  });
+}
+
+async function handleUnlink(config) {
+  return withKeyLock(PAIRING_KEY, async () => {
+    const { pairing } = await readMatchingPairing(config);
+    if (pairing) {
+      await callBridge({
+        bridgeOrigin: config.bridgeOrigin,
+        path: '/api/v1/judge-bridge/unlink',
+        body: { nonce: generateNonce() },
+        bearerToken: pairing.bearerToken,
+      });
+    }
+    await chrome.storage.session.clear();
+    return { ok: true, paired: false, bridgeOrigin: config.bridgeOrigin };
+  });
+}
+
+async function handleFetchPending(config) {
+  const pairCheck = await readMatchingPairing(config);
+  if (!pairCheck.ok) {
+    return { ok: false, error: pairCheck.error };
+  }
+  const { pairing } = pairCheck;
+
+  const result = await callBridge({
+    bridgeOrigin: config.bridgeOrigin,
+    path: '/api/v1/judge-bridge/pending',
+    body: { nonce: generateNonce() },
+    bearerToken: pairing.bearerToken,
+  });
+  if (!result.ok) {
+    return result;
+  }
+
+  const summary = summarizePending(result.data);
+  await withKeyLock(PENDING_KEY, async () => {
+    if (summary) {
+      await chrome.storage.session.set({ [PENDING_KEY]: summary });
+    } else {
+      await chrome.storage.session.remove(PENDING_KEY);
+    }
+  });
+
+  return { ok: true, pendingIntent: summary };
+}
+
+async function handleDeliverIntent(config, msg) {
+  const pairCheck = await readMatchingPairing(config);
+  if (!pairCheck.ok) {
+    return { ok: false, error: pairCheck.error };
+  }
+  const { pairing } = pairCheck;
+
+  return withKeyLock(tabStorageKey(msg.tabId), async () => {
+    const tabState = await readTabState(msg.tabId);
+    if (!tabState || tabState.pageState !== 'FORM_READY') {
+      return { ok: false, error: 'TAB_NOT_FORM_READY' };
+    }
+    if (typeof tabState.documentId !== 'string' || tabState.documentId.length === 0) {
+      return { ok: false, error: 'MISSING_DOCUMENT_ID' };
+    }
+    if (tabState.state === 'CLAIMING' || tabState.state === 'DELIVERED' || tabState.state === 'CLAIM_LOST') {
+      return { ok: false, error: 'INTENT_ALREADY_HANDLED_FOR_TAB' };
+    }
+
+    const expectedDocumentId = tabState.documentId;
+    const expectedNavEpoch = tabState.navigationEpoch;
+    const expectedProblemId = tabState.problemId;
+
+    // H-02: validar el intento pendiente antes de reclamarlo.
+    const pending = await readPending();
+    if (
+      !pending ||
+      pending.intentId !== msg.intentId ||
+      pending.problemId !== expectedProblemId
+    ) {
+      return { ok: false, error: 'PENDING_INTENT_MISMATCH' };
+    }
+
+    // Registrar bloqueo antes del único claim para impedir reintentos duplicados.
+    await writeTabState(msg.tabId, {
+      ...tabState,
+      pairEpoch: pairing.pairEpoch,
+      intentId: msg.intentId,
+      state: 'CLAIMING',
+      updatedAt: new Date().toISOString(),
+    });
+
+    const claimResult = await callBridge({
+      bridgeOrigin: config.bridgeOrigin,
+      path: `/api/v1/judge-bridge/intents/${encodeURIComponent(msg.intentId)}/claim`,
+      body: { nonce: generateNonce(), version: pending.version },
+      bearerToken: pairing.bearerToken,
+      maxResponseBytes: MAX_CLAIM_RESPONSE_BYTES,
+    });
+
+    if (!claimResult.ok) {
+      if (claimResult.error !== 'SESSION_CLEARED') {
+        const isAmbiguous =
+          claimResult.status === 0 ||
+          claimResult.status >= 500 ||
+          claimResult.error === 'INVALID_BRIDGE_RESPONSE' ||
+          claimResult.error === 'RESPONSE_TOO_LARGE';
+        await writeTabState(msg.tabId, {
+          ...tabState,
+          intentId: isAmbiguous ? msg.intentId : null,
+          state: isAmbiguous ? 'CLAIM_LOST' : 'CLAIM_FAILED',
+          updatedAt: new Date().toISOString(),
+        });
+        if (isAmbiguous) {
+          await withKeyLock(PENDING_KEY, async () => {
+            await chrome.storage.session.remove(PENDING_KEY);
+          });
+        }
+      }
+      return claimResult;
+    }
+
+    const claimed = claimResult.data;
+    const claimedProblemId = normalizeCanonicalProblemId(claimed?.problemId);
+    const hasValidClaimedEpoch =
+      isNonNegativeInt(claimed?.pairEpoch) && claimed.pairEpoch === pairing.pairEpoch;
+    const hasValidClaimedVersion =
+      typeof claimed?.version === 'number' &&
+      Number.isSafeInteger(claimed.version) &&
+      claimed.version >= 1;
+    const hasValidCodeBytes =
+      typeof claimed?.code === 'string' &&
+      isNonNegativeInt(claimed.codeBytes) &&
+      utf8ByteLength(claimed.code) === claimed.codeBytes;
+    if (
+      !isPlainObject(claimed) ||
+      !hasValidClaimedEpoch ||
+      !hasValidClaimedVersion ||
+      claimed.id !== msg.intentId ||
+      !claimedProblemId ||
+      claimedProblemId !== expectedProblemId ||
+      !isValidLanguage(claimed.language) ||
+      !isValidSourceCode(claimed.code) ||
+      !hasValidCodeBytes ||
+      !isValidSha256Hex(claimed.codeSha256)
+    ) {
+      await writeTabState(msg.tabId, {
+        ...tabState,
+        intentId: msg.intentId,
+        state: 'CLAIM_LOST',
+        updatedAt: new Date().toISOString(),
+      });
+      await withKeyLock(PENDING_KEY, async () => {
+        await chrome.storage.session.remove(PENDING_KEY);
+      });
+      return {
+        ok: false,
+        error: hasValidClaimedEpoch ? 'INVALID_CLAIMED_INTENT' : 'PAIR_EPOCH_MISMATCH',
+      };
+    }
+
+    const computedDigest = await sha256Hex(claimed.code);
+    if (computedDigest !== claimed.codeSha256) {
+      await writeTabState(msg.tabId, {
+        ...tabState,
+        intentId: msg.intentId,
+        state: 'CLAIM_LOST',
+        updatedAt: new Date().toISOString(),
+      });
+      await withKeyLock(PENDING_KEY, async () => {
+        await chrome.storage.session.remove(PENDING_KEY);
+      });
+      return { ok: false, error: 'DIGEST_MISMATCH' };
+    }
+
+    // Revalidar que la pestaña/documento siguen activos tras el claim; no reintentar nunca.
+    const latestTabState = await readTabState(msg.tabId);
+    if (
+      !latestTabState ||
+      latestTabState.documentId !== expectedDocumentId ||
+      latestTabState.navigationEpoch !== expectedNavEpoch ||
+      latestTabState.pageState !== 'FORM_READY'
+    ) {
+      await writeTabState(msg.tabId, {
+        ...(latestTabState || tabState),
+        intentId: msg.intentId,
+        state: 'CLAIM_LOST',
+        updatedAt: new Date().toISOString(),
+      });
+      await withKeyLock(PENDING_KEY, async () => {
+        await chrome.storage.session.remove(PENDING_KEY);
+      });
+      return { ok: false, error: 'DOCUMENT_CHANGED_AFTER_CLAIM' };
+    }
+
+    const deliveredCorrelation = {
+      pairEpoch: pairing.pairEpoch,
+      intentId: claimed.id,
+      intentVersion: claimed.version,
+      tabId: msg.tabId,
+      documentId: expectedDocumentId,
+      navigationEpoch: expectedNavEpoch,
+      problemId: claimedProblemId,
+      expectedLanguage: claimed.language,
+      pageState: 'FORM_READY',
+      state: 'DELIVERED',
+      detectedLanguage: tabState.detectedLanguage ?? null,
+      changeReport: null,
+      submitObservedAt: null,
+      observedError: null,
+      remoteId: null,
+      updatedAt: new Date().toISOString(),
+    };
+
+    // Persistir correlación ANTES de entregar código al content script.
+    await writeTabState(msg.tabId, deliveredCorrelation);
+    await withKeyLock(PENDING_KEY, async () => {
+      await chrome.storage.session.remove(PENDING_KEY);
+    });
+
+    const fillPayload = {
+      type: 'FILL_INTENT',
+      intentId: claimed.id,
+      problemId: claimedProblemId,
+      language: claimed.language,
+      sourceCode: claimed.code,
+      sha256: claimed.codeSha256,
+      pairEpoch: pairing.pairEpoch,
+      navigationEpoch: expectedNavEpoch,
+    };
+    const payloadCheck = validateSwToContentMessage(fillPayload);
+    if (!payloadCheck.ok) {
+      await writeTabState(msg.tabId, { ...deliveredCorrelation, state: 'CLAIM_LOST' });
+      return { ok: false, error: payloadCheck.reason };
+    }
+
+    let tabResponse;
+    try {
+      tabResponse = await chrome.tabs.sendMessage(msg.tabId, fillPayload, {
+        frameId: 0,
+        documentId: expectedDocumentId,
+      });
+    } catch {
+      await writeTabState(msg.tabId, {
+        ...deliveredCorrelation,
+        state: 'CLAIM_LOST',
+        updatedAt: new Date().toISOString(),
+      });
+      return { ok: false, error: 'DELIVERY_FAILED_CLAIM_NOT_RETRIED' };
+    }
+
+    if (!tabResponse?.ok) {
+      await writeTabState(msg.tabId, {
+        ...deliveredCorrelation,
+        state: 'CLAIM_LOST',
+        updatedAt: new Date().toISOString(),
+      });
+      return {
+        ok: false,
+        error: typeof tabResponse?.reason === 'string' ? tabResponse.reason : 'FILL_REJECTED',
+      };
+    }
+
+    return {
+      ok: true,
+      delivered: true,
+      intentId: claimed.id,
+      problemId: claimedProblemId,
+      language: claimed.language,
+      tabId: msg.tabId,
+    };
+  });
+}
+
+async function handleSendPageReady(senderInfo, msg) {
+  if (senderInfo.parsedUrl.remoteId !== msg.problemId) {
+    return { ok: false, error: 'PROBLEM_ID_URL_MISMATCH' };
+  }
+
+  return withKeyLock(tabStorageKey(senderInfo.tabId), async () => {
+    const pairing = await readPairing();
+    const record = {
+      pairEpoch: pairing?.pairEpoch ?? null,
+      intentId: null,
+      tabId: senderInfo.tabId,
+      documentId: senderInfo.documentId,
+      navigationEpoch: msg.navigationEpoch,
+      problemId: msg.problemId,
+      expectedLanguage: null,
+      pageState: msg.pageState,
+      state: msg.pageState,
+      detectedLanguage: msg.detectedLanguage ?? null,
+      changeReport: null,
+      remoteId: null,
+      updatedAt: new Date().toISOString(),
+    };
+    await writeTabState(senderInfo.tabId, record);
+    return { ok: true, pageState: msg.pageState };
+  });
+}
+
+async function handleSendChangeReport(senderInfo, msg) {
+  if (senderInfo.parsedUrl.remoteId !== msg.problemId) {
+    return { ok: false, error: 'PROBLEM_ID_URL_MISMATCH' };
+  }
+
+  return withKeyLock(tabStorageKey(senderInfo.tabId), async () => {
+    const existing = await readTabState(senderInfo.tabId);
+    if (
+      !existing ||
+      existing.documentId !== senderInfo.documentId ||
+      existing.problemId !== msg.problemId ||
+      existing.navigationEpoch !== msg.navigationEpoch ||
+      existing.state !== 'DELIVERED' ||
+      existing.intentId !== msg.intentId
+    ) {
+      return { ok: false, error: 'DOCUMENT_CORRELATION_NOT_FOUND' };
+    }
+    const updated = {
+      ...existing,
+      changeReport: msg.report,
+      submitObservedAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+    await writeTabState(senderInfo.tabId, updated);
+    return { ok: true, report: msg.report };
+  });
+}
+
+async function handleSubmissionCandidate(config, senderInfo, msg) {
+  if (senderInfo.parsedUrl.remoteId !== msg.remoteId) {
+    return { ok: false, error: 'REMOTE_ID_URL_MISMATCH' };
+  }
+
+  const pairCheck = await readMatchingPairing(config);
+  const pairing = pairCheck.ok ? pairCheck.pairing : null;
+
+  const candidateRecord = await withKeyLock(tabStorageKey(senderInfo.tabId), async () => {
+    const prev = await readTabState(senderInfo.tabId);
+    // P2-3: exigir envío humano observado (submit) antes de correlacionar y reportar /observed.
+    const isCorrelated =
+      Boolean(pairing) &&
+      Boolean(prev) &&
+      prev.pairEpoch === pairing.pairEpoch &&
+      prev.state === 'DELIVERED' &&
+      typeof prev.intentId === 'string' &&
+      prev.intentId.length > 0 &&
+      typeof prev.submitObservedAt === 'string' &&
+      prev.submitObservedAt.length > 0 &&
+      prev.changeReport !== null &&
+      prev.changeReport !== undefined;
+
+    const record = {
+      pairEpoch: pairing?.pairEpoch ?? null,
+      intentId: isCorrelated ? prev.intentId : null,
+      intentVersion: isCorrelated ? (prev.intentVersion ?? null) : null,
+      tabId: senderInfo.tabId,
+      documentId: senderInfo.documentId,
+      navigationEpoch: msg.navigationEpoch,
+      problemId: isCorrelated ? (prev.problemId ?? null) : null,
+      expectedLanguage: isCorrelated ? (prev.expectedLanguage ?? null) : null,
+      pageState: 'SUBMISSION_CANDIDATE',
+      state: 'SUBMISSION_CANDIDATE',
+      changeReport: isCorrelated ? prev.changeReport : null,
+      submitObservedAt: isCorrelated ? prev.submitObservedAt : null,
+      observedError: null,
+      remoteId: msg.remoteId,
+      updatedAt: new Date().toISOString(),
+    };
+    await writeTabState(senderInfo.tabId, record);
+    return { record, isCorrelated };
+  });
+
+  // Solo reportar /observed cuando la pestaña tiene una correlación DELIVERED real con submit observado.
+  if (pairing && candidateRecord.isCorrelated && candidateRecord.record.intentVersion) {
+    const rec = candidateRecord.record;
+    const obsResult = await callBridge({
+      bridgeOrigin: config.bridgeOrigin,
+      path: `/api/v1/judge-bridge/intents/${encodeURIComponent(rec.intentId)}/observed`,
+      body: {
+        nonce: generateNonce(),
+        eventId: buildObservedEventId(rec.intentId, msg.remoteId, msg.navigationEpoch),
+        version: rec.intentVersion,
+        remoteId: msg.remoteId,
+        change: rec.changeReport,
+        phase: 'SUBMISSION_PAGE',
+      },
+      bearerToken: pairing.bearerToken,
+    });
+    if (obsResult.ok && typeof obsResult.data?.version === 'number') {
+      await withKeyLock(tabStorageKey(senderInfo.tabId), async () => {
+        const current = await readTabState(senderInfo.tabId);
+        if (current && current.intentId === rec.intentId && current.remoteId === msg.remoteId) {
+          await writeTabState(senderInfo.tabId, {
+            ...current,
+            intentVersion: obsResult.data.version,
+            observedError: null,
+          });
+        }
+      });
+    } else if (!obsResult.ok && obsResult.error !== 'SESSION_CLEARED') {
+      await withKeyLock(tabStorageKey(senderInfo.tabId), async () => {
+        const current = await readTabState(senderInfo.tabId);
+        if (current && current.intentId === rec.intentId && current.remoteId === msg.remoteId) {
+          await writeTabState(senderInfo.tabId, {
+            ...current,
+            observedError: sanitizeErrorCode(obsResult.error),
+          });
+        }
+      });
+    }
+  }
+
+  return { ok: true, state: 'SUBMISSION_CANDIDATE', remoteId: msg.remoteId };
+}
+
+async function dispatchMessage(msg, sender) {
+  const trustedReady = await ensureTrustedContexts();
+  if (!trustedReady) {
+    return { ok: false, error: 'STORAGE_ACCESS_LEVEL_FAILED' };
+  }
+
+  const config = resolveRuntimeConfig();
+  if (!config.ok) {
+    return { ok: false, error: config.reason };
+  }
+
+  if (!isPlainObject(msg) || typeof msg.type !== 'string') {
+    return { ok: false, error: 'INVALID_MESSAGE' };
+  }
+
+  const senderCheck = validateSender({
+    sender,
+    messageType: msg.type,
+    extensionId: config.extensionId,
+    popupUrl: config.popupUrl,
+    allowedJudgeOrigin: config.allowedJudgeOrigin,
+  });
+  if (!senderCheck.ok) {
+    return { ok: false, error: senderCheck.reason };
+  }
+
+  if (POPUP_ACTIONS.includes(msg.type)) {
+    const validated = validatePopupMessage(msg);
+    if (!validated.ok) return { ok: false, error: validated.reason };
+    switch (validated.value.type) {
+      case 'STATUS':
+        return handleStatus(config, validated.value);
+      case 'PAIR':
+        return handlePair(config, validated.value);
+      case 'UNLINK':
+        return handleUnlink(config);
+      case 'FETCH_PENDING':
+        return handleFetchPending(config);
+      case 'DELIVER_INTENT':
+        return handleDeliverIntent(config, validated.value);
+      default:
+        return { ok: false, error: 'UNKNOWN_POPUP_ACTION' };
+    }
+  }
+
+  if (CONTENT_ACTIONS.includes(msg.type)) {
+    const validated = validateContentMessage(msg);
+    if (!validated.ok) return { ok: false, error: validated.reason };
+    switch (validated.value.type) {
+      case 'SEND_PAGE_READY':
+        return handleSendPageReady(senderCheck, validated.value);
+      case 'SEND_CHANGE_REPORT':
+        return handleSendChangeReport(senderCheck, validated.value);
+      case 'SUBMISSION_CANDIDATE':
+        return handleSubmissionCandidate(config, senderCheck, validated.value);
+      default:
+        return { ok: false, error: 'UNKNOWN_CONTENT_ACTION' };
+    }
+  }
+
+  return { ok: false, error: 'UNKNOWN_MESSAGE_TYPE' };
+}
+
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  dispatchMessage(msg, sender)
+    .then((result) => sendResponse(result))
+    .catch(() => sendResponse({ ok: false, error: 'INTERNAL_ERROR' }));
+  return true;
+});

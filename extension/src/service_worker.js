@@ -303,6 +303,13 @@ async function readBoundedText(response, maxBytes) {
   return { ok: true, text };
 }
 
+const BRIDGE_TIMEOUT_MS = 10000;
+const SESSION_INVALIDATING_409_CODES = new Set([
+  'espacio_cambiado',
+  'perfil_cambiado',
+  'nonce_repetido',
+]);
+
 async function callBridge({
   bridgeOrigin,
   path,
@@ -332,12 +339,16 @@ async function callBridge({
       credentials: 'omit',
       redirect: 'error',
       cache: 'no-store',
+      signal: AbortSignal.timeout(BRIDGE_TIMEOUT_MS),
     });
-  } catch {
+  } catch (err) {
+    if (err && (err.name === 'TimeoutError' || err.name === 'AbortError')) {
+      return { ok: false, status: 0, error: 'BRIDGE_TIMEOUT' };
+    }
     return { ok: false, status: 0, error: 'BRIDGE_UNREACHABLE' };
   }
 
-  if (response.status === 401 || response.status === 403 || response.status === 409) {
+  if (response.status === 401 || response.status === 403) {
     await clearSessionState();
     return {
       ok: false,
@@ -359,14 +370,37 @@ async function callBridge({
   try {
     data = JSON.parse(bounded.text);
   } catch {
+    if (response.status === 409) {
+      await clearSessionState();
+      return { ok: false, status: 409, error: 'SESSION_CLEARED' };
+    }
     return { ok: false, status: response.status, error: 'INVALID_BRIDGE_RESPONSE' };
   }
 
+  if (response.status === 409) {
+    const rawCode = typeof data?.code === 'string' ? data.code : data?.error;
+    const sanitized = sanitizeErrorCode(rawCode);
+    if (SESSION_INVALIDATING_409_CODES.has(rawCode) || rawCode === undefined) {
+      await clearSessionState();
+      return {
+        ok: false,
+        status: 409,
+        error: 'SESSION_CLEARED',
+      };
+    }
+    return {
+      ok: false,
+      status: 409,
+      error: sanitized,
+    };
+  }
+
   if (!response.ok) {
+    const rawCode = typeof data?.code === 'string' ? data.code : data?.error;
     return {
       ok: false,
       status: response.status,
-      error: sanitizeErrorCode(data?.error),
+      error: sanitizeErrorCode(rawCode),
     };
   }
 
@@ -417,11 +451,13 @@ function buildPublicTabSummary(tabState) {
     changeReport: tabState.changeReport ?? null,
     remoteId: tabState.remoteId ?? null,
     detectedLanguage: tabState.detectedLanguage ?? null,
+    observedError: tabState.observedError ?? null,
   };
 }
 
 async function handleStatus(config, msg) {
-  const pairing = await readPairing();
+  const pairCheck = await readMatchingPairing(config);
+  const pairing = pairCheck.ok ? pairCheck.pairing : null;
   const pending = pairing ? await readPending() : null;
   const tabState = msg.tabId !== undefined ? await readTabState(msg.tabId) : null;
 
@@ -483,17 +519,19 @@ async function handlePair(config, msg) {
 }
 
 async function handleUnlink(config) {
-  const { pairing } = await readMatchingPairing(config);
-  if (pairing) {
-    await callBridge({
-      bridgeOrigin: config.bridgeOrigin,
-      path: '/api/v1/judge-bridge/unlink',
-      body: { nonce: generateNonce() },
-      bearerToken: pairing.bearerToken,
-    });
-  }
-  await clearSessionState();
-  return { ok: true, paired: false, bridgeOrigin: config.bridgeOrigin };
+  return withKeyLock(PAIRING_KEY, async () => {
+    const { pairing } = await readMatchingPairing(config);
+    if (pairing) {
+      await callBridge({
+        bridgeOrigin: config.bridgeOrigin,
+        path: '/api/v1/judge-bridge/unlink',
+        body: { nonce: generateNonce() },
+        bearerToken: pairing.bearerToken,
+      });
+    }
+    await chrome.storage.session.clear();
+    return { ok: true, paired: false, bridgeOrigin: config.bridgeOrigin };
+  });
 }
 
 async function handleFetchPending(config) {
@@ -600,8 +638,11 @@ async function handleDeliverIntent(config, msg) {
     const claimed = claimResult.data;
     const claimedProblemId = normalizeCanonicalProblemId(claimed?.problemId);
     const hasValidClaimedEpoch =
-      claimed?.pairEpoch === undefined ||
-      (isNonNegativeInt(claimed.pairEpoch) && claimed.pairEpoch === pairing.pairEpoch);
+      isNonNegativeInt(claimed?.pairEpoch) && claimed.pairEpoch === pairing.pairEpoch;
+    const hasValidClaimedVersion =
+      typeof claimed?.version === 'number' &&
+      Number.isSafeInteger(claimed.version) &&
+      claimed.version >= 1;
     const hasValidCodeBytes =
       typeof claimed?.code === 'string' &&
       isNonNegativeInt(claimed.codeBytes) &&
@@ -609,6 +650,7 @@ async function handleDeliverIntent(config, msg) {
     if (
       !isPlainObject(claimed) ||
       !hasValidClaimedEpoch ||
+      !hasValidClaimedVersion ||
       claimed.id !== msg.intentId ||
       !claimedProblemId ||
       claimedProblemId !== expectedProblemId ||
@@ -669,7 +711,7 @@ async function handleDeliverIntent(config, msg) {
     const deliveredCorrelation = {
       pairEpoch: pairing.pairEpoch,
       intentId: claimed.id,
-      intentVersion: pending.version + 1,
+      intentVersion: claimed.version,
       tabId: msg.tabId,
       documentId: expectedDocumentId,
       navigationEpoch: expectedNavEpoch,
@@ -679,6 +721,8 @@ async function handleDeliverIntent(config, msg) {
       state: 'DELIVERED',
       detectedLanguage: tabState.detectedLanguage ?? null,
       changeReport: null,
+      submitObservedAt: null,
+      observedError: null,
       remoteId: null,
       updatedAt: new Date().toISOString(),
     };
@@ -790,6 +834,7 @@ async function handleSendChangeReport(senderInfo, msg) {
     const updated = {
       ...existing,
       changeReport: msg.report,
+      submitObservedAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
     };
     await writeTabState(senderInfo.tabId, updated);
@@ -807,13 +852,18 @@ async function handleSubmissionCandidate(config, senderInfo, msg) {
 
   const candidateRecord = await withKeyLock(tabStorageKey(senderInfo.tabId), async () => {
     const prev = await readTabState(senderInfo.tabId);
+    // P2-3: exigir envío humano observado (submit) antes de correlacionar y reportar /observed.
     const isCorrelated =
       Boolean(pairing) &&
       Boolean(prev) &&
       prev.pairEpoch === pairing.pairEpoch &&
       prev.state === 'DELIVERED' &&
       typeof prev.intentId === 'string' &&
-      prev.intentId.length > 0;
+      prev.intentId.length > 0 &&
+      typeof prev.submitObservedAt === 'string' &&
+      prev.submitObservedAt.length > 0 &&
+      prev.changeReport !== null &&
+      prev.changeReport !== undefined;
 
     const record = {
       pairEpoch: pairing?.pairEpoch ?? null,
@@ -826,7 +876,9 @@ async function handleSubmissionCandidate(config, senderInfo, msg) {
       expectedLanguage: isCorrelated ? (prev.expectedLanguage ?? null) : null,
       pageState: 'SUBMISSION_CANDIDATE',
       state: 'SUBMISSION_CANDIDATE',
-      changeReport: isCorrelated ? (prev.changeReport ?? null) : null,
+      changeReport: isCorrelated ? prev.changeReport : null,
+      submitObservedAt: isCorrelated ? prev.submitObservedAt : null,
+      observedError: null,
       remoteId: msg.remoteId,
       updatedAt: new Date().toISOString(),
     };
@@ -834,7 +886,7 @@ async function handleSubmissionCandidate(config, senderInfo, msg) {
     return { record, isCorrelated };
   });
 
-  // Solo reportar /observed cuando la pestaña tiene una correlación DELIVERED real.
+  // Solo reportar /observed cuando la pestaña tiene una correlación DELIVERED real con submit observado.
   if (pairing && candidateRecord.isCorrelated && candidateRecord.record.intentVersion) {
     const rec = candidateRecord.record;
     const obsResult = await callBridge({
@@ -845,7 +897,7 @@ async function handleSubmissionCandidate(config, senderInfo, msg) {
         eventId: buildObservedEventId(rec.intentId, msg.remoteId, msg.navigationEpoch),
         version: rec.intentVersion,
         remoteId: msg.remoteId,
-        change: rec.changeReport ?? 'UNKNOWN',
+        change: rec.changeReport,
         phase: 'SUBMISSION_PAGE',
       },
       bearerToken: pairing.bearerToken,
@@ -854,7 +906,21 @@ async function handleSubmissionCandidate(config, senderInfo, msg) {
       await withKeyLock(tabStorageKey(senderInfo.tabId), async () => {
         const current = await readTabState(senderInfo.tabId);
         if (current && current.intentId === rec.intentId && current.remoteId === msg.remoteId) {
-          await writeTabState(senderInfo.tabId, { ...current, intentVersion: obsResult.data.version });
+          await writeTabState(senderInfo.tabId, {
+            ...current,
+            intentVersion: obsResult.data.version,
+            observedError: null,
+          });
+        }
+      });
+    } else if (!obsResult.ok && obsResult.error !== 'SESSION_CLEARED') {
+      await withKeyLock(tabStorageKey(senderInfo.tabId), async () => {
+        const current = await readTabState(senderInfo.tabId);
+        if (current && current.intentId === rec.intentId && current.remoteId === msg.remoteId) {
+          await writeTabState(senderInfo.tabId, {
+            ...current,
+            observedError: sanitizeErrorCode(obsResult.error),
+          });
         }
       });
     }

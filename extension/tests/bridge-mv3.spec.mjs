@@ -66,7 +66,9 @@ function startMockBridge() {
     claimCountById: new Map(),
     candidates: [],
     requests: [],
+    observedEvents: new Set(),
     nextStatusOverride: null,
+    nextErrorBodyOverride: null,
   };
 
   const server = http.createServer(async (req, res) => {
@@ -93,8 +95,10 @@ function startMockBridge() {
 
     if (state.nextStatusOverride !== null) {
       const code = state.nextStatusOverride;
+      const body = state.nextErrorBodyOverride || { error: 'FORCED_STATUS' };
       state.nextStatusOverride = null;
-      return sendJson(res, code, { error: 'FORCED_STATUS' });
+      state.nextErrorBodyOverride = null;
+      return sendJson(res, code, body);
     }
 
     if (url.pathname === '/api/v1/judge-bridge/pair/complete') {
@@ -157,6 +161,7 @@ function startMockBridge() {
         codeBytes: Buffer.byteLength(intent.sourceCode, 'utf8'),
         codeSha256: sha256(intent.sourceCode),
         pairEpoch: state.pairEpoch,
+        version: intent.version,
       });
     }
 
@@ -164,6 +169,22 @@ function startMockBridge() {
     if (obsMatch) {
       const id = decodeURIComponent(obsMatch[1]);
       const intent = state.intents.get(id);
+      const eventKey = `${id}:${record.body?.eventId || ''}`;
+      if (state.observedEvents.has(eventKey)) {
+        return sendJson(res, 200, {
+          applied: false,
+          duplicateEvent: true,
+          state: record.body?.change === 'CHANGED' ? 'OBSERVED' : 'CANDIDATE',
+          version: intent ? intent.version : record.body?.version,
+          observedRemoteId: record.body?.remoteId ?? null,
+          observedChange: record.body?.change ?? 'UNKNOWN',
+          observedPhase: record.body?.phase ?? null,
+        });
+      }
+      if (intent && record.body?.version !== intent.version) {
+        return sendJson(res, 409, { code: 'reclamo_rechazado', error: 'VERSION_MISMATCH' });
+      }
+      state.observedEvents.add(eventKey);
       if (intent) intent.version += 1;
       state.candidates.push({ ...record.body, intentId: id });
       return sendJson(res, 200, {
@@ -786,10 +807,66 @@ async function runSuiteForBrowser({ name, executablePath }) {
     assert.equal(advSubmission.code, 'CODE_B_MUTATED_BY_PAGE');
     const advCandidate = bridge.state.candidates.find((c) => c.remoteId === '9007199254740994');
     assert.ok(advCandidate, 'Debe reportarse candidato adversarial');
+    assert.equal(advCandidate.change, 'UNCHANGED'); // El textarea seguía A aunque formdata mutó a B
     assert.equal('verdict' in advCandidate, false);
     assert.equal(JSON.stringify(advCandidate).includes('PROBADO'), false);
     assert.equal(JSON.stringify(advCandidate).includes('JUEZ_OFICIAL'), false);
     console.log(`[${name}] 3/5 OK: adversarial formdata mutado no afirma PROBADO ni veredicto`);
+    await tabAdv.close();
+    await waitFor(async () => (await findTabEntryByProblem(serviceWorker, '200')) === null, {
+      label: 'limpieza tabAdv tras close',
+    });
+
+    // 3b. QA-P2-2 + P2-3: editar textarea antes de enviar produce change=CHANGED; navegar sin submit NO llama /observed
+    const codeMod = 'int main() { /* ORIG_A */ return 0; }';
+    bridge.state.intents.set('intent-201', {
+      id: 'intent-201', problemId: '200', language: 'CPP', version: 1, sourceCode: codeMod,
+    });
+    const tabMod = await context.newPage();
+    await tabMod.goto(`${judge.origin}/problem/send.php?id=200`, { waitUntil: 'domcontentloaded' });
+    await waitFor(async () => (await findTabEntryByProblem(serviceWorker, '200'))?.pageState === 'FORM_READY', { label: 'tabMod ready' });
+    const entryMod = await findTabEntryByProblem(serviceWorker, '200');
+    bridge.state.pendingIntent = { id: 'intent-201', problemId: 200, language: 'CPP', state: 'PREPARED', version: 1 };
+    const popupMod = await attachPopupDriver(context, tabMod, serviceWorker, extensionId);
+    await popupMod.evaluate(async () => chrome.runtime.sendMessage({ type: 'FETCH_PENDING' }));
+    await popupMod.evaluate(async ({ intentId, tabId }) => chrome.runtime.sendMessage({
+      type: 'DELIVER_INTENT', intentId, tabId, acknowledgeDisclosure: true,
+    }), { intentId: 'intent-201', tabId: entryMod.tabId });
+    await popupMod.close();
+    await tabMod.locator('#code').fill('int main() { /* EDITED_BY_USER */ return 1; }');
+    const beforeModCount = bridge.state.candidates.length;
+    await tabMod.getByRole('button', { name: 'Enviar' }).click();
+    await waitFor(async () => bridge.state.candidates.length > beforeModCount, { label: 'candidato CHANGED recibido' });
+    const modCandidate = bridge.state.candidates[bridge.state.candidates.length - 1];
+    assert.equal(modCandidate.change, 'CHANGED', 'Editar textarea antes de enviar debe reportar CHANGED');
+    await tabMod.close();
+    await waitFor(async () => (await findTabEntryByProblem(serviceWorker, '200')) === null, {
+      label: 'limpieza tabMod tras close',
+    });
+
+    // P2-3: navegación directa desde DELIVERED a submission.php SIN submit -> 0 llamadas a /observed
+    bridge.state.intents.set('intent-202', {
+      id: 'intent-202', problemId: '200', language: 'CPP', version: 1, sourceCode: codeMod,
+    });
+    const tabNoSub = await context.newPage();
+    await tabNoSub.goto(`${judge.origin}/problem/send.php?id=200`, { waitUntil: 'domcontentloaded' });
+    await waitFor(async () => (await findTabEntryByProblem(serviceWorker, '200'))?.pageState === 'FORM_READY', { label: 'tabNoSub ready' });
+    const entryNoSub = await findTabEntryByProblem(serviceWorker, '200');
+    bridge.state.pendingIntent = { id: 'intent-202', problemId: 200, language: 'CPP', state: 'PREPARED', version: 1 };
+    const popupNoSub = await attachPopupDriver(context, tabNoSub, serviceWorker, extensionId);
+    await popupNoSub.evaluate(async () => chrome.runtime.sendMessage({ type: 'FETCH_PENDING' }));
+    await popupNoSub.evaluate(async ({ intentId, tabId }) => chrome.runtime.sendMessage({
+      type: 'DELIVER_INTENT', intentId, tabId, acknowledgeDisclosure: true,
+    }), { intentId: 'intent-202', tabId: entryNoSub.tabId });
+    await popupNoSub.close();
+    const beforeNoSub = bridge.state.candidates.length;
+    await tabNoSub.goto(`${judge.origin}/problem/submission.php?id=9007199254740998`, { waitUntil: 'domcontentloaded' });
+    await waitFor(async () => {
+      const all = await serviceWorker.evaluate(async () => chrome.storage.session.get(null));
+      return Object.values(all).some((v) => v && v.remoteId === '9007199254740998');
+    }, { label: 'candidato sin submit guardado en local' });
+    assert.equal(bridge.state.candidates.length, beforeNoSub, 'Navegar sin submit NO debe llamar /observed');
+    await tabNoSub.close();
 
     // ------------------------------------------------------------
     // 4. Fallback D+ en login, CAPTCHA y formulario desconocido
@@ -909,7 +986,15 @@ async function runSuiteForBrowser({ name, executablePath }) {
     assert.equal(rehydrated.paired, true, 'El SW reiniciado debe rehidratar el estado de pairing desde storage.session');
     assert.equal(rehydrated.pairEpoch, 1);
 
-    // 401, 403 y 409 deben limpiar storage.session inmediatamente (incluyendo re-pairing que limpia session:tab:*)
+    // P2-4: 409 reclamo_rechazado preserva pairing; 401, 403 y 409 espacio_cambiado limpian storage.session
+    bridge.state.nextStatusOverride = 409;
+    bridge.state.nextErrorBodyOverride = { code: 'reclamo_rechazado', detail: 'Intento ya reclamado' };
+    const keptResp = await popupRehyd.evaluate(async () => chrome.runtime.sendMessage({ type: 'FETCH_PENDING' }));
+    assert.equal(keptResp.ok, false);
+    assert.equal(keptResp.error, 'reclamo_rechazado');
+    const afterKept = await popupRehyd.evaluate(async () => chrome.runtime.sendMessage({ type: 'STATUS' }));
+    assert.equal(afterKept.paired, true, '409 reclamo_rechazado NO debe borrar pairing');
+
     for (const statusCode of [401, 403, 409]) {
       // Asegurar que existe un session:tab:* antes de emparejar de nuevo
       const preTabKeys = await restartedSw.evaluate(async () => {
@@ -920,6 +1005,9 @@ async function runSuiteForBrowser({ name, executablePath }) {
         assert.ok(preTabKeys.length >= 1, 'Debe haber al menos una clave session:tab:* antes de 401');
       }
       bridge.state.nextStatusOverride = statusCode;
+      if (statusCode === 409) {
+        bridge.state.nextErrorBodyOverride = { code: 'espacio_cambiado', detail: 'Sesión obsoleta' };
+      }
       const clearedResp = await popupRehyd.evaluate(async () => chrome.runtime.sendMessage({ type: 'FETCH_PENDING' }));
       assert.equal(clearedResp.ok, false);
       const afterClear = await popupRehyd.evaluate(async () => chrome.runtime.sendMessage({ type: 'STATUS' }));

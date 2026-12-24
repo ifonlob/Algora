@@ -482,7 +482,7 @@ class JudgeBridgeApiTest {
         assertThat(claimNode.path("code").asText()).isEqualTo(source1);
         assertThat(claimNode.path("codeSha256").asText()).isEqualTo(Db.hash(source1));
 
-        // segundo claim con nonce nuevo -> 409 sin código
+        // segundo claim con nonce nuevo y version antigua -> 409 sin código
         MvcResult claimAgain = mvc.perform(post("/api/v1/judge-bridge/intents/" + intent1.id() + "/claim")
                         .with(req -> { req.setLocalPort(API_PORT); return req; })
                         .header("Host", HOST).header("Origin", ORIGIN_A)
@@ -493,6 +493,18 @@ class JudgeBridgeApiTest {
                 .andExpect(status().isConflict())
                 .andReturn();
         assertThat(claimAgain.getResponse().getContentAsString()).doesNotContain("SENTINEL_ONE");
+
+        // segundo claim con nonce nuevo y version POSTERIOR al claim (mata mutA en frontera HTTP) -> 409 sin código
+        MvcResult claimPostVersion = mvc.perform(post("/api/v1/judge-bridge/intents/" + intent1.id() + "/claim")
+                        .with(req -> { req.setLocalPort(API_PORT); return req; })
+                        .header("Host", HOST).header("Origin", ORIGIN_A)
+                        .header("Sec-Fetch-Site", "none").header("Sec-Fetch-Mode", "cors").header("Sec-Fetch-Dest", "empty")
+                        .header("X-RetoLab-Bridge", "1").header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"nonce\":\"nonce_claim_post\",\"version\":" + (version1 + 1) + "}"))
+                .andExpect(status().isConflict())
+                .andReturn();
+        assertThat(claimPostVersion.getResponse().getContentAsString()).doesNotContain("SENTINEL_ONE");
 
         // replay de nonce -> 409
         mvc.perform(post("/api/v1/judge-bridge/intents/" + intent1.id() + "/claim")

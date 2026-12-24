@@ -248,7 +248,7 @@ async function refreshStatus(bannerText, bannerTone, { allowAutoFetch = false } 
         return;
       }
       if (!fetched?.ok) {
-        setBanner(describeError(fetched?.error), 'error');
+        await refreshStatus(describeError(fetched?.error), 'error');
         return;
       }
       setBanner('Extensión vinculada. No hay ningún intento pendiente ahora mismo.', 'neutral');

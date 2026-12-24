@@ -86,6 +86,10 @@ test('describeError maneja códigos desconocidos o vacíos con respaldo D+', () 
   const unknown = describeError('ALGO_NUEVO_999');
   assert.match(unknown, /D\+/);
   assert.match(unknown, /ALGO_NUEVO_999/);
+  const longCode = 'X'.repeat(120);
+  const longMsg = describeError(longCode);
+  assert.equal(longMsg.includes(longCode), false, 'El código desconocido debe acotarse a 64 caracteres');
+  assert.match(longMsg, /…/);
   const empty = describeError('');
   assert.match(empty, /D\+/);
 });
@@ -115,6 +119,11 @@ test('formatObservedErrorNotice incluye causa traducida, ID remoto y recuperaci�
   assert.match(notice.detail, /987654/);
   assert.match(notice.recovery, /Confirmar AC/);
   assert.match(notice.recovery, /D\+/);
+  const withoutId = formatObservedErrorNotice('reclamo_rechazado', null);
+  assert.ok(withoutId);
+  assert.equal(withoutId.detail.includes('#'), false);
+  assert.equal(withoutId.detail.includes('reclamo_rechazado'), false);
+  assert.match(withoutId.recovery, /Confirmar AC/);
 });
 
 test('formatChangeReportLabel traduce los informes diagnósticos sin afirmar prueba oficial', () => {

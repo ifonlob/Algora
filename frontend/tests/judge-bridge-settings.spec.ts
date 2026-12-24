@@ -287,7 +287,11 @@ test('Ajustes advierte cuando el ID no está autorizado y permite copiar el coma
 
   await expect(section.getByText(/no figura en la lista autorizada/i)).toBeVisible();
   await expect(section.getByText(`RETOLAB_JUDGE_BRIDGE_EXTENSION_IDS=${otherId}`)).toBeVisible();
-  await expect(section.getByRole('button', { name: 'Copiar comando' })).toBeVisible();
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, 'clipboard', { value: undefined, configurable: true });
+  });
+  await section.getByRole('button', { name: 'Copiar comando' }).click();
+  await expect(section.getByText(/Selecciona y copia el comando manualmente/i)).toBeVisible();
 });
 
 test('Ajustes muestra aviso de código caducado cuando expiran los 90 segundos', async ({ page }) => {
@@ -301,6 +305,27 @@ test('Ajustes muestra aviso de código caducado cuando expiran los 90 segundos',
 
   await page.clock.runFor(92_000);
   await expect(section.getByText(/Código caducado/i)).toBeVisible();
+
+  const browserNow = await page.evaluate(() => Date.now());
+  await page.route('**/api/v1/judge/bridge/pair', async route => {
+    if (route.request().method() === 'POST') {
+      return route.fulfill({
+        status: 201,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          code: 'PAIR-CODE-90S-RENEWED',
+          port: 8741,
+          instanceId: '11111111-1111-1111-1111-111111111111',
+          judgeEpoch: 0,
+          expiresAt: new Date(browserNow + 90_000).toISOString(),
+        }),
+      });
+    }
+    return route.fallback();
+  });
+  await section.getByRole('button', { name: 'Generar código de emparejamiento' }).click();
+  await expect(section.getByText('PAIR-CODE-90S-RENEWED')).toBeVisible();
+  await expect(section.getByText(/Código caducado/i)).toHaveCount(0);
 });
 
 test('Ajustes mantiene diseño sin desbordamiento en temas claro y oscuro (360px y 1280px)', async ({ page }) => {

@@ -205,7 +205,8 @@ export function describeError(code) {
     return ERROR_MESSAGES[key];
   }
   if (key) {
-    return `No se pudo completar la operación (${key}). Puedes continuar manualmente con el flujo D+ en Algora.`;
+    const safeKey = key.length > 64 ? `${key.slice(0, 64)}…` : key;
+    return `No se pudo completar la operación (${safeKey}). Puedes continuar manualmente con el flujo D+ en Algora.`;
   }
   return 'No se pudo completar la operación. Puedes continuar manualmente con el flujo D+ en Algora.';
 }

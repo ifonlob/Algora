@@ -120,6 +120,14 @@ async function openPopup(browser, url, config, colorScheme = 'light') {
                 ...state.status,
                 pendingIntent: state.fetchPendingResponse.pendingIntent,
               };
+            } else if (state.fetchPendingResponse?.error === 'SESSION_CLEARED') {
+              state.status = {
+                ...state.status,
+                paired: false,
+                pairEpoch: null,
+                expiresAt: null,
+                pendingIntent: null,
+              };
             }
             return state.fetchPendingResponse;
           }
@@ -131,7 +139,7 @@ async function openPopup(browser, url, config, colorScheme = 'light') {
   }, config);
 
   await page.goto(url);
-  await page.waitForSelector('#status-banner');
+  await page.waitForSelector('body[data-popup-ready="true"]');
   return { context, page, consoleErrors, pageErrors };
 }
 
@@ -295,6 +303,83 @@ async function runSuiteForBrowser(browserEntry, url) {
       });
       await page.getByRole('button', { name: 'Vincular' }).click();
       assert.equal(await page.getByRole('textbox').getAttribute('aria-invalid'), 'true');
+      await context.close();
+    }
+
+    // 5b. INVALID_PAIRING_CODE traducido sin código crudo y marcado aria-invalid
+    {
+      const { context, page } = await openPopup(browser, url, {
+        pairResponse: { ok: false, error: 'INVALID_PAIRING_CODE' },
+        status: {
+          ok: true,
+          bridgeOrigin: 'http://127.0.0.1:18741',
+          paired: false,
+          pairEpoch: null,
+          expiresAt: null,
+          pendingIntent: null,
+          activeTab: null,
+        },
+      });
+      await page.getByRole('textbox').fill('CODIGO-EXPIRADO');
+      await page.getByRole('button', { name: 'Vincular' }).click();
+      await page.getByRole('status').filter({ hasText: /90 s/ }).waitFor({ state: 'visible' });
+      const banner = await page.getByRole('status').textContent();
+      assert.equal(banner.includes('INVALID_PAIRING_CODE'), false);
+      assert.equal(await page.getByRole('textbox').getAttribute('aria-invalid'), 'true');
+      await context.close();
+    }
+
+    // 5c. Auto-fetch con SESSION_CLEARED refresca el estado visual a «Sin vincular»
+    {
+      const { context, page } = await openPopup(browser, url, {
+        status: {
+          ok: true,
+          bridgeOrigin: 'http://127.0.0.1:18741',
+          paired: true,
+          pairEpoch: 2,
+          expiresAt: new Date(Date.now() + 30 * 60_000).toISOString(),
+          pendingIntent: null,
+          activeTab: { tabId: 42, problemId: '116', pageState: 'FORM_READY', state: 'IDLE' },
+        },
+        fetchPendingResponse: { ok: false, error: 'SESSION_CLEARED' },
+      });
+      const banner = await page.getByRole('status').textContent();
+      assert.match(banner, /sesión caducó/i);
+      assert.equal(banner.includes('SESSION_CLEARED'), false);
+      assert.equal(await page.locator('#pair-badge').textContent(), 'Sin vincular');
+      assert.equal(await page.getByRole('button', { name: 'Vincular' }).isVisible(), true);
+      const statusCalls = await page.evaluate(
+        () => window.__popupTest.messages.filter((m) => m.type === 'STATUS').length,
+      );
+      assert.equal(statusCalls, 2, 'Debe refrescar STATUS tras fallo del auto-fetch');
+      await context.close();
+    }
+
+    // 5d. observedError sin remoteId sigue mostrando causa traducida y recuperación manual
+    {
+      const { context, page } = await openPopup(browser, url, {
+        status: {
+          ok: true,
+          bridgeOrigin: 'http://127.0.0.1:18741',
+          paired: true,
+          pairEpoch: 3,
+          expiresAt: new Date(Date.now() + 30 * 60_000).toISOString(),
+          pendingIntent: null,
+          activeTab: {
+            tabId: 42,
+            problemId: '116',
+            pageState: 'SUBMISSION_CANDIDATE',
+            state: 'CANDIDATE',
+            remoteId: null,
+            changeReport: 'UNKNOWN',
+            observedError: 'integridad_codigo',
+          },
+        },
+      });
+      const alertText = await page.getByRole('alert').textContent();
+      assert.equal(alertText.includes('integridad_codigo'), false);
+      assert.equal(alertText.includes('#'), false);
+      assert.match(alertText, /Confirmar AC/);
       await context.close();
     }
 

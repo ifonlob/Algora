@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.util.List;
@@ -412,5 +413,116 @@ class JudgeBackupV6Test {
         assertThat(secondHookCalls.get()).isEqualTo(1);
         backupWithHooks.delete(g, "BORRAR");
         assertThat(secondHookCalls.get()).isEqualTo(2);
+    }
+
+    @Test
+    void validateCopiedTablesRejectsNonDeclaradoBindingBeforeTouchingDatabase() {
+        fixture(116, FP_116);
+        UUID g = generation();
+        var intent = judge.prepare(116, g, new JudgeSubmissions.PrepareRequest(
+                UUID.randomUUID(), null, "class BindingCheck{}", Language.JAVA, null, "D_PLUS")).intent();
+        judge.confirm(intent.id(), g, new JudgeSubmissions.ConfirmRequest(
+                intent.version(), UUID.randomUUID(), true, "77701",
+                Practice.Verdict.AC, LocalDate.now(), "r-bind", null, false, null, false, false, null));
+        ObjectNode validV6 = backup.export();
+        backup.delete(g, "BORRAR");
+        UUID emptyGen = generation();
+
+        // Capa Java pura: ningún SQL ni CHECK de PostgreSQL puede intervenir (mata mutB).
+        for (String badBinding : List.of("PROBADO", "VERIFICADO", "")) {
+            ObjectNode tampered = validV6.deepCopy();
+            ((ObjectNode) tampered.path("tables").path("judge_link").get(0)).put("binding", badBinding);
+            assertThatThrownBy(() -> Backup.validateCopiedTables(6, tampered.path("tables")))
+                    .as("binding=%s debe ser rechazado en Java por validateCopiedTables", badBinding)
+                    .isInstanceOf(Api.class)
+                    .extracting("status").isEqualTo(400);
+        }
+        ObjectNode nullBinding = validV6.deepCopy();
+        ((ObjectNode) nullBinding.path("tables").path("judge_link").get(0)).putNull("binding");
+        assertThatThrownBy(() -> Backup.validateCopiedTables(6, nullBinding.path("tables")))
+                .as("binding=null debe ser rechazado en Java por validateCopiedTables")
+                .isInstanceOf(Api.class)
+                .extracting("status").isEqualTo(400);
+
+        // Prueba en PostgreSQL 17: el trigger BEFORE INSERT ON judge_link NO debe dispararse nunca.
+        jdbc.execute("DROP TRIGGER IF EXISTS judge_link_insert_probe ON judge_link");
+        jdbc.execute("DROP FUNCTION IF EXISTS probe_judge_link_insert()");
+        jdbc.execute("DROP SEQUENCE IF EXISTS judge_link_probe_seq");
+        jdbc.execute("CREATE SEQUENCE judge_link_probe_seq");
+        jdbc.execute("""
+                CREATE FUNCTION probe_judge_link_insert() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN
+                    PERFORM nextval('judge_link_probe_seq');
+                    RETURN NEW;
+                END $$
+                """);
+        jdbc.execute("CREATE TRIGGER judge_link_insert_probe BEFORE INSERT ON judge_link FOR EACH ROW EXECUTE FUNCTION probe_judge_link_insert()");
+        try {
+            ObjectNode tampered = validV6.deepCopy();
+            ((ObjectNode) tampered.path("tables").path("judge_link").get(0)).put("binding", "PROBADO");
+            assertThatThrownBy(() -> backup.restore(emptyGen, tampered))
+                    .isInstanceOf(Api.class)
+                    .extracting("status").isEqualTo(400);
+            Boolean insertedAttempt = jdbc.queryForObject("SELECT is_called FROM judge_link_probe_seq", Boolean.class);
+            assertThat(insertedAttempt)
+                    .as("backup.restore debe rechazar binding=PROBADO en Java antes de tocar PostgreSQL")
+                    .isFalse();
+        } finally {
+            jdbc.execute("DROP TRIGGER IF EXISTS judge_link_insert_probe ON judge_link");
+            jdbc.execute("DROP FUNCTION IF EXISTS probe_judge_link_insert()");
+            jdbc.execute("DROP SEQUENCE IF EXISTS judge_link_probe_seq");
+        }
+    }
+
+    @Test
+    void pollScopeSurvivesBackupExportDeleteAndRestore() {
+        fixture(116, FP_116);
+        UUID g = generation();
+        Instant t0 = Instant.parse("2026-12-24T12:00:00Z");
+        Instant until = t0.plusSeconds(600);
+
+        var intent = judge.prepare(116, g, new JudgeSubmissions.PrepareRequest(
+                UUID.randomUUID(), null, "class ScopeBackup{}", Language.JAVA, null, "D_PLUS")).intent();
+        judge.confirm(intent.id(), g, new JudgeSubmissions.ConfirmRequest(
+                intent.version(), UUID.randomUUID(), true, "88801",
+                Practice.Verdict.AC, LocalDate.now(), "r-scope", null, false, null, false, false, null));
+
+        // Registrar parada 429 en judge_poll_scope.
+        judge.recordScopeStop(429, until, "Rate limit persisted");
+
+        // Export v6 NO incluye judge_poll_scope.
+        ObjectNode exported = backup.export();
+        assertThat(exported.path("version").asInt()).isEqualTo(6);
+        assertThat(exported.path("tables").has("judge_poll_scope")).isFalse();
+
+        // BORRAR conserva el bloqueo operativo judge_poll_scope.
+        backup.delete(g, "BORRAR");
+        var afterDelete = judge.scopeState(t0);
+        assertThat(afterDelete.stopped()).isTrue();
+        assertThat(afterDelete.httpStatus()).isEqualTo(429);
+        assertThat(afterDelete.blockedUntil()).isEqualTo(until);
+
+        // restore() sobre espacio personal vacío NO falla con 409 y conserva el bloqueo.
+        UUID emptyGen = generation();
+        backup.restore(emptyGen, exported);
+        var afterRestore = judge.scopeState(t0);
+        assertThat(afterRestore.stopped()).isTrue();
+        assertThat(afterRestore.httpStatus()).isEqualTo(429);
+        assertThat(afterRestore.blockedUntil()).isEqualTo(until);
+
+        // También con 403 permanente.
+        judge.recordScopeStop(403, null, "Forbidden persisted");
+        backup.delete(generation(), "BORRAR");
+        var after403Delete = judge.scopeState(t0.plusSeconds(999999));
+        assertThat(after403Delete.stopped()).isTrue();
+        assertThat(after403Delete.httpStatus()).isEqualTo(403);
+        assertThat(after403Delete.blockedUntil()).isNull();
+        backup.restore(generation(), exported);
+        var after403Restore = judge.scopeState(t0.plusSeconds(999999));
+        assertThat(after403Restore.stopped()).isTrue();
+        assertThat(after403Restore.httpStatus()).isEqualTo(403);
+        assertThat(after403Restore.blockedUntil()).isNull();
+
+        judge.clearScopeStop();
     }
 }

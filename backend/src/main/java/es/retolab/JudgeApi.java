@@ -26,14 +26,14 @@ class JudgeApi {
     }
 
     @GetMapping("/judge/profile")
-    JudgeSubmissions.Profile profile() {
-        return submissions.profile();
+    JudgeSubmissions.ProfileStatus profile() {
+        return submissions.profileStatus();
     }
 
     @PutMapping("/judge/profile")
-    JudgeSubmissions.Profile updateProfile(@RequestHeader(Api.WORKSPACE) UUID workspace,
-                                           @Valid @RequestBody JudgeSubmissions.UpdateProfile request) {
-        return submissions.updateProfile(workspace, request.accountId());
+    JudgeSubmissions.ProfileStatus updateProfile(@RequestHeader(Api.WORKSPACE) UUID workspace,
+                                                 @Valid @RequestBody JudgeSubmissions.UpdateProfile request) {
+        return JudgeSubmissions.ProfileStatus.from(submissions.updateProfile(workspace, request.accountId()));
     }
 
     @DeleteMapping("/judge/profile")

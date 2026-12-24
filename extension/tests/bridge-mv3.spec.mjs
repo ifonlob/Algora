@@ -9,11 +9,27 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const EXTENSION_DIR = path.resolve(__dirname, '..');
-const PLAYWRIGHT_PATH =
-  '/home/en3k1x/Desktop/Proyectos personales/Algora/frontend/node_modules/playwright';
+
+function resolvePlaywrightPath() {
+  const candidates = [
+    process.env.ALGORA_PLAYWRIGHT_PATH,
+    path.resolve(EXTENSION_DIR, '../frontend/node_modules/playwright'),
+    'playwright',
+  ].filter(Boolean);
+  for (const candidate of candidates) {
+    try {
+      return require.resolve(candidate);
+    } catch {
+      // Probar siguiente candidato portable.
+    }
+  }
+  throw new Error(
+    'No se encontró Playwright. Instala frontend (npm ci) o define ALGORA_PLAYWRIGHT_PATH.',
+  );
+}
 
 const require = createRequire(import.meta.url);
-const { chromium } = require(PLAYWRIGHT_PATH);
+const { chromium } = require(resolvePlaywrightPath());
 
 function sha256(text) {
   return crypto.createHash('sha256').update(text, 'utf8').digest('hex');
@@ -903,26 +919,30 @@ async function runSuiteForBrowser({ name, executablePath }) {
 }
 
 async function main() {
-  const browsers = [
-    { name: 'Playwright Chromium', executablePath: undefined },
-    { name: 'Brave Browser', executablePath: '/usr/bin/brave-browser' },
-  ];
+  const requireBrave = process.env.ALGORA_REQUIRE_BRAVE === '1';
+  const braveCandidates = [
+    process.env.ALGORA_BRAVE_PATH,
+    '/usr/bin/brave-browser',
+    '/usr/bin/brave',
+  ].filter(Boolean);
+  const bravePath = braveCandidates.find((p) => fs.existsSync(p));
+  const executed = [];
+  const unavailable = [];
 
-  let ranAny = false;
-  for (const browser of browsers) {
-    if (browser.executablePath && !fs.existsSync(browser.executablePath)) {
-      console.log(`Omitiendo ${browser.name}: binario no encontrado en ${browser.executablePath}`);
-      continue;
+  await runSuiteForBrowser({ name: 'Playwright Chromium', executablePath: undefined });
+  executed.push('Playwright Chromium');
+
+  if (bravePath) {
+    await runSuiteForBrowser({ name: 'Brave Browser', executablePath: bravePath });
+    executed.push(`Brave Browser (${bravePath})`);
+  } else {
+    unavailable.push('Brave Browser (binario no instalado en este entorno)');
+    if (requireBrave) {
+      throw new Error('ALGORA_REQUIRE_BRAVE=1 y no se encontró Brave Browser.');
     }
-    ranAny = true;
-    await runSuiteForBrowser({
-      name: browser.name,
-      executablePath: browser.executablePath,
-    });
   }
-  if (!ranAny) {
-    throw new Error('No se encontró ningún navegador compatible para ejecutar bridge-mv3.spec.mjs');
-  }
+
+  console.log(`[SUMMARY] executed=${executed.join(', ')}; unavailable=${unavailable.join(', ') || 'none'}`);
 }
 
 main().catch((err) => {

@@ -51,6 +51,27 @@ jobs:
         working-directory: frontend
         run: npm audit --package-lock-only --omit=dev --audit-level=high
 
+  extension:
+    name: Extensión MV3
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Instalar dependencias y Chromium para pruebas MV3
+        run: |
+          (cd frontend && npm ci --no-audit --no-fund && ./node_modules/.bin/playwright install --with-deps chromium)
+      - name: Ejecutar pruebas unitarias, estáticas y E2E MV3 (juez simulado)
+        run: |
+          node --test extension/tests/manifest-security.test.mjs extension/tests/protocol.test.mjs
+          node extension/tests/bridge-mv3.spec.mjs
+
   repository:
     name: Documentación y seguridad
     runs-on: ubuntu-24.04
@@ -145,12 +166,12 @@ jobs:
     timeout-minutes: 5
     permissions: {}
     if: ${{ always() }}
-    needs: [backend, frontend, runner-static, integration, repository]
+    needs: [backend, frontend, extension, runner-static, integration, repository]
     steps:
       - name: Exigir éxito de todas las comprobaciones
         env:
           RESULTS: ${{ toJSON(needs) }}
         run: |
           jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<<"$RESULTS"
-          jq -e 'has("backend") and has("frontend") and has("runner-static") and has("integration")
+          jq -e 'has("backend") and has("frontend") and has("extension") and has("runner-static") and has("integration")
                  and has("repository") and all(.[]; .result == "success")' <<<"$RESULTS"

@@ -37,6 +37,8 @@ class JudgeBridgeApi {
 
     record PendingRequest(@NotBlank String nonce) {}
 
+    record UnlinkRequest(@NotBlank String nonce) {}
+
     record PendingSummary(UUID id, int problemId, UUID revisionId, Language language,
                           String codeSha256, int codeBytes, String expectedAccount,
                           String state, long version, OffsetDateTime preparedAt,
@@ -175,6 +177,15 @@ class JudgeBridgeApi {
         return intentPort.recordObserved(session.workspaceGeneration(), session.judgeEpoch(),
                 id, request.eventId(), request.version(), request.remoteId(),
                 request.change(), request.phase());
+    }
+
+    @PostMapping("/judge-bridge/unlink")
+    ResponseEntity<Void> unlink(@Valid @RequestBody UnlinkRequest request,
+                                HttpServletRequest httpRequest) {
+        var session = requireSession(httpRequest);
+        security.consumeNonce(session, request.nonce());
+        security.revokeIfCurrent(session.pairId());
+        return ResponseEntity.noContent().build();
     }
 
     private static void requireVerified(HttpServletRequest request) {

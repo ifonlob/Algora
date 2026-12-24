@@ -1,10 +1,23 @@
 package es.retolab;
 
+import java.time.Instant;
+
 @FunctionalInterface
 interface JudgeCapabilityContributor {
-    record JudgeCapabilities(boolean lookup, boolean assist, boolean receipt, String reason) {
+    record PollScopeView(boolean stopped, Integer httpStatus, Instant blockedUntil, String reason) {
+        static PollScopeView open() {
+            return new PollScopeView(false, null, null, null);
+        }
+    }
+
+    record JudgeCapabilities(boolean lookup, boolean assist, boolean receipt, String reason,
+                             PollScopeView pollScope) {
+        JudgeCapabilities(boolean lookup, boolean assist, boolean receipt, String reason) {
+            this(lookup, assist, receipt, reason, null);
+        }
+
         static JudgeCapabilities none() {
-            return new JudgeCapabilities(false, false, false, null);
+            return new JudgeCapabilities(false, false, false, null, null);
         }
     }
 

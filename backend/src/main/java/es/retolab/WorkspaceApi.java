@@ -20,7 +20,13 @@ import org.springframework.web.bind.annotation.*;
 class WorkspaceApi {
     record RunnerStatus(boolean available, CodeRunner.Profile profile, Map<Language, CodeRunner.Profile> profiles, String message) {}
     record JudgeStatus(boolean manual, boolean lookup, boolean assist, boolean receipt,
-                       boolean reviewRatingSupported, String reason) {}
+                       boolean reviewRatingSupported, String reason,
+                       JudgeCapabilityContributor.PollScopeView pollScope) {
+        JudgeStatus(boolean manual, boolean lookup, boolean assist, boolean receipt,
+                    boolean reviewRatingSupported, String reason) {
+            this(manual, lookup, assist, receipt, reviewRatingSupported, reason, null);
+        }
+    }
     record Services(RunnerStatus runner, AIProvider.Info ai, JudgeStatus judge) {
         Services(RunnerStatus runner, AIProvider.Info ai) {
             this(runner, ai, new JudgeStatus(true, false, false, false, true, null));
@@ -129,6 +135,7 @@ class WorkspaceApi {
         boolean assist = false;
         boolean receipt = false;
         String reason = null;
+        JudgeCapabilityContributor.PollScopeView pollScope = null;
         for (JudgeCapabilityContributor contributor : judgeCapabilities) {
             if (contributor == null) continue;
             var cap = contributor.contribute();
@@ -137,8 +144,9 @@ class WorkspaceApi {
             assist |= cap.assist();
             receipt |= cap.receipt();
             if (reason == null && cap.reason() != null) reason = cap.reason();
+            if (pollScope == null && cap.pollScope() != null) pollScope = cap.pollScope();
         }
-        return new Services(status, tutor.info(), new JudgeStatus(true, lookup, assist, receipt, true, reason));
+        return new Services(status, tutor.info(), new JudgeStatus(true, lookup, assist, receipt, true, reason, pollScope));
     }
 
     @GetMapping("/catalog")

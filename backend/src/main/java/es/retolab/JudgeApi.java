@@ -33,7 +33,9 @@ class JudgeApi {
     @PutMapping("/judge/profile")
     JudgeSubmissions.ProfileStatus updateProfile(@RequestHeader(Api.WORKSPACE) UUID workspace,
                                                  @Valid @RequestBody JudgeSubmissions.UpdateProfile request) {
-        return JudgeSubmissions.ProfileStatus.from(submissions.updateProfile(workspace, request.accountId()));
+        boolean lookupEnabled = Boolean.TRUE.equals(request.lookupEnabled());
+        return JudgeSubmissions.ProfileStatus.from(
+                submissions.updateProfile(workspace, request.accountId(), lookupEnabled));
     }
 
     @DeleteMapping("/judge/profile")

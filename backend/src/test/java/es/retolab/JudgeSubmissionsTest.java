@@ -971,4 +971,59 @@ class JudgeSubmissionsTest {
             pool.shutdownNow();
         }
     }
+
+    @Test
+    void recordObservedRoutesUnchangedRemoteIdBasedOnLookupPermissionAndScope() {
+        fixture(116, FP_116);
+        UUID g = generation();
+        judge.updateProfile(g, "42");
+
+        // Con serverLookupEnabled=false: PUT con lookupEnabled=true se rechaza fail-closed (403).
+        assertThatThrownBy(() -> judge.updateProfile(g, "42", true))
+                .isInstanceOf(Api.class)
+                .satisfies(e -> assertThat(((Api) e).status).isEqualTo(403));
+
+        // Con serverLookupEnabled=false: UNCHANGED + remoteId pasa a CANDIDATE (sin polling).
+        var i1 = judge.prepare(116, g, new JudgeSubmissions.PrepareRequest(
+                UUID.randomUUID(), null, "class solution{}", Language.JAVA, null, "BRIDGE")).intent();
+        var c1 = judge.claimOne(g, 1L, i1.id(), 1L).orElseThrow();
+        var o1 = judge.recordObserved(g, 1L, i1.id(), "evt-u1", c1.version(), "70001", "UNCHANGED", "SUBMISSION_PAGE");
+        assertThat(o1.applied()).isTrue();
+        assertThat(o1.state()).isEqualTo("CANDIDATE");
+        assertThat(o1.observedRemoteId()).isEqualTo("70001");
+        assertThat(judge.get(i1.id()).nextPollAt()).isNull();
+
+        // Con serverLookupEnabled=true y profile.lookup_enabled=true y scope abierto: pasa a POLLING.
+        var judgeLookupOn = new JudgeSubmissions(db, practice, learning, List.of(), true);
+        var prof = judgeLookupOn.updateProfile(g, "42", true);
+        assertThat(prof.lookupEnabled()).isTrue();
+        var i2 = judgeLookupOn.prepare(116, g, new JudgeSubmissions.PrepareRequest(
+                UUID.randomUUID(), null, "class solution{int x;}", Language.JAVA, null, "BRIDGE")).intent();
+        var c2 = judgeLookupOn.claimOne(g, prof.epoch(), i2.id(), 1L).orElseThrow();
+        var o2 = judgeLookupOn.recordObserved(g, prof.epoch(), i2.id(), "evt-u2", c2.version(), "70002", "UNCHANGED", "SUBMISSION_PAGE");
+        assertThat(o2.applied()).isTrue();
+        assertThat(o2.state()).isEqualTo("POLLING");
+        assertThat(judgeLookupOn.get(i2.id()).nextPollAt()).isNotNull();
+        assertThat(judgeLookupOn.get(i2.id()).pollExpiresAt()).isNotNull();
+
+        // Si el ámbito está detenido (403/429), UNCHANGED + remoteId pasa a CANDIDATE (no POLLING).
+        judgeLookupOn.recordScopeStop(403, null, "Blocked");
+        var i3 = judgeLookupOn.prepare(116, g, new JudgeSubmissions.PrepareRequest(
+                UUID.randomUUID(), null, "class solution{int y;}", Language.JAVA, null, "BRIDGE")).intent();
+        var c3 = judgeLookupOn.claimOne(g, prof.epoch(), i3.id(), 1L).orElseThrow();
+        var o3 = judgeLookupOn.recordObserved(g, prof.epoch(), i3.id(), "evt-u3", c3.version(), "70003", "UNCHANGED", "SUBMISSION_PAGE");
+        assertThat(o3.applied()).isTrue();
+        assertThat(o3.state()).isEqualTo("CANDIDATE");
+        assertThat(judgeLookupOn.get(i3.id()).nextPollAt()).isNull();
+
+        // Con CHANGED + remoteId y lookup activo: pasa a OBSERVED (nunca POLLING automático).
+        judgeLookupOn.clearScopeStop();
+        var i4 = judgeLookupOn.prepare(116, g, new JudgeSubmissions.PrepareRequest(
+                UUID.randomUUID(), null, "class solution{int z;}", Language.JAVA, null, "BRIDGE")).intent();
+        var c4 = judgeLookupOn.claimOne(g, prof.epoch(), i4.id(), 1L).orElseThrow();
+        var o4 = judgeLookupOn.recordObserved(g, prof.epoch(), i4.id(), "evt-u4", c4.version(), "70004", "CHANGED", "SUBMISSION_PAGE");
+        assertThat(o4.applied()).isTrue();
+        assertThat(o4.state()).isEqualTo("OBSERVED");
+        assertThat(judgeLookupOn.get(i4.id()).nextPollAt()).isNull();
+    }
 }

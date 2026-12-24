@@ -23,6 +23,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
@@ -58,7 +59,11 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
                             profile.lookupEnabled(), profile.updatedAt());
         }
     }
-    record UpdateProfile(@NotBlank @Size(max = 16) String accountId) {}
+    record UpdateProfile(@NotBlank @Size(max = 16) String accountId, Boolean lookupEnabled) {
+        UpdateProfile(String accountId) {
+            this(accountId, null);
+        }
+    }
 
     record PrepareRequest(@NotNull UUID clientOperationId, UUID revisionId,
                           @Size(max = 65536) String code, Language language,
@@ -101,21 +106,30 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
     private final Practice practice;
     private final Learning learning;
     private final List<WorkspaceResetHook> resetHooks;
+    private final boolean serverLookupEnabled;
 
     JudgeSubmissions(Db db, Practice practice, Learning learning) {
-        this(db, practice, learning, List.of());
+        this(db, practice, learning, List.of(), false);
     }
 
     JudgeSubmissions(Db db, Practice practice, Learning learning, List<WorkspaceResetHook> resetHooks) {
+        this(db, practice, learning, resetHooks, false);
+    }
+
+    JudgeSubmissions(Db db, Practice practice, Learning learning, List<WorkspaceResetHook> resetHooks,
+                     boolean serverLookupEnabled) {
         this.db = db;
         this.practice = practice;
         this.learning = learning;
         this.resetHooks = resetHooks == null ? List.of() : List.copyOf(resetHooks);
+        this.serverLookupEnabled = serverLookupEnabled;
     }
 
     @Autowired
-    JudgeSubmissions(Db db, Practice practice, Learning learning, ObjectProvider<WorkspaceResetHook> resetHooks) {
-        this(db, practice, learning, resetHooks == null ? List.of() : resetHooks.orderedStream().toList());
+    JudgeSubmissions(Db db, Practice practice, Learning learning, ObjectProvider<WorkspaceResetHook> resetHooks,
+                     @Value("${retolab.judge.lookup-enabled:false}") boolean serverLookupEnabled) {
+        this(db, practice, learning, resetHooks == null ? List.of() : resetHooks.orderedStream().toList(),
+                serverLookupEnabled);
     }
 
     Profile profile() {
@@ -128,7 +142,15 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
     }
 
     Profile updateProfile(UUID generation, String accountId) {
+        return updateProfile(generation, accountId, false);
+    }
+
+    Profile updateProfile(UUID generation, String accountId, boolean lookupEnabled) {
         String canonical = requireAccountId(accountId);
+        if (lookupEnabled && !serverLookupEnabled) {
+            throw new Api(403, "consulta_desactivada",
+                    "La consulta automática al juez está desactivada hasta autorización (G1).");
+        }
         return db.replace(generation, () -> {
             UUID previousGeneration = db.sql.queryForObject("SELECT generation FROM workspace", UUID.class);
             Profile existing = db.one("""
@@ -138,15 +160,15 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
             Profile saved = existing == null
                     ? db.one("""
                             INSERT INTO judge_profile(id, judge, account_id, epoch, lookup_enabled, updated_at)
-                            VALUES (1, ?, ?, 1, false, now())
+                            VALUES (1, ?, ?, 1, ?, now())
                             RETURNING judge, account_id, epoch, lookup_enabled, updated_at
-                            """, this::profileRow, JUDGE, canonical)
+                            """, this::profileRow, JUDGE, canonical, lookupEnabled)
                     : db.one("""
                             UPDATE judge_profile
-                            SET account_id = ?, epoch = epoch + 1, lookup_enabled = false, updated_at = now()
+                            SET account_id = ?, epoch = epoch + 1, lookup_enabled = ?, updated_at = now()
                             WHERE id = 1
                             RETURNING judge, account_id, epoch, lookup_enabled, updated_at
-                            """, this::profileRow, canonical);
+                            """, this::profileRow, canonical, lookupEnabled);
             cancelNonTerminalIntents();
             scheduleResetHooks(previousGeneration);
             return saved;
@@ -266,8 +288,10 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
             if (!Set.of("PREPARED", "RECONCILE", "CANDIDATE").contains(intent.state())) {
                 throw Api.conflict("El intento no admite conciliación manual en estado " + intent.state() + ".");
             }
-            boolean lookupEnabled = Boolean.TRUE.equals(db.one(
+            boolean profileLookup = Boolean.TRUE.equals(db.one(
                     "SELECT lookup_enabled FROM judge_profile WHERE id = 1", (r, n) -> r.getBoolean(1)));
+            boolean lookupEnabled = serverLookupEnabled && profileLookup
+                    && !scopeState(db.snapshotTime().toInstant()).stopped();
             String nextState = lookupEnabled ? "POLLING" : "CANDIDATE";
             return db.one("""
                     UPDATE judge_intent
@@ -763,12 +787,21 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
             }
 
             String nextState;
+            boolean startPolling = false;
             if (canonicalRemoteId != null && "CHANGED".equals(canonicalChange)) {
                 nextState = "OBSERVED";
-            } else if ("UNCHANGED".equals(canonicalChange)) {
-                nextState = "RECONCILE";
             } else if (canonicalRemoteId != null) {
-                nextState = "CANDIDATE";
+                boolean profileLookup = Boolean.TRUE.equals(db.one(
+                        "SELECT lookup_enabled FROM judge_profile WHERE id = 1", (r, n) -> r.getBoolean(1)));
+                boolean scopeOpen = !scopeState(db.snapshotTime().toInstant()).stopped();
+                if (serverLookupEnabled && profileLookup && scopeOpen) {
+                    nextState = "POLLING";
+                    startPolling = true;
+                } else {
+                    nextState = "CANDIDATE";
+                }
+            } else if ("CLAIMED".equals(intent.state())) {
+                nextState = "CLAIMED";
             } else {
                 nextState = "RECONCILE";
             }
@@ -796,13 +829,17 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
                         END,
                         lease_owner = NULL,
                         lease_until = NULL,
-                        next_poll_at = NULL,
+                        next_poll_at = CASE WHEN ? THEN statement_timestamp() ELSE NULL END,
+                        poll_started_at = CASE WHEN ? THEN COALESCE(poll_started_at, statement_timestamp()) ELSE poll_started_at END,
+                        poll_expires_at = CASE WHEN ? THEN COALESCE(poll_expires_at, statement_timestamp() + interval '5 minutes') ELSE poll_expires_at END,
                         version = version + 1,
                         updated_at = statement_timestamp()
                     WHERE id = ?
                     RETURNING *
                     """, this::intentRow, nextState, canonicalRemoteId, canonicalChange,
-                    finalPhase, canonicalRemoteId, intentId);
+                    finalPhase, canonicalRemoteId,
+                    startPolling, startPolling, startPolling,
+                    intentId);
             return new ObservedOutcome(true, false, updated.state(), updated.version(),
                     updated.observedRemoteId(), updated.observedChange(), updated.observedPhase());
         });

@@ -234,6 +234,30 @@ async function writeTabState(tabId, value) {
   await chrome.storage.session.set({ [key]: value });
 }
 
+function generateNonce() {
+  const bytes = new Uint8Array(24);
+  crypto.getRandomValues(bytes);
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 1) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function normalizeCanonicalProblemId(raw) {
+  if (typeof raw === 'number' && Number.isSafeInteger(raw) && raw > 0) {
+    const asStr = String(raw);
+    return isCanonicalRemoteId(asStr) ? asStr : null;
+  }
+  return isCanonicalRemoteId(raw) ? raw : null;
+}
+
+function buildObservedEventId(intentId, remoteId, navigationEpoch) {
+  const base = `${intentId}:${remoteId}:${navigationEpoch}`;
+  const cleaned = base.replace(/[^A-Za-z0-9._:-]/g, '_');
+  return cleaned.slice(0, 80);
+}
+
 function sanitizeErrorCode(rawError) {
   if (typeof rawError !== 'string') return 'BRIDGE_ERROR';
   const trimmed = rawError.trim().slice(0, 64);
@@ -322,6 +346,10 @@ async function callBridge({
     };
   }
 
+  if (response.status === 204) {
+    return { ok: true, status: 204, data: null };
+  }
+
   const bounded = await readBoundedText(response, maxResponseBytes);
   if (!bounded.ok) {
     return { ok: false, status: response.status, error: bounded.error };
@@ -348,20 +376,28 @@ async function callBridge({
 function summarizePending(rawIntent) {
   if (rawIntent === null || rawIntent === undefined) return null;
   if (!isPlainObject(rawIntent)) return null;
+  const intentId = isSafeId(rawIntent.id) ? rawIntent.id : null;
+  const problemId = normalizeCanonicalProblemId(rawIntent.problemId);
+  const version =
+    typeof rawIntent.version === 'number' && Number.isSafeInteger(rawIntent.version) && rawIntent.version >= 1
+      ? rawIntent.version
+      : null;
   if (
-    !isSafeId(rawIntent.intentId) ||
-    !isCanonicalRemoteId(rawIntent.problemId) ||
+    !intentId ||
+    !problemId ||
+    !version ||
     !isValidLanguage(rawIntent.language)
   ) {
     return null;
   }
   const summary = {
-    intentId: rawIntent.intentId,
-    problemId: rawIntent.problemId,
+    intentId,
+    problemId,
     language: rawIntent.language,
+    version,
   };
-  if (typeof rawIntent.title === 'string' && rawIntent.title.length <= 160) {
-    summary.title = rawIntent.title;
+  if (typeof rawIntent.codeSha256 === 'string' && isValidSha256Hex(rawIntent.codeSha256)) {
+    summary.codeSha256 = rawIntent.codeSha256;
   }
   if (typeof rawIntent.expiresAt === 'string' && Number.isFinite(Date.parse(rawIntent.expiresAt))) {
     summary.expiresAt = rawIntent.expiresAt;
@@ -405,16 +441,16 @@ async function handlePair(config, msg) {
     const result = await callBridge({
       bridgeOrigin: config.bridgeOrigin,
       path: '/api/v1/judge-bridge/pair/complete',
-      body: { pairingCode: msg.pairingCode },
+      body: { code: msg.pairingCode },
     });
     if (!result.ok) {
       return result;
     }
 
-    const { bearerToken, pairEpoch, expiresAt } = result.data || {};
+    const { token, pairEpoch, expiresAt } = result.data || {};
     if (
-      typeof bearerToken !== 'string' ||
-      bearerToken.length === 0 ||
+      typeof token !== 'string' ||
+      token.length === 0 ||
       !isNonNegativeInt(pairEpoch) ||
       typeof expiresAt !== 'string' ||
       !Number.isFinite(Date.parse(expiresAt)) ||
@@ -428,7 +464,7 @@ async function handlePair(config, msg) {
     await chrome.storage.session.clear();
 
     const pairing = {
-      bearerToken,
+      bearerToken: token,
       pairEpoch,
       bridgeOrigin: config.bridgeOrigin,
       expiresAt,
@@ -452,7 +488,7 @@ async function handleUnlink(config) {
     await callBridge({
       bridgeOrigin: config.bridgeOrigin,
       path: '/api/v1/judge-bridge/unlink',
-      body: { pairEpoch: pairing.pairEpoch },
+      body: { nonce: generateNonce() },
       bearerToken: pairing.bearerToken,
     });
   }
@@ -469,15 +505,15 @@ async function handleFetchPending(config) {
 
   const result = await callBridge({
     bridgeOrigin: config.bridgeOrigin,
-    path: '/api/v1/judge-bridge/intents/pending',
-    body: { pairEpoch: pairing.pairEpoch },
+    path: '/api/v1/judge-bridge/pending',
+    body: { nonce: generateNonce() },
     bearerToken: pairing.bearerToken,
   });
   if (!result.ok) {
     return result;
   }
 
-  const summary = summarizePending(result.data?.intent);
+  const summary = summarizePending(result.data);
   await withKeyLock(PENDING_KEY, async () => {
     if (summary) {
       await chrome.storage.session.set({ [PENDING_KEY]: summary });
@@ -534,7 +570,7 @@ async function handleDeliverIntent(config, msg) {
     const claimResult = await callBridge({
       bridgeOrigin: config.bridgeOrigin,
       path: `/api/v1/judge-bridge/intents/${encodeURIComponent(msg.intentId)}/claim`,
-      body: { pairEpoch: pairing.pairEpoch },
+      body: { nonce: generateNonce(), version: pending.version },
       bearerToken: pairing.bearerToken,
       maxResponseBytes: MAX_CLAIM_RESPONSE_BYTES,
     });
@@ -562,18 +598,24 @@ async function handleDeliverIntent(config, msg) {
     }
 
     const claimed = claimResult.data;
+    const claimedProblemId = normalizeCanonicalProblemId(claimed?.problemId);
     const hasValidClaimedEpoch =
       claimed?.pairEpoch === undefined ||
       (isNonNegativeInt(claimed.pairEpoch) && claimed.pairEpoch === pairing.pairEpoch);
+    const hasValidCodeBytes =
+      typeof claimed?.code === 'string' &&
+      isNonNegativeInt(claimed.codeBytes) &&
+      utf8ByteLength(claimed.code) === claimed.codeBytes;
     if (
       !isPlainObject(claimed) ||
       !hasValidClaimedEpoch ||
-      claimed.intentId !== msg.intentId ||
-      !isCanonicalRemoteId(claimed.problemId) ||
-      claimed.problemId !== expectedProblemId ||
+      claimed.id !== msg.intentId ||
+      !claimedProblemId ||
+      claimedProblemId !== expectedProblemId ||
       !isValidLanguage(claimed.language) ||
-      !isValidSourceCode(claimed.sourceCode) ||
-      !isValidSha256Hex(claimed.sha256)
+      !isValidSourceCode(claimed.code) ||
+      !hasValidCodeBytes ||
+      !isValidSha256Hex(claimed.codeSha256)
     ) {
       await writeTabState(msg.tabId, {
         ...tabState,
@@ -590,8 +632,8 @@ async function handleDeliverIntent(config, msg) {
       };
     }
 
-    const computedDigest = await sha256Hex(claimed.sourceCode);
-    if (computedDigest !== claimed.sha256) {
+    const computedDigest = await sha256Hex(claimed.code);
+    if (computedDigest !== claimed.codeSha256) {
       await writeTabState(msg.tabId, {
         ...tabState,
         intentId: msg.intentId,
@@ -626,11 +668,12 @@ async function handleDeliverIntent(config, msg) {
 
     const deliveredCorrelation = {
       pairEpoch: pairing.pairEpoch,
-      intentId: claimed.intentId,
+      intentId: claimed.id,
+      intentVersion: pending.version + 1,
       tabId: msg.tabId,
       documentId: expectedDocumentId,
       navigationEpoch: expectedNavEpoch,
-      problemId: claimed.problemId,
+      problemId: claimedProblemId,
       expectedLanguage: claimed.language,
       pageState: 'FORM_READY',
       state: 'DELIVERED',
@@ -648,11 +691,11 @@ async function handleDeliverIntent(config, msg) {
 
     const fillPayload = {
       type: 'FILL_INTENT',
-      intentId: claimed.intentId,
-      problemId: claimed.problemId,
+      intentId: claimed.id,
+      problemId: claimedProblemId,
       language: claimed.language,
-      sourceCode: claimed.sourceCode,
-      sha256: claimed.sha256,
+      sourceCode: claimed.code,
+      sha256: claimed.codeSha256,
       pairEpoch: pairing.pairEpoch,
       navigationEpoch: expectedNavEpoch,
     };
@@ -692,8 +735,8 @@ async function handleDeliverIntent(config, msg) {
     return {
       ok: true,
       delivered: true,
-      intentId: claimed.intentId,
-      problemId: claimed.problemId,
+      intentId: claimed.id,
+      problemId: claimedProblemId,
       language: claimed.language,
       tabId: msg.tabId,
     };
@@ -775,6 +818,7 @@ async function handleSubmissionCandidate(config, senderInfo, msg) {
     const record = {
       pairEpoch: pairing?.pairEpoch ?? null,
       intentId: isCorrelated ? prev.intentId : null,
+      intentVersion: isCorrelated ? (prev.intentVersion ?? null) : null,
       tabId: senderInfo.tabId,
       documentId: senderInfo.documentId,
       navigationEpoch: msg.navigationEpoch,
@@ -790,26 +834,30 @@ async function handleSubmissionCandidate(config, senderInfo, msg) {
     return { record, isCorrelated };
   });
 
-  if (pairing) {
-    const payload = {
-      pairEpoch: pairing.pairEpoch,
-      remoteId: msg.remoteId,
-    };
-    if (candidateRecord.isCorrelated) {
-      payload.intentId = candidateRecord.record.intentId;
-      if (candidateRecord.record.problemId) {
-        payload.problemId = candidateRecord.record.problemId;
-      }
-      if (candidateRecord.record.changeReport) {
-        payload.changeReport = candidateRecord.record.changeReport;
-      }
-    }
-    await callBridge({
+  // Solo reportar /observed cuando la pestaña tiene una correlación DELIVERED real.
+  if (pairing && candidateRecord.isCorrelated && candidateRecord.record.intentVersion) {
+    const rec = candidateRecord.record;
+    const obsResult = await callBridge({
       bridgeOrigin: config.bridgeOrigin,
-      path: '/api/v1/judge-bridge/candidates',
-      body: payload,
+      path: `/api/v1/judge-bridge/intents/${encodeURIComponent(rec.intentId)}/observed`,
+      body: {
+        nonce: generateNonce(),
+        eventId: buildObservedEventId(rec.intentId, msg.remoteId, msg.navigationEpoch),
+        version: rec.intentVersion,
+        remoteId: msg.remoteId,
+        change: rec.changeReport ?? 'UNKNOWN',
+        phase: 'SUBMISSION_PAGE',
+      },
       bearerToken: pairing.bearerToken,
     });
+    if (obsResult.ok && typeof obsResult.data?.version === 'number') {
+      await withKeyLock(tabStorageKey(senderInfo.tabId), async () => {
+        const current = await readTabState(senderInfo.tabId);
+        if (current && current.intentId === rec.intentId && current.remoteId === msg.remoteId) {
+          await writeTabState(senderInfo.tabId, { ...current, intentVersion: obsResult.data.version });
+        }
+      });
+    }
   }
 
   return { ok: true, state: 'SUBMISSION_CANDIDATE', remoteId: msg.remoteId };

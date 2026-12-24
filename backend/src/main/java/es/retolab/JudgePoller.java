@@ -86,7 +86,8 @@ class JudgePoller implements JudgeCapabilityContributor {
         JudgePollStore.PollScopeState scope = store.scopeState(clock.instant());
         boolean active = lookupEnabled && !scope.stopped();
         String reason = !lookupEnabled ? DISABLED_REASON : (scope.stopped() ? STOPPED_REASON : null);
-        return new JudgeCapabilities(active, false, false, reason);
+        var scopeView = new PollScopeView(scope.stopped(), scope.httpStatus(), scope.blockedUntil(), scope.reason());
+        return new JudgeCapabilities(active, false, false, reason, scopeView);
     }
 
     @PostConstruct

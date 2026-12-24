@@ -36,7 +36,7 @@ class JudgeBridgeFilter extends OncePerRequestFilter {
     private static final String BRIDGE_PREFIX = "/api/v1/judge-bridge";
     private static final String PAIR_COMPLETE_PATH = "/api/v1/judge-bridge/pair/complete";
     private static final Pattern ALLOWED_ROUTE = Pattern.compile(
-            "^/api/v1/judge-bridge/(pair/complete|pending|intents/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}/(claim|observed))$");
+            "^/api/v1/judge-bridge/(pair/complete|pending|unlink|intents/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}/(claim|observed))$");
     private static final Pattern EXTENSION_ORIGIN = Pattern.compile("^chrome-extension://([a-p]{32})$");
     private static final int MAX_BODY_BYTES = 4096;
 

@@ -85,7 +85,7 @@ class JudgePollerTest {
         practice = new Practice(db);
         Catalog catalog = new Catalog(db, practice);
         learning = new Learning(db, catalog, practice);
-        submissions = new JudgeSubmissions(db, practice, learning);
+        submissions = new JudgeSubmissions(db, practice, learning, List.of(), true);
     }
 
     @AfterAll
@@ -543,5 +543,36 @@ class JudgePollerTest {
                 SimulatedJudgeServer.submissionJson("901", "42", "116", "JAVA", "AC", 2, 128, 1, "1700000000")));
         assertThat(poller.pollOnce()).isTrue();
         assertThat(submissions.get(intent.id()).state()).isEqualTo("OBSERVED");
+    }
+
+    @Test
+    void contributeExposesReadOnlyPollScopeFor403AndExpiring429() {
+        JudgePoller poller = new JudgePoller(submissions, client, true, clock, Duration.ofSeconds(10), "poller-scope");
+        var openCap = poller.contribute();
+        assertThat(openCap.lookup()).isTrue();
+        assertThat(openCap.pollScope()).isNotNull();
+        assertThat(openCap.pollScope().stopped()).isFalse();
+
+        // 429 acotado: stopped=true con blockedUntil; al expirar vuelve a open.
+        Instant until = clock.instant().plusSeconds(60);
+        submissions.recordScopeStop(429, until, "Rate limited");
+        var limitedCap = poller.contribute();
+        assertThat(limitedCap.lookup()).isFalse();
+        assertThat(limitedCap.pollScope().stopped()).isTrue();
+        assertThat(limitedCap.pollScope().httpStatus()).isEqualTo(429);
+        assertThat(limitedCap.pollScope().blockedUntil()).isEqualTo(until);
+
+        clock.advance(Duration.ofSeconds(61));
+        var reopenedCap = poller.contribute();
+        assertThat(reopenedCap.lookup()).isTrue();
+        assertThat(reopenedCap.pollScope().stopped()).isFalse();
+
+        // 403 permanente: stopped=true, httpStatus=403, blockedUntil=null.
+        submissions.recordScopeStop(403, null, "Forbidden");
+        var forbiddenCap = poller.contribute();
+        assertThat(forbiddenCap.lookup()).isFalse();
+        assertThat(forbiddenCap.pollScope().stopped()).isTrue();
+        assertThat(forbiddenCap.pollScope().httpStatus()).isEqualTo(403);
+        assertThat(forbiddenCap.pollScope().blockedUntil()).isNull();
     }
 }

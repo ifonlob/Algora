@@ -98,29 +98,35 @@ function startMockBridge() {
     }
 
     if (url.pathname === '/api/v1/judge-bridge/pair/complete') {
-      if (record.body?.pairingCode !== state.pairingCode) {
+      if (record.body?.code !== state.pairingCode) {
         return sendJson(res, 403, { error: 'INVALID_PAIRING_CODE' });
       }
       state.paired = true;
       return sendJson(res, 200, {
-        bearerToken: state.bearerToken,
+        token: state.bearerToken,
         pairEpoch: state.pairEpoch,
         expiresAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+        idleExpiresAt: new Date(Date.now() + 10 * 60 * 1000).toISOString(),
       });
     }
 
-    // Todas las demás rutas exigen bearer
+    // Todas las demás rutas exigen bearer y nonce
     if (req.headers.authorization !== `Bearer ${state.bearerToken}`) {
       return sendJson(res, 401, { error: 'UNAUTHORIZED' });
+    }
+    if (typeof record.body?.nonce !== 'string' || !/^[A-Za-z0-9_-]{8,64}$/.test(record.body.nonce)) {
+      return sendJson(res, 400, { error: 'INVALID_NONCE' });
     }
 
     if (url.pathname === '/api/v1/judge-bridge/unlink') {
       state.paired = false;
-      return sendJson(res, 200, { unlinked: true });
+      res.writeHead(204, { 'Cache-Control': 'no-store' });
+      res.end();
+      return;
     }
 
-    if (url.pathname === '/api/v1/judge-bridge/intents/pending') {
-      return sendJson(res, 200, { intent: state.pendingIntent });
+    if (url.pathname === '/api/v1/judge-bridge/pending') {
+      return sendJson(res, 200, state.pendingIntent);
     }
 
     const claimMatch = /^\/api\/v1\/judge-bridge\/intents\/([^/]+)\/claim$/.exec(url.pathname);
@@ -134,23 +140,41 @@ function startMockBridge() {
       if (!intent) {
         return sendJson(res, 404, { error: 'NOT_FOUND' });
       }
+      if (record.body?.version !== intent.version) {
+        return sendJson(res, 409, { error: 'VERSION_MISMATCH' });
+      }
       state.claimedIds.add(id);
-      if (state.pendingIntent?.intentId === id) {
+      intent.version += 1;
+      if (state.pendingIntent?.id === id) {
         state.pendingIntent = null;
       }
       return sendJson(res, 200, {
-        intentId: intent.intentId,
-        problemId: intent.problemId,
+        id: intent.id,
+        problemId: Number(intent.problemId),
+        revisionId: intent.revisionId || 'rev-1',
         language: intent.language,
-        sourceCode: intent.sourceCode,
-        sha256: sha256(intent.sourceCode),
+        code: intent.sourceCode,
+        codeBytes: Buffer.byteLength(intent.sourceCode, 'utf8'),
+        codeSha256: sha256(intent.sourceCode),
         pairEpoch: state.pairEpoch,
       });
     }
 
-    if (url.pathname === '/api/v1/judge-bridge/candidates') {
-      state.candidates.push(record.body);
-      return sendJson(res, 200, { accepted: true });
+    const obsMatch = /^\/api\/v1\/judge-bridge\/intents\/([^/]+)\/observed$/.exec(url.pathname);
+    if (obsMatch) {
+      const id = decodeURIComponent(obsMatch[1]);
+      const intent = state.intents.get(id);
+      if (intent) intent.version += 1;
+      state.candidates.push({ ...record.body, intentId: id });
+      return sendJson(res, 200, {
+        applied: true,
+        duplicateEvent: false,
+        state: record.body?.change === 'CHANGED' ? 'OBSERVED' : 'CANDIDATE',
+        version: intent ? intent.version : (record.body?.version || 2) + 1,
+        observedRemoteId: record.body?.remoteId ?? null,
+        observedChange: record.body?.change ?? 'UNKNOWN',
+        observedPhase: record.body?.phase ?? null,
+      });
     }
 
     return sendJson(res, 404, { error: 'NOT_FOUND' });
@@ -558,16 +582,20 @@ async function runSuiteForBrowser({ name, executablePath }) {
     // ------------------------------------------------------------
     const code116 = 'public class Solution { public static void main(String[] a) {} }';
     bridge.state.intents.set('intent-116', {
-      intentId: 'intent-116',
+      id: 'intent-116',
       problemId: '116',
       language: 'JAVA',
+      version: 1,
       sourceCode: code116,
     });
     bridge.state.pendingIntent = {
-      intentId: 'intent-116',
-      problemId: '116',
+      id: 'intent-116',
+      problemId: 116,
       language: 'JAVA',
-      title: 'Hola mundo',
+      codeSha256: sha256(code116),
+      codeBytes: Buffer.byteLength(code116, 'utf8'),
+      state: 'PREPARED',
+      version: 1,
       expiresAt: new Date(Date.now() + 10 * 60 * 1000).toISOString(),
     };
 
@@ -665,7 +693,9 @@ async function runSuiteForBrowser({ name, executablePath }) {
 
     const firstCandidate = bridge.state.candidates[0];
     assert.equal(firstCandidate.remoteId, '9007199254740993');
-    assert.equal(firstCandidate.changeReport, 'UNCHANGED');
+    assert.equal(firstCandidate.change, 'UNCHANGED');
+    assert.equal(firstCandidate.version, 2);
+    assert.equal(typeof firstCandidate.eventId, 'string');
     assert.equal(JSON.stringify(firstCandidate).includes('PROBADO'), false);
     assert.equal(JSON.stringify(firstCandidate).includes('JUEZ_OFICIAL'), false);
     assert.equal(JSON.stringify(firstCandidate).includes('CE privada'), false);
@@ -678,15 +708,17 @@ async function runSuiteForBrowser({ name, executablePath }) {
     // ------------------------------------------------------------
     const codeA = 'int main() { /* CODE_A_INTENDED */ return 0; }';
     bridge.state.intents.set('intent-200', {
-      intentId: 'intent-200',
+      id: 'intent-200',
       problemId: '200',
       language: 'CPP',
+      version: 1,
       sourceCode: codeA,
     });
     bridge.state.intents.set('intent-999', {
-      intentId: 'intent-999',
+      id: 'intent-999',
       problemId: '999',
       language: 'JAVA',
+      version: 1,
       sourceCode: 'public class Wrong {}',
     });
 
@@ -702,10 +734,11 @@ async function runSuiteForBrowser({ name, executablePath }) {
 
     // Primero probar mismatch pending (999 vs tab 200)
     bridge.state.pendingIntent = {
-      intentId: 'intent-999',
-      problemId: '999',
+      id: 'intent-999',
+      problemId: 999,
       language: 'JAVA',
-      title: 'Problema distinto',
+      state: 'PREPARED',
+      version: 1,
     };
     const popupAdv = await attachPopupDriver(context, tabAdv, serviceWorker, extensionId);
     const fetchedWrong = await popupAdv.evaluate(async () => chrome.runtime.sendMessage({ type: 'FETCH_PENDING' }));
@@ -724,10 +757,11 @@ async function runSuiteForBrowser({ name, executablePath }) {
 
     // Ahora cargar pending correcto para 200 y ejecutar el caso adversarial
     bridge.state.pendingIntent = {
-      intentId: 'intent-200',
-      problemId: '200',
+      id: 'intent-200',
+      problemId: 200,
       language: 'CPP',
-      title: 'Caso adversarial',
+      state: 'PREPARED',
+      version: 1,
     };
     await popupAdv.evaluate(async () => chrome.runtime.sendMessage({ type: 'FETCH_PENDING' }));
     const advDelivery = await popupAdv.evaluate(async ({ intentId, tabId }) => {
@@ -784,19 +818,22 @@ async function runSuiteForBrowser({ name, executablePath }) {
     await tabIsoA.goto(`${judge.origin}/problem/send.php?id=401`, { waitUntil: 'domcontentloaded' });
     await tabIsoB.goto(`${judge.origin}/problem/send.php?id=402`, { waitUntil: 'domcontentloaded' });
 
-    // Verificar también candidato sin correlación (no debe incluir intentId, problemId ni changeReport)
+    // Verificar también candidato sin correlación: no debe enviar /observed al puente ni llevar intentId
+    const beforeUncorrCount = bridge.state.candidates.length;
     const tabUncorr = await context.newPage();
     await tabUncorr.goto(`${judge.origin}/problem/submission.php?id=9007199254740995`, {
       waitUntil: 'domcontentloaded',
     });
-    await waitFor(
-      async () => bridge.state.candidates.some((c) => c.remoteId === '9007199254740995'),
-      { label: 'candidato sin correlación recibido' },
-    );
-    const uncorrCandidate = bridge.state.candidates.find((c) => c.remoteId === '9007199254740995');
-    assert.equal('intentId' in uncorrCandidate, false, 'Candidato sin DELIVERED no debe llevar intentId');
-    assert.equal('problemId' in uncorrCandidate, false, 'Candidato sin DELIVERED no debe llevar problemId');
-    assert.equal('changeReport' in uncorrCandidate, false, 'Candidato sin DELIVERED no debe llevar changeReport');
+    await waitFor(async () => {
+      const all = await serviceWorker.evaluate(async () => chrome.storage.session.get(null));
+      return Object.values(all).some((v) => v && v.remoteId === '9007199254740995');
+    }, { label: 'candidato sin correlación guardado localmente sin enviar /observed' });
+    assert.equal(bridge.state.candidates.length, beforeUncorrCount, 'Candidato sin DELIVERED no debe invocar /observed');
+    const allSessionAfterUncorr = await serviceWorker.evaluate(async () => chrome.storage.session.get(null));
+    const uncorrEntry = Object.values(allSessionAfterUncorr).find((v) => v && v.remoteId === '9007199254740995');
+    assert.equal(uncorrEntry?.intentId ?? null, null, 'Candidato sin DELIVERED no debe llevar intentId');
+    assert.equal(uncorrEntry?.problemId ?? null, null, 'Candidato sin DELIVERED no debe llevar problemId');
+    assert.equal(uncorrEntry?.changeReport ?? null, null, 'Candidato sin DELIVERED no debe llevar changeReport');
     await tabUncorr.close();
 
     // H-05: cerrar pestaña debe limpiar session:tab:<tabId> vía chrome.tabs.onRemoved
@@ -812,10 +849,11 @@ async function runSuiteForBrowser({ name, executablePath }) {
 
     // H-02: fallo ambiguo 500 en /claim marca CLAIM_LOST y bloquea reintento
     bridge.state.pendingIntent = {
-      intentId: 'intent-401-500',
-      problemId: '401',
+      id: 'intent-401-500',
+      problemId: 401,
       language: 'JAVA',
-      title: 'Fallo 500',
+      state: 'PREPARED',
+      version: 1,
     };
     const popup500 = await attachPopupDriver(context, tabIsoA, serviceWorker, extensionId);
     await popup500.evaluate(async () => chrome.runtime.sendMessage({ type: 'FETCH_PENDING' }));

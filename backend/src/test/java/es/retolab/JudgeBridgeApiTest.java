@@ -622,4 +622,43 @@ class JudgeBridgeApiTest {
                         .content("{\"nonce\":\"nonce_rev3\"}"))
                 .andExpect(status().isUnauthorized());
     }
+
+    @Test
+    void unlinkEndpointRevokesActiveSessionAndRejectsReplay() throws Exception {
+        fixture(116);
+        String token = pairAndGetToken(EXT_A, ORIGIN_A);
+        assertThat(security.status().paired()).isTrue();
+
+        // Nonce inválido rechazado
+        mvc.perform(post("/api/v1/judge-bridge/unlink")
+                        .with(req -> { req.setLocalPort(API_PORT); return req; })
+                        .header("Host", HOST).header("Origin", ORIGIN_A)
+                        .header("Sec-Fetch-Site", "none").header("Sec-Fetch-Mode", "cors").header("Sec-Fetch-Dest", "empty")
+                        .header("X-RetoLab-Bridge", "1").header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"nonce\":\"bad\"}"))
+                .andExpect(status().isBadRequest());
+
+        // Unlink válido -> 204 y revoca bearer
+        mvc.perform(post("/api/v1/judge-bridge/unlink")
+                        .with(req -> { req.setLocalPort(API_PORT); return req; })
+                        .header("Host", HOST).header("Origin", ORIGIN_A)
+                        .header("Sec-Fetch-Site", "none").header("Sec-Fetch-Mode", "cors").header("Sec-Fetch-Dest", "empty")
+                        .header("X-RetoLab-Bridge", "1").header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"nonce\":\"nonce_unlink_01\"}"))
+                .andExpect(status().isNoContent());
+
+        assertThat(security.status().paired()).isFalse();
+
+        // Replay del bearer antiguo -> 401
+        mvc.perform(post("/api/v1/judge-bridge/pending")
+                        .with(req -> { req.setLocalPort(API_PORT); return req; })
+                        .header("Host", HOST).header("Origin", ORIGIN_A)
+                        .header("Sec-Fetch-Site", "none").header("Sec-Fetch-Mode", "cors").header("Sec-Fetch-Dest", "empty")
+                        .header("X-RetoLab-Bridge", "1").header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"nonce\":\"nonce_after_unlink\"}"))
+                .andExpect(status().isUnauthorized());
+    }
 }

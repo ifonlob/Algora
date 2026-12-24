@@ -9,7 +9,7 @@
   <body>
     <main class="popup">
       <header class="popup-header">
-        <div>
+        <div class="header-copy">
           <h1>Algora Judge Bridge</h1>
           <p class="subtitle">Puente local opcional para preparar envíos manuales</p>
         </div>
@@ -23,10 +23,10 @@
       <section class="panel" aria-labelledby="heading-pairing">
         <h2 id="heading-pairing">Conexión local</h2>
         <dl class="meta-grid">
-          <dt>Puerto</dt>
-          <dd id="bridge-origin" class="mono">—</dd>
+          <dt>Puente local</dt>
+          <dd id="bridge-origin" class="mono" translate="no">—</dd>
           <dt>Caducidad</dt>
-          <dd id="pair-expiry">—</dd>
+          <dd id="pair-expiry" class="tabular">—</dd>
         </dl>
 
         <form id="pair-form" class="stack" novalidate>
@@ -38,10 +38,15 @@
               type="text"
               autocomplete="off"
               spellcheck="false"
+              translate="no"
               maxlength="128"
-              placeholder="Ej.: AB12-CD34"
+              placeholder="Pega el código generado en Ajustes…"
+              aria-describedby="pairing-hint"
               required
             >
+            <p id="pairing-hint" class="field-hint">
+              Genera un código en Algora → Ajustes → Juez oficial. Caduca en 90 segundos.
+            </p>
           </div>
           <button id="pair-btn" type="submit" class="btn btn-primary">Vincular</button>
         </form>
@@ -59,10 +64,27 @@
       <section class="panel" aria-labelledby="heading-tab">
         <h2 id="heading-tab">Pestaña actual</h2>
         <p id="tab-state-text" class="tab-state">Sin página de envío detectada.</p>
+
+        <div id="reload-tab-callout" class="callout callout-info stack-tight" hidden>
+          <p id="reload-tab-hint">
+            Si esta página de envío ya estaba abierta antes de vincular la extensión, recárgala para detectar el formulario.
+          </p>
+          <button id="reload-tab-btn" type="button" class="btn btn-secondary btn-compact">
+            Recargar esta pestaña
+          </button>
+        </div>
+
         <p id="fallback-notice" class="callout callout-warn" hidden>
           Esta página no admite preparación automática segura. Usa el flujo manual
           <strong>D+</strong> directamente en Algora.
         </p>
+
+        <div id="observed-error-notice" class="callout callout-danger stack-tight" role="alert" hidden>
+          <strong id="observed-error-title"></strong>
+          <p id="observed-error-detail"></p>
+          <p id="observed-error-recovery" class="callout-recovery"></p>
+        </div>
+
         <p id="candidate-notice" class="callout callout-info" hidden></p>
       </section>
 
@@ -70,14 +92,16 @@
         <h2 id="heading-intent">Intento pendiente (sin código)</h2>
         <dl class="meta-grid">
           <dt>Referencia</dt>
-          <dd id="intent-id" class="mono">—</dd>
+          <dd id="intent-id" class="mono" translate="no">—</dd>
           <dt>Problema</dt>
-          <dd id="intent-problem" class="mono">—</dd>
+          <dd id="intent-problem" class="mono tabular" translate="no">—</dd>
           <dt>Lenguaje</dt>
           <dd id="intent-lang">—</dd>
-          <dt>Título</dt>
-          <dd id="intent-title">—</dd>
+          <dt id="intent-hash-label" hidden>Huella SHA-256</dt>
+          <dd id="intent-hash" class="mono" translate="no" hidden>—</dd>
         </dl>
+
+        <p id="mismatch-notice" class="callout callout-warn" role="alert" hidden></p>
 
         <p class="callout callout-warn">
           <strong>Aviso antes de rellenar:</strong> al entregar manualmente el formulario,

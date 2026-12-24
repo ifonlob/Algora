@@ -276,3 +276,48 @@ test('Ajustes permite generar código de emparejamiento y desvincular cuando bri
   await section.getByRole('button', { name: 'Desvincular extensión' }).click();
   await expect(section.getByText('No emparejada')).toBeVisible();
 });
+
+test('Ajustes advierte cuando el ID no está autorizado y permite copiar el comando', async ({ page }) => {
+  await mockBaseSettings(page, { bridgeEnabled: true, paired: false, lookupEnabled: false });
+  await page.goto('/#/ajustes');
+
+  const section = page.getByRole('region', { name: 'Juez oficial (¡Acepta el reto!)' });
+  const otherId = 'ponmlkjihgfedcbaponmlkjihgfedcba';
+  await section.getByLabel(/ID de la extensión instalada/).fill(otherId);
+
+  await expect(section.getByText(/no figura en la lista autorizada/i)).toBeVisible();
+  await expect(section.getByText(`RETOLAB_JUDGE_BRIDGE_EXTENSION_IDS=${otherId}`)).toBeVisible();
+  await expect(section.getByRole('button', { name: 'Copiar comando' })).toBeVisible();
+});
+
+test('Ajustes muestra aviso de código caducado cuando expiran los 90 segundos', async ({ page }) => {
+  await page.clock.install();
+  await mockBaseSettings(page, { bridgeEnabled: true, paired: false, lookupEnabled: false });
+  await page.goto('/#/ajustes');
+
+  const section = page.getByRole('region', { name: 'Juez oficial (¡Acepta el reto!)' });
+  await section.getByRole('button', { name: 'Generar código de emparejamiento' }).click();
+  await expect(section.getByText('PAIR-CODE-90S-DEMO')).toBeVisible();
+
+  await page.clock.runFor(92_000);
+  await expect(section.getByText(/Código caducado/i)).toBeVisible();
+});
+
+test('Ajustes mantiene diseño sin desbordamiento en temas claro y oscuro (360px y 1280px)', async ({ page }) => {
+  await mockBaseSettings(page, { bridgeEnabled: true, paired: false, lookupEnabled: false });
+  for (const theme of ['light', 'dark']) {
+    for (const width of [360, 1280]) {
+      await page.setViewportSize({ width, height: 800 });
+      await page.goto('/#/ajustes');
+      await page.evaluate((t) => {
+        document.documentElement.dataset.theme = t;
+      }, theme);
+      const section = page.getByRole('region', { name: 'Juez oficial (¡Acepta el reto!)' });
+      await expect(section).toBeVisible();
+      const overflow = await page.evaluate(
+        () => document.documentElement.scrollWidth > window.innerWidth + 1,
+      );
+      expect(overflow, `Overflow en theme=${theme} width=${width}`).toBe(false);
+    }
+  }
+});

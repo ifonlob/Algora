@@ -633,6 +633,11 @@ async function attachPopupDriver(context, anchorPage, serviceWorker, extensionId
     await cdp.detach().catch(() => {});
   }
 
+  await waitFor(
+    async () => evaluate(() => document.body?.dataset?.popupReady === 'true'),
+    { label: 'popup inicializado' },
+  );
+
   return { evaluate, close };
 }
 

@@ -235,7 +235,7 @@ async function attachPopupDriver(context, anchorPage, serviceWorker, extensionId
   };
   cdp.on('Target.receivedMessageFromTarget', onMessage);
 
-  return {
+  const driver = {
     async evaluate(fn, arg) {
       const expression = arg === undefined
         ? `(${fn.toString()})()`
@@ -262,6 +262,12 @@ async function attachPopupDriver(context, anchorPage, serviceWorker, extensionId
       await cdp.detach().catch(() => {});
     },
   };
+
+  await waitFor(
+    async () => driver.evaluate(() => document.body?.dataset?.popupReady === 'true'),
+    { label: 'popup inicializado' },
+  );
+  return driver;
 }
 
 async function setupDatabase() {

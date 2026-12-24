@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Copy, Link2, ShieldAlert, Trash2, Unlink } from 'lucide-react';
+import { AlertTriangle, Clock, Copy, Link2, ShieldAlert, Trash2, Unlink } from 'lucide-react';
 import { api, message, useRemote } from './api';
 import type { JudgeBridgeStatus, JudgePairingIssued, JudgeProfile, JudgeStatus, Workspace } from './types';
 import { Chip, Notice, timestamp } from './ui';
@@ -20,6 +20,7 @@ export function JudgeSettings({ workspace, judge, reloadServices, loading }: {
   const [lookupInput, setLookupInput] = useState(false);
   const [extensionInput, setExtensionInput] = useState('');
   const [pairing, setPairing] = useState<JudgePairingIssued | null>(null);
+  const [pairingExpired, setPairingExpired] = useState(false);
   const [secondsLeft, setSecondsLeft] = useState(0);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ text: string; error?: boolean } | null>(null);
@@ -52,7 +53,10 @@ export function JudgeSettings({ workspace, judge, reloadServices, loading }: {
     const update = () => {
       const remaining = Math.max(0, Math.ceil((Date.parse(pairing.expiresAt) - Date.now()) / 1000));
       setSecondsLeft(remaining);
-      if (remaining === 0) setPairing(null);
+      if (remaining === 0) {
+        setPairing(null);
+        setPairingExpired(true);
+      }
     };
     update();
     const timer = window.setInterval(update, 1000);
@@ -62,6 +66,14 @@ export function JudgeSettings({ workspace, judge, reloadServices, loading }: {
   const scope = judge?.pollScope ?? null;
   const serverLookupActive = !!judge?.lookup;
   const bridgeEnabled = bridgeValid && !!bridge.value?.enabled;
+  const trimmedExtension = extensionInput.trim();
+  const hasExtensionIdMismatch =
+    EXTENSION_ID_RE.test(trimmedExtension) &&
+    allowedExtensionIds.length > 0 &&
+    !allowedExtensionIds.includes(trimmedExtension);
+  const envCommand = hasExtensionIdMismatch
+    ? `RETOLAB_JUDGE_BRIDGE_EXTENSION_IDS=${trimmedExtension}`
+    : '';
 
   async function saveProfile(event: React.FormEvent) {
     event.preventDefault();
@@ -82,6 +94,7 @@ export function JudgeSettings({ workspace, judge, reloadServices, loading }: {
         },
       });
       setPairing(null);
+      setPairingExpired(false);
       profile.reload();
       bridge.reload();
       reloadServices();
@@ -103,6 +116,7 @@ export function JudgeSettings({ workspace, judge, reloadServices, loading }: {
       setAccountInput('');
       setLookupInput(false);
       setPairing(null);
+      setPairingExpired(false);
       profile.reload();
       bridge.reload();
       reloadServices();
@@ -130,8 +144,9 @@ export function JudgeSettings({ workspace, judge, reloadServices, loading }: {
         data: { extensionId: candidate },
       });
       setPairing(issued);
+      setPairingExpired(false);
       bridge.reload();
-      setNotice({ text: 'Código de emparejamiento generado (un solo uso, caduca en 90 segundos). Pégalo en el popup de Algora Judge Bridge.' });
+      setNotice(null);
     } catch (issue) {
       setNotice({ text: message(issue), error: true });
     } finally {
@@ -145,6 +160,7 @@ export function JudgeSettings({ workspace, judge, reloadServices, loading }: {
     try {
       await api<void>('/judge/bridge/pair', { method: 'DELETE', generation: workspace.generation });
       setPairing(null);
+      setPairingExpired(false);
       bridge.reload();
       setNotice({ text: 'Extensión desvinculada. El token en memoria se ha revocado inmediatamente.' });
     } catch (issue) {
@@ -154,18 +170,35 @@ export function JudgeSettings({ workspace, judge, reloadServices, loading }: {
     }
   }
 
-  async function copyPairingCode() {
-    if (!pairing) return;
+  async function copyText(value: string, successText: string, failText: string) {
     try {
       if (!navigator.clipboard?.writeText) {
-        setNotice({ text: 'No se pudo copiar automáticamente. Selecciona y copia el código manualmente.', error: true });
+        setNotice({ text: failText, error: true });
         return;
       }
-      await navigator.clipboard.writeText(pairing.code);
-      setNotice({ text: 'Código de emparejamiento copiado al portapapeles.' });
+      await navigator.clipboard.writeText(value);
+      setNotice({ text: successText });
     } catch {
-      setNotice({ text: 'No se pudo copiar automáticamente. Selecciona y copia el código manualmente.', error: true });
+      setNotice({ text: failText, error: true });
     }
+  }
+
+  async function copyPairingCode() {
+    if (!pairing) return;
+    await copyText(
+      pairing.code,
+      'Código de emparejamiento copiado al portapapeles.',
+      'No se pudo copiar automáticamente. Selecciona y copia el código manualmente.',
+    );
+  }
+
+  async function copyEnvCommand() {
+    if (!envCommand) return;
+    await copyText(
+      envCommand,
+      'Comando de autorización copiado al portapapeles.',
+      'No se pudo copiar automáticamente. Selecciona y copia el comando manualmente.',
+    );
   }
 
   return <section aria-labelledby="judge-settings-heading">
@@ -222,7 +255,7 @@ export function JudgeSettings({ workspace, judge, reloadServices, loading }: {
         </div>
         <div className="actions wrap">
           <button className="button" type="submit" disabled={busy || !accountInput.trim()}>Guardar perfil</button>
-          {profile.value?.configured && (
+          {profileValid && profile.value?.configured && (
             <button className="button danger" type="button" disabled={busy} onClick={() => void removeProfile()}>
               <Trash2 size={14} aria-hidden="true"/> Eliminar perfil
             </button>
@@ -250,13 +283,29 @@ export function JudgeSettings({ workspace, judge, reloadServices, loading }: {
         {bridge.value.enabled ? <>
           <form className="stack" onSubmit={event => void startPairing(event)}>
             <label>ID de la extensión instalada (32 letras a–p)
-              <input className="mono" maxLength={32} placeholder="abcdefghijklmnopabcdefghijklmnop"
+              <input className="mono" maxLength={32} autoComplete="off" spellCheck={false} translate="no"
+                placeholder="Pega las 32 letras que aparecen en la tarjeta…"
                 value={extensionInput} onChange={event => setExtensionInput(event.target.value)}/>
             </label>
             {allowedExtensionIds.length > 0 && (
               <p className="muted">
-                IDs autorizados por el servidor: <span className="mono">{allowedExtensionIds.join(', ')}</span>
+                IDs autorizados por el servidor: <span className="mono" translate="no">{allowedExtensionIds.join(', ')}</span>
               </p>
+            )}
+            {hasExtensionIdMismatch && (
+              <div className="notice notice-warn" role="status" aria-live="polite">
+                <AlertTriangle size={16} aria-hidden="true"/>
+                <div>
+                  <p>
+                    Este ID no figura en la lista autorizada del servidor. Para permitirlo en este entorno,
+                    reinicia Algora con:
+                  </p>
+                  <code className="mono code-command" translate="no">{envCommand}</code>
+                  <button className="button compact" type="button" onClick={() => void copyEnvCommand()}>
+                    <Copy size={14} aria-hidden="true"/> Copiar comando
+                  </button>
+                </div>
+              </div>
             )}
             <div className="actions wrap">
               <button className="button" type="submit" disabled={busy || !extensionInput.trim()}>
@@ -269,15 +318,29 @@ export function JudgeSettings({ workspace, judge, reloadServices, loading }: {
               )}
             </div>
           </form>
-          {pairing && <Notice>
-            <p>
-              Código de un solo uso (caduca en <strong>{secondsLeft} s</strong>, puerto <span className="mono">{pairing.port}</span>):{' '}
-              <code className="mono">{pairing.code}</code>
-            </p>
-            <button className="button compact" type="button" onClick={() => void copyPairingCode()}>
-              <Copy size={14} aria-hidden="true"/> Copiar código
-            </button>
-          </Notice>}
+          {pairing && <div className="notice" role="status" aria-live="polite">
+            <Clock size={16} aria-hidden="true"/>
+            <div>
+              <p>
+                Código de un solo uso (caduca en <strong className="tabular">{secondsLeft} s</strong>, puerto{' '}
+                <span className="mono tabular" translate="no">{pairing.port}</span>):{' '}
+                <code className="mono" translate="no">{pairing.code}</code>
+              </p>
+              <p className="muted">Pégalo en el popup de Algora Judge Bridge antes de que expire.</p>
+              <button className="button compact" type="button" onClick={() => void copyPairingCode()}>
+                <Copy size={14} aria-hidden="true"/> Copiar código
+              </button>
+            </div>
+          </div>}
+          {!pairing && pairingExpired && (
+            <div className="notice notice-warn" role="status" aria-live="polite">
+              <Clock size={16} aria-hidden="true"/>
+              <div>
+                <strong>Código caducado.</strong> El código de 90 segundos ha expirado y ya no es válido.
+                Pulsa «Generar código de emparejamiento» para emitir uno nuevo.
+              </div>
+            </div>
+          )}
         </> : (
           <p className="muted">
             El puente local permanece apagado por defecto hasta completar las puertas <strong>G0</strong>, <strong>G1</strong> y <strong>G2</strong>.

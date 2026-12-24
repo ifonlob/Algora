@@ -62,7 +62,10 @@ function isMetricVerdict(verdict: string | null): boolean {
 }
 
 function safeSendUrl(candidate: string | undefined, fallback: string): string {
-  return candidate && candidate.startsWith(SEND_URL_PREFIX) ? candidate : fallback;
+  return candidate && candidate.startsWith(SEND_URL_PREFIX)
+    && REMOTE_ID_RE.test(candidate.slice(SEND_URL_PREFIX.length))
+    ? candidate
+    : fallback;
 }
 
 function describeCloseStatus(closedSessionId: string | null, closeReason: string | null): string {

@@ -179,6 +179,86 @@ test('Ajustes muestra bloqueo persistente 403/429 sin botón de evasión', async
   await expect(section.getByRole('button', { name: /Reanudar|Desbloquear|Limpiar bloqueo/i })).toHaveCount(0);
 });
 
+test('Ajustes muestra HTTP 429 acotado, sin plazo y expirado, y envía lookupEnabled=true cuando está activo', async ({ page }) => {
+  const future = new Date(Date.now() + 10 * 60_000).toISOString();
+  await mockBaseSettings(page, {
+    bridgeEnabled: false,
+    lookupEnabled: true,
+    pollScope: {
+      stopped: true,
+      httpStatus: 429,
+      blockedUntil: future,
+      reason: 'Demasiadas consultas',
+    },
+  });
+  await page.goto('/#/ajustes');
+  let section = page.getByRole('region', { name: 'Juez oficial (¡Acepta el reto!)' });
+  await expect(section.getByText(/Consulta WS detenida \(HTTP 429\)/)).toBeVisible();
+  await expect(section.getByText(/Límite temporal activo hasta/)).toBeVisible();
+  await expect(section.getByRole('checkbox', { name: /Permitir consulta WS/ })).toBeDisabled();
+
+  // HTTP 429 sin plazo
+  const pageUnbounded = await page.context().newPage();
+  await mockBaseSettings(pageUnbounded, {
+    bridgeEnabled: false,
+    lookupEnabled: true,
+    pollScope: {
+      stopped: true,
+      httpStatus: 429,
+      blockedUntil: null,
+      reason: 'Sin cabecera Retry-After',
+    },
+  });
+  await pageUnbounded.goto('/#/ajustes');
+  section = pageUnbounded.getByRole('region', { name: 'Juez oficial (¡Acepta el reto!)' });
+  await expect(section.getByText(/Consulta WS detenida \(HTTP 429\)/)).toBeVisible();
+  await expect(section.getByText(/Límite temporal sin plazo/)).toBeVisible();
+  await expect(section.getByRole('checkbox', { name: /Permitir consulta WS/ })).toBeDisabled();
+  await pageUnbounded.close();
+
+  // HTTP 429 expirado -> lookup vuelve a habilitarse y PUT envía lookupEnabled: true
+  const pageExpired = await page.context().newPage();
+  let putBody: { accountId?: string; lookupEnabled?: boolean } | null = null;
+  await mockBaseSettings(pageExpired, {
+    bridgeEnabled: false,
+    lookupEnabled: true,
+    pollScope: {
+      stopped: false,
+      httpStatus: null,
+      blockedUntil: null,
+      reason: null,
+    },
+  });
+  await pageExpired.route('**/api/v1/judge/profile', async route => {
+    if (route.request().method() === 'PUT') {
+      putBody = route.request().postDataJSON() as { accountId?: string; lookupEnabled?: boolean };
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          judge: 'ACEPTA_EL_RETO',
+          configured: true,
+          accountId: putBody.accountId ?? '4242',
+          epoch: 1,
+          lookupEnabled: !!putBody.lookupEnabled,
+          updatedAt: '2026-12-24T12:00:00Z',
+        }),
+      });
+    }
+    return route.fallback();
+  });
+  await pageExpired.goto('/#/ajustes');
+  section = pageExpired.getByRole('region', { name: 'Juez oficial (¡Acepta el reto!)' });
+  await expect(section.getByText('Consulta WS: habilitada')).toBeVisible();
+  const checkbox = section.getByRole('checkbox', { name: /Permitir consulta WS/ });
+  await expect(checkbox).toBeEnabled();
+  await section.getByLabel('ID numérico de usuario').fill('4242');
+  await checkbox.check();
+  await section.getByRole('button', { name: 'Guardar perfil' }).click();
+  await expect.poll(() => putBody).toEqual({ accountId: '4242', lookupEnabled: true });
+  await pageExpired.close();
+});
+
 test('Ajustes permite generar código de emparejamiento y desvincular cuando bridge está habilitado', async ({ page }) => {
   await mockBaseSettings(page, { bridgeEnabled: true, paired: true, lookupEnabled: false });
   await page.setViewportSize({ width: 360, height: 800 });

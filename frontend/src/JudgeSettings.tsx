@@ -7,6 +7,11 @@ import { Chip, Notice, timestamp } from './ui';
 const ACCOUNT_ID_RE = /^[1-9][0-9]{0,15}$/;
 const EXTENSION_ID_RE = /^[a-p]{32}$/;
 
+type PendingPairing = JudgePairingIssued & {
+  extensionId: string;
+  previouslyPaired: boolean;
+};
+
 export function JudgeSettings({ workspace, judge, reloadServices, loading }: {
   workspace: Workspace;
   judge?: JudgeStatus;
@@ -19,7 +24,7 @@ export function JudgeSettings({ workspace, judge, reloadServices, loading }: {
   const [accountInput, setAccountInput] = useState('');
   const [lookupInput, setLookupInput] = useState(false);
   const [extensionInput, setExtensionInput] = useState('');
-  const [pairing, setPairing] = useState<JudgePairingIssued | null>(null);
+  const [pairing, setPairing] = useState<PendingPairing | null>(null);
   const [pairingExpired, setPairingExpired] = useState(false);
   const [secondsLeft, setSecondsLeft] = useState(0);
   const [busy, setBusy] = useState(false);
@@ -31,6 +36,34 @@ export function JudgeSettings({ workspace, judge, reloadServices, loading }: {
   const allowedExtensionIdsKey = allowedExtensionIds.join(',');
   const profileValid = !!profile.value && !Array.isArray(profile.value);
   const bridgeValid = !!bridge.value && !Array.isArray(bridge.value);
+
+  // El popup puede completar o revocar la sesión sin que se navegue en Algora.
+  const reloadBridge = bridge.reload;
+  useEffect(() => {
+    const refresh = () => {
+      if (document.visibilityState === 'visible') reloadBridge();
+    };
+    window.addEventListener('focus', refresh);
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      window.removeEventListener('focus', refresh);
+      document.removeEventListener('visibilitychange', refresh);
+    };
+  }, [reloadBridge]);
+
+  useEffect(() => {
+    const status = bridge.value;
+    if (!pairing || busy || bridge.loading || !bridgeValid || !status) return;
+    // Una sesión anterior puede seguir activa mientras se emite otro código.
+    // En versiones sin referencia solo inferir el canje si antes no había sesión.
+    const retired = pairing.challengeId
+      ? status.pendingChallengeId !== pairing.challengeId
+      : !pairing.previouslyPaired && status.paired && status.extensionId === pairing.extensionId;
+    if (retired || status.enabled === false || (status.instanceId && status.instanceId !== pairing.instanceId)) {
+      setPairing(null);
+      setPairingExpired(false);
+    }
+  }, [pairing, busy, bridge.loading, bridgeValid, bridge.value]);
 
   useEffect(() => {
     if (!profileValid || !profile.value) return;
@@ -143,7 +176,7 @@ export function JudgeSettings({ workspace, judge, reloadServices, loading }: {
         generation: workspace.generation,
         data: { extensionId: candidate },
       });
-      setPairing(issued);
+      setPairing({ ...issued, extensionId: candidate, previouslyPaired: !!bridge.value?.paired });
       setPairingExpired(false);
       bridge.reload();
       setNotice(null);

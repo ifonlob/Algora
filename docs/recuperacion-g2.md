@@ -119,22 +119,22 @@ Sin evidencia fiable de submit, cero `/observed`, recuperación manual explícit
 inferido. Nunca bloquear/reemitir submit, usar referrer como prueba, añadir permisos o maquillar
 la carrera con más espera.
 
-**QA de emparejamiento: hallazgo reproducido, identidad histórica incierta.** #146 usa P2-2
-también para canal BRIDGE, edición CHANGED y concurrencia. No hay un ticket recuperado que
-identifique inequívocamente el caso pedido. Desde `frontend` con la URL anterior:
+**QA de emparejamiento: corregido localmente en `fix/judge-pairing-refresh`, sobre `052a92c` (#149).**
+Para recuperar el candidato con esta corrección usar `origin/fix/judge-pairing-refresh` en
+el comando de creación del worktree. #146 también usa P2-2 para otros casos. La identidad
+histórica del ticket sigue sin confirmar. Desde `frontend` con la URL de `status`:
 
 ```bash
-ALGORA_QA_PAIR_RETURN=1 ./node_modules/.bin/playwright test tests/judge-bridge-settings.spec.ts -g 'QA retorno'
+./node_modules/.bin/playwright test tests/judge-bridge-settings.spec.ts -g 'QA retorno' --retries=0
 ```
 
-Mock: iniciar sin vínculo, emitir código, cambiar GET a paired=true como si el popup lo hubiera
-consumido, devolver foco. Falla `Emparejada (` a 5 s; sigue «No emparejada» y el código visible;
-recargar sí muestra el vínculo. `JudgeSettings` recarga al emitir, `useRemote` no revalida al
-regresar. Exigir actualización acotada al volver, retirar código consumido y temporizador,
-habilitar desvinculación, no confundir sesión antigua con canje nuevo, ignorar respuestas obsoletas
-tras cambio de cuenta/espacio, probar caducidad 90 s, reutilización rechazada, unlink y reemisión.
-No guardar tokens fuera de la sesión ni exponerlos en trazas. Los dos diagnósticos optativos
-deben convertirse en regresiones ordinarias al resolverlos.
+Antes fallaba a los cinco segundos: al volver a Ajustes seguían «No emparejada» y el código
+consumido. Ahora la prueba forma parte de la suite ordinaria. Al recuperar el foco o volver
+a estar visible, Ajustes pide el estado al backend local. Se retiran el código, la copia y el
+temporizador si la emisión ya no está pendiente. La sesión anterior puede seguir activa mientras
+se genera un código nuevo. Se prueban también la sustitución en otra pestaña, la caducidad,
+la reemisión y el primer vínculo con un servidor anterior. El contrato de laboratorio comprueba
+la referencia de emisión antes y después del canje en el popup MV3 de Brave y Chromium.
 
 ## Continuación local: cuota WS V23
 
@@ -164,7 +164,7 @@ describe la persistencia, límites y consecuencias de un cierre incierto en V23.
 | `migrationCombinesOlderAttemptsAndPreservesScopeStop` | Migración con IDs duplicados, 4 + 5 lecturas, ventana agotada y 403 previo: contador limitado a ocho, ventana cerrada y parada conservada. |
 
 El ensayo de cuota no certifica el juez real, la pertenencia de un envío ni la coordinación
-entre bases diferentes. S8 inmediato, retorno del emparejamiento y #144/#145 siguen separados.
+entre bases diferentes. S8 inmediato y #144/#145 siguen pendientes.
 
 ## Paso a G2
 

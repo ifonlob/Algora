@@ -50,7 +50,8 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
         @Override public String toString() { return "CompletePairingRequest[redacted]"; }
     }
 
-    record PairingIssued(String code, int port, UUID instanceId, long judgeEpoch, OffsetDateTime expiresAt) {
+    record PairingIssued(String code, int port, UUID instanceId, long judgeEpoch, OffsetDateTime expiresAt,
+                         UUID challengeId) {
         @Override public String toString() {
             return "PairingIssued[port=" + port + ", instanceId=" + instanceId
                     + ", judgeEpoch=" + judgeEpoch + ", expiresAt=" + expiresAt + ", code=redacted]";
@@ -66,12 +67,12 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
 
     record BridgeStatus(boolean enabled, boolean paired, String extensionId,
                         OffsetDateTime expiresAt, OffsetDateTime idleExpiresAt,
-                        UUID instanceId, Set<String> allowedExtensionIds) {}
+                        UUID instanceId, Set<String> allowedExtensionIds, UUID pendingChallengeId) {}
 
     record BridgeSessionView(UUID pairId, UUID workspaceGeneration, String extensionId, long judgeEpoch,
                              Instant createdAt, Instant expiresAt, Instant idleExpiresAt) {}
 
-    private record PairingChallenge(byte[] codeHash, UUID instanceId, int port, UUID workspaceGeneration,
+    private record PairingChallenge(UUID id, byte[] codeHash, UUID instanceId, int port, UUID workspaceGeneration,
                                     String extensionId, long judgeEpoch, Instant createdAt, Instant expiresAt) {}
 
     private static final class BridgeSession {
@@ -256,12 +257,14 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
         byte[] codeHash = sha256(rawCode);
         Instant now = clock.instant();
         Instant expiresAt = now.plus(PAIRING_TTL);
+        // Referencia pública de la emisión, independiente del secreto y sin valor de autenticación.
+        UUID challengeId = UUID.randomUUID();
         synchronized (stateLock) {
-            pendingPairing = new PairingChallenge(codeHash, instanceId, instancePort,
+            pendingPairing = new PairingChallenge(challengeId, codeHash, instanceId, instancePort,
                     snap.generation(), extensionId, snap.judgeEpoch(), now, expiresAt);
         }
         return new PairingIssued(rawCode, instancePort, instanceId, snap.judgeEpoch(),
-                OffsetDateTime.ofInstant(expiresAt, ZoneOffset.UTC));
+                OffsetDateTime.ofInstant(expiresAt, ZoneOffset.UTC), challengeId);
     }
 
     SessionIssued completePairing(String rawCode, String extensionId, int port) {
@@ -448,7 +451,8 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
                     paired ? OffsetDateTime.ofInstant(activeSession.expiresAt, ZoneOffset.UTC) : null,
                     paired ? OffsetDateTime.ofInstant(activeSession.idleExpiresAt(), ZoneOffset.UTC) : null,
                     instanceId,
-                    allowedExtensionIds);
+                    allowedExtensionIds,
+                    pendingPairing != null && now.isBefore(pendingPairing.expiresAt()) ? pendingPairing.id() : null);
         }
     }
 

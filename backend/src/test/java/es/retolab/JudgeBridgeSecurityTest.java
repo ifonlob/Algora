@@ -142,6 +142,9 @@ class JudgeBridgeSecurityTest {
 
         var issued = security.startPairing(gen, EXT_A);
         assertThat(issued.code()).matches("^[A-Za-z0-9_-]{43}$");
+        assertThat(security.status().pendingChallengeId()).isNotNull().isEqualTo(issued.challengeId());
+        assertThatThrownBy(() -> security.completePairing(issued.challengeId().toString(), EXT_A, PORT))
+                .isInstanceOf(Api.class).hasFieldOrPropertyWithValue("status", 401);
         assertThat(issued.port()).isEqualTo(PORT);
         assertThat(issued.expiresAt().toInstant()).isEqualTo(clock.instant().plusSeconds(90));
 
@@ -154,14 +157,21 @@ class JudgeBridgeSecurityTest {
                 .isInstanceOf(Api.class).hasFieldOrPropertyWithValue("status", 401);
 
         // Un solo uso exitoso.
+        assertThat(security.status().pendingChallengeId()).isEqualTo(issued.challengeId());
         var session = security.completePairing(issued.code(), EXT_A, PORT);
+        assertThat(security.status().pendingChallengeId()).isNull();
         assertThat(session.token()).matches("^[A-Za-z0-9_-]{43}$");
         assertThatThrownBy(() -> security.completePairing(issued.code(), EXT_A, PORT))
                 .isInstanceOf(Api.class).hasFieldOrPropertyWithValue("status", 401);
 
         // Caducidad exacta a los 90 segundos.
+        var replaced = security.startPairing(gen, EXT_A);
         var expiring = security.startPairing(gen, EXT_A);
+        assertThat(security.status().paired()).isTrue();
+        assertThat(security.status().pendingChallengeId()).isEqualTo(expiring.challengeId())
+                .isNotEqualTo(replaced.challengeId());
         clock.advance(Duration.ofSeconds(90));
+        assertThat(security.status().pendingChallengeId()).isNull();
         assertThatThrownBy(() -> security.completePairing(expiring.code(), EXT_A, PORT))
                 .isInstanceOf(Api.class).hasFieldOrPropertyWithValue("status", 401);
     }

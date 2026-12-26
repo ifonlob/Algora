@@ -7,6 +7,7 @@ const EXT_ID = 'abcdefghijklmnopabcdefghijklmnop';
 async function mockBaseSettings(page: Page, options: {
   bridgeEnabled?: boolean;
   paired?: boolean;
+  legacyPairing?: boolean;
   lookupEnabled?: boolean;
   pollScope?: { stopped: boolean; httpStatus: number | null; blockedUntil: string | null; reason: string | null };
   profile?: { configured: boolean; accountId: string | null; epoch: number; lookupEnabled: boolean; updatedAt: string | null };
@@ -20,6 +21,7 @@ async function mockBaseSettings(page: Page, options: {
   };
   let paired = !!options.paired;
   let extensionId: string | null = paired ? EXT_ID : null;
+  let pendingChallengeId: string | null = null;
 
   await page.route('**/api/v1/**', async route => {
     const req = route.request();
@@ -105,6 +107,7 @@ async function mockBaseSettings(page: Page, options: {
             enabled: !!options.bridgeEnabled,
             paired,
             extensionId,
+            pendingChallengeId: options.legacyPairing ? undefined : pendingChallengeId,
             expiresAt: paired ? '2026-12-24T13:00:00Z' : null,
             idleExpiresAt: paired ? '2026-12-24T12:10:00Z' : null,
             instanceId: '11111111-1111-1111-1111-111111111111',
@@ -115,11 +118,13 @@ async function mockBaseSettings(page: Page, options: {
       if (req.method() === 'POST') {
         const body = req.postDataJSON() as { extensionId: string };
         expect(body.extensionId).toMatch(/^[a-p]{32}$/);
+        pendingChallengeId = crypto.randomUUID();
         return route.fulfill({
           status: 201,
           contentType: 'application/json',
           body: JSON.stringify({
             code: 'PAIR-CODE-90S-DEMO',
+            challengeId: options.legacyPairing ? undefined : pendingChallengeId,
             port: 8741,
             instanceId: '11111111-1111-1111-1111-111111111111',
             judgeEpoch: profile.epoch,
@@ -128,6 +133,7 @@ async function mockBaseSettings(page: Page, options: {
         });
       }
       if (req.method() === 'DELETE') {
+        pendingChallengeId = null;
         paired = false;
         extensionId = null;
         return route.fulfill({ status: 204, body: '' });
@@ -135,6 +141,16 @@ async function mockBaseSettings(page: Page, options: {
     }
     return route.fulfill({ status: 200, contentType: 'application/json', body: 'null' });
   });
+  return {
+    consume() {
+      pendingChallengeId = null;
+      paired = true;
+      extensionId = EXT_ID;
+    },
+    replace() {
+      pendingChallengeId = crypto.randomUUID();
+    },
+  };
 }
 
 test('Ajustes muestra G1 desactivado, perfil vacío 200, alta/borrado y guía MV3', async ({ page }) => {
@@ -277,27 +293,54 @@ test('Ajustes permite generar código de emparejamiento y desvincular cuando bri
   await expect(section.getByText('No emparejada')).toBeVisible();
 });
 
-// Diagnóstico optativo hasta resolver la actualización tras vincular en el popup.
-if (process.env.ALGORA_QA_PAIR_RETURN === '1') {
-  test('QA retorno a Ajustes tras consumir el código en MV3', async ({ page }) => {
-    await mockBaseSettings(page, { bridgeEnabled: true });
-    await page.goto('/#/ajustes');
-    const generate = page.getByRole('button', { name: 'Generar código de emparejamiento' });
-    await expect(generate).toBeEnabled();
-    const refreshed = page.waitForResponse(r =>
-      r.url().endsWith('/judge/bridge/pair') && r.request().method() === 'GET');
-    await generate.click();
-    await refreshed;
-    await expect(page.getByText('PAIR-CODE-90S-DEMO')).toBeVisible();
-    await page.route('**/judge/bridge/pair', route => route.fulfill({
-      json: { enabled: true, paired: true, extensionId: EXT_ID, allowedExtensionIds: [EXT_ID] },
-    }));
-    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
-    await expect(page.getByText(/Emparejada \(/)).toBeVisible({ timeout: 5000 });
-    await expect(page.getByText('PAIR-CODE-90S-DEMO')).toHaveCount(0);
-    await expect(page.getByRole('button', { name: 'Desvincular extensión' })).toBeVisible();
-  });
+async function generatePairing(page: Page) {
+  const generate = page.getByRole('button', { name: 'Generar código de emparejamiento' });
+  await expect(generate).toBeEnabled();
+  const refreshed = page.waitForResponse(r =>
+    r.url().endsWith('/judge/bridge/pair') && r.request().method() === 'GET');
+  await generate.click();
+  await refreshed;
+  await expect(page.getByText('PAIR-CODE-90S-DEMO')).toBeVisible();
 }
+
+test('QA retorno a Ajustes tras consumir el código en MV3', async ({ page }) => {
+  await page.clock.install();
+  const bridge = await mockBaseSettings(page, { bridgeEnabled: true });
+  await page.goto('/#/ajustes');
+  await generatePairing(page);
+  bridge.consume();
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await expect(page.getByText(/Emparejada \(/)).toBeVisible({ timeout: 5000 });
+  await expect(page.getByText('PAIR-CODE-90S-DEMO')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Copiar código' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Desvincular extensión' })).toBeVisible();
+  await page.clock.fastForward(92_000);
+  await expect(page.getByText(/Código caducado/i)).toHaveCount(0);
+});
+
+test('una sesión anterior no consume la nueva emisión y otra pestaña puede sustituirla', async ({ page }) => {
+  const bridge = await mockBaseSettings(page, { bridgeEnabled: true, paired: true });
+  await page.goto('/#/ajustes');
+  await generatePairing(page);
+  const refresh = page.waitForResponse(r => r.url().endsWith('/judge/bridge/pair') && r.request().method() === 'GET');
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await refresh;
+  await expect(page.getByText('PAIR-CODE-90S-DEMO')).toBeVisible();
+  bridge.replace();
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await expect(page.getByText('PAIR-CODE-90S-DEMO')).toHaveCount(0);
+  await expect(page.getByText(/Emparejada \(/)).toBeVisible();
+});
+
+test('Ajustes reconoce un primer vínculo con servidor anterior sin challengeId', async ({ page }) => {
+  const bridge = await mockBaseSettings(page, { bridgeEnabled: true, legacyPairing: true });
+  await page.goto('/#/ajustes');
+  await generatePairing(page);
+  bridge.consume();
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await expect(page.getByText(/Emparejada \(/)).toBeVisible();
+  await expect(page.getByText('PAIR-CODE-90S-DEMO')).toHaveCount(0);
+});
 
 test('Ajustes advierte cuando el ID no está autorizado y permite copiar el comando', async ({ page }) => {
   await mockBaseSettings(page, { bridgeEnabled: true, paired: false, lookupEnabled: false });

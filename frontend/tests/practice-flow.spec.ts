@@ -63,7 +63,7 @@ test('flujo completo: Inicio → editor → confirmar AC → cerrar sesión sin 
     const body = dashboardStub({ active: sessionActive ? sessionStub() : null });
     await route.fulfill({ contentType: 'application/json', body: JSON.stringify(body) });
   });
-  await page.route(`**/api/v1/problems/${problemId}/official`, async (route: Route) => {
+  await page.route(url => url.pathname === `/api/v1/problems/${problemId}/official`, async (route: Route) => {
     if (route.request().method() === 'POST') {
       officialPayload = route.request().postDataJSON();
       const item = {
@@ -71,7 +71,7 @@ test('flujo completo: Inicio → editor → confirmar AC → cerrar sesión sin 
         verdict: 'AC', date: officialPayload!.date, reference: officialPayload!.reference, provenance: 'DECLARADO',
       };
       officialList = [item];
-      await route.fulfill({ status: 201, contentType: 'application/json', body: JSON.stringify(item) });
+      await route.fulfill({ status: 201, json: { official: item, closedSessionId: null, closeReason: 'REPLAY', fresh: false } });
       return;
     }
     await route.fulfill({ contentType: 'application/json', body: JSON.stringify(officialList) });
@@ -108,7 +108,8 @@ test('flujo completo: Inicio → editor → confirmar AC → cerrar sesión sin 
   await expect.poll(() => officialPayload).toMatchObject({
     revisionId: selectedRevision, verdict: 'AC', date: todayInput(),
   });
-  await expect(page.getByText(/Aceptación del juez \(AC\) registrada/)).toBeVisible();
+  await expect(page.getByRole('status').filter({ hasText: /AC declarado para la revisión/ }))
+    .toContainText(/no se pudo confirmar el cierre/i);
   await expect(page.getByText('AC · Declarado por mí')).toBeVisible();
   await expect(page.getByText(new RegExp(`Oficial: AC declarado · revisión ${selectedRevision.slice(0, 8)}`))).toBeVisible();
 

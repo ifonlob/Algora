@@ -110,7 +110,7 @@ def inspect(state):
         raise RuntimeError("Capacidades inesperadas")
     fetch(web + "/api/v1/problems/116")
     print(web, api + "/services", profiles, judge)
-    print("MV3:", "native" if state["api"] == 8741 else "portable")
+    print("MV3:", {8741: "native", 18741: "portable"}.get(state["api"], "sin extensión (pruebas locales)"))
 
 
 def local_docker():
@@ -119,9 +119,9 @@ def local_docker():
         sys.exit("Se requiere Docker local.")
 
 
-def stop():
+def stop(state_file=STATE):
     local_docker()
-    state = json.loads(STATE.read_text())
+    state = json.loads(state_file.read_text())
     name = state["name"]
     if not name.startswith("algora-g2-") or len(name) != 34 or not name[10:].isalnum():
         sys.exit("Estado no reconocido")
@@ -132,30 +132,35 @@ def stop():
     ids = output("docker", "ps", "-aq", "--no-trunc", "--filter", f"label=algora.g2={name}")
     if ids:
         run("docker", "rm", "-f", ids)
-    STATE.unlink()
+    state_file.unlink()
 
 
-def start():
+def start(database="g2", state_file=STATE):
     local_docker()
+    if database not in ("g2", "editor_flow", "editor_resume"):
+        raise ValueError("Base de ensayo desconocida")
     if (ROOT / ".env").exists() or list((ROOT / "frontend").glob(".env*")):
         sys.exit("Se requiere worktree sin .env.")
     jar, = (ROOT / "backend/target").glob("retolab-*.jar")
     java = jdk()
     name = "algora-g2-" + secrets.token_hex(12)
-    state = dict(name=name, api=port(8741, 18741), web=port(5173, 0), runner=port(0))
-    with STATE.open("x") as f:
+    # La vista de pruebas tiene su propia raíz, salida y puertos, separados del laboratorio activo.
+    preview = [] if database == "g2" else [str(state_file.parent), "--config", str(ROOT / "frontend/vite.config.ts")]
+    state = dict(name=name, api=port(8741, 18741) if not preview else port(0),
+                 web=port(5173, 0) if not preview else port(0), runner=port(0))
+    with state_file.open("x") as f:
         json.dump(state, f)
     try:
         password = secrets.token_hex(24)
         run("docker", "run", "-d", "--rm", "--label", f"algora.g2={name}", "--name", name,
             "--tmpfs", "/var/lib/postgresql/data", "-p", "127.0.0.1::5432",
-            "-e", "POSTGRES_USER=g2", "-e", "POSTGRES_PASSWORD", "postgres:17-alpine",
+            "-e", "POSTGRES_USER=g2", "-e", f"POSTGRES_DB={database}", "-e", "POSTGRES_PASSWORD", "postgres:17-alpine",
             env=ENV | {"POSTGRES_PASSWORD": password})
         db = output("docker", "port", name, "5432/tcp")
         if not db.startswith(HOST + ":") or not db.split(":")[1].isdigit():
             raise RuntimeError("Puerto de base no local")
         for _ in range(60):
-            if sp.call(["docker", "exec", name, "pg_isready", "-h", HOST, "-U", "g2"],
+            if sp.call(["docker", "exec", name, "pg_isready", "-h", HOST, "-U", "g2", "-d", database],
                        env=ENV, stdout=sp.DEVNULL) == 0:
                 break
             time.sleep(.5)
@@ -165,7 +170,7 @@ def start():
         def launch(role, extra, *cmd):
             # Los secretos no se pasan por argv; el lanzador filtra el entorno.
             env = ENV | extra
-            file = LAB / (role + ".env")
+            file = state_file.parent / (role + ".env")
             file.write_text("".join(f"{k}={v}\n" for k, v in extra.items()))
             run("systemd-run", "--user", "--collect", "--quiet", f"--unit={name}-{role}",
                 "--setenv=PATH", f"--working-directory={ROOT / 'frontend' if role == 'web' else ROOT}",
@@ -176,26 +181,26 @@ def start():
         shared = dict(RETOLAB_RUNNER_TOKEN=secrets.token_hex(32), RETOLAB_RUNNER_PORT=str(state["runner"]))
         ports = dict(RETOLAB_API_PORT=str(state["api"]), RETOLAB_WEB_PORT=str(state["web"]))
         launch("runner", shared | dict(RETOLAB_SANDBOX_JDK=str(java)), "python3", "runner/server.py")
-        launch("api", shared | ports | dict(RETOLAB_JDBC_URL=f"jdbc:postgresql://{db}/g2",
+        launch("api", shared | ports | dict(RETOLAB_JDBC_URL=f"jdbc:postgresql://{db}/{database}",
                RETOLAB_DB_USER="g2", RETOLAB_DB_PASSWORD=password, RETOLAB_LOAD_SAMPLES="false",
                RETOLAB_AI_URL="http://127.0.0.1:1"), "java", "-jar", str(jar),
                "--retolab.judge.lookup-enabled=false", "--retolab.judge.bridge-enabled=false")
         launch("web", ports, str(Path(shutil.which("node")).resolve()), "node_modules/vite/bin/vite.js",
-               "preview", "--host", HOST, "--port", ports["RETOLAB_WEB_PORT"], "--strictPort")
+               "preview", *preview, "--host", HOST, "--port", ports["RETOLAB_WEB_PORT"], "--strictPort")
         for _ in range(60):
             time.sleep(1)
             try:
                 inspect(state)
-                return
+                return state
             except (OSError, RuntimeError):
                 pass
         raise RuntimeError("Laboratorio incompleto; revisa journalctl --user -u " + name + "-*")
     except BaseException:
-        stop()
+        stop(state_file)
         raise
     finally:
         for role in ("web", "api", "runner"):
-            (LAB / (role + ".env")).unlink(missing_ok=True)
+            (state_file.parent / (role + ".env")).unlink(missing_ok=True)
 
 
 if __name__ == "__main__":

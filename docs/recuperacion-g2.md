@@ -50,7 +50,7 @@ Google Chrome. El wrapper Maven, npm, Playwright, Docker y APT pueden requerir r
 
 ```bash
 git fetch origin
-git worktree add --detach ../Algora-G2 origin/recovery/g2-portable
+git worktree add --detach ../Algora-G2 origin/fix/history-and-session-regressions
 cd ../Algora-G2
 python3 scripts/g2.py prepare
 python3 scripts/g2.py start
@@ -100,9 +100,22 @@ en otra base temporal, arranque sucesivo del backend de v1.1.1 y el candidato co
 `scripts/ci/upgrade.py:backend`: `19|t` → `22|t` en `max(version::int),bool_and(success)`
 de Flyway, misma generación. Sin migraciones antiguas modificadas.
 
-Al añadir `tests/astra-regressions.spec.ts`: 20 pasan y una falla en línea 285 por la
-cautela de vinculación de la revisión (#144). #145 sigue sin verificar: `flujo-real.spec.ts`
-requiere una base sembrada con muestras; no activar el importador remoto para obtenerlas.
+En la recuperación inicial falló `tests/astra-regressions.spec.ts:285` (#144).
+Para reproducir ambas regresiones con el candidato acumulado sobre `1568b6c` (#152),
+tras `prepare` ejecutar `python3 scripts/g2-regressions.py` desde la raíz.
+El script construye una vista temporal y comprueba la generación de cada base desechable.
+Usa `editor-samples.sql` con el importador remoto desactivado. Ver [verificación](verificacion.md).
+
+- #144: `POST /official?includeClose=true` devuelve el cierre calculado en la misma transacción.
+  Historial exige `CLOSED`, coincidencia de sesión y revisión declarada. Comparar directamente
+  con el ID de la revisión final de `/sessions` daría falsos negativos: el cierre crea otra
+  revisión con el código enviado. `REPLAY` acredita el registro, sin afirmar un nuevo cierre.
+  Se conserva la cautela sobre aprendizaje.
+- #145: en `editor_resume`, Inicio ofreció #116 y creó la sesión por `/choice`. Después de
+  las cuatro pruebas en `editor_flow`, ofreció #217 ya suspendido y usó `/resume`. Había
+  una decisión en ambos casos. Esperar siempre `/choice` causaba el timeout. La regresión
+  verifica la ruta exacta según la oferta y las sesiones suspendidas, con la lógica de cambio
+  de sesión original.
 
 Brave y Chromium: popup y MV3 normales OK; contrato Spring Boot + PG17 + copia de laboratorio
 MV3 con orígenes locales OK, incluido envío simulado en tres lenguajes, CHANGED, sin CE privado,
@@ -177,7 +190,7 @@ describe la persistencia, límites y consecuencias de un cierre incierto en V23.
 | `migrationCombinesOlderAttemptsAndPreservesScopeStop` | Migración con IDs duplicados, 4 + 5 lecturas, ventana agotada y 403 previo: contador limitado a ocho, ventana cerrada y parada conservada. |
 
 El ensayo de cuota no certifica el juez real, la pertenencia de un envío ni la coordinación
-entre bases diferentes. #144/#145 siguen pendientes.
+entre bases diferentes. Las pruebas de #144/#145 se describen arriba.
 
 ## Titularidad previa al primer GET
 
@@ -220,4 +233,4 @@ Chrome y Brave con Shields, tres lenguajes, D+ y confirmación pedagógica. WS s
 una petición en vuelo, ≥10 s, ≤8 lecturas/5 min o límites más estrictos. Ante 403/429 parar,
 preservar alcance y seguir procedimiento; nunca eludirlo con un laboratorio nuevo.
 Registrar solo resultados anónimos; sin sesiones, códigos, IDs, fuentes, volcados ni trazas crudas.
-No integrar ni distribuir hasta resolver los hallazgos, revisar #144/#145, CI y certificación.
+No integrar ni distribuir hasta revisar las correcciones, CI y certificación.

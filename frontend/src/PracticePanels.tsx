@@ -151,14 +151,23 @@ export function History({ id, workspace, language, draftCode, canRestore, onRest
       setQuickOperation);
     setWorking(true); setStatus(undefined);
     try {
-      await api(`${base}/official`, { ...write, data: {
-        revisionId: selection, verdict: 'AC', date: dateInput(),
-        reference: 'Confirmación rápida desde el editor', clientOperationId,
-        ...(sessionId ? { sessionId, reflection: '', autonomous: false, scheduleReview: false } : {}),
-      } });
+      const saved = await api<{ official: Official; fresh: boolean; closedSessionId: string | null; closeReason: string }>(
+        `${base}/official?includeClose=true`, { ...write, data: {
+          revisionId: selection, verdict: 'AC', date: dateInput(),
+          reference: 'Confirmación rápida desde el editor', clientOperationId,
+          ...(sessionId ? { sessionId, reflection: '', autonomous: false, scheduleReview: false } : {}),
+        } });
       official.reload(); officialLinks.reload(); setConfirmQuickAc(false); setQuickOperation(null);
-      setStatus({ error: false, text: `Aceptación del juez (AC) registrada para la revisión ${selection.slice(0, 8)}, con fecha de hoy. `
-        + `Si había una sesión abierta vinculada, se ha cerrado con esta revisión. Ya aparece en la lista oficial.` });
+      // Solo la transacción de declaración acredita el cierre. REPLAY no lo vuelve a ejecutar.
+      let closure = sessionId ? 'No se pudo confirmar el cierre de la sesión.' : 'Sin sesión vinculada.';
+      if (sessionId && saved.official?.sessionId === sessionId && saved.official.revisionId === selection) {
+        if (saved.fresh && saved.closeReason === 'CLOSED' && saved.closedSessionId === sessionId) {
+          closure = 'La sesión se ha cerrado con esta revisión.';
+        } else if (saved.closeReason === 'PAUSED') closure = 'La sesión está suspendida.';
+        else if (saved.closeReason === 'ALREADY_CLOSED') closure = 'La sesión ya había terminado.';
+      }
+      setStatus({ error: false, text: `AC declarado para la revisión ${selection.slice(0, 8)}. `
+        + `${closure} La declaración por sí sola no garantiza aprendizaje automático.` });
     } catch (issue) { setStatus({ error: true, text: message(issue) }); }
     finally { setWorking(false); }
   }

@@ -65,12 +65,14 @@ function problemDetailStub() {
 }
 
 interface OfficialPayload { revisionId: string; verdict: string; date: string; reference: string; clientOperationId?: string; sessionId?: string }
+type CloseScenario = 'REPLAY' | 'CLOSED' | 'PAUSED' | 'wrong-session';
 
 async function installMocks(page: Page, state: {
   active: ReturnType<typeof sessionStub> | null;
   officialPayloads: OfficialPayload[];
   officialList: OfficialPayload[];
   officialPlan: Array<'fail' | 'ok'>;
+  closeScenario?: CloseScenario;
   backupFails: boolean;
 }) {
   const revisions = [
@@ -118,8 +120,16 @@ async function installMocks(page: Page, state: {
           }
           const item = { id: `44444444-4444-4444-8444-${String(state.officialList.length).padStart(12, '0')}`,
             revisionId: payload.revisionId, verdict: payload.verdict, date: payload.date,
-            reference: payload.reference, provenance: 'DECLARADO' };
+            reference: payload.reference, sessionId: payload.sessionId, provenance: 'DECLARADO' };
           state.officialList = [item];
+          if (url.searchParams.get('includeClose') === 'true') {
+            const wrong = state.closeScenario === 'wrong-session';
+            return fulfill(route, {
+              official: item, fresh: state.closeScenario !== 'REPLAY',
+              closeReason: wrong ? 'CLOSED' : state.closeScenario,
+              closedSessionId: wrong ? reviewSession1 : state.closeScenario === 'CLOSED' ? payload.sessionId : null,
+            }, 201);
+          }
           return fulfill(route, item, 201);
         }
         return fulfill(route, state.officialList);
@@ -133,7 +143,7 @@ async function installMocks(page: Page, state: {
 
 function stateWith(active: ReturnType<typeof sessionStub> | null) {
   return { active, officialPayloads: [] as OfficialPayload[], officialList: [] as OfficialPayload[],
-    officialPlan: [] as Array<'fail' | 'ok'>, backupFails: false };
+    officialPlan: [] as Array<'fail' | 'ok'>, closeScenario: undefined as CloseScenario | undefined, backupFails: false };
 }
 
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -280,10 +290,12 @@ test('A: el reintento tras perder la respuesta reutiliza clientOperationId; una 
   await expect(page.getByText('Respuesta perdida simulada.')).toBeVisible();
 
   // Reintento de la MISMA confirmación: mismo clientOperationId y sessionId conocido.
+  state.closeScenario = 'REPLAY';
   await confirm.click();
-  await expect(page.getByText(/Aceptación del juez \(AC\) registrada para la revisión aaaaaaaa/)).toBeVisible();
-  await expect(page.getByText(/su vinculación con esta revisión depende de cerrar esa sesión con ese mismo código/)).toBeVisible();
-  await expect(page.getByText(/no garantiza aprendizaje automático/)).toBeVisible();
+  const notice = page.getByRole('status').filter({ hasText: /AC declarado para la revisión/ });
+  await expect(notice).toContainText('aaaaaaaa');
+  await expect(notice).toContainText(/no se pudo confirmar el cierre/i);
+  await expect(notice).toContainText(/no garantiza aprendizaje automático/);
   expect(state.officialPayloads).toHaveLength(2);
   expect(state.officialPayloads[0]!.clientOperationId).toMatch(uuidPattern);
   expect(state.officialPayloads[1]!.clientOperationId).toBe(state.officialPayloads[0]!.clientOperationId);
@@ -291,19 +303,32 @@ test('A: el reintento tras perder la respuesta reutiliza clientOperationId; una 
   expect(state.officialPayloads[1]!.revisionId).toBe(revisionA);
 
   // Segunda confirmación tras el éxito: otro clientOperationId.
+  state.closeScenario = 'CLOSED';
   await quick.click();
   await confirm.click();
   await expect.poll(() => state.officialPayloads.length).toBe(3);
+  await expect(notice).toContainText(/cerrado con esta revisión/);
   expect(state.officialPayloads[2]!.clientOperationId).not.toBe(state.officialPayloads[0]!.clientOperationId);
   expect(state.officialPayloads[2]!.clientOperationId).toMatch(uuidPattern);
 
   // Confirmar otra revisión: también otro.
+  state.closeScenario = 'PAUSED';
   await revisionSelect.selectOption(revisionB);
   await quick.click();
   await confirm.click();
   await expect.poll(() => state.officialPayloads.length).toBe(4);
+  await expect(notice).toContainText('bbbbbbbb');
+  await expect(notice).toContainText(/suspendida/);
+  await expect(notice).not.toContainText(/cerrado/);
   expect(state.officialPayloads[3]).toMatchObject({ revisionId: revisionB, sessionId: practiceSession });
   expect(state.officialPayloads[3]!.clientOperationId).not.toBe(state.officialPayloads[2]!.clientOperationId);
+
+  // Un cierre referido a otra sesión no acredita el solicitado.
+  state.closeScenario = 'wrong-session';
+  await quick.click();
+  await confirm.click();
+  await expect(notice).toContainText(/no se pudo confirmar el cierre/i);
+  await expect(notice).not.toContainText(/cerrado con esta revisión/);
 });
 
 test('A: el formulario genérico conserva Declare ampliado y reutiliza su clientOperationId al reintentar', async ({ page }) => {

@@ -253,6 +253,11 @@ class JudgeWsClientTest {
         assertThat(client.fetch("123"))
                 .isEqualTo(new JudgeWsClient.FetchResult.HttpStop(429, Duration.ofSeconds(120)));
 
+        server.onRequest(req -> SimulatedJudgeServer.MockResponse.status(429,
+                Map.of("Retry-After", List.of("172800"))));
+        assertThat(client.fetch("123"))
+                .isEqualTo(new JudgeWsClient.FetchResult.HttpStop(429, null));
+
         server.onRequest(req -> SimulatedJudgeServer.MockResponse.status(403, Map.of()));
         assertThat(client.fetch("123"))
                 .isEqualTo(new JudgeWsClient.FetchResult.HttpStop(403, null));

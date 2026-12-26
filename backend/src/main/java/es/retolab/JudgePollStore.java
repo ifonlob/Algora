@@ -22,7 +22,9 @@ interface JudgePollStore {
         }
     }
 
-    Optional<PollTask> claimNextDue(String owner, Duration lease);
+    Optional<PollTask> reserveDispatch(String owner, Duration lease, UUID ticket, Instant now);
+
+    void finishDispatch(UUID ticket, Instant now, Duration interval);
 
     boolean recordPollResult(UUID intentId, long expectedVersion, String leaseOwner, PollResult result,
                              boolean terminal, OffsetDateTime nextPollAt);

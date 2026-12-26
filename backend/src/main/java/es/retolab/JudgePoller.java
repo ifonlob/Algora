@@ -12,7 +12,6 @@ import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicReference;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -47,7 +46,6 @@ class JudgePoller implements JudgeCapabilityContributor {
     private final String owner;
 
     private final AtomicBoolean inFlight = new AtomicBoolean(false);
-    private final AtomicReference<Instant> nextGlobalAllowed = new AtomicReference<>(Instant.EPOCH);
 
     @Autowired
     JudgePoller(JudgePollStore store,
@@ -116,10 +114,6 @@ class JudgePoller implements JudgeCapabilityContributor {
         if (!lookupEnabled || store.scopeState(clock.instant()).stopped()) {
             return false;
         }
-        Instant now = clock.instant();
-        if (now.isBefore(nextGlobalAllowed.get())) {
-            return false;
-        }
         if (!inFlight.compareAndSet(false, true)) {
             return false;
         }
@@ -127,21 +121,26 @@ class JudgePoller implements JudgeCapabilityContributor {
             if (store.scopeState(clock.instant()).stopped()) {
                 return false;
             }
-            Instant start = clock.instant();
-            if (start.isBefore(nextGlobalAllowed.get())) {
-                return false;
-            }
-            Optional<JudgePollStore.PollTask> claimed = store.claimNextDue(owner, LEASE_DURATION);
+            UUID ticket = UUID.randomUUID();
+            Optional<JudgePollStore.PollTask> claimed = store.reserveDispatch(owner, LEASE_DURATION, ticket, clock.instant());
             if (claimed.isEmpty()) {
                 return false;
             }
             JudgePollStore.PollTask task = claimed.get();
             Language expectedLanguage = resolveExpectedLanguage(task.intentId());
 
-            // Espaciado global medido entre inicios de consulta HTTP (fuera de transacción).
-            nextGlobalAllowed.set(clock.instant().plus(minInterval));
-            JudgeWsClient.FetchResult result = client.fetch(task.remoteId());
-            handleResult(task, expectedLanguage, result);
+            if (expectedLanguage == null || task.expectedAccount() == null) {
+                store.recordPollError(task.intentId(), task.version(), owner,
+                        expectedLanguage == null ? "language_unavailable" : "account_unavailable",
+                        "No se pudo verificar el lenguaje o la cuenta vinculada.", true, null);
+            } else if (task.pollExpiresAt() != null && !clock.instant().isBefore(task.pollExpiresAt().toInstant())) {
+                store.recordPollError(task.intentId(), task.version(), owner, "quota_exhausted",
+                        "Ha vencido la ventana de consulta.", true, null);
+            } else {
+                handleResult(task, expectedLanguage, client.fetch(task.remoteId()));
+            }
+            // Una caída o error de persistencia antes del cierre deja el ticket bloqueado.
+            store.finishDispatch(ticket, clock.instant(), minInterval);
             return true;
         } finally {
             inFlight.set(false);
@@ -195,20 +194,6 @@ class JudgePoller implements JudgeCapabilityContributor {
     private void handleSuccess(JudgePollStore.PollTask task,
                                Language expectedLanguage,
                                JudgeVerdictMapper.ParsedSubmission submission) {
-        if (expectedLanguage == null) {
-            store.recordPollError(task.intentId(), task.version(), owner,
-                    "language_unavailable",
-                    "No se pudo verificar el lenguaje esperado de la revisión enviada.",
-                    true, null);
-            return;
-        }
-        if (task.expectedAccount() == null) {
-            store.recordPollError(task.intentId(), task.version(), owner,
-                    "account_unavailable",
-                    "No hay una cuenta de Acepta el Reto vinculada para contrastar este envío.",
-                    true, null);
-            return;
-        }
         if (!Objects.equals(submission.remoteId(), task.remoteId())) {
             recordMismatch(task, "El identificador remoto devuelto no coincide con el envío observado.");
             return;

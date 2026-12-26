@@ -993,13 +993,15 @@ class JudgeSubmissionsTest {
         assertThat(o1.observedRemoteId()).isEqualTo("70001");
         assertThat(judge.get(i1.id()).nextPollAt()).isNull();
 
-        // Con serverLookupEnabled=true y profile.lookup_enabled=true y scope abierto: pasa a POLLING.
-        var judgeLookupOn = new JudgeSubmissions(db, practice, learning, List.of(), true);
+        // Solo una prueba independiente permite pasar a POLLING.
+        var proofs = new java.util.HashMap<UUID, JudgeOwnership.Proof>();
+        var judgeLookupOn = new JudgeSubmissions(db, practice, learning, List.of(), true, proofs::get);
         var prof = judgeLookupOn.updateProfile(g, "42", true);
         assertThat(prof.lookupEnabled()).isTrue();
         var i2 = judgeLookupOn.prepare(116, g, new JudgeSubmissions.PrepareRequest(
                 UUID.randomUUID(), null, "class solution{int x;}", Language.JAVA, null, "BRIDGE")).intent();
         var c2 = judgeLookupOn.claimOne(g, prof.epoch(), i2.id(), 1L).orElseThrow();
+        proofs.put(i2.id(), new JudgeOwnership.Proof(i2.id(), g, i2.judge(), prof.epoch(), "42", "70002", 116, Language.JAVA));
         var o2 = judgeLookupOn.recordObserved(g, prof.epoch(), i2.id(), "evt-u2", c2.version(), "70002", "UNCHANGED", "SUBMISSION_PAGE");
         assertThat(o2.applied()).isTrue();
         assertThat(o2.state()).isEqualTo("POLLING");
@@ -1011,6 +1013,7 @@ class JudgeSubmissionsTest {
         var i3 = judgeLookupOn.prepare(116, g, new JudgeSubmissions.PrepareRequest(
                 UUID.randomUUID(), null, "class solution{int y;}", Language.JAVA, null, "BRIDGE")).intent();
         var c3 = judgeLookupOn.claimOne(g, prof.epoch(), i3.id(), 1L).orElseThrow();
+        proofs.put(i3.id(), new JudgeOwnership.Proof(i3.id(), g, i3.judge(), prof.epoch(), "42", "70003", 116, Language.JAVA));
         var o3 = judgeLookupOn.recordObserved(g, prof.epoch(), i3.id(), "evt-u3", c3.version(), "70003", "UNCHANGED", "SUBMISSION_PAGE");
         assertThat(o3.applied()).isTrue();
         assertThat(o3.state()).isEqualTo("CANDIDATE");
@@ -1031,7 +1034,7 @@ class JudgeSubmissionsTest {
     void recordObservedHardeningRejectsDPlusClearsStaleMetadataAndRespectsReadOnlyScope() {
         fixture(116, FP_116);
         UUID g = generation();
-        var judgeLookupOn = new JudgeSubmissions(db, practice, learning, List.of(), true);
+        var judgeLookupOn = new JudgeSubmissions(db, practice, learning, List.of(), true, id -> null);
         var prof = judgeLookupOn.updateProfile(g, "42", true);
 
         // P2-2: recordObserved rechaza intentos D_PLUS con 409 Conflict.
@@ -1077,15 +1080,15 @@ class JudgeSubmissionsTest {
         assertThat(jdbc.queryForObject("SELECT stopped FROM judge_poll_scope WHERE judge='ACEPTA_EL_RETO'", Boolean.class))
                 .isTrue();
 
-        // QA-P2-3: tras expirar 429 acotado, UNCHANGED + remoteId y UNKNOWN + remoteId pasan a POLLING.
+        // Tras expirar 429, UNKNOWN no acredita la procedencia.
         judgeLookupOn.recordScopeStop(429, Instant.now().minusSeconds(5), "Ya vencido");
         var b2 = judgeLookupOn.prepare(116, g, new JudgeSubmissions.PrepareRequest(
                 UUID.randomUUID(), null, "int main(){return 1;}", Language.CPP, null, "BRIDGE")).intent();
         var c2 = judgeLookupOn.claimOne(g, prof.epoch(), b2.id(), 1L).orElseThrow();
         var o2 = judgeLookupOn.recordObserved(g, prof.epoch(), b2.id(), "evt-exp",
                 c2.version(), "71003", "UNKNOWN", "SUBMISSION_PAGE");
-        assertThat(o2.state()).isEqualTo("POLLING");
-        assertThat(judgeLookupOn.get(b2.id()).nextPollAt()).isNotNull();
+        assertThat(o2.state()).isEqualTo("CANDIDATE");
+        assertThat(judgeLookupOn.get(b2.id()).nextPollAt()).isNull();
 
         // QA-P3: confirmar OL/IR/TL/ML preserva verdictRaw y mapea verdict canónico en judge_link.
         String[][] cases = {{"OL", "OTRO"}, {"IR", "OTRO"}, {"TL", "TLE"}, {"ML", "MLE"}};

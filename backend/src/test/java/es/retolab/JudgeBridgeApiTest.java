@@ -726,10 +726,10 @@ class JudgeBridgeApiTest {
     }
 
     @Test
-    void profileEndpointRejectsLookupEnabledWhenServerFlagDisabledAndObservedStartsPollingWhenEnabled() throws Exception {
+    void profileRejectsDisabledLookupAndPairedObservationAloneCannotStartPolling() throws Exception {
         fixture(116);
         UUID gen = generation();
-        var judgeOn = new JudgeSubmissions(db, practice, learning, List.of(security), true);
+        var judgeOn = new JudgeSubmissions(db, practice, learning, List.of(security), true, id -> null);
         var judgeOff = new JudgeSubmissions(db, practice, learning, List.of(security), false);
 
         var offMvc = MockMvcBuilders.standaloneSetup(new JudgeApi(judgeOff))
@@ -765,6 +765,7 @@ class JudgeBridgeApiTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"nonce\":\"nonce_on_obs\",\"eventId\":\"ev-poll-on\",\"version\":2,\"remoteId\":\"88001\",\"change\":\"UNCHANGED\",\"phase\":\"SUBMISSION_PAGE\"}"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.state").value("POLLING"));
+                .andExpect(jsonPath("$.state").value("CANDIDATE"));
+        assertThat(judgeOn.get(intent.id()).nextPollAt()).isNull();
     }
 }

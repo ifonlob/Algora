@@ -24,6 +24,11 @@ interface JudgePollStore {
 
     Optional<PollTask> reserveDispatch(String owner, Duration lease, UUID ticket, Instant now);
 
+    default boolean hasOwnershipSource() { return false; }
+
+    /** Revalidación local inmediatamente antes de HTTP. Sin autorización no hay lenguaje despachable. */
+    default Optional<Language> authorizedLanguage(PollTask task) { return Optional.empty(); }
+
     void finishDispatch(UUID ticket, Instant now, Duration interval);
 
     boolean recordPollResult(UUID intentId, long expectedVersion, String leaseOwner, PollResult result,

@@ -179,6 +179,34 @@ describe la persistencia, límites y consecuencias de un cierre incierto en V23.
 El ensayo de cuota no certifica el juez real, la pertenencia de un envío ni la coordinación
 entre bases diferentes. #144/#145 siguen pendientes.
 
+## Titularidad previa al primer GET
+
+`origin/fix/judge-ws-ownership` parte de `8fc2188` (#151) e incluye las correcciones anteriores.
+Antes del cambio, `declaredAccountAndManualIdNeverAuthorizeFirstGet` obtuvo `expected: 0`,
+`but was: 1`: se consultaba el ID manual y solo entonces se descubría la discrepancia de cuenta.
+La segunda entrada era una observación del puente: el estado del perfil y la URL bastaban
+para activar el sondeo. La [norma operativa](juez-oficial-autorizacion-y-operacion.md)
+detalla la comprobación previa y la ausencia de una fuente de producción.
+
+Desde `backend`, con Docker y sin configurar bases personales:
+
+```bash
+./mvnw -B -ntp '-Dtest=JudgePollerTest,JudgeBridgeApiTest,JudgeSubmissionsTest' test
+```
+
+`SimulatedJudgeServer` escucha en `127.0.0.1` y cuenta la petición antes de construir la respuesta.
+La fuente simulada es una colección en memoria de las pruebas, sin ruta HTTP para introducir pruebas
+de titularidad. Criterios de regresión:
+
+| Caso | Resultado exigido |
+|---|---|
+| Cuenta declarada y conciliación manual sin fuente; cola de una versión anterior | Cero GET incluso con preferencia previa activa; sin capacidad WS; la cola vuelve a `RECONCILE`. |
+| Cuenta ajena, prueba ausente, ID, intento, generación, época, reto o lenguaje distintos | Cero GET y cero consumo de presupuesto. |
+| `UNKNOWN`, `CHANGED` o fase inesperada del puente | Sin sondeo automático, incluso con prueba simulada coincidente. |
+| Cambio de ID en cola, desactivación, cambio de época o retirada de la prueba antes de reservar | Cero GET, contador local cero y turno disponible. |
+| Retirada entre reserva y transporte | Cero GET, turno liberado y débito conservador. |
+| Prueba simulada exacta, respuesta `503` y retirada antes del reintento | Un solo GET al simulador; tras la retirada, `RECONCILE`. |
+
 ## Paso a G2
 
 Ejecutar `python3 scripts/g2-guide.py` para el recorrido interactivo sin red. Seguir el

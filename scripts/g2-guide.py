@@ -17,6 +17,7 @@ print("Ensayo guiado. No abre páginas ni cambia flags. Ver docs/juez-oficial-au
 print("403/429: detener, preservar el bloqueo y la base, no reintentar ni reiniciar para eludirlo.")
 check("¿G0 ratificada y G1 documentada para asistencia, lectura del ID, conservación y pruebas?")
 check("¿G1 incluye WS propio sin cookies, cuota, vigencia y revocación verificadas?")
+check("¿Existe una fuente de titularidad independiente, aprobada y probada antes del primer GET? El candidato actual carece de ella.")
 check("¿Instancia de ensayo autorizada por separado, sin datos personales ni bloqueo previo?")
 for browser in ("Brave con Shields activo", "Google Chrome"):
     print(browser, "· perfil temporal aislado, autentícate tú; nunca compartas la sesión.")

@@ -145,6 +145,7 @@ export interface JudgeStatus {
   pollScope?: JudgePollScope | null;
 }
 export interface JudgeBridgeStatus {
+  pendingChallengeId?: string | null;
   enabled: boolean;
   paired: boolean;
   extensionId: string | null;
@@ -154,6 +155,7 @@ export interface JudgeBridgeStatus {
   allowedExtensionIds: string[];
 }
 export interface JudgePairingIssued {
+  challengeId?: string;
   code: string;
   port: number;
   instanceId: string;

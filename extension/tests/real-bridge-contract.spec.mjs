@@ -478,6 +478,11 @@ async function runBrowserContract({ name, executablePath, bridgeOrigin, judgeOri
     });
     assert.equal(pairIssue.status, 201);
     const pairCode = pairIssue.json.code;
+    const pending = await apiJson(bridgeOrigin, '/judge/bridge/pair');
+    assert.equal(pending.status, 200);
+    assert.match(pairIssue.json.challengeId, /^[0-9a-f-]{36}$/);
+    assert.equal(pending.json.pendingChallengeId, pairIssue.json.challengeId);
+    assert.ok(!JSON.stringify(pending.json).includes(pairCode), 'El estado no debe revelar el código');
 
     context = await chromium.launchPersistentContext(userDataDir, {
       executablePath,
@@ -523,6 +528,7 @@ async function runBrowserContract({ name, executablePath, bridgeOrigin, judgeOri
     const paired = await apiJson(bridgeOrigin, '/judge/bridge/pair');
     assert.equal(paired.status, 200);
     assert.equal(paired.json.paired, true);
+    assert.equal(paired.json.pendingChallengeId, null);
     assert.equal(paired.json.extensionId, extensionId);
 
     // 2. Flujo completo JAVA, C (CE privada no raspada) y C++

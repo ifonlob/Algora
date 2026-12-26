@@ -58,6 +58,14 @@ Los errores incluyen `code`, `detail` y `diagnosticId`. `409` indica desactualiz
 
 `PUT /api/v1/judge/profile` actualiza la cuenta numérica canónica (`^[1-9][0-9]{0,15}$`), incrementa `epoch`, cancela intentos no terminales y devuelve el mismo DTO con `configured: true`. El campo opcional `lookupEnabled` solo se acepta en `true` cuando el servidor arranca con `retolab.judge.lookup-enabled=true`; en caso contrario responde `403 consulta_desactivada` (fail-closed hasta G1). `DELETE /api/v1/judge/profile` responde `204 No Content`.
 
+`POST /api/v1/judge/bridge/pair` devuelve `challengeId` (UUID aleatorio independiente del código).
+`GET` en la misma ruta devuelve `pendingChallengeId` mientras la emisión esté pendiente y vigente,
+o `null` en su ausencia. La referencia identifica una emisión, no permite canjearla. El GET nunca
+devuelve el código ni el token. `paired` describe la sesión activa, que puede coexistir con una
+nueva emisión. Al recuperar el foco, Ajustes compara las referencias para retirar códigos consumidos,
+revocados o sustituidos. Sin estas referencias en servidores anteriores, solo infiere un primer
+vínculo al pasar de no emparejada a emparejada con la extensión solicitada.
+
 `GET /api/v1/services` expone `judge.pollScope` (solo lectura: `stopped`, `httpStatus`, `blockedUntil`, `reason`) reflejando `judge_poll_scope` sin añadir ninguna ruta HTTP para limpiar una parada `403`. `POST /api/v1/judge-bridge/unlink` (con `nonce` de un uso) revoca exclusivamente la sesión activa del puente y responde `204 No Content`.
 
 G0 ratificada el 26-12-2026. Por defecto `retolab.judge.lookup-enabled=false` y `retolab.judge.bridge-enabled=false`. Ensayo aislado G2 tras acreditar G1, producción tras G1–G3. `D+` manual permanece siempre disponible en `/api/v1/services` (`judge.manual=true`). La tabla operativa `judge_poll_scope` conserva las paradas `403`/`429` entre reinicios y no se exporta en copias ni se borra con `BORRAR`/restauración.

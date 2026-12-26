@@ -80,7 +80,8 @@ export RETOLAB_JUDGE_BRIDGE_EXTENSION_IDS="abcdefghijklmnopabcdefghijklmnop"
 2. Introduce tu **ID numérico de usuario** (solo dígitos, sin ceros iniciales) y guarda el perfil.
 3. En la sección **Extensión Algora Judge Bridge**, verifica o pega el ID de 32 letras de la extensión y pulsa **Generar código de emparejamiento**.
 4. Antes de que caduque (**90 segundos**, un solo uso), haz clic en el icono de **Algora Judge Bridge** en la barra del navegador.
-5. Pega el código en el popup y pulsa **Emparejar**.
+5. Pega el código en el popup y pulsa **Vincular**. Cuando aparezca **Vinculada**, vuelve a Ajustes.
+   Sin recargar, comprueba **Emparejada**, la desaparición del código y el botón **Desvincular extensión**.
 6. La sesión se guarda **exclusivamente en memoria de sesión (`chrome.storage.session`)** con `TRUSTED_CONTEXTS`: caduca tras **10 min** de inactividad o **30 min** absolutos, y se borra al cerrar el navegador.
 
 ---

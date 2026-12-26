@@ -22,7 +22,7 @@ for browser in ("Brave con Shields activo", "Google Chrome"):
     print(browser, "· perfil temporal aislado, autentícate tú; nunca compartas la sesión.")
     check("¿ZIP verificado, puerto coincidente, solo storage, loopback y las dos páginas previstas?")
     check("¿ID permitido exacto, Ajustes → Juez oficial, cuenta propia y código de un uso en 90 s?")
-    check("¿Popup Vinculada y estado confirmado en Ajustes tras recargar?")
+    check("¿Popup Vinculada y, al volver a Ajustes sin recargar, Emparejada, sin código y con opción de desvincular?")
     for language in ("JAVA", "C", "CPP"):
         print(browser, language, "· solo problema propio permitido. Cualquier reto, login o formulario ambiguo: parar.")
         check("¿La cuota y el permiso cubren este ensayo?")

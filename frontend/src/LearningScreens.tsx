@@ -576,7 +576,7 @@ export function Settings({ workspace, services, display, onDisplay, onWorkspace,
         <p>Java usa la clase <code>solution</code> sin paquete; C y C++ usan <code>main</code>. Los límites y la arquitectura locales pueden diferir de los del juez.</p>
       </section>
     <ImportCenter workspace={workspace}/>
-    <JudgeSettings workspace={workspace} judge={services?.judge}
+    <JudgeSettings key={workspace.generation} workspace={workspace} judge={services?.judge}
       reloadServices={reloadServices} loading={servicesLoading}/>
     <TutorSettings workspace={workspace} onWorkspace={onWorkspace} ai={services?.ai}
       reloadServices={reloadServices} loading={servicesLoading}/>

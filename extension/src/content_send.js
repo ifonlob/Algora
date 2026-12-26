@@ -295,8 +295,9 @@
     boundForm = form;
     form.addEventListener(
       'submit',
-      () => {
-        if (!filledSnapshot) return;
+      (event) => {
+        if (!filledSnapshot || event.target !== form || !event.isTrusted ||
+            !navigator.userActivation.isActive || filledSnapshot.textarea.form !== form) return;
         let report = 'UNKNOWN';
         const { textarea, select, expectedCode, expectedLanguage, intentId } = filledSnapshot;
         if (hasAttachedFile(form)) {
@@ -308,14 +309,23 @@
               ? 'UNCHANGED'
               : 'CHANGED';
         }
-        // Solo diagnóstico: nunca prueba de autoría ni veredicto del juez.
-        void chrome.runtime.sendMessage({
-          type: 'SEND_CHANGE_REPORT',
-          problemId,
-          navigationEpoch,
-          report,
-          intentId,
-        }).catch(() => {});
+        const snapshot = filledSnapshot;
+        // El navegador construye el formulario tras submit. No leer ni cambiar sus campos.
+        const observe = (dataEvent) => {
+          if (event.defaultPrevented || !dataEvent.isTrusted || event.eventPhase !== Event.NONE ||
+              snapshot !== filledSnapshot) return;
+          if (snapshot.entryId && snapshot.entryId === navigation.currentEntry?.id) {
+            try {
+              // Transporte no fiable: solo una referencia aleatoria, sin IDs ni diagnóstico.
+              sessionStorage.setItem(`algora:s8:${snapshot.entryId}`, snapshot.receipts[report]);
+            } catch { /* Si el origen bloquea almacenamiento, queda el canal directo. */ }
+          }
+          void chrome.runtime.sendMessage({
+            type: 'SEND_CHANGE_REPORT', problemId, navigationEpoch, report, intentId,
+          }).catch(() => {});
+        };
+        form.addEventListener('formdata', observe, { once: true, capture: true });
+        setTimeout(() => form.removeEventListener('formdata', observe, true), 0);
       },
       { capture: true },
     );
@@ -389,7 +399,12 @@
       setNativeValue(select, langResult.option.value);
       setNativeValue(textarea, msg.sourceCode);
 
+      const entryId = window.navigation?.currentEntry?.id;
+      const receipts = {
+        CHANGED: crypto.randomUUID(), UNCHANGED: crypto.randomUUID(), UNKNOWN: crypto.randomUUID(),
+      };
       filledSnapshot = {
+        entryId, receipts,
         intentId: msg.intentId,
         textarea,
         select,
@@ -398,7 +413,7 @@
       };
       bindSubmitObserver(form);
 
-      return { ok: true, filled: true, problemId, language: msg.language };
+      return { ok: true, filled: true, problemId, language: msg.language, entryId, receipts };
     })()
       .then((res) => sendResponse(res))
       .catch(() => sendResponse({ ok: false, reason: 'FILL_ERROR' }));

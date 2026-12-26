@@ -335,8 +335,13 @@ export function validateContentMessage(msg) {
       return { ok: true, value: msg };
 
     case 'SUBMISSION_CANDIDATE':
-      if (!hasExactAllowedKeys(msg, ['type', 'remoteId', 'navigationEpoch'])) {
+      if (!hasExactAllowedKeys(msg, ['type', 'remoteId', 'navigationEpoch'], ['receipt', 'entryId'])) {
         return { ok: false, reason: 'INVALID_KEYS' };
+      }
+      if ('receipt' in msg || 'entryId' in msg) {
+        if (![msg.receipt, msg.entryId].every(v => typeof v === 'string' && /^[0-9a-f-]{36}$/.test(v))) {
+          return { ok: false, reason: 'INVALID_RECEIPT' };
+        }
       }
       if (!isCanonicalRemoteId(msg.remoteId)) {
         return { ok: false, reason: 'INVALID_REMOTE_ID' };

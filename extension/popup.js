@@ -146,7 +146,9 @@ function renderTabState(activeTab, paired) {
     case 'SUBMISSION_CANDIDATE': {
       const remoteLabel = activeTab.remoteId ? `#${activeTab.remoteId}` : '—';
       tabStateText.textContent = `Página de envío detectada (${remoteLabel}).`;
-      const parts = [`Candidato registrado: ${remoteLabel}.`];
+      const parts = [activeTab.intentId
+        ? `Candidato registrado: ${remoteLabel}.`
+        : 'Sin vínculo con un envío observado. Si es tuyo, concilia el ID manualmente en Algora.'];
       const reportLabel = formatChangeReportLabel(activeTab.changeReport);
       if (reportLabel) {
         parts.push(`Diagnóstico local: ${reportLabel}.`);

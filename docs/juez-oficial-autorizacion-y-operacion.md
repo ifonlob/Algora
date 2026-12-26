@@ -43,6 +43,7 @@ Estas enmiendas formalizan el cambio de alcance respecto a v1.1.1 sin degradar l
 | Dato | Origen | Destino | Persistencia / retención |
 |---|---|---|---|
 | Código fuente de la revisión | Servidor local Algora | `textarea` de `send.php` tras clic humano en popup MV3 (`claim` único) | No se guarda en `chrome.storage.local` ni en logs; el servidor local no duplica el código en `judge_intent` |
+| Referencia S8 (UUID aleatorio) | Script aislado al observar el envío | `sessionStorage` del origen, clave `algora:s8:` + ID de entrada de navegación | Visible y modificable por la página. Se retira al detectar el candidato; si este no llega puede permanecer durante la sesión de pestaña. Sin código, token, ID de intento, ID remoto ni diagnóstico legible. La tabla que la interpreta se limita a la entrega en `chrome.storage.session`. |
 | `remoteId`, `change` (`UNCHANGED`/`CHANGED`/`UNKNOWN`) | Extensión MV3 (`submission.php?id=...`) | `POST /api/v1/judge-bridge/intents/{id}/observed` | En `judge_intent` (operativa, no exportada en copia JSON) |
 | ID numérico de cuenta de ¡Acepta el reto! | Declarado por el usuario en Ajustes | `judge_profile` | Excluido de backups JSON v6; cambiarlo/borrarlo invalida intentos y sesión MV3 |
 | Token bearer y código de emparejamiento | Servidor local (RAM) | `chrome.storage.session` (`TRUSTED_CONTEXTS`) | Solo memoria de sesión (10 min inactivo / 30 min absoluto); nunca en disco ni backups |

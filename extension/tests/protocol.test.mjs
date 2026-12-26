@@ -345,3 +345,14 @@ test('validateSender diferencia estrictamente popup, content script, iframe, ext
     false,
   );
 });
+
+test('S8: el candidato solo admite una referencia opaca junto a su entrada', () => {
+  const candidate = { type: 'SUBMISSION_CANDIDATE', remoteId: '123', navigationEpoch: 1 };
+  const entryId = '742d8001-dc5c-47bf-b79d-04658834c48d';
+  const receipt = '12346012-bc5c-47bf-b79d-04658834c48d';
+  assert.equal(validateContentMessage({ ...candidate, entryId, receipt }).ok, true);
+  for (const extra of [{ entryId }, { receipt }, { entryId, receipt: 'UNCHANGED' },
+    { entryId, receipt, report: 'CHANGED' }, { entryId, receipt: [receipt] }]) {
+    assert.equal(validateContentMessage({ ...candidate, ...extra }).ok, false);
+  }
+});

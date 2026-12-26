@@ -109,15 +109,28 @@ MV3 con orígenes locales OK, incluido envío simulado en tres lenguajes, CHANGE
 BORRAR, backup v6, unlink 204→401 y 403 tras reinicio JVM. La prueba reforzada pulsa Vincular,
 comprueba borrado del código, badge, STATUS y GET de Algora. Esto no acredita una sesión oficial.
 
-**S8 abierto para 303 inmediato.** Desde raíz: `ALGORA_S8_IMMEDIATE=1 node extension/tests/bridge-mv3.spec.mjs`.
-Caso 508: después de DELIVER_INTENT, CDP detiene realmente el SW, se espera `stopped`,
-clic simulado en Enviar y respuesta 303 sin espera artificial. Chromium: `Timeout esperando S8 SW despierta y reporta candidato`;
-con 250 ms pasa en ambos navegadores. Instrumentar orden de SEND_CHANGE_REPORT, destrucción del
-documento, rehidratación y candidato. Exigir una sola correlación para el mismo intento, versión,
-pestaña y época con UNCHANGED o CHANGED fieles; comprobar redirecciones rápidas y lentas repetidas.
-Sin evidencia fiable de submit, cero `/observed`, recuperación manual explícita y sin veredicto
-inferido. Nunca bloquear/reemitir submit, usar referrer como prueba, añadir permisos o maquillar
-la carrera con más espera.
+**S8: regresión ordinaria en `origin/fix/judge-s8-immediate`, sobre `6839a48` (#150).**
+Usar esta rama al crear el worktree para incluir también la cuota V23 y el retorno a Ajustes.
+Desde la raíz, con las dependencias de navegador instaladas:
+
+```bash
+node --test extension/tests/*.test.mjs
+ALGORA_REQUIRE_BRAVE=1 node extension/tests/bridge-mv3.spec.mjs
+```
+
+En el caso 508, CDP detiene el trabajador tras `DELIVER_INTENT`. Con 303 inmediato se
+reprodujo el fallo en Chromium: 56 ms desde `submit` hasta el arranque, solo llegó
+`SUBMISSION_CANDIDATE` y expiró la espera de `/observed`. La sonda de la copia temporal
+anota tiempos, clases de mensajes, presencia de referencia y estados, sin sus valores privados.
+Con la corrección, Brave y Chromium recuperaron el diagnóstico incluso sin `SEND_CHANGE_REPORT`.
+Con 250 ms se observó también la vía directa. Se prueban `UNCHANGED` y `CHANGED` en ambos
+casos: un POST de formulario, un reclamo y un `/observed` con ID, versión e intento esperados,
+misma pestaña y época, sin duplicado al recargar. Un evento sintético, un envío cancelado
+y una referencia inventada seguidos de navegación directa dejan el candidato sin vínculo.
+
+La [referencia de un solo uso](contraste-tecnico-juez-bridge-sync.md) es visible para el origen.
+Si el almacenamiento está bloqueado y se pierde el mensaje, el popup indica conciliación manual.
+El envío sigue en manos del usuario. Estos ensayos en loopback no acreditan propiedad del ID ni G1/G2.
 
 **QA de emparejamiento: corregido localmente en `fix/judge-pairing-refresh`, sobre `052a92c` (#149).**
 Para recuperar el candidato con esta corrección usar `origin/fix/judge-pairing-refresh` en
@@ -164,7 +177,7 @@ describe la persistencia, límites y consecuencias de un cierre incierto en V23.
 | `migrationCombinesOlderAttemptsAndPreservesScopeStop` | Migración con IDs duplicados, 4 + 5 lecturas, ventana agotada y 403 previo: contador limitado a ocho, ventana cerrada y parada conservada. |
 
 El ensayo de cuota no certifica el juez real, la pertenencia de un envío ni la coordinación
-entre bases diferentes. S8 inmediato y #144/#145 siguen pendientes.
+entre bases diferentes. #144/#145 siguen pendientes.
 
 ## Paso a G2
 

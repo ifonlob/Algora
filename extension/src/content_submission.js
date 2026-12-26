@@ -62,8 +62,19 @@
   function reportCandidate() {
     if (notified) return;
     notified = true;
+    const entryId = window.navigation?.activation?.from?.id;
+    let receipt;
+    if (entryId && navigationEpoch === 1) {
+      try {
+        const key = `algora:s8:${entryId}`;
+        receipt = sessionStorage.getItem(key);
+        if (/^[0-9a-f-]{36}$/.test(receipt)) sessionStorage.removeItem(key);
+        else receipt = null;
+      } catch { /* Sin transporte auxiliar. */ }
+    }
     void chrome.runtime.sendMessage({
       type: 'SUBMISSION_CANDIDATE',
+      ...(receipt ? { receipt, entryId } : {}),
       remoteId,
       navigationEpoch,
     }).catch(() => {});

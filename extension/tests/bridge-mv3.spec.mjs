@@ -215,17 +215,15 @@ function startMockBridge() {
 
 function startMockJudge() {
   const submissions = [];
+  const s8 = { delay: 0 };
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://127.0.0.1');
 
     if (req.method === 'POST' && url.pathname === '/problem/submit') {
       const body = await readRequestBody(req);
       const params = new URLSearchParams(body);
-      if (params.get('problemId') === '508') {
-        // S8: simular latencia realista del servidor para que el SW detenido arranque al recibir SEND_CHANGE_REPORT.
-        if (process.env.ALGORA_S8_IMMEDIATE !== '1') {
-          await new Promise((r) => setTimeout(r, 250));
-        }
+      if (params.get('problemId') === '508' && s8.delay) {
+        await new Promise(resolve => setTimeout(resolve, s8.delay));
       }
       const remoteId = params.get('expectedRemoteId') || '9007199254740993';
       submissions.push({
@@ -468,6 +466,7 @@ function startMockJudge() {
       resolve({
         origin: `http://127.0.0.1:${port}`,
         submissions,
+        s8,
         close: () => new Promise((done) => server.close(done)),
       });
     });
@@ -506,6 +505,19 @@ function createLabExtensionCopy(bridgeOrigin, judgeOrigin) {
   );
 
   const manifestPath = path.join(tempRoot, 'manifest.json');
+  // Solo tipos de evento y tiempos en la copia de laboratorio, sin cuerpos ni identificadores.
+  const sw = path.join(tempRoot, 'src/service_worker.js');
+  fs.appendFileSync(sw, `
+    globalThis.labTrace = [['boot', Date.now()]];
+    chrome.runtime.onMessage.addListener(({type, receipt}) => {
+      labTrace.push([type, Date.now(), Boolean(receipt)]);
+    });
+    chrome.storage.onChanged.addListener((changes) => {
+      for (const {newValue} of Object.values(changes)) {
+        if (newValue?.state) labTrace.push(['stored:' + newValue.state, Date.now()]);
+      }
+    });
+  `);
   const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
   manifest.host_permissions = [`${bridgeOrigin}/*`];
   manifest.content_security_policy = {
@@ -977,12 +989,28 @@ async function runSuiteForBrowser({ name, executablePath }) {
     }), { intentId: 'intent-202', tabId: entryNoSub.tabId });
     await popupNoSub.close();
     const beforeNoSub = bridge.state.candidates.length;
+    await tabNoSub.evaluate(() => {
+      const form = document.querySelector('form');
+      form.dispatchEvent(new SubmitEvent('submit', { bubbles: true }));
+      form.addEventListener('submit', e => e.preventDefault(), { once: true });
+    });
+    await tabNoSub.getByRole('button', { name: 'Enviar' }).click();
+    await tabNoSub.evaluate(() => {
+      const key = `algora:s8:${navigation.currentEntry.id}`;
+      if (sessionStorage.getItem(key)) throw Error('Referencia sin envío');
+      sessionStorage.setItem(key, crypto.randomUUID());
+    });
     await tabNoSub.goto(`${judge.origin}/problem/submission.php?id=9007199254740998`, { waitUntil: 'domcontentloaded' });
     await waitFor(async () => {
       const all = await serviceWorker.evaluate(async () => chrome.storage.session.get(null));
       return Object.values(all).some((v) => v && v.remoteId === '9007199254740998');
     }, { label: 'candidato sin submit guardado en local' });
     assert.equal(bridge.state.candidates.length, beforeNoSub, 'Navegar sin submit NO debe llamar /observed');
+    const unlinked = await serviceWorker.evaluate(async key => (await chrome.storage.session.get(key))[key],
+      `session:tab:${entryNoSub.tabId}`);
+    assert.equal(unlinked.intentId, null);
+    assert.equal(unlinked.submitObservedAt, null);
+    assert.equal(bridge.state.requests.some(r => r.pathname.endsWith('/intent-202/observed')), false);
     await tabNoSub.close();
 
     // ------------------------------------------------------------
@@ -1127,52 +1155,87 @@ async function runSuiteForBrowser({ name, executablePath }) {
     assert.equal(await tab506.locator('#code').inputValue(), '');
     await tab506.close();
 
-    // S8 (508): parada real del SW entre DELIVER_INTENT y submit humano -> SW despierta y reporta UNCHANGED
-    const code508 = 'int main() { /* S8_SW_STOP */ return 0; }';
-    bridge.state.intents.set('intent-508', {
-      id: 'intent-508', problemId: '508', language: 'CPP', version: 1, sourceCode: code508,
-    });
-    const tab508 = await context.newPage();
-    await tab508.goto(`${judge.origin}/problem/send.php?id=508`, { waitUntil: 'domcontentloaded' });
-    await waitFor(async () => (await findTabEntryByProblem(serviceWorker, '508'))?.pageState === 'FORM_READY', {
-      label: 'S8 508 FORM_READY',
-    });
-    const entry508 = await findTabEntryByProblem(serviceWorker, '508');
-    bridge.state.pendingIntent = { id: 'intent-508', problemId: 508, language: 'CPP', state: 'PREPARED', version: 1 };
-    const popup508 = await attachPopupDriver(context, tab508, serviceWorker, extensionId);
-    await popup508.evaluate(async () => chrome.runtime.sendMessage({ type: 'FETCH_PENDING' }));
-    const res508 = await popup508.evaluate(async ({ intentId, tabId }) => chrome.runtime.sendMessage({
-      type: 'DELIVER_INTENT', intentId, tabId, acknowledgeDisclosure: true,
-    }), { intentId: 'intent-508', tabId: entry508.tabId });
-    await popup508.close();
-    assert.equal(res508.ok, true);
+    // S8: detener de verdad el trabajador en cada combinación, sin retrasar el clic.
+    async function checkS8(intentId, delay, change) {
+      judge.s8.delay = delay;
+      const code508 = 'int main() { /* S8_SW_STOP */ return 0; }';
+      bridge.state.intents.set(intentId, {
+        id: intentId, problemId: '508', language: 'CPP', version: 1, sourceCode: code508,
+      });
+      const tab508 = await context.newPage();
+      await tab508.goto(`${judge.origin}/problem/send.php?id=508`, { waitUntil: 'domcontentloaded' });
+      await waitFor(async () => (await findTabEntryByProblem(serviceWorker, '508'))?.pageState === 'FORM_READY', {
+        label: 'S8 508 FORM_READY',
+      });
+      const entry508 = await findTabEntryByProblem(serviceWorker, '508');
+      bridge.state.pendingIntent = { id: intentId, problemId: 508, language: 'CPP', state: 'PREPARED', version: 1 };
+      const popup508 = await attachPopupDriver(context, tab508, serviceWorker, extensionId);
+      await popup508.evaluate(async () => chrome.runtime.sendMessage({ type: 'FETCH_PENDING' }));
+      const res508 = await popup508.evaluate(async ({ intentId, tabId }) => chrome.runtime.sendMessage({
+        type: 'DELIVER_INTENT', intentId, tabId, acknowledgeDisclosure: true,
+      }), { intentId, tabId: entry508.tabId });
+      await popup508.close();
+      assert.equal(res508.ok, true);
+      if (change === 'CHANGED') await tab508.locator('#code').fill(`${code508} // edit`);
+      const beforePosts = judge.submissions.length;
 
-    const cdpS8 = await context.newCDPSession(tab508);
-    await cdpS8.send('ServiceWorker.enable');
-    const swStatusesS8 = [];
-    const onSwS8 = (ev) => {
-      for (const v of ev.versions || []) {
-        if (v.scriptURL && v.scriptURL.includes(extensionId)) swStatusesS8.push(v.runningStatus);
+      const cdpS8 = await context.newCDPSession(tab508);
+      await cdpS8.send('ServiceWorker.enable');
+      const swStatusesS8 = [];
+      const onSwS8 = (ev) => {
+        for (const v of ev.versions || []) {
+          if (v.scriptURL && v.scriptURL.includes(extensionId)) swStatusesS8.push(v.runningStatus);
+        }
+      };
+      cdpS8.on('ServiceWorker.workerVersionUpdated', onSwS8);
+      const { targetInfos: targetsS8 } = await cdpS8.send('Target.getTargets');
+      const swTargetS8 = targetsS8.find((t) => t.type === 'service_worker' && t.url.includes(extensionId));
+      assert.ok(swTargetS8, 'Debe existir SW antes de S8');
+      await cdpS8.send('Target.closeTarget', { targetId: swTargetS8.targetId });
+      await waitFor(async () => swStatusesS8.includes('stopped'), { label: 'S8 SW detenido' });
+      const before508 = bridge.state.candidates.length;
+      await tab508.evaluate(() => window.addEventListener('submit', () => console.log('S8 submit', Date.now()), true));
+      tab508.on('console', m => { if (m.text().startsWith('S8 submit ')) console.log(m.text()); });
+      await tab508.getByRole('button', { name: 'Enviar' }).click();
+      await tab508.waitForURL('**/submission.php?id=9007199254741508');
+      await waitFor(async () => context.serviceWorkers()[0]?.evaluate(() =>
+        globalThis.labTrace?.some(([type]) => type === 'SUBMISSION_CANDIDATE')), { label: 'S8 candidato local' });
+      await waitFor(async () => bridge.state.candidates.length > before508, {
+        label: 'S8 SW despierta y reporta candidato',
+      });
+      const cand508 = bridge.state.candidates[bridge.state.candidates.length - 1];
+      assert.equal(cand508.remoteId, '9007199254741508');
+      assert.equal(cand508.change, change);
+      assert.equal(cand508.intentId, intentId);
+      assert.equal(cand508.version, 2);
+      assert.equal(judge.submissions.length, beforePosts + 1);
+      assert.equal(bridge.state.claimCountById.get(intentId), 1);
+      assert.equal(await tab508.evaluate(() => Object.keys(sessionStorage).some(k => k.startsWith('algora:s8:'))), false);
+      serviceWorker = context.serviceWorkers()[0];
+      const result = await findTabEntryByProblem(serviceWorker, '508');
+      assert.equal(result.tabId, entry508.tabId);
+      assert.equal(result.pairEpoch, entry508.pairEpoch);
+      assert.equal(result.receipts, undefined);
+      assert.equal('receipt' in cand508, false);
+      const trace = await serviceWorker.evaluate(() => globalThis.labTrace);
+      assert.ok(trace.some(([type, , receipt]) => type === 'SUBMISSION_CANDIDATE' && receipt));
+      const unload = await tab508.evaluate(() => {
+        const timing = performance.getEntriesByType('navigation')[0];
+        return timing.unloadEventEnd ? Math.round(performance.timeOrigin + timing.unloadEventEnd) : null;
+      });
+      console.log(`[${name}] S8 stopped → 303 ${delay}ms → ${change}`, { unload, trace });
+      await tab508.reload();
+      await waitFor(async () => !(await findTabEntryByProblem(serviceWorker, '508')), { label: 'S8 sin reutilización' });
+      assert.equal(bridge.state.requests.filter(r => r.pathname.endsWith(`/${intentId}/observed`)).length, 1);
+      cdpS8.off('ServiceWorker.workerVersionUpdated', onSwS8);
+      await cdpS8.detach().catch(() => {});
+      await tab508.close();
+    }
+    for (const delay of [0, 250]) {
+      for (const change of ['UNCHANGED', 'CHANGED']) {
+        await checkS8(`intent-508-${delay}-${change}`, delay, change);
       }
-    };
-    cdpS8.on('ServiceWorker.workerVersionUpdated', onSwS8);
-    const { targetInfos: targetsS8 } = await cdpS8.send('Target.getTargets');
-    const swTargetS8 = targetsS8.find((t) => t.type === 'service_worker' && t.url.includes(extensionId));
-    assert.ok(swTargetS8, 'Debe existir SW antes de S8');
-    await cdpS8.send('Target.closeTarget', { targetId: swTargetS8.targetId });
-    await waitFor(async () => swStatusesS8.includes('stopped'), { label: 'S8 SW detenido' });
-    const before508 = bridge.state.candidates.length;
-    await tab508.getByRole('button', { name: 'Enviar' }).click();
-    await waitFor(async () => bridge.state.candidates.length > before508, {
-      label: 'S8 SW despierta y reporta candidato',
-    });
-    const cand508 = bridge.state.candidates[bridge.state.candidates.length - 1];
-    assert.equal(cand508.remoteId, '9007199254741508');
-    assert.equal(cand508.change, 'UNCHANGED');
-    cdpS8.off('ServiceWorker.workerVersionUpdated', onSwS8);
-    await cdpS8.detach().catch(() => {});
-    await tab508.close();
-    serviceWorker = context.serviceWorkers()[0] || serviceWorker;
+    }
 
     // S9 (/statistics/submissions.php?id=116): cero candidatos y cero /observed
     const beforeS9 = bridge.state.candidates.length;

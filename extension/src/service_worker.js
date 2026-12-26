@@ -1,4 +1,5 @@
 import {
+  CHANGE_REPORTS,
   CONTENT_ACTIONS,
   MAX_BRIDGE_BODY_BYTES,
   POPUP_ACTIONS,
@@ -776,6 +777,10 @@ async function handleDeliverIntent(config, msg) {
       };
     }
 
+    // El bloqueo por pestaña serializa esta escritura frente a submit y candidato.
+    await writeTabState(msg.tabId, {
+      ...deliveredCorrelation, entryId: tabResponse.entryId, receipts: tabResponse.receipts,
+    });
     return {
       ok: true,
       delivered: true,
@@ -852,6 +857,16 @@ async function handleSubmissionCandidate(config, senderInfo, msg) {
 
   const candidateRecord = await withKeyLock(tabStorageKey(senderInfo.tabId), async () => {
     const prev = await readTabState(senderInfo.tabId);
+    // La página puede manipular el transporte, pero desconoce las otras referencias.
+    // Solo la entrega de esta pestaña y esta entrada puede interpretar la referencia.
+    if (prev?.state === 'DELIVERED' && !prev.submitObservedAt && msg.receipt &&
+        msg.entryId === prev.entryId && msg.navigationEpoch === 1) {
+      const report = CHANGE_REPORTS.find(kind => prev.receipts?.[kind] === msg.receipt);
+      if (report) {
+        prev.changeReport = report;
+        prev.submitObservedAt = new Date().toISOString();
+      }
+    }
     // P2-3: exigir envío humano observado (submit) antes de correlacionar y reportar /observed.
     const isCorrelated =
       Boolean(pairing) &&

@@ -100,7 +100,7 @@ build_profile() {
   cat > "$stage/LEEME.txt" <<EOF
 Algora Judge Bridge v${version} — Perfil ${profile} (127.0.0.1:${port})
 
-Estado: NO-GO para producción hasta cerrar las puertas G0, G1 y G2.
+Estado: G0 ratificada. Ensayo aislado G2 tras acreditar G1. NO-GO para producción hasta acreditar G1, G2 y G3.
 
 Instalación rápida en Chrome o Brave:
 1. Descomprime este archivo ZIP en una carpeta permanente.
@@ -165,7 +165,7 @@ Comprobación de integridad:
   sha256sum -c SHA256SUMS
 
 Nota: estos paquetes no incluyen extension/tests/. El puente permanece apagado por
-defecto en Algora hasta completar las puertas G0, G1 y G2.
+defecto en Algora. Ensayo aislado G2 tras acreditar G1; producción tras G1, G2 y G3.
 EOF
 
 echo "Sumas SHA-256 escritas en: $out_dir/SHA256SUMS"

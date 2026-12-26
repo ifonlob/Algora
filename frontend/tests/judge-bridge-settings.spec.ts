@@ -277,6 +277,28 @@ test('Ajustes permite generar código de emparejamiento y desvincular cuando bri
   await expect(section.getByText('No emparejada')).toBeVisible();
 });
 
+// Diagnóstico optativo hasta resolver la actualización tras vincular en el popup.
+if (process.env.ALGORA_QA_PAIR_RETURN === '1') {
+  test('QA retorno a Ajustes tras consumir el código en MV3', async ({ page }) => {
+    await mockBaseSettings(page, { bridgeEnabled: true });
+    await page.goto('/#/ajustes');
+    const generate = page.getByRole('button', { name: 'Generar código de emparejamiento' });
+    await expect(generate).toBeEnabled();
+    const refreshed = page.waitForResponse(r =>
+      r.url().endsWith('/judge/bridge/pair') && r.request().method() === 'GET');
+    await generate.click();
+    await refreshed;
+    await expect(page.getByText('PAIR-CODE-90S-DEMO')).toBeVisible();
+    await page.route('**/judge/bridge/pair', route => route.fulfill({
+      json: { enabled: true, paired: true, extensionId: EXT_ID, allowedExtensionIds: [EXT_ID] },
+    }));
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await expect(page.getByText(/Emparejada \(/)).toBeVisible({ timeout: 5000 });
+    await expect(page.getByText('PAIR-CODE-90S-DEMO')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Desvincular extensión' })).toBeVisible();
+  });
+}
+
 test('Ajustes advierte cuando el ID no está autorizado y permite copiar el comando', async ({ page }) => {
   await mockBaseSettings(page, { bridgeEnabled: true, paired: false, lookupEnabled: false });
   await page.goto('/#/ajustes');

@@ -505,12 +505,25 @@ async function runBrowserContract({ name, executablePath, bridgeOrigin, judgeOri
 
     // 1. Emparejamiento real desde popup confiable
     const pairPopup = await attachPopupDriver(context, page, serviceWorker, extensionId);
-    const pairRes = await pairPopup.evaluate(async (code) => chrome.runtime.sendMessage({
-      type: 'PAIR', pairingCode: code,
-    }), pairCode);
+    await pairPopup.evaluate((code) => {
+      const input = document.querySelector('#pairing-code');
+      input.value = code;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      document.querySelector('#pair-btn').click();
+    }, pairCode);
+    await waitFor(() => pairPopup.evaluate(() =>
+      document.querySelector('#pair-badge').textContent === 'Vinculada' &&
+      document.querySelector('#pairing-code').value === '' &&
+      document.querySelector('#pair-form').hidden
+    ), { label: 'popup vinculado y código borrado' });
+    const pairRes = await pairPopup.evaluate(() => chrome.runtime.sendMessage({ type: 'STATUS' }));
     await pairPopup.close();
-    assert.equal(pairRes.ok, true, `PAIR real falló: ${JSON.stringify(pairRes)}`);
+    assert.equal(pairRes.ok, true);
     assert.equal(pairRes.paired, true);
+    const paired = await apiJson(bridgeOrigin, '/judge/bridge/pair');
+    assert.equal(paired.status, 200);
+    assert.equal(paired.json.paired, true);
+    assert.equal(paired.json.extensionId, extensionId);
 
     // 2. Flujo completo JAVA, C (CE privada no raspada) y C++
     const cases = [

@@ -223,7 +223,9 @@ function startMockJudge() {
       const params = new URLSearchParams(body);
       if (params.get('problemId') === '508') {
         // S8: simular latencia realista del servidor para que el SW detenido arranque al recibir SEND_CHANGE_REPORT.
-        await new Promise((r) => setTimeout(r, 250));
+        if (process.env.ALGORA_S8_IMMEDIATE !== '1') {
+          await new Promise((r) => setTimeout(r, 250));
+        }
       }
       const remoteId = params.get('expectedRemoteId') || '9007199254740993';
       submissions.push({

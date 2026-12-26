@@ -1,6 +1,6 @@
 # Algora Judge Bridge (Extensión MV3 — Incremento J-07)
 
-> **Estado: `NO-GO` para producción hasta superar las puertas `G0`–`G2`.**
+> **G0 ratificada el 26-12-2026. Ensayo aislado G2 tras acreditar G1. `NO-GO` para producción hasta acreditar G1, G2 y G3.**
 > Esta implementación es *clean-room* y se verifica exclusivamente contra un juez simulado y un puente simulado en `127.0.0.1`.
 
 ## Alcance y principios

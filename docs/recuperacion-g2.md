@@ -69,11 +69,12 @@ detiene sus unidades. Ejecutarlo antes de quitar el worktree. El laboratorio man
 `assist=false`, `lookup=false`, `manual=true`, sin importación de muestras ni IA externa.
 No usarlo para datos reales ni borrar una base con una parada pendiente.
 
-ZIP verificados en `.retolab/g2/extension/` (MV3 0.1.0, runtime versionado, sin tests):
+ZIP verificados tras sincronizar la documentación de G0 en `667a40a` (MV3 0.1.0,
+`.retolab/g2/extension/`, runtime versionado, sin tests):
 
 ```text
-a97bbd3ca58b7c12f1b1c865086a06d5b10dec8120239c55cda7205697d9ff15  algora-judge-bridge-native-0.1.0.zip
-08c440619952b50cd5f76d26ef54981d806f444ba23f4adbd1d6982d03d93007  algora-judge-bridge-portable-0.1.0.zip
+392e144ee328137ba82e47f429375abfbeb1a61e9454dcf3e06ab68f3d1e7663  algora-judge-bridge-native-0.1.0.zip
+f0b355f193b125893714a18d1a60290d4b1369c172cf29ae85d8bd2d6442e2aa  algora-judge-bridge-portable-0.1.0.zip
 ```
 
 ## Verificación local y dossier para Astra

@@ -60,7 +60,7 @@ Los errores incluyen `code`, `detail` y `diagnosticId`. `409` indica desactualiz
 
 `GET /api/v1/services` expone `judge.pollScope` (solo lectura: `stopped`, `httpStatus`, `blockedUntil`, `reason`) reflejando `judge_poll_scope` sin añadir ninguna ruta HTTP para limpiar una parada `403`. `POST /api/v1/judge-bridge/unlink` (con `nonce` de un uso) revoca exclusivamente la sesión activa del puente y responde `204 No Content`.
 
-Por defecto las capacidades externas permanecen desactivadas (`retolab.judge.lookup-enabled=false` y `retolab.judge.bridge-enabled=false`) hasta completar las puertas externas `G0`–`G2`; `D+` manual permanece siempre disponible en `/api/v1/services` (`judge.manual=true`). La tabla operativa `judge_poll_scope` conserva las paradas `403`/`429` entre reinicios y no se exporta en copias ni se borra con `BORRAR`/restauración.
+G0 ratificada el 26-12-2026. Por defecto `retolab.judge.lookup-enabled=false` y `retolab.judge.bridge-enabled=false`. Ensayo aislado G2 tras acreditar G1, producción tras G1–G3. `D+` manual permanece siempre disponible en `/api/v1/services` (`judge.manual=true`). La tabla operativa `judge_poll_scope` conserva las paradas `403`/`429` entre reinicios y no se exporta en copias ni se borra con `BORRAR`/restauración.
 
 ### Ejecuciones (`/problems/{id}/runs`)
 

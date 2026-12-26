@@ -7,15 +7,32 @@
 
 ---
 
-## 1. Enmiendas normativas G0 (propuestas para aprobación del propietario)
+## 1. Enmiendas normativas G0 ratificadas
+
+**Decisión del propietario, 26-12-2026.** Ratificación expresa durante la recuperación de
+v1.2.0 sobre `e7e4f99`, registrada en [#148](https://github.com/ifonlob/Algora/pull/148).
+Las condiciones obligatorias son:
+
+- `D+` permanece disponible de forma independiente. La extensión solo prepara código y
+  lenguaje tras acción expresa. El usuario envía exclusivamente en la plataforma oficial.
+  Toda solución S8 que altere la semántica del envío humano requiere aprobación adicional.
+- Identificar pasivamente el envío por su URL. Solo consultar el WS de lectura para envíos
+  propios dentro de G1. Respetar cuotas, `Retry-After` y paradas HTTP 403/429. Prohibido
+  capturar cookies o credenciales, automatizar envíos, eludir restricciones o extraer CE privado.
+- La evidencia remota es informativa. Nunca atribuir automáticamente un veredicto al código
+  local. La confirmación humana exige `attested: true` y `binding=DECLARADO`. Preservar
+  los invariantes de BKT, Elo y FSRS; nunca generar valoraciones FSRS automáticamente.
+- Solo tras acreditar G1 caben pruebas controladas G2 en un entorno aislado. La activación
+  general y publicación de v1.2.0 requieren G1, G2 y G3 acreditadas independientemente y
+  Judge Bridge plenamente operativo y validado en el juez real. D+ por sí solo no satisface esta meta.
 
 Estas enmiendas formalizan el cambio de alcance respecto a v1.1.1 sin degradar la honestidad epistémica ni las invariantes de aprendizaje:
 
-| Documento | Sección | Cambio propuesto (pendiente de ratificación del propietario) |
+| Documento | Sección | Norma ratificada |
 |---|---|---|
-| `SPEC.md` | §13 `F-011` | Distinguir `channel` (`D_PLUS` / `BRIDGE`), `remoteEvidence` (`NONE` / `OBSERVED_ID` / `WS_CONTRASTED`) y `binding` (`DECLARADO`). Admitir preparación asistida con confirmación humana y consulta WS de solo lectura **solo cuando G0/G1/G2 estén cerradas**. Prohibición estricta de autoenvío, captura de contraseñas/cookies y raspado de `CE` privado. |
+| `SPEC.md` | §13 `F-011` | Distinguir `channel` (`D_PLUS` / `BRIDGE`), `remoteEvidence` (`NONE` / `OBSERVED_ID` / `WS_CONTRASTED`) y `binding` (`DECLARADO`). Aplicar las condiciones anteriores en cada flujo. |
 | `ARCHITECTURE.md` | `INV-04`, `INV-15` | Mantener separadas estado de trabajo, ejecución local, resultado consultado (sin confirmar código) y veredicto oficial declarado. Solo la confirmación humana explícita (`attested: true`) registra `official_result` y alimenta el aprendizaje (`#109`/`#110`). |
-| `PRODUCT.md` | Alcance / Juez | Describir **Judge Bridge** como objetivo de `v1.2.0` condicionado a G0–G2 y mantener **`D+`** como alternativa permanente. |
+| `PRODUCT.md` | Alcance / Juez | Exigir Judge Bridge funcional y G1–G3 para `v1.2.0`; mantener `D+` permanente. |
 | `ROADMAP.md` | `M8` / `v1.2.0` | Registrar puertas `G0`–`G3` y exclusión de `G4` (envío directo automático). |
 | `docs/arquitectura.md` | `R-201` | Separar las condiciones del importador de catálogo respecto al puente de envío y la lectura WS por ID propio (`/ws/submission/{id}`). |
 | `DESIGN.md` | Panel Juez y Ajustes | Documentar la nueva sección **Juez oficial** en Ajustes (perfil autodeclarado, aviso `403`/`429`, guía de instalación y emparejamiento MV3) y el selector dual `D+` / `Bridge` en el editor. |
@@ -43,19 +60,36 @@ Estas enmiendas formalizan el cambio de alcance respecto a v1.1.1 sin degradar l
 
 ## 2. Dossier G1 — Autorizaciones necesarias y borrador para el operador
 
-**No se presupone consentimiento del operador de ¡Acepta el reto!** Ningún envío de mensaje externo se realiza automáticamente: el propietario debe revisar y enviar manualmente la consulta a través de [https://aceptaelreto.com/doc/contact.php](https://aceptaelreto.com/doc/contact.php).
+**G1 en contraste.** El 26-12-2026 el propietario aportó un texto de autorización. Esta fecha
+corresponde a su recepción en la sesión, no a la emisión por el operador. Se registra un resumen
+sin datos personales. Faltan procedencia fechada, vigencia y confirmación de las cuotas que el
+texto denomina «propuestas». Mantener el acceso real desactivado. El borrador inferior es una
+referencia histórica; no se ha enviado ninguna consulta desde la recuperación.
 
 ### Matriz de 7 alcances que requieren respuesta explícita
 
 | # | Alcance | Estado actual |
 |---|---|---|
-| 1 | Extensión MV3 de asistencia que autorrellena código y lenguaje en `/problem/send.php?id=...` tras clic humano (sin autoenvío) | Sin respuesta |
-| 2 | Lectura pasiva del ID numérico en `/problem/submission.php?id=...` tras envío humano (sin raspar CE privado ni HTML de terceros) | Sin respuesta |
-| 3 | Consultas `GET https://aceptaelreto.com/ws/submission/{id}` de solo lectura sin cookies para contrastar veredicto/métricas de un envío propio | Sin respuesta |
-| 4 | Cuota permitida (mínimo local actual: 1 petición en vuelo, ≥ 10 s global entre inicios, máximo 8 lecturas por intento, ventana de 5 min) y coordinación con el importador de catálogo | Sin respuesta |
-| 5 | Conservación local y privada (monousuario, sin redistribución ni publicación) de ID de envío, veredicto, tiempo, memoria y ranking | Sin respuesta |
-| 6 | Detalle privado de error de compilación (`CE`): si se autoriza leerlo o mantener únicamente el enlace directo al sitio oficial (actualmente **solo enlace**) | Sin respuesta |
-| 7 | Vigencia, canal de contacto para incidencias y procedimiento de revocación / actualización | Sin respuesta |
+| 1 | Autorrelleno de código y lenguaje tras acción expresa | Incluido; envío exclusivamente manual |
+| 2 | ID pasivo por URL de resultados | Incluido |
+| 3 | `GET /ws/submission/{id}` | Incluido para envíos propios, solo lectura, sin cookies |
+| 4 | Una petición simultánea, intervalo global ≥10 s, máximo ocho por envío y ventana de cinco minutos | Propuesta; confirmar obligatoriedad y coordinación con catálogo. Respetar 403/429 y `Retry-After` |
+| 5 | ID, veredicto, tiempo, memoria, ranking y fecha | Solo almacenamiento local privado |
+| 6 | CE privado | Solo consulta directa del usuario en la plataforma oficial |
+| 7 | Vigencia, contacto y revocación | No especificados |
+
+El texto incluye validación funcional con cuentas propias en Chrome y Brave para Java, C y C++,
+y distribución pública de Algora y su extensión como proyecto independiente y no oficial.
+La distribución sigue condicionada al cierre de G1, G2 y G3.
+
+**Comprobación técnica previa a habilitar lookup.** En `e7e4f99`, V20 y `JudgeSubmissions`
+contabilizan `poll_count` y la ventana por `judge_intent`; la unicidad de V21 corresponde
+al vínculo ya confirmado. `JudgePoller.nextGlobalAllowed` reside en la JVM. Esto no acredita
+el límite por envío remoto ni el intervalo global tras reinicio. Antes del ensayo real probar
+con WS simulado dos intentos con el mismo ID, reinicio entre lecturas y concurrencia con
+catálogo: una petición en vuelo, ≥10 s entre inicios, ≤8 por envío en una única ventana de
+cinco minutos, o condiciones más estrictas del operador. Verificar además la procedencia propia
+antes de consultar; comprobar el usuario solo después del GET no autoriza la petición inicial.
 
 ### Borrador listo para enviar en `https://aceptaelreto.com/doc/contact.php`
 
@@ -77,16 +111,16 @@ Estas enmiendas formalizan el cambio de alcance respecto a v1.1.1 sin degradar l
 >
 > Agradezco de antemano vuestro tiempo y respuesta. Indicad también por favor si existen condiciones de vigencia o un canal preferente para avisos/revocación.
 
-### Registro de respuesta del operador (completar al recibir respuesta)
+### Registro de procedencia y condiciones
 
 | Campo | Valor |
 |---|---|
 | Fecha de envío | *Pendiente* |
 | Fecha de respuesta | *Pendiente* |
 | Canal / referencia | *Pendiente* |
-| Alcances autorizados (1–7) | *Pendiente* |
-| Alcances denegados / fuera de alcance | *Pendiente (G4 envío directo siempre excluido)* |
-| Cuota acordada | *Pendiente (techo local ≥10 s, máx. 8 GET/intento, 5 min)* |
+| Alcances descritos | Ver matriz anterior; atribución pendiente de contraste |
+| Fuera de alcance | Envío automático, credenciales, cookies, evasión y extracción de CE privado |
+| Cuota acordada | Pendiente de confirmar; verificar presupuesto por envío aunque se repita su ID en varios intentos |
 | Vigencia y revisión | *Pendiente* |
 | Contacto de revocación | *Pendiente* |
 

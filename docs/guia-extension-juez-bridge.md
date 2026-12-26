@@ -1,6 +1,6 @@
 # Guía de instalación y uso de Algora Judge Bridge (Chrome y Brave)
 
-> **Estado: `NO-GO` para uso en producción hasta completar las puertas `G0`, `G1` y `G2`.**
+> **G0 ratificada el 26-12-2026. `NO-GO` para producción hasta acreditar G1, G2 y G3.**
 > Por defecto, Algora arranca con `retolab.judge.bridge-enabled=false` y `retolab.judge.lookup-enabled=false`. El flujo manual **`D+`** funciona siempre sin extensión, sin cuenta vinculada y sin conexión externa.
 
 ---
@@ -59,7 +59,7 @@ sha256sum -c SHA256SUMS
 
 ---
 
-## 4. Configurar Algora (solo en entornos autorizados tras G0–G2)
+## 4. Configurar Algora (ensayo G2 aislado tras acreditar G1)
 
 Arranca Algora indicando explícitamente el ID o los IDs de 32 letras de tu extensión:
 
@@ -70,7 +70,7 @@ export RETOLAB_JUDGE_BRIDGE_EXTENSION_IDS="abcdefghijklmnopabcdefghijklmnop"
 # --retolab.judge.bridge-extension-ids=abcdefghijklmnopabcdefghijklmnop
 ```
 
-> Mientras `G1` y `G2` sigan pendientes, **no** actives `lookup-enabled` ni `bridge-enabled` contra el juez real.
+> Mientras G1 siga en contraste, **no** actives `lookup-enabled` ni `bridge-enabled` contra el juez real. Tras acreditar G1, limitar el ensayo a los alcances autorizados.
 
 ---
 
@@ -132,4 +132,4 @@ Al enviar un formulario HTML `<textarea>` con `application/x-www-form-urlencoded
 ## 9. Referencias
 
 - Para el contraste técnico *clean-room* frente a *AceptaElReto Sync v2.0*, la matriz de compatibilidad y los casos S1–S10, consulta [`contraste-tecnico-juez-bridge-sync.md`](contraste-tecnico-juez-bridge-sync.md).
-- Antes de habilitar la extensión en un entorno real, completa las puertas G0, G1 y el protocolo G2 en [`juez-oficial-autorizacion-y-operacion.md`](juez-oficial-autorizacion-y-operacion.md).
+- Antes del ensayo acredita G1 y sigue el [protocolo G2](juez-oficial-autorizacion-y-operacion.md). La activación general requiere además G2 y G3 acreditadas.

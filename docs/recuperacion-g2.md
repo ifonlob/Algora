@@ -2,7 +2,8 @@
 
 **NO-GO.** Candidato de producto `e7e4f99cd31082b1f13332a56c1dfd55ee55df81`.
 La rama `recovery/g2-portable` añade herramientas, diagnóstico y pruebas sobre #147. No cambia
-el producto ni cierra G0–G2. Ninguna petición al juez forma parte del ensayo.
+el comportamiento del producto. G0 ratificada por el propietario el 26-12-2026 en #148.
+Ninguna petición al juez forma parte del ensayo.
 
 ## Inventario verificable antes de crear el borrador
 
@@ -139,8 +140,8 @@ deben convertirse en regresiones ordinarias al resolverlos.
 Ejecutar `python3 scripts/g2-guide.py` para el recorrido interactivo sin red. Seguir el
 [dossier G0/G1 y protocolo](juez-oficial-autorizacion-y-operacion.md), la
 [guía de instalación](guia-extension-juez-bridge.md) y el
-[contraste técnico](contraste-tecnico-juez-bridge-sync.md). G0 publicada como propuesta,
-pendiente de ratificación. G1: siete alcances sin respuesta registrada. Revisar autorización
+[contraste técnico](contraste-tecnico-juez-bridge-sync.md). G0 ratificada. G1: texto aportado
+por el propietario, pendiente de acreditar procedencia, vigencia y cuotas. Revisar autorización
 del operador, límites y vigencia antes de configurar una instancia de ensayo específica;
 catálogo no habilita envíos ni WS. Solo después, sesión aportada por el propietario,
 Chrome y Brave con Shields, tres lenguajes, D+ y confirmación pedagógica. WS sin cookies:

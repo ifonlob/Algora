@@ -39,6 +39,6 @@ para instalación y [docs/verificacion.md](docs/verificacion.md) para cobertura.
   borrado explícito, estados de recuperación, temas y navegación por teclado.
   La restauración protege también un plan personal guardado como único dato.
 - [ ] **Ampliaciones**: comprobadores especiales, **Algora Judge Bridge**
-  (objetivo de `v1.2.0` condicionado a aprobación `G0`, autorización del
-  operador `G1` y validación real en Chrome/Brave con Shields activo `G2`;
+  (requisito funcional de `v1.2.0`, G0 ratificada el 26-12-2026; exige autorización
+  acreditada `G1`, validación real en Chrome y Brave con Shields activo `G2` y verificación `G3`;
   `D+` manual permanece siempre disponible) y acceso remoto autenticado.

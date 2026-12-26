@@ -21,10 +21,10 @@ expresan objetivos y criterios de decisión, no fechas de entrega.
 
 ### Estado v1.2.0 · Algora Judge Bridge (puertas G0–G4)
 
-- **G0 (Propuesta redactada, pendiente de ratificación del propietario):** enmiendas propuestas en `SPEC.md` (`F-011`), `ARCHITECTURE.md` (`INV-04`/`INV-15`), `PRODUCT.md`, `DESIGN.md`, `docs/arquitectura.md` (`R-201`) y [dossier operativo](docs/juez-oficial-autorizacion-y-operacion.md).
-- **G1 (Pendiente de respuesta del operador):** borrador de solicitud preparado en [docs/juez-oficial-autorizacion-y-operacion.md](docs/juez-oficial-autorizacion-y-operacion.md#2-dossier-g1--autorizaciones-necesarias-y-borrador-para-el-operador). Flags `lookup-enabled` y `bridge-enabled` permanecen en `false`.
+- **G0 (Ratificada por el propietario el 26-12-2026):** `F-011`, `INV-04`, `INV-15`, `R-201` y [condiciones normativas](docs/juez-oficial-autorizacion-y-operacion.md). D+ independiente permanente; cualquier cambio de semántica del envío humano en S8 requiere nueva aprobación.
+- **G1 (Texto aportado, acreditación pendiente):** contrastar procedencia, vigencia y cuotas del [registro](docs/juez-oficial-autorizacion-y-operacion.md). `lookup-enabled` y `bridge-enabled` permanecen en `false`.
 - **G2 (Pendiente de sesión autenticada autorizada):** validación real pendiente en Chrome y Brave con Shields activo; pruebas simuladas locales y en CI no acreditan G2.
-- **G3 (En curso):** alineamiento de contratos backend ↔ extensión MV3, experiencia de Ajustes/Editor y cobertura E2E sobre el árbol `43f6bbcc` en verificación.
+- **G3 (En curso):** contrato, seguridad, migraciones, regresiones, paquete y experiencia de Ajustes/Editor. [Recuperación y casos pendientes](docs/recuperacion-g2.md) sobre `e7e4f99`. La publicación exige G1, G2 y G3 acreditadas por separado y Judge Bridge funcional.
 - **G4 (Fuera de alcance):** envío directo automático al juez oficial excluido de `v1.2.0`.
 
 ## Editor

@@ -62,6 +62,11 @@ Los errores incluyen `code`, `detail` y `diagnosticId`. `409` indica desactualiz
 
 G0 ratificada el 26-12-2026. Por defecto `retolab.judge.lookup-enabled=false` y `retolab.judge.bridge-enabled=false`. Ensayo aislado G2 tras acreditar G1, producción tras G1–G3. `D+` manual permanece siempre disponible en `/api/v1/services` (`judge.manual=true`). La tabla operativa `judge_poll_scope` conserva las paradas `403`/`429` entre reinicios y no se exporta en copias ni se borra con `BORRAR`/restauración.
 
+Desde V23, `pollCount` describe el intento local. Otro intento con el mismo ID no renueva
+las ocho consultas ni la ventana de cinco minutos. El rechazo `quota_exhausted` conduce a
+`RECONCILE` sin consultar el WS. La reserva global y los presupuestos por envío son internos;
+no se exponen ni se restablecen mediante la API. Véase [operación del juez](../juez-oficial-autorizacion-y-operacion.md).
+
 ### Ejecuciones (`/problems/{id}/runs`)
 
 El POST incluye `id` UUID idempotente, `code`, `language` y `tests` (lista vacía: batería pública actual). Hasta ocho ejecuciones en vuelo; una caja a la vez. Los trabajos sin iniciar expiran a los 30 minutos. Al consultar se distinguen cola, compilación, ejecución, finalización, fallo y cancelación parcial.

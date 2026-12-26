@@ -82,14 +82,38 @@ El texto incluye validación funcional con cuentas propias en Chrome y Brave par
 y distribución pública de Algora y su extensión como proyecto independiente y no oficial.
 La distribución sigue condicionada al cierre de G1, G2 y G3.
 
-**Comprobación técnica previa a habilitar lookup.** En `e7e4f99`, V20 y `JudgeSubmissions`
-contabilizan `poll_count` y la ventana por `judge_intent`; la unicidad de V21 corresponde
-al vínculo ya confirmado. `JudgePoller.nextGlobalAllowed` reside en la JVM. Esto no acredita
-el límite por envío remoto ni el intervalo global tras reinicio. Antes del ensayo real probar
-con WS simulado dos intentos con el mismo ID, reinicio entre lecturas y concurrencia con
-catálogo: una petición en vuelo, ≥10 s entre inicios, ≤8 por envío en una única ventana de
-cinco minutos, o condiciones más estrictas del operador. Verificar además la procedencia propia
-antes de consultar; comprobar el usuario solo después del GET no autoriza la petición inicial.
+### Presupuesto WS por envío (V23, verificación local)
+
+`e7e4f99` limitaba cada `judge_intent` por separado y mantenía el intervalo en la JVM.
+V23 añade dos tablas operativas en la misma base PostgreSQL. Quedan fuera de las copias
+personales, `BORRAR` y restauración para que cambiar de espacio o de cuenta no reinicie la cuota.
+
+- `judge_submission_budget`: una huella SHA-256 del ID numérico canónico con sal propia de
+  la instalación, contador y vencimiento. No guarda el ID en claro, cuenta, código ni resultado.
+  La huella es seudónima, no anónima. Se conserva incluso tras vencer para impedir la reapertura.
+  Máximo ocho reservas por envío, incluida cualquier consulta fallida, y una sola ventana de
+  hasta cinco minutos. Prevalece el vencimiento anterior si el intento tiene menos tiempo.
+  Un rechazo por cuota deja el intento en `RECONCILE` sin GET ni escritura académica.
+- `judge_request_gate`: una reserva exclusiva antes de HTTP. La reserva, la selección del
+  intento y el débito WS se confirman juntos. HTTP se ejecuta fuera de la transacción.
+  El siguiente WS espera al menos diez segundos **desde el cierre** de la petición anterior.
+  El importador adquiere el mismo turno, espera tras un WS y, si el servidor permite lookup,
+  aplica el intervalo también entre sus propias peticiones. Con lookup desactivado se conserva
+  la cadencia propia del catálogo. No hay coordinación entre instalaciones con bases distintas:
+  no ejecutar varios laboratorios ni otras consultas en paralelo durante G2.
+- Tras un reinicio normal, permanecen el intervalo y los débitos. Si se interrumpe el proceso
+  con una reserva en curso, la recuperación del lease del intento **no** libera la reserva global.
+  El cierre incierto bloquea también el catálogo. Inspección local sin identificadores:
+  `SELECT ticket IS NOT NULL AS ocupado, reserved_at, next_ws_at, next_catalog_at FROM judge_request_gate;`.
+  Si el turno persiste sin proceso activo, detener las consultas, conservar la base y revisar
+  el incidente con el operador. No borrar la reserva ni recrear la base para reintentar.
+- Actualizar con los procesos antiguos detenidos. V23 consolida por ID las lecturas conocidas
+  en V22 y conserva la ventana más restrictiva y las paradas. No puede reconstruir el consumo
+  de IDs borrados o sustituidos antes de la migración. Usar solo envíos nuevos y autorizados en G2.
+
+**Pendiente antes de habilitar lookup:** acreditar G1 y verificar la procedencia propia
+antes de consultar. Comprobar el usuario solo después del GET no autoriza la petición inicial.
+El límite de ocho y las demás cuotas deberán ajustarse si el operador exige más restricciones.
 
 ### Borrador listo para enviar en `https://aceptaelreto.com/doc/contact.php`
 
@@ -136,7 +160,8 @@ antes de consultar; comprobar el usuario solo después del GET no autoriza la pe
   - **No existe endpoint HTTP/UI** para saltarse o limpiar el bloqueo (`clearScopeStop()` carece de llamantes en producción).
 - **Reglas de dominancia concurrente (`FOR UPDATE`):**
   - `403` domina sobre `429` y fija `blocked_until = NULL` (parada **permanente**).
-  - `429` sin `Retry-After` (indefinido) domina sobre `429` acotado.
+  - `429` sin `Retry-After` válido o con espera superior a 24 h se detiene indefinidamente
+    para revisión. Nunca se reduce una espera larga a 24 h. La parada indefinida domina sobre `429` acotado.
   - Entre dos `429` acotados prevalece `max(blocked_until)`.
   - Solo un `429` con `blocked_until` vencido se reabre de forma perezosa.
   - Al registrar una parada, todos los intentos en `POLLING` pasan a `RECONCILE` y `claimNextDue`/`recordObserved`/`reconcile` bloquean nuevos sondeos.

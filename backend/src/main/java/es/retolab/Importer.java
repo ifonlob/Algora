@@ -13,6 +13,7 @@ import java.net.URI;
 import java.net.http.HttpRequest;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -29,6 +30,8 @@ import org.jsoup.Jsoup;
 import org.jsoup.nodes.Element;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.sql.init.dependency.DependsOnDatabaseInitialization;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -73,10 +76,18 @@ class Importer {
 
     private final Db db;
     private final RetolabApplication.Settings settings;
+    private final boolean shareWsInterval;
 
     Importer(Db db, RetolabApplication.Settings settings) {
+        this(db, settings, false);
+    }
+
+    @Autowired
+    Importer(Db db, RetolabApplication.Settings settings,
+             @Value("${retolab.judge.lookup-enabled:false}") boolean shareWsInterval) {
         this.db = db;
         this.settings = settings;
+        this.shareWsInterval = shareWsInterval;
     }
 
     @PostConstruct
@@ -566,10 +577,19 @@ class Importer {
         for (int attempt = 0; attempt < 2; attempt++) {
             Thread.sleep(attempt == 0 ? 300 : 900);
             java.net.http.HttpResponse<byte[]> response;
+            var quota = new JudgeRequestQuota(db);
+            UUID ticket = UUID.randomUUID();
+            int waits = 0;
+            while (!quota.reserve(ticket, Instant.now(), true)) {
+                if (++waits > 100) throw new IOException("El acceso al juez está ocupado. Revisa la cuota local.");
+                Thread.sleep(250);
+            }
             try {
                 response = Http.send(request.GET().build(), CAP, 9);
             } catch (IOException e) {
                 continue;
+            } finally {
+                quota.finish(ticket, Instant.now(), JudgePoller.DEFAULT_MIN_INTERVAL, shareWsInterval);
             }
             int code = response.statusCode();
             if (code == 429 || code == 403) throw new SourceLimit(code);

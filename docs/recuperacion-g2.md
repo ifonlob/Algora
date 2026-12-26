@@ -136,6 +136,36 @@ tras cambio de cuenta/espacio, probar caducidad 90 s, reutilización rechazada, 
 No guardar tokens fuera de la sesión ni exponerlos en trazas. Los dos diagnósticos optativos
 deben convertirse en regresiones ordinarias al resolverlos.
 
+## Continuación local: cuota WS V23
+
+La rama `fix/judge-ws-budget-g2` parte de `1a32263` (#148). Para reproducir la corrección,
+usar `origin/fix/judge-ws-budget-g2` en el comando de creación del worktree. El laboratorio
+anterior en V22 no se actualiza al cambiar de rama. Usar un worktree y una base desechables
+nuevos, sin reutilizar procesos o datos personales. No se requiere G1 para los siguientes
+tests de loopback y PostgreSQL 17 Testcontainers:
+
+```bash
+cd backend
+./mvnw -B -ntp '-Dtest=JudgePollerTest,JudgeWsClientTest,Importer*Test' test
+```
+
+En V22 se reprodujeron la novena consulta para el mismo ID, una petición prematura de otro
+trabajador y dos solicitudes simultáneas. La [norma operativa](juez-oficial-autorizacion-y-operacion.md)
+describe la persistencia, límites y consecuencias de un cierre incierto en V23.
+
+| Prueba | Criterio observable en el simulador |
+|---|---|
+| `repeatedRemoteIdSharesEightReadsAcrossWorkersAndNewIntents` | Diez intentos distintos para el mismo envío producen ocho GET. Los dos últimos quedan en `RECONCILE`, contador local cero. |
+| `concurrentWorkersCannotBothSpendTheLastRead` | Tras siete GET, dos trabajadores compiten por el octavo. Solo uno obtiene el turno y no se produce un noveno GET. |
+| `newWorkerCannotSpendAnotherSlotBeforeTenSeconds` | Primera petición en JVM hija y respuesta 503. Ya terminada esa JVM, un trabajador nuevo con la misma base no puede consultar a +9999 ms y sí a +10000 ms de reloj controlado. |
+| `repeatedRemoteIdCannotReopenFiveMinuteWindowAfterDeletion` | `BORRAR` y restauración mantienen la ventana: al alcanzar cinco minutos el mismo ID no genera otro GET. |
+| `abandonedDispatchCannotBeReusedAfterLeaseRecovery` | El vencimiento del lease del intento no recupera una reserva de red de resultado incierto. |
+| `catalogAndWsShareAnExclusiveSlotAndSpacingInBothDirections` | Catálogo y WS se excluyen y respetan el intervalo entre ambos. `ImporterPersistenceTest` comprueba la reserva en el transporte simulado del catálogo. |
+| `migrationCombinesOlderAttemptsAndPreservesScopeStop` | Migración con IDs duplicados, 4 + 5 lecturas, ventana agotada y 403 previo: contador limitado a ocho, ventana cerrada y parada conservada. |
+
+El ensayo de cuota no certifica el juez real, la pertenencia de un envío ni la coordinación
+entre bases diferentes. S8 inmediato, retorno del emparejamiento y #144/#145 siguen separados.
+
 ## Paso a G2
 
 Ejecutar `python3 scripts/g2-guide.py` para el recorrido interactivo sin red. Seguir el

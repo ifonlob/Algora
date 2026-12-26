@@ -425,7 +425,51 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
     // ---- JudgePollStore ----
 
     @Override
-    public Optional<PollTask> claimNextDue(String owner, Duration lease) {
+    public Optional<PollTask> reserveDispatch(String owner, Duration lease, UUID ticket, Instant now) {
+        var quota = new JudgeRequestQuota(db);
+        return db.transaction(() -> {
+            if (!quota.reserve(ticket, now, false)) return Optional.empty();
+            // Una cola larga puede agotar la ventana sin que ningún worker llegue a reclamar la fila.
+            db.sql.update("""
+                    UPDATE judge_intent
+                    SET state = 'RECONCILE', lease_owner = NULL, lease_until = NULL, next_poll_at = NULL,
+                        version = version + 1, updated_at = statement_timestamp()
+                    WHERE state = 'POLLING' AND next_poll_at <= statement_timestamp()
+                      AND (lease_until IS NULL OR lease_until <= statement_timestamp())
+                      AND (poll_expires_at <= statement_timestamp() OR poll_count >= ?)
+                    """, MAX_POLLS);
+            PollTask task = claimNextDue(owner, lease).orElse(null);
+            if (task == null) {
+                quota.cancelBeforeSend(ticket);
+                return Optional.empty();
+            }
+            var budget = task.pollExpiresAt() != null && !now.isBefore(task.pollExpiresAt().toInstant())
+                    ? null : quota.spend(task.remoteId(), now, task.pollExpiresAt());
+            if (budget == null) {
+                // La reserva local aún no se ha confirmado: no contabilizar un GET rechazado.
+                db.sql.update("""
+                        UPDATE judge_intent SET state = 'RECONCILE', lease_owner = NULL, lease_until = NULL,
+                            next_poll_at = NULL, poll_count = poll_count - 1, remote_error_code = 'quota_exhausted',
+                            remote_error_message = 'Se agotó el presupuesto o la ventana de consulta de este envío.'
+                        WHERE id = ?
+                        """, task.intentId());
+                quota.cancelBeforeSend(ticket);
+                return Optional.empty();
+            }
+            var deadline = task.pollExpiresAt() == null || budget.expiresAt().isBefore(task.pollExpiresAt())
+                    ? budget.expiresAt() : task.pollExpiresAt();
+            return Optional.of(new PollTask(task.intentId(), task.generation(), task.problemId(), task.remoteId(),
+                    task.expectedAccount(), task.version(), Math.max(task.pollCount(), budget.used()),
+                    task.pollStartedAt(), deadline, owner, task.leaseUntil()));
+        });
+    }
+
+    @Override
+    public void finishDispatch(UUID ticket, Instant now, Duration interval) {
+        new JudgeRequestQuota(db).finish(ticket, now, interval, true);
+    }
+
+    Optional<PollTask> claimNextDue(String owner, Duration lease) {
         if (owner == null || owner.isBlank() || owner.length() > 80) {
             throw Api.invalid("El propietario del lease no es válido.");
         }

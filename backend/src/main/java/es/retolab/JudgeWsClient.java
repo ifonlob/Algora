@@ -374,7 +374,8 @@ final class JudgeWsClient {
             long seconds = Long.parseLong(value);
             if (seconds < 0) return null;
             Duration d = Duration.ofSeconds(seconds);
-            return d.compareTo(MAX_RETRY_AFTER) > 0 ? MAX_RETRY_AFTER : d;
+            // Una espera no representada como plazo acotado exige revisión, nunca acortarla.
+            return d.compareTo(MAX_RETRY_AFTER) > 0 ? null : d;
         } catch (NumberFormatException ignored) {
             // Intentar formato fecha HTTP RFC 1123.
         }
@@ -382,7 +383,7 @@ final class JudgeWsClient {
             Instant target = ZonedDateTime.parse(value, DateTimeFormatter.RFC_1123_DATE_TIME).toInstant();
             Duration d = Duration.between(Instant.now(), target);
             if (d.isNegative()) return Duration.ZERO;
-            return d.compareTo(MAX_RETRY_AFTER) > 0 ? MAX_RETRY_AFTER : d;
+            return d.compareTo(MAX_RETRY_AFTER) > 0 ? null : d;
         } catch (DateTimeParseException ignored) {
             return null;
         }

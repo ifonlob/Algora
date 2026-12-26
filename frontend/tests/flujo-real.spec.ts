@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
 import type { APIRequestContext } from '@playwright/test';
+import type { Dashboard, Session } from '../src/types';
 
 // Aislamiento entre specs (#108): otra spec (o una corrida anterior de esta)
 // puede dejar una sesión activa. Se cierra por API al empezar los tests que
@@ -262,19 +263,41 @@ test('sesión abandonada, Inicio, Catálogo, repaso suspendido y pestaña obsole
   await page.reload();
   await expect(editor).toContainText('SOLO REPASO 621');
   const nav = page.getByRole('navigation', { name: 'Navegación principal' });
+  const offered = page.waitForResponse(r => r.url().endsWith('/learning/experiment/dashboard/main'));
   await nav.getByText('Inicio').click();
-  const suggestion = page.getByRole('button', { name: /^Practicar / }).first();
+  const dashboard: Dashboard = await (await offered).json();
+  expect(dashboard.decisionId, 'La oferta híbrida debe tener una decisión vigente').toBeTruthy();
+  const target = dashboard.suggestions.find(s => s.problemId && s.family !== 'REVIEW');
+  if (!target) throw new Error('Se necesita una sugerencia de práctica para suspender el repaso');
+  const suggestion = page.getByRole('button', { name: `Practicar ${target.title}`, exact: true });
   await suggestion.click();
   await button('Cancelar').click();
   expect((await get('/dashboard')).active.id).toBe(review.id);
+  // El flujo anterior deja #217 suspendido. Retomarlo conserva su decisión original.
+  const paused: Session[] = await get('/sessions/paused');
+  const previous = paused.find(s => s.problemId === target.problemId && !s.review);
+  const expectedPath = previous ? `/api/v1/sessions/${previous.id}/resume`
+    : `/api/v1/learning/experiment/decisions/${dashboard.decisionId}/choice`;
   await suggestion.click();
-  const selected = page.waitForResponse(r => new URL(r.url()).pathname.endsWith('/choice'));
+  const selected = page.waitForResponse(r =>
+    (r.request().method() === 'PUT' && /\/(choice|resume)$/.test(new URL(r.url()).pathname)) ||
+    (r.request().method() === 'POST' && new URL(r.url()).pathname.endsWith('/sessions')));
   await button('Suspender y cambiar').click();
   const chosen = await selected;
+  const url = new URL(chosen.url());
+  expect(url.pathname).toBe(expectedPath);
+  expect(url.searchParams.get('previous')).toBe(review.id);
   expect(chosen.ok()).toBeTruthy();
   const session = await chosen.json();
-  const replay = await request.put(chosen.url(), { headers, data: chosen.request().postDataJSON() });
-  expect((await replay.json()).id).toBe(session.id);
+  expect(session.problemId).toBe(target.problemId);
+  if (previous) {
+    expect(session.id).toBe(previous.id);
+  } else {
+    const replay = await request.put(chosen.url(), { headers, data: chosen.request().postDataJSON() });
+    expect(replay.ok()).toBeTruthy();
+    expect((await replay.json()).id).toBe(session.id);
+  }
+  console.log('Cambio verificado:', previous ? 'resume' : 'choice', 'reto:', session.problemId);
   await expect(page).toHaveURL(new RegExp(`/reto/${session.problemId}$`));
   await nav.getByText('Catálogo').click();
   // La oferta puede incluir el 149. El cambio exige un destino distinto.

@@ -145,10 +145,16 @@ test('confirmación rápida desde Historial también cierra la sesión vinculada
   await expect(page.getByText('Revisión guardada.')).toBeVisible();
   const quick = page.locator('.history').getByRole('button', { name: 'Confirmar aceptación del juez', exact: true });
   await quick.click();
-  const response = page.waitForResponse(r => r.url().endsWith('/official') && r.request().method() === 'POST');
+  const response = page.waitForResponse(r => r.url().endsWith('/official?includeClose=true') && r.request().method() === 'POST');
   await page.getByRole('button', { name: 'Sí, registrar AC de hoy' }).click();
-  const payload = (await response).request().postDataJSON();
+  const declaration = await response;
+  const payload = declaration.request().postDataJSON();
+  expect(await declaration.json()).toMatchObject({
+    official: { revisionId: payload.revisionId, sessionId: session.id }, closedSessionId: session.id, closeReason: 'CLOSED',
+  });
   expect(payload).toMatchObject({ verdict: 'AC', sessionId: session.id });
+  await expect(page.getByRole('status').filter({ hasText: /AC declarado para la revisión/ }))
+    .toContainText(/cerrado con esta revisión/);
 
   await expect.poll(async () => (await get('/dashboard')).active).toBeNull();
   await expect(page.getByText('Terminar sesión y reflexionar')).toHaveCount(0);

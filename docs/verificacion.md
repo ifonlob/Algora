@@ -177,7 +177,18 @@ Regresión local con el producto `348b9f0` y las pruebas de `3d3c398`: `verify` 
 T17: dos órdenes, **7/7 en cada uno**. Para cada orden usar dos bases PostgreSQL 17 nuevas (`editor_flow`, `editor_resume`), desactivar la carga de muestras, aplicar `scripts/ci/editor-samples.sql` tras Flyway, conectar Vite al backend desechable y al runner local aislado y verificar que `/workspace` coincide con la generación SQL. Desde `frontend/`, con `RETOLAB_E2E_URL` y `ALGORA_E2E_GENERATION` de cada instancia, ejecutar `npm run test:e2e -- --forbid-only --retries=0` con estos argumentos:
 
 - `editor_flow`: abrir por API una sesión heredada de #117. Ejecutar `tests/confirm-ac.spec.ts` (2) y `tests/flujo-real.spec.ts --grep-invert 'sesión abandonada'` (4) en invocaciones separadas. Invertir el orden en la segunda pasada.
-- `editor_resume`: `tests/flujo-real.spec.ts --grep 'sesión abandonada'` (1). Esta partición necesita #217 sin actividad previa.
+- `editor_resume`: `tests/flujo-real.spec.ts --grep 'sesión abandonada'` (1). Con #217 sin actividad previa se comprueba la elección nueva y su repetición idempotente.
+
+Regresiones #144 y #145: en un worktree limpio con los requisitos de [G2](recuperacion-g2.md),
+ejecutar `python3 scripts/g2.py prepare` y `python3 scripts/g2-regressions.py`. Este último
+usa dos bases nuevas de PostgreSQL 17 en memoria, muestras sintéticas de `editor-samples.sql`
+y el runner local. Primero ejecuta la sesión abandonada aislada y las comprobaciones de
+Historial. Después ejecuta `flujo-real.spec.ts` completo en `editor_flow`. El segundo
+escenario deja #217 suspendido; si se vuelve a ofrecer debe retomarse con `/resume` y
+conservar su identidad. Cuando no existe una sesión suspendida para la misma modalidad,
+se exige `/choice` con el ID de la decisión mostrada. En ambos casos se comprueba `previous`.
+La generación del proxy debe coincidir con la de la base creada antes de cargar las muestras.
+No se ejecuta el importador remoto. Los entornos se retiran al terminar, incluso si falla Playwright.
 
 ### Contexto y consentimiento del tutor (R-109)
 

@@ -22,6 +22,7 @@ Los errores incluyen `code`, `detail` y `diagnosticId`. `409` indica desactualiz
 | `/restorations` | POST | Restaurar como revisión nueva |
 | `/tests` del problema | GET | Pruebas compartidas |
 | `/official` del problema | POST | Veredicto oficial declarado (vinculado a revisión); un AC nuevo con sesión abierta la cierra en la misma transacción (#108) |
+| `/official?includeClose=true` del problema | POST | Misma operación y cuerpo. Devuelve `201` con `{ official, fresh, closedSessionId, closeReason }`. Solo `CLOSED` confirma el cierre de la sesión indicada; `REPLAY` devuelve la declaración existente sin repetir efectos. Sin el parámetro se mantiene la respuesta `Official` original. |
 | `/learning/recover-confirmed-ac` | POST | Recuperación idempotente de sesiones abiertas con AC ya registrado (#108) |
 | `/problems/{id}/runs`, `/runs/{uuid}` | POST / GET / PUT | Encolar, consultar y cancelar ejecuciones |
 | `/problems/{id}/tutor`, `/tutor/{uuid}`, `/services` | POST / GET / PUT | Solicitar y leer consulta de tutor, cancelar, configuración de servicios |

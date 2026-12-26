@@ -270,6 +270,13 @@ class WorkspaceApi {
     Practice.Official declare(@PathVariable int id, @RequestHeader(Api.WORKSPACE) UUID workspace,
                               @Valid @RequestBody Practice.Declare request) { return learning.declareOfficial(id, workspace, request); }
 
+    @PostMapping(value = "/problems/{id}/official", params = "includeClose=true")
+    @ResponseStatus(HttpStatus.CREATED)
+    Learning.OfficialDeclareResult declareWithClose(@PathVariable int id, @RequestHeader(Api.WORKSPACE) UUID workspace,
+                                                   @Valid @RequestBody Practice.Declare request) {
+        return learning.declareOfficialWithCloseStatus(id, workspace, request);
+    }
+
     // #108: recuperación idempotente de los AC confirmados antes de que la
     // confirmación cerrara su sesión. Devuelve las sesiones cerradas por esta
     // llamada; repetirla no devuelve ninguna ni duplica efectos.

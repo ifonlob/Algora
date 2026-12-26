@@ -1,0 +1,112 @@
+23dc7fd3027b626b41e803b19959740accad7d86 · 2026-12-26 · extractos seleccionados
+
+probes.py (exit 1)
+AUDIT staleAuthorization=true freshAuthorization=false transport=absent
+AUDIT scope=403 catalogReservation=true
+AUDIT Retry-After unexpected bounded delays=[[+60] => PT1M, [60, 3600] => PT1M]
+baseline 6 failures ['accountReplacementDuringProofRead', 'retryAfterRequiresUnambiguousDeltaSeconds']
+DETECTED JudgeRequestQuota b.used < 8 => b.used < 7
+DETECTED JudgeRequestQuota at.plusMinutes(5) => at.plusMinutes(6)
+DETECTED JudgeBridgeSecurity now.isBefore(pendingPairing.expiresAt()) ? => now.isBefore(pendingPairing.expiresAt().plusSeconds(1)) ?
+DETECTED JudgeSubmissions effectiveNow.isBefore(row.blockedUntil()) => effectiveNow.isBefore(row.blockedUntil().minusSeconds(1))
+
+pair.mjs (exit 1)
+pair 401 no_autorizado PENDING clear=false
+pair 403 puente_desactivado PENDING clear=false
+pair 409 perfil_cambiado PENDING clear=false
+pair 409 espacio_cambiado PENDING clear=false
+pair 409 nonce_repetido PENDING clear=false
+pair 409 reclamo_rechazado reclamo_rechazado clear=false
+pair 429 demasiadas_solicitudes demasiadas_solicitudes clear=false
+unlink 401 no_autorizado PENDING clear=false
+unlink 403 puente_desactivado PENDING clear=false
+unlink 409 perfil_cambiado PENDING clear=false
+unlink 409 espacio_cambiado PENDING clear=false
+unlink 409 nonce_repetido PENDING clear=false
+unlink 409 reclamo_rechazado OK clear=true
+unlink 429 demasiadas_solicitudes OK clear=true
+unlink 0 expired PENDING clear=false
+unlink 204 ok OK clear=true
+pending 401 no_autorizado SESSION_CLEARED clear=true
+pending 403 puente_desactivado SESSION_CLEARED clear=true
+pending 409 perfil_cambiado SESSION_CLEARED clear=true
+pending 409 espacio_cambiado SESSION_CLEARED clear=true
+pending 409 nonce_repetido SESSION_CLEARED clear=true
+pending 409 reclamo_rechazado reclamo_rechazado clear=false
+pending 429 demasiadas_solicitudes demasiadas_solicitudes clear=false
+Unresolved: 11/23; unlink OK on 429: 1
+
+s8.py (exit 0; PAIR registra, no exige éxito)
+AUDIT Playwright Chromium UNCHANGED 0ms cancel=0 clone=0 POST=1 observed=1 navigation+reload=0
+AUDIT Playwright Chromium CHANGED 0ms cancel=0 clone=0 POST=1 observed=1 navigation+reload=0
+AUDIT Playwright Chromium UNCHANGED 250ms cancel=0 clone=0 POST=1 observed=1 navigation+reload=0
+AUDIT Playwright Chromium CHANGED 250ms cancel=0 clone=0 POST=1 observed=1 navigation+reload=0
+LOSS Playwright Chromium REMOVED POST=1 observed=0
+LOSS Playwright Chromium INVALID POST=1 observed=0
+PAIR Playwright Chromium 429 demasiadas_solicitudes => demasiadas_solicitudes local=true previousMock=true
+PAIR Playwright Chromium 401 no_autorizado => PENDING local=true previousMock=true
+AUDIT Brave Browser UNCHANGED 0ms cancel=0 clone=0 POST=1 observed=1 navigation+reload=0
+AUDIT Brave Browser CHANGED 0ms cancel=0 clone=0 POST=1 observed=1 navigation+reload=0
+AUDIT Brave Browser UNCHANGED 250ms cancel=0 clone=0 POST=1 observed=1 navigation+reload=0
+AUDIT Brave Browser CHANGED 250ms cancel=0 clone=0 POST=1 observed=1 navigation+reload=0
+LOSS Brave Browser REMOVED POST=1 observed=0
+LOSS Brave Browser INVALID POST=1 observed=0
+PAIR Brave Browser 429 demasiadas_solicitudes => demasiadas_solicitudes local=true previousMock=true
+PAIR Brave Browser 401 no_autorizado => PENDING local=true previousMock=true
+
+close.py
+AUDIT injected failure rollback 0|0|0|0
+AUDIT 1 CLOSED + 11 REPLAY; changed revision 409; official|closed|observation|rated 1|1|1|0
+
+history.py
+AUDIT v1.0.0 source 18|t => 23|t tables+BKT+Elo OK
+AUDIT v1.0.0 logical 18|t => 23|t tables+BKT+Elo OK
+AUDIT v1.0.0 rollback 18|t => 18|t tables+BKT+Elo OK
+AUDIT v1.1.0 source 18|t => 23|t tables+BKT+Elo OK
+AUDIT v1.1.0 logical 18|t => 23|t tables+BKT+Elo OK
+AUDIT v1.1.0 rollback 18|t => 18|t tables+BKT+Elo OK
+AUDIT v1.1.1 source 19|t => 23|t tables+BKT+Elo OK
+AUDIT v1.1.1 logical 19|t => 23|t tables+BKT+Elo OK
+AUDIT v1.1.1 rollback 19|t => 19|t tables+BKT+Elo OK
+
+portable.py (OID y generación omitidos)
+PORTABLE d2ecbec715f7fe31d2058d3e6cea8ea6a772a655
+Injected: after after migration
+PASS after V18
+PASS retry/upgrade V23
+PORTABLE e37c753a1ee535928af1e4f5a5a57da53483e0c5
+Injected: after after migration
+PASS after V18
+PASS retry/upgrade V23
+PORTABLE 61b445c95564445b14bd0e29249772493bee60fa
+Injected: after after migration
+PASS after V19
+PASS retry/upgrade V23
+
+Maven verify / benchmark aparte
+[INFO] Tests run: 633, Failures: 0, Errors: 0, Skipped: 1
+[INFO] BUILD SUCCESS
+[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0
+[INFO] BUILD SUCCESS
+
+browser.py (exit 0)
+  "manual": true,
+  "lookup": false,
+  "assist": false
+  66 passed (1.3m)
+  22 passed (38.2s)
+
+g2-regressions.py
+Cambio verificado: choice reto: 116
+  1 passed (9.7s)
+  12 passed (30.3s)
+Cambio verificado: resume reto: 217
+  5 passed (37.3s)
+
+verify_runner_isolation.py
+  ✓ Red bloqueada (outcome=OK, stdout=BLOCKED: ConnectException)
+  ✓ FS host bloqueado (outcome=OK, stdout=BLOCKED: NoSuchFileException)
+Cgroup activo: 384 MiB, swap 0, 48 tareas, hasta una CPU
+  ✓ Sin unidades systemd huérfanas
+Sin Bubblewrap/systemd en PATH: inicio rechazado, cero perfiles
+OK: TODAS LAS PRUEBAS R-101 SUPERADAS

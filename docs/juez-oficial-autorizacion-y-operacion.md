@@ -112,8 +112,20 @@ personales, `BORRAR` y restauración para que cambiar de espacio o de cuenta no 
   en V22 y conserva la ventana más restrictiva y las paradas. No puede reconstruir el consumo
   de IDs borrados o sustituidos antes de la migración. Usar solo envíos nuevos y autorizados en G2.
 
-**Pendiente antes de habilitar lookup:** acreditar G1 y verificar la procedencia propia
-antes de consultar. Comprobar el usuario solo después del GET no autoriza la petición inicial.
+**Control previo de titularidad.** El perfil es autodeclarado. Una URL, la correlación S8,
+el vínculo con la extensión, una declaración manual y el historial de copias carecen por sí
+solos de autoridad para consultar. El backend exige una prueba local independiente vinculada a
+intento, generación, juez, época del perfil, cuenta, ID remoto, problema y lenguaje. Para iniciar
+automáticamente desde el puente exige además `CLAIMED`, `UNCHANGED` y `SUBMISSION_PAGE`.
+Se comprueba al programar, antes de consumir cuota y antes de cada GET, incluidos los reintentos.
+Una revocación después de reservar conserva el débito por precaución. También se contrasta
+la respuesta tras el GET. Un fallo de titularidad nunca genera una consulta exploratoria.
+
+**Bloqueo de producción:** falta acreditar G1 y acordar con el operador qué evidencia
+independiente puede obtenerse sin consultar el ID ni acceder a credenciales. `JudgeOwnership`
+solo tiene implementaciones en pruebas. La distribución indica `lookup=false` incluso si
+se enciende accidentalmente el flag; la API rechaza activar la preferencia. Antes de G2 con WS
+hay que implementar y auditar la fuente autorizada, su caducidad y revocación.
 El límite de ocho y las demás cuotas deberán ajustarse si el operador exige más restricciones.
 
 ### Borrador listo para enviar en `https://aceptaelreto.com/doc/contact.php`
@@ -131,6 +143,7 @@ El límite de ocho y las demás cuotas deberán ajustarse si el operador exige m
 > 3. Consultas puntuales `GET https://aceptaelreto.com/ws/submission/{num}` (sin cookies, 1 en vuelo, mínimo 10 s entre peticiones, máximo 8 lecturas por envío y 5 min de ventana, parada persistente inmediata ante HTTP 403/429 respetando `Retry-After`) para mostrar el veredicto y métricas al usuario en su cuaderno local antes de su confirmación manual.
 > 4. La conservación exclusivamente local y privada de `num`, veredicto, tiempo, memoria, ranking y fecha en la base personal del usuario (sin publicación ni compartición).
 > 5. Indicación de si existe un límite de frecuencia recomendado o un entorno/problema de pruebas para validar la integración de forma respetuosa.
+> 6. ¿Qué evidencia admitís para acreditar, **antes del primer GET**, que un envío pertenece a la cuenta del usuario? ¿Disponéis de un comprobante verificable localmente que vincule cuenta e ID sin compartir credenciales ni consultar envíos de titularidad incierta? Agradeceríamos detalles sobre su vigencia y revocación.
 >
 > Si cualquiera de estos alcances no está permitido o preferís que no se utilice, mantendremos únicamente el flujo manual (enlace al problema y registro declarado por el usuario).
 >
@@ -143,6 +156,7 @@ El límite de ocho y las demás cuotas deberán ajustarse si el operador exige m
 | Fecha de envío | *Pendiente* |
 | Fecha de respuesta | *Pendiente* |
 | Canal / referencia | *Pendiente* |
+| Mecanismo de acreditación de cuenta e ID previo al GET | *Pendiente de confirmación por el operador* |
 | Alcances descritos | Ver matriz anterior; atribución pendiente de contraste |
 | Fuera de alcance | Envío automático, credenciales, cookies, evasión y extracción de CE privado |
 | Cuota acordada | Pendiente de confirmar; verificar presupuesto por envío aunque se repita su ID en varios intentos |
@@ -205,7 +219,7 @@ WHERE judge = 'ACEPTA_EL_RETO';
 | 3. Selector `send.php` | Verificar `form`, si hay uno o dos `<textarea>` (código + comentario), presencia/precedencia de `<input type="file">`, `value`/`textContent` exactos del `<select>` (Java/C/C++ y si hay variantes múltiples como `C++11`/`C++17`), campos ocultos de ID (`problem`/`id`), dominio apex (`aceptaelreto.com` vs `www.`), codificación UTF-8/CRLF y `action` real | Igual | Estructura anonimizada (sin valores de CSRF/sesión) |
 | 4. Precarga sin autoenvío | Abrir `/problem/send.php?id=<prueba>`, preparar `BRIDGE`, pulsar «Preparar formulario en esta pestaña» en popup; comprobar `submitCount=0`, código/lenguaje exactos y que un posible comentario o `<input type="file">` no se altera (`FILE_INPUT_OCCUPIED` / `CHANGED`) | Igual | Confirmación visual + SHA-256 coincidente |
 | 5. Envío humano | Revisar y pulsar **Enviar** manualmente; comprobar URL exacta tras redirección (`/problem/submission.php?id=<num>`, sin parámetros extra ni `#`, y sin activación en `/statistics/submissions.php`) | Igual | ID anonimizado (`<ID>`) |
-| 6. Seguimiento WS | Si G1 autorizó `/ws/submission/{id}`, verificar JSON real: `num`, `user.id`, `problem.num`, `language`, `result`, **unidades reales de `executionTime` y `memoryUsed`** (frente a la presentación HTML en segundos), `ranking`, `submissionDate` y ausencia de recargas automáticas en `CE`/`RTE` | Igual | JSON anonimizado (sin nick/avatar/nombre) |
+| 6. Seguimiento WS | Solo con G1 y prueba de titularidad verificada antes del GET. Si falta, detener y conservar D+. Contrastar `num`, `user.id`, `problem.num`, `language`, `result`, **unidades reales de `executionTime` y `memoryUsed`** (frente a la presentación HTML en segundos), `ranking`, `submissionDate` y ausencia de recargas automáticas en `CE`/`RTE` | Igual | Método de verificación y JSON anonimizados (sin comprobante, nick, avatar ni nombre) |
 | 7. Confirmación y aprendizaje | En Algora, comprobar estado `OBSERVED`/`WS_CONTRASTED`, marcar atestación humana, confirmar `AC` / no-`AC` (incl. `CE` con enlace directo), verificar sesión y observación única | Igual | Conteos SQL `official_result=1`, `learning_observation=1`, `binding='DECLARADO'` |
 | 8. Estados negativos | Comprobar detección de `LOGIN_REQUIRED` (incluyendo página solo con texto *«debes hacer login»*), `CHALLENGE_DETECTED` (si aparece) y `UNKNOWN_FORM` (fallback a `D+`) | Igual | Estado reportado en popup |
 | 9. `D+` sin extensión | Desvincular extensión y completar flujo manual completo | Igual | Estado `D+` operativo |

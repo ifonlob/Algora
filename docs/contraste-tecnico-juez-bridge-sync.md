@@ -55,7 +55,7 @@ Fuentes ya auditadas en el repositorio y recuperadas de los commits históricos:
 - **Judge Bridge J-08 `[Acreditado local]`:**
   - `content_submission.js` exige ruta exacta `/problem/submission.php` y query canónica `^\?id=[1-9][0-9]{0,15}$` sin fragmento `#` ni parámetros extra (`S9` acredita `0` candidatos y `0` `/observed` en `/statistics/submissions.php?id=116`).
   - **Cero raspado DOM** de veredictos, métricas ni texto privado `CE`; **cero** `location.reload()` (ahora bloqueado por guardia estática permanente en `manifest-security.test.mjs`).
-  - Cuando G1 esté autorizada, el backend consulta `GET /ws/submission/{id}` sin cookies con parser estricto (`JudgeVerdictMapper.java`): solo `IQ` continúa en sondeo (máx. 8 lecturas, ≥10 s, 5 min, parada persistente `403`/`429`), métricas solo en `AC`/`PE`/`WA`, ranking solo en `AC`, `OL→OTRO (OLE)`, `IR→OTRO (IE)`.
+  - El backend exige G1 y [titularidad verificada antes de consultar](juez-oficial-autorizacion-y-operacion.md). Falta una fuente admitida en producción. En simulación, `GET /ws/submission/{id}` sin cookies con parser estricto (`JudgeVerdictMapper.java`): solo `IQ` continúa en sondeo entre los veredictos (máx. 8 lecturas, ≥10 s, 5 min, parada persistente `403`/`429`), métricas solo en `AC`/`PE`/`WA`, ranking solo en `AC`, `OL→OTRO (OLE)`, `IR→OTRO (IE)`.
 - **`[Pendiente G2]`:** contrastar **unidades reales** de `executionTime` y `memoryUsed` en `/ws/submission/{id}` frente a la presentación HTML (el regex de Sync `segs?\.?|s` sugiere segundos en HTML mientras nuestro contrato WS modela `executionMs` y `memoryKib`). Verificar con un `AC` real y ajustar con TDD si difiere.
 
 ### 2.5 Particularidades del DOM, navegación y seguridad MV3

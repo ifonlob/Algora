@@ -65,6 +65,7 @@ class JudgePollerTest {
     private static Practice practice;
     private static Learning learning;
     private static JudgeSubmissions submissions;
+    private static final Map<UUID, JudgeOwnership.Proof> proofs = new java.util.concurrent.ConcurrentHashMap<>();
 
     private SimulatedJudgeServer server;
     private JudgeWsClient client;
@@ -85,7 +86,7 @@ class JudgePollerTest {
         practice = new Practice(db);
         Catalog catalog = new Catalog(db, practice);
         learning = new Learning(db, catalog, practice);
-        submissions = new JudgeSubmissions(db, practice, learning, List.of(), true);
+        submissions = new JudgeSubmissions(db, practice, learning, List.of(), true, proofs::get);
     }
 
     @AfterAll
@@ -95,6 +96,7 @@ class JudgePollerTest {
 
     @BeforeEach
     void setUp() throws Exception {
+        proofs.clear();
         jdbc.update("DELETE FROM judge_submission_budget");
         jdbc.update("UPDATE judge_request_gate SET ticket=NULL, reserved_at=NULL, next_ws_at='-infinity', next_catalog_at='-infinity'");
         jdbc.update("DELETE FROM judge_poll_scope");
@@ -152,8 +154,132 @@ class JudgePollerTest {
                     """, remoteId, prepared.id());
             return submissions.get(prepared.id());
         }
+        proofs.put(prepared.id(), new JudgeOwnership.Proof(prepared.id(), generation(), prepared.judge(),
+                submissions.profile().epoch(), accountId, remoteId, problemId, language));
         return submissions.reconcile(prepared.id(), generation(),
                 new JudgeSubmissions.ReconcileRequest(prepared.version(), remoteId));
+    }
+
+    @Test
+    void declaredAccountAndManualIdNeverAuthorizeFirstGet() {
+        seedProblem(116);
+        var local = new JudgeSubmissions(db, practice, learning, List.of(), true);
+        jdbc.update("INSERT INTO judge_profile(id, judge, account_id, epoch, lookup_enabled) VALUES (1,'ACEPTA_EL_RETO','42',1,true)");
+        var intent = local.prepare(116, generation(), new JudgeSubmissions.PrepareRequest(
+                UUID.randomUUID(), null, "class Main {}", Language.JAVA, null, "D_PLUS")).intent();
+        var candidate = local.reconcile(intent.id(), generation(),
+                new JudgeSubmissions.ReconcileRequest(intent.version(), "995"));
+        server.onRequest(req -> SimulatedJudgeServer.MockResponse.json(200,
+                SimulatedJudgeServer.submissionJson("995", "99", "116", "JAVA", "AC", 1, 100, 1, "1700000000")));
+        var worker = new JudgePoller(local, client, true, clock, Duration.ofSeconds(10), "no-source");
+        worker.pollOnce();
+        assertThat(server.requestCount()).isZero();
+        assertThat(candidate.state()).isEqualTo("CANDIDATE");
+        assertThat(candidate.nextPollAt()).isNull();
+        assertThat(worker.contribute().lookup()).isFalse();
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> local.updateProfile(generation(), "42", true))
+                .isInstanceOf(Api.class).hasFieldOrPropertyWithValue("status", 403);
+        // Simular una cola persistida por un binario previo: tampoco permite el primer GET.
+        jdbc.update("""
+                UPDATE judge_intent SET state='POLLING', next_poll_at=statement_timestamp(),
+                    poll_expires_at=statement_timestamp()+interval '5 minutes' WHERE id=?
+                """, intent.id());
+        worker.recoverLeasesOnStartup();
+        assertThat(worker.pollOnce()).isFalse();
+        assertThat(local.get(intent.id()).remoteErrorCode()).isEqualTo("ownership_unverified");
+        assertThat(server.requestCount()).isZero();
+    }
+
+    @Test
+    void bridgeRejectsForeignMissingReplayedOrAmbiguousOwnershipBeforeAnyGet() {
+        seedProblem(116);
+        UUID g = generation();
+        var profile = submissions.updateProfile(g, "42", true);
+        var worker = new JudgePoller(submissions, client, true, clock, Duration.ofSeconds(10), "bridge");
+        for (String scenario : List.of("foreign", "absent", "otherId", "otherIntent", "oldWorkspace",
+                "oldEpoch", "otherProblem", "otherLanguage", "unknown", "wrongPhase", "changed")) {
+            var i = submissions.prepare(116, g, new JudgeSubmissions.PrepareRequest(
+                    UUID.randomUUID(), null, "class Main {}", Language.JAVA, null, "BRIDGE")).intent();
+            var claim = submissions.claimOne(g, profile.epoch(), i.id(), i.version()).orElseThrow();
+            if (!scenario.equals("absent")) {
+                proofs.put(i.id(), new JudgeOwnership.Proof(
+                        scenario.equals("otherIntent") ? UUID.randomUUID() : i.id(),
+                        scenario.equals("oldWorkspace") ? UUID.randomUUID() : g, i.judge(),
+                        scenario.equals("oldEpoch") ? profile.epoch() - 1 : profile.epoch(),
+                        scenario.equals("foreign") ? "99" : "42", scenario.equals("otherId") ? "996" : "995",
+                        scenario.equals("otherProblem") ? 117 : 116,
+                        scenario.equals("otherLanguage") ? Language.CPP : Language.JAVA));
+            }
+            String change = switch (scenario) {
+                case "unknown" -> "UNKNOWN";
+                case "changed" -> "CHANGED";
+                default -> "UNCHANGED";
+            };
+            submissions.recordObserved(g, profile.epoch(), i.id(), scenario, claim.version(), "995", change,
+                    scenario.equals("wrongPhase") ? "OTHER" : "SUBMISSION_PAGE");
+            var after = submissions.get(i.id());
+            assertThat(after.state()).as(scenario).isEqualTo(scenario.equals("changed") ? "OBSERVED" : "CANDIDATE");
+            assertThat(after.nextPollAt()).isNull();
+            assertThat(worker.pollOnce()).as(scenario).isFalse();
+            assertThat(server.requestCount()).as(scenario).isZero();
+        }
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM judge_submission_budget", Integer.class)).isZero();
+    }
+
+    @Test
+    void exactBridgeOwnershipAllowsOnlyTheVerifiedReadAndRevocationStopsRetry() {
+        seedProblem(116);
+        UUID g = generation();
+        var profile = submissions.updateProfile(g, "42", true);
+        var i = submissions.prepare(116, g, new JudgeSubmissions.PrepareRequest(
+                UUID.randomUUID(), null, "class Main {}", Language.JAVA, null, "BRIDGE")).intent();
+        var claim = submissions.claimOne(g, profile.epoch(), i.id(), i.version()).orElseThrow();
+        proofs.put(i.id(), new JudgeOwnership.Proof(i.id(), g, i.judge(), profile.epoch(), "42", "994", 116, Language.JAVA));
+        var outcome = submissions.recordObserved(g, profile.epoch(), i.id(), "owned", claim.version(),
+                "994", "UNCHANGED", "SUBMISSION_PAGE");
+        assertThat(outcome.state()).isEqualTo("POLLING");
+        server.onRequest(req -> SimulatedJudgeServer.MockResponse.status(503, Map.of()));
+        var worker = new JudgePoller(submissions, client, true, clock, Duration.ofSeconds(10), "owned");
+        assertThat(worker.pollOnce()).isTrue();
+        assertThat(server.requestCount()).isOne();
+        proofs.clear();
+        clock.advance(Duration.ofSeconds(20));
+        jdbc.update("UPDATE judge_intent SET next_poll_at=statement_timestamp() WHERE id=?", i.id());
+        assertThat(worker.pollOnce()).isFalse();
+        assertThat(submissions.get(i.id()).state()).isEqualTo("RECONCILE");
+        assertThat(server.requestCount()).isOne();
+    }
+
+    @Test
+    void queuedOwnershipIsRecheckedBeforeBudgetAndAfterReservation() {
+        seedProblem(116);
+        var worker = new JudgePoller(submissions, client, true, clock, Duration.ofSeconds(10), "queue");
+        for (String scenario : List.of("revoked", "replacedId", "epoch", "disabled")) {
+            var intent = createPollingIntent(116, Language.JAVA, "42", "997");
+            assertThat(intent.state()).isEqualTo("POLLING");
+            switch (scenario) {
+                case "revoked" -> proofs.clear();
+                case "replacedId" -> jdbc.update("UPDATE judge_intent SET observed_remote_id='998' WHERE id=?", intent.id());
+                case "epoch" -> jdbc.update("UPDATE judge_profile SET epoch=epoch+1");
+                case "disabled" -> jdbc.update("UPDATE judge_profile SET lookup_enabled=false");
+            }
+            assertThat(worker.pollOnce()).as(scenario).isFalse();
+            var rejected = submissions.get(intent.id());
+            assertThat(rejected.state()).isEqualTo("RECONCILE");
+            assertThat(rejected.remoteErrorCode()).isEqualTo("ownership_unverified");
+            assertThat(rejected.pollCount()).isZero();
+            assertThat(server.requestCount()).isZero();
+        }
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM judge_submission_budget", Integer.class)).isZero();
+        var last = createPollingIntent(116, Language.JAVA, "42", "999");
+        var reads = new AtomicInteger();
+        var revoking = new JudgeSubmissions(db, practice, learning, List.of(), true,
+                id -> reads.incrementAndGet() == 1 ? proofs.get(id) : null);
+        new JudgePoller(revoking, client, true, clock, Duration.ofSeconds(10), "last-check").pollOnce();
+        assertThat(reads.get()).isEqualTo(2);
+        assertThat(submissions.get(last.id()).remoteErrorCode()).isEqualTo("ownership_unverified");
+        assertThat(server.requestCount()).isZero();
+        assertThat(jdbc.queryForObject("SELECT ticket IS NULL FROM judge_request_gate", Boolean.class)).isTrue();
     }
 
     @Test
@@ -402,14 +528,14 @@ class JudgePollerTest {
         server.onRequest(req -> SimulatedJudgeServer.MockResponse.json(200,
                 SimulatedJudgeServer.submissionJson("650", "42", "116", "JAVA", "AC", 5, 100, 1, "1700000000")));
         JudgePoller poller = new JudgePoller(submissions, client, true, clock, Duration.ofSeconds(10), "poller-fc");
-        assertThat(poller.pollOnce()).isTrue();
+        assertThat(poller.pollOnce()).isFalse();
         var afterNoAccount = submissions.get(noAccount.id());
         assertThat(afterNoAccount.state()).isEqualTo("RECONCILE");
         assertThat(afterNoAccount.remoteErrorCode()).isEqualTo("account_unavailable");
         assertThat(afterNoAccount.remoteVerdict()).isNull();
         assertThat(afterNoAccount.remoteEvidence()).isNotEqualTo("WS_CONTRASTED");
 
-        // F3b: store genérico sin lenguaje verificable falla cerrado con language_unavailable
+        // F3b: un almacén sin revalidación tampoco autoriza la red.
         var recordedError = new java.util.concurrent.atomic.AtomicReference<String>();
         var resultCalls = new AtomicInteger();
         JudgePollStore genericStore = new JudgePollStore() {
@@ -447,7 +573,7 @@ class JudgePollerTest {
         JudgePoller genericPoller = new JudgePoller(genericStore, client, true, clock, Duration.ofSeconds(10), "poller-gen");
         assertThat(genericPoller.pollOnce()).isTrue();
         assertThat(resultCalls.get()).isZero();
-        assertThat(recordedError.get()).isEqualTo("language_unavailable");
+        assertThat(recordedError.get()).isEqualTo("ownership_unverified");
         assertThat(server.requestCount()).isZero();
     }
 
@@ -624,14 +750,14 @@ class JudgePollerTest {
     @Test
     void newWorkerCannotSpendAnotherSlotBeforeTenSeconds() throws Exception {
         seedProblem(116);
-        createPollingIntent(116, Language.JAVA, "42", "714");
+        var first = createPollingIntent(116, Language.JAVA, "42", "714");
         var next = createPollingIntent(116, Language.JAVA, "42", "715");
         server.onRequest(req -> SimulatedJudgeServer.MockResponse.status(503, Map.of()));
         // El proceso que reserva y consume el primer turno termina antes de arrancar el segundo.
         var builder = new ProcessBuilder(System.getProperty("java.home") + "/bin/java", "-cp",
                 System.getProperty("surefire.test.class.path", System.getProperty("java.class.path")),
                 SinglePollProcess.class.getName(), postgres.getJdbcUrl(), server.baseUri().toString(),
-                clock.instant().toString()).inheritIO();
+                clock.instant().toString(), first.id().toString(), first.generation().toString()).inheritIO();
         builder.environment().put("TEST_PG_PASSWORD", postgres.getPassword());
         var process = builder.start();
         try {
@@ -659,7 +785,10 @@ class JudgePollerTest {
                     new TransactionTemplate(new DataSourceTransactionManager(source)));
             var localPractice = new Practice(database);
             var localLearning = new Learning(database, new Catalog(database, localPractice), localPractice);
-            var store = new JudgeSubmissions(database, localPractice, localLearning, List.of(), true);
+            var proof = new JudgeOwnership.Proof(UUID.fromString(args[3]), UUID.fromString(args[4]),
+                    "ACEPTA_EL_RETO", 1, "42", "714", 116, Language.JAVA);
+            var store = new JudgeSubmissions(database, localPractice, localLearning, List.of(), true,
+                    id -> proof.intentId().equals(id) ? proof : null);
             var local = new JudgeWsClient(java.net.URI.create(args[1]), mapper, true);
             var worker = new JudgePoller(store, local, true, Clock.fixed(Instant.parse(args[2]), ZoneOffset.UTC),
                     Duration.ofSeconds(10), "first-jvm");

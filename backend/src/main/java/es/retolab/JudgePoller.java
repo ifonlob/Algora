@@ -83,8 +83,9 @@ class JudgePoller implements JudgeCapabilityContributor {
     public JudgeCapabilities contribute() {
         // Lectura pura (sin FOR UPDATE ni UPDATE lateral en GET /api/v1/services).
         JudgePollStore.PollScopeState scope = store.scopeStateReadOnly(clock.instant());
-        boolean active = lookupEnabled && !scope.stopped();
-        String reason = !lookupEnabled ? DISABLED_REASON : (scope.stopped() ? STOPPED_REASON : null);
+        boolean active = lookupEnabled && store.hasOwnershipSource() && !scope.stopped();
+        String reason = !lookupEnabled ? DISABLED_REASON : scope.stopped() ? STOPPED_REASON
+                : !active ? "Falta una fuente de titularidad previa a la consulta." : null;
         var scopeView = new PollScopeView(scope.stopped(), scope.httpStatus(), scope.blockedUntil(), scope.reason());
         return new JudgeCapabilities(active, false, false, reason, scopeView);
     }
@@ -127,12 +128,11 @@ class JudgePoller implements JudgeCapabilityContributor {
                 return false;
             }
             JudgePollStore.PollTask task = claimed.get();
-            Language expectedLanguage = resolveExpectedLanguage(task.intentId());
+            Language expectedLanguage = store.authorizedLanguage(task).orElse(null);
 
             if (expectedLanguage == null || task.expectedAccount() == null) {
                 store.recordPollError(task.intentId(), task.version(), owner,
-                        expectedLanguage == null ? "language_unavailable" : "account_unavailable",
-                        "No se pudo verificar el lenguaje o la cuenta vinculada.", true, null);
+                        "ownership_unverified", "No se pudo acreditar la titularidad antes de consultar.", true, null);
             } else if (task.pollExpiresAt() != null && !clock.instant().isBefore(task.pollExpiresAt().toInstant())) {
                 store.recordPollError(task.intentId(), task.version(), owner, "quota_exhausted",
                         "Ha vencido la ventana de consulta.", true, null);
@@ -259,14 +259,4 @@ class JudgePoller implements JudgeCapabilityContributor {
         return Duration.ofSeconds(Math.min(capped + jitter, MAX_BACKOFF.toSeconds()));
     }
 
-    private Language resolveExpectedLanguage(UUID intentId) {
-        if (store instanceof JudgeSubmissions submissions) {
-            try {
-                return submissions.get(intentId).language();
-            } catch (Api ignored) {
-                return null;
-            }
-        }
-        return null;
-    }
 }

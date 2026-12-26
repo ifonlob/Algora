@@ -107,6 +107,7 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
     private final Learning learning;
     private final List<WorkspaceResetHook> resetHooks;
     private final boolean serverLookupEnabled;
+    private final JudgeOwnership ownership;
 
     JudgeSubmissions(Db db, Practice practice, Learning learning) {
         this(db, practice, learning, List.of(), false);
@@ -118,18 +119,25 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
 
     JudgeSubmissions(Db db, Practice practice, Learning learning, List<WorkspaceResetHook> resetHooks,
                      boolean serverLookupEnabled) {
+        this(db, practice, learning, resetHooks, serverLookupEnabled, null);
+    }
+
+    JudgeSubmissions(Db db, Practice practice, Learning learning, List<WorkspaceResetHook> resetHooks,
+                     boolean serverLookupEnabled, JudgeOwnership ownership) {
         this.db = db;
         this.practice = practice;
         this.learning = learning;
         this.resetHooks = resetHooks == null ? List.of() : List.copyOf(resetHooks);
         this.serverLookupEnabled = serverLookupEnabled;
+        this.ownership = ownership;
     }
 
     @Autowired
     JudgeSubmissions(Db db, Practice practice, Learning learning, ObjectProvider<WorkspaceResetHook> resetHooks,
-                     @Value("${retolab.judge.lookup-enabled:false}") boolean serverLookupEnabled) {
+                     @Value("${retolab.judge.lookup-enabled:false}") boolean serverLookupEnabled,
+                     ObjectProvider<JudgeOwnership> ownership) {
         this(db, practice, learning, resetHooks == null ? List.of() : resetHooks.orderedStream().toList(),
-                serverLookupEnabled);
+                serverLookupEnabled, ownership.getIfAvailable());
     }
 
     Profile profile() {
@@ -147,9 +155,9 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
 
     Profile updateProfile(UUID generation, String accountId, boolean lookupEnabled) {
         String canonical = requireAccountId(accountId);
-        if (lookupEnabled && !serverLookupEnabled) {
+        if (lookupEnabled && !hasOwnershipSource()) {
             throw new Api(403, "consulta_desactivada",
-                    "La consulta automática al juez está desactivada hasta autorización (G1).");
+                    "La consulta requiere autorización (G1) y una fuente de titularidad del envío.");
         }
         return db.replace(generation, () -> {
             UUID previousGeneration = db.sql.queryForObject("SELECT generation FROM workspace", UUID.class);
@@ -288,9 +296,7 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
             if (!Set.of("PREPARED", "RECONCILE", "CANDIDATE").contains(intent.state())) {
                 throw Api.conflict("El intento no admite conciliación manual en estado " + intent.state() + ".");
             }
-            boolean profileLookup = Boolean.TRUE.equals(db.one(
-                    "SELECT lookup_enabled FROM judge_profile WHERE id = 1", (r, n) -> r.getBoolean(1)));
-            boolean lookupEnabled = serverLookupEnabled && profileLookup
+            boolean lookupEnabled = owns(intent, remoteId)
                     && !scopeState(db.snapshotTime().toInstant()).stopped();
             String nextState = lookupEnabled ? "POLLING" : "CANDIDATE";
             return db.one("""
@@ -309,7 +315,7 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
                         remote_memory_kib = CASE WHEN observed_remote_id IS DISTINCT FROM CAST(? AS text) THEN NULL ELSE remote_memory_kib END,
                         remote_ranking = CASE WHEN observed_remote_id IS DISTINCT FROM CAST(? AS text) THEN NULL ELSE remote_ranking END,
                         remote_submitted_at = CASE WHEN observed_remote_id IS DISTINCT FROM CAST(? AS text) THEN NULL ELSE remote_submitted_at END,
-                        next_poll_at = CASE WHEN ? THEN statement_timestamp() ELSE next_poll_at END,
+                        next_poll_at = CASE WHEN ? THEN statement_timestamp() ELSE NULL END,
                         poll_started_at = CASE WHEN ? THEN COALESCE(poll_started_at, statement_timestamp()) ELSE poll_started_at END,
                         poll_expires_at = CASE WHEN ? THEN COALESCE(poll_expires_at, statement_timestamp() + interval '5 minutes') ELSE poll_expires_at END,
                         version = version + 1,
@@ -425,6 +431,40 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
     // ---- JudgePollStore ----
 
     @Override
+    public boolean hasOwnershipSource() {
+        return serverLookupEnabled && ownership != null;
+    }
+
+    private boolean owns(Intent intent, String remoteId) {
+        if (!hasOwnershipSource() || remoteId == null || intent.expectedAccount() == null) return false;
+        Profile current = profile();
+        if (current == null || !current.lookupEnabled() || !current.judge().equals(intent.judge())
+                || !current.accountId().equals(intent.expectedAccount())
+                || !intent.generation().equals(currentGeneration())) return false;
+        var expected = new JudgeOwnership.Proof(intent.id(), intent.generation(), intent.judge(),
+                current.epoch(), current.accountId(), remoteId, intent.problemId(), intent.language());
+        try {
+            return expected.equals(ownership.find(intent.id()));
+        } catch (RuntimeException unavailable) {
+            // Una fuente local no disponible no autoriza HTTP ni debe dejar un turno huérfano.
+            return false;
+        }
+    }
+
+    @Override
+    public Optional<Language> authorizedLanguage(PollTask task) {
+        Intent intent = db.one("""
+                SELECT * FROM judge_intent
+                WHERE id = ? AND generation = ? AND version = ? AND state = 'POLLING'
+                  AND observed_remote_id = ? AND expected_account = ? AND problem_id = ?
+                  AND lease_owner = ? AND lease_until > statement_timestamp()
+                  AND NOT EXISTS (SELECT 1 FROM judge_poll_scope s WHERE s.judge = judge_intent.judge AND s.stopped)
+                """, this::intentRow, task.intentId(), task.generation(), task.version(), task.remoteId(),
+                task.expectedAccount(), task.problemId(), task.leaseOwner());
+        return intent != null && owns(intent, task.remoteId()) ? Optional.of(intent.language()) : Optional.empty();
+    }
+
+    @Override
     public Optional<PollTask> reserveDispatch(String owner, Duration lease, UUID ticket, Instant now) {
         var quota = new JudgeRequestQuota(db);
         return db.transaction(() -> {
@@ -440,6 +480,18 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
                     """, MAX_POLLS);
             PollTask task = claimNextDue(owner, lease).orElse(null);
             if (task == null) {
+                quota.cancelBeforeSend(ticket);
+                return Optional.empty();
+            }
+            // También se pueden encontrar filas POLLING antiguas o una autorización revocada.
+            if (authorizedLanguage(task).isEmpty()) {
+                db.sql.update("""
+                        UPDATE judge_intent SET state = 'RECONCILE', lease_owner = NULL, lease_until = NULL,
+                            next_poll_at = NULL, poll_count = poll_count - 1, remote_error_code = ?,
+                            remote_error_message = 'No se pudo acreditar la titularidad antes de consultar.'
+                        WHERE id = ?
+                        """, task.expectedAccount() == null ? "account_unavailable" : "ownership_unverified",
+                        task.intentId());
                 quota.cancelBeforeSend(ticket);
                 return Optional.empty();
             }
@@ -861,10 +913,9 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
             if (canonicalRemoteId != null && "CHANGED".equals(canonicalChange)) {
                 nextState = "OBSERVED";
             } else if (canonicalRemoteId != null) {
-                boolean profileLookup = Boolean.TRUE.equals(db.one(
-                        "SELECT lookup_enabled FROM judge_profile WHERE id = 1", (r, n) -> r.getBoolean(1)));
-                boolean scopeOpen = !scopeState(db.snapshotTime().toInstant()).stopped();
-                if (serverLookupEnabled && profileLookup && scopeOpen) {
+                if ("UNCHANGED".equals(canonicalChange) && "SUBMISSION_PAGE".equals(finalPhase)
+                        && "CLAIMED".equals(intent.state()) && intent.claimedAt() != null
+                        && owns(intent, canonicalRemoteId) && !scopeState(db.snapshotTime().toInstant()).stopped()) {
                     nextState = "POLLING";
                     startPolling = true;
                 } else {

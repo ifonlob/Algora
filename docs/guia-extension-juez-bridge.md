@@ -71,6 +71,7 @@ export RETOLAB_JUDGE_BRIDGE_EXTENSION_IDS="abcdefghijklmnopabcdefghijklmnop"
 ```
 
 > Mientras G1 siga en contraste, **no** actives `lookup-enabled` ni `bridge-enabled` contra el juez real. Tras acreditar G1, limitar el ensayo a los alcances autorizados.
+> Para WS también falta una fuente de titularidad admitida por el operador. El candidato conserva el ID para conciliación manual; activar el flag por sí solo no permite consultar.
 
 ---
 

@@ -39,7 +39,7 @@ Los errores incluyen `code`, `detail` y `diagnosticId`. `409` indica desactualiz
 | `/learning/fsrs/shadow[?problemId=…]` | GET | Prototipo FSRS-7 en sombra (R-605, `calibrado: false`) |
 | `/learning/hybrid/shadow` | GET | Híbrido en sombra (R-609, `calibrated: false`) |
 | `/learning/experiment/…` | GET / PUT | Captura y evaluación de decisiones adaptativas (R-610/611) |
-| `/judge/profile` | GET / PUT / DELETE | Perfil numérico declarado de ¡Acepta el reto! (siempre `200` JSON; `lookupEnabled` exige flag de servidor) |
+| `/judge/profile` | GET / PUT / DELETE | Perfil numérico declarado de ¡Acepta el reto! (GET siempre `200` JSON; activar `lookupEnabled` exige flag de servidor y fuente de titularidad) |
 | `/judge/bridge/pair` | GET / POST / DELETE | Estado, emisión de código efímero (90 s) y revocación del puente MV3 (superficie UI) |
 | `/judge-bridge/pair/complete`, `/pending`, `/unlink`, `/intents/{id}/claim`, `/intents/{id}/observed` | POST | Frontera separada del puente MV3 (`Origin: chrome-extension://<id>`, `Host: 127.0.0.1:<puerto>`, `X-RetoLab-Bridge: 1`, `Sec-Fetch-*`, bearer en RAM y `nonce` único; rechaza `Cookie`, `Transfer-Encoding` y `Content-Encoding`; `/unlink` devuelve `204`) |
 | `/problems/{id}/judge-submissions` | GET / POST | Historial y preparación idempotente de intentos (`D+` / `BRIDGE`) |
@@ -56,7 +56,9 @@ Los errores incluyen `code`, `detail` y `diagnosticId`. `409` indica desactualiz
 - Sin perfil configurado (0 filas en `judge_profile`): `{ "configured": false, "judge": "ACEPTA_EL_RETO", "accountId": null, "epoch": 0, "lookupEnabled": false, "updatedAt": null }`.
 - Con perfil configurado: `{ "configured": true, "judge": "ACEPTA_EL_RETO", "accountId": "<decimal>", "epoch": <n>, "lookupEnabled": <boolean>, "updatedAt": "<iso-8601>" }`.
 
-`PUT /api/v1/judge/profile` actualiza la cuenta numérica canónica (`^[1-9][0-9]{0,15}$`), incrementa `epoch`, cancela intentos no terminales y devuelve el mismo DTO con `configured: true`. El campo opcional `lookupEnabled` solo se acepta en `true` cuando el servidor arranca con `retolab.judge.lookup-enabled=true`; en caso contrario responde `403 consulta_desactivada` (fail-closed hasta G1). `DELETE /api/v1/judge/profile` responde `204 No Content`.
+`PUT /api/v1/judge/profile` actualiza la cuenta numérica canónica (`^[1-9][0-9]{0,15}$`), incrementa `epoch`, cancela intentos no terminales y devuelve el mismo DTO con `configured: true`. `lookupEnabled=true` requiere tanto `retolab.judge.lookup-enabled=true` como una fuente local independiente de titularidad. En su ausencia responde `403 consulta_desactivada` y `/services` indica `judge.lookup=false`, aunque se conserve una preferencia anterior en el perfil. `DELETE /api/v1/judge/profile` responde `204 No Content`.
+
+No hay proveedor de titularidad en el paquete actual. El ID de conciliación o del puente se conserva como candidato para revisión manual. La API no acepta pruebas de titularidad del cliente. Una fila `POLLING` previa sin prueba válida pasa a `RECONCILE` al intentar despacharla (`ownership_unverified` si hay cuenta esperada). El diagnóstico `CHANGED` sigue en `OBSERVED` sin consulta.
 
 `POST /api/v1/judge/bridge/pair` devuelve `challengeId` (UUID aleatorio independiente del código).
 `GET` en la misma ruta devuelve `pendingChallengeId` mientras la emisión esté pendiente y vigente,

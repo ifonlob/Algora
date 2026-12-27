@@ -136,13 +136,19 @@ encabeza la entrega como 1.1.0; distinguir versión del producto y versión MV3 
   cancelar, otro contexto con almacenamiento copiado sin correlación, un POST por clic
   aceptado, un reclamo y un `/observed`; sin repetición al navegar, volver y recargar.
   Al borrar o sustituir la referencia desde la página en `formdata`, cuatro casos:
-  **un POST intacto y cero `/observed`** en esta ejecución. El canal directo puede
-  sobrevivir; se acepta a lo sumo un aviso coincidente. La falta de referencia requiere
+  **un POST intacto**; tres sin `/observed` y uno (Brave, referencia sustituida) con un
+  único aviso coincidente por el canal directo. La falta de referencia requiere
   conciliación manual si también se pierde ese canal. La referencia es visible al origen.
   Una edición de `formdata` puede coexistir con `UNCHANGED` del textarea. No demuestra
-  los bytes recibidos ni propiedad. `window.open` con copia de sesión no reproduce todas
-  las variantes de «Duplicar pestaña» del navegador. Se comprobó el reuso por recarga y
-  navegación; no se certifica toda manipulación posible ni el botón nativo de duplicación.
+  los bytes recibidos ni propiedad. Además se ejercitó la duplicación nativa real con
+  `chrome.tabs.duplicate`: duplicar el envío entregado antes de enviar y duplicar la
+  página de resultado después ambos dieron cero POST y cero `/observed` atribuibles a la
+  copia; el original produjo un POST y un `/observed`. Para el replay se capturó la
+  referencia válida `UNCHANGED` desde el almacenamiento del trabajador, se volvió al
+  envío, se restauró esa misma referencia y se navegó al resultado simulado 90210: el
+  candidato quedó sin correlación y se mantuvieron un POST y un `/observed` del envío
+  original. No se certifica toda manipulación posible ni variantes de duplicación con
+  restauración de sesión cerrada del navegador.
 - **#153.** `close.py` fuerza error SQL al escribir `learning_observation`. HTTP 500,
   sesión aún activa, resultado/cierre/observación/valoración `0|0|0|0`. Tras retirar
   el fallo, doce POST simultáneos de la misma operación: **1 CLOSED + 11 REPLAY**,
@@ -234,8 +240,12 @@ tar -xf "$temp/native/algora-1.2.0-audit.153.tar.gz" -C "$temp"
 jar="$temp/algora-1.2.0-audit.153/backend/algora.jar"
 python3 scripts/audit153/browser.py "$jar"
 python3 scripts/audit153/close.py "$jar"
-python3 scripts/audit153/history.py "$jar"
-python3 scripts/audit153/portable.py "$jar"
+python3 scripts/audit153/published.py "$temp/assets" --download
+python3 scripts/portable/package.py "$temp/native/algora-1.2.0-audit.153.tar.gz" "$temp/zips"
+python3 scripts/audit153/history.py "$jar" "$temp/assets"
+python3 scripts/audit153/portable.py "$jar" "$temp/assets"
+python3 scripts/audit153/guest.py "$temp/assets/v1.1.1/algora-1.1.1-linux-x86_64.zip" \
+  "$temp/zips/algora-1.2.0-audit.153-linux-x86_64.zip" "$temp/native/algora-1.2.0-audit.153.tar.gz"
 python3 scripts/audit153/dist.py "$temp/native/algora-1.2.0-audit.153.tar.gz"
 python3 scripts/tests/portable.py
 ```

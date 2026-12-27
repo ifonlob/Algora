@@ -1,4 +1,5 @@
 """Matriz local; desde raíz, tras compilar el candidato. Nunca usa una BD del host."""
+import hashlib
 import os
 from pathlib import Path
 import secrets
@@ -19,13 +20,38 @@ env = {k: os.environ[k] for k in ("PATH", "HOME")}
 assert u.command("docker", "context", "inspect", "--format", "{{.Endpoints.docker.Host}}") == "unix:///var/run/docker.sock"
 assert not os.getenv("DOCKER_HOST")
 new = Path(sys.argv[1]).resolve(strict=True)
+published = Path(sys.argv[2]).resolve(strict=True) if len(sys.argv) > 2 else None
+expected_tar = {
+    "v1.0.0": "51e23c5ce3db90a148184a649792a92dc996b98179acc1ad71661968a9d21dc9",
+    "v1.1.0": "f55f8ec5f2048611900b5273f59593d6ae8fbfc1246a21a9103829f3db0cb0b2",
+    "v1.1.1": "8c8a3b1e3e14b6715d426dd3853689249ef05c184babfc959be50097bc5fd83c",
+}
+
+
+def published_jar(tag, d):
+    version = tag[1:]
+    candidates = sorted(published.rglob(f"algora-{version}.tar.gz"))
+    assert candidates, f"Falta el tar publicado de {tag} en {published}"
+    archive = candidates[0]
+    assert hashlib.sha256(archive.read_bytes()).hexdigest() == expected_tar[tag]
+    import tarfile
+    with tarfile.open(archive) as tar:
+        entry, = [item for item in tar.getmembers() if item.name.endswith("/backend/algora.jar")]
+        data = tar.extractfile(entry).read()
+    out = d / f"published-{tag}.jar"
+    out.write_bytes(data)
+    print("PUBLISHED", tag, archive.name, hashlib.sha256(data).hexdigest(), flush=True)
+    return out
 
 
 def run(tag, commit, d):
     assert u.command("git", "rev-parse", tag+"^{commit}") == commit
-    sp.run(["tar", "-x", "-C", d], input=sp.check_output(["git", "archive", commit, "backend"]), check=True)
-    sp.run(["./mvnw", "-ntp", "-B", "-DskipTests", "package"], cwd=d/"backend", env=env, check=True)
-    old, = (d/"backend/target").glob("retolab-*.jar")
+    if published:
+        old = published_jar(tag, d)
+    else:
+        sp.run(["tar", "-x", "-C", d], input=sp.check_output(["git", "archive", commit, "backend"]), check=True)
+        sp.run(["./mvnw", "-ntp", "-B", "-DskipTests", "package"], cwd=d/"backend", env=env, check=True)
+        old, = (d/"backend/target").glob("retolab-*.jar")
     pw = secrets.token_hex(24)
     cid = sp.check_output(["docker", "run", "--rm", "-d", "--tmpfs", "/var/lib/postgresql/data",
                            "-p", "127.0.0.1::5432", "-e", "POSTGRES_PASSWORD", "postgres:17-alpine"],
@@ -76,6 +102,9 @@ def run(tag, commit, d):
         sp.run(["docker","rm","-f",cid],check=True)
 
 
+only = sys.argv[3] if len(sys.argv) > 3 else None
 for name, sha in tags.items():
+    if only and name != only:
+        continue
     with tempfile.TemporaryDirectory() as tmp:
         run(name,sha,Path(tmp))

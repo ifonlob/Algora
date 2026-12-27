@@ -112,6 +112,103 @@ inject("    await popupRehyd.close();", r"""
       console.log(`PAIR ${name} ${status} ${code} => ${failed.error} local=${local.paired} previousMock=true`);
     }
 """)
+inject("    // S9 (/statistics/submissions.php", r"""
+    async function checkNativeDuplicateAndReplay() {
+      serviceWorker = context.serviceWorkers()[0] || serviceWorker;
+      const problemId = '508';
+      const intentId = 'intent-508-native-replay';
+      const code508 = 'int main() { /* NATIVE-DUPLICATE */ return 0; }';
+      judge.s8.delay = 0;
+      bridge.state.intents.set(intentId, {
+        id: intentId, problemId, language: 'CPP', version: 1, sourceCode: code508,
+      });
+      const tab = await context.newPage();
+      await tab.goto(`${judge.origin}/problem/send.php?id=${problemId}`, {waitUntil: 'domcontentloaded'});
+      await waitFor(async () => (await findTabEntryByProblem(serviceWorker, problemId))?.pageState === 'FORM_READY',
+        {label: '508 native FORM_READY'});
+      const entry = await findTabEntryByProblem(serviceWorker, problemId);
+      const sendEntryId = await tab.evaluate(() => navigation.currentEntry.id);
+      bridge.state.pendingIntent = {id: intentId, problemId: 508, language: 'CPP', state: 'PREPARED', version: 1};
+      const popup = await attachPopupDriver(context, tab, serviceWorker, extensionId);
+      await popup.evaluate(async () => chrome.runtime.sendMessage({type: 'FETCH_PENDING'}));
+      const deliveredResponse = await popup.evaluate(async ({intentId, tabId}) => chrome.runtime.sendMessage({
+        type: 'DELIVER_INTENT', intentId, tabId, acknowledgeDisclosure: true,
+      }), {intentId, tabId: entry.tabId});
+      await popup.close();
+      assert.equal(deliveredResponse.ok, true);
+      const delivered = await serviceWorker.evaluate(async (tabId) => {
+        const all = await chrome.storage.session.get(null);
+        return all[`session:tab:${tabId}`];
+      }, entry.tabId);
+      assert.equal(delivered.state, 'DELIVERED');
+      const validReceipt = delivered.receipts.UNCHANGED;
+      assert.match(validReceipt, /^[0-9a-f-]{36}$/);
+      assert.equal(await tab.evaluate((id) => sessionStorage.getItem(`algora:s8:${id}`),
+        sendEntryId), null);
+
+      async function duplicateNative(tabId, label) {
+        const pagePromise = context.waitForEvent('page', {timeout: 8000});
+        const duplicate = await serviceWorker.evaluate(async (id) => {
+          const created = await chrome.tabs.duplicate(id);
+          return {id: created.id, url: created.url};
+        }, tabId);
+        const page = await pagePromise;
+        await page.waitForLoadState('domcontentloaded').catch(() => {});
+        await waitFor(async () => page.url().includes('/problem/'), {label: `duplicada ${label}`});
+        console.log(`DUP ${name} ${label} tab=${duplicate.id} path=${new URL(page.url()).pathname}`);
+        return page;
+      }
+
+      const beforePosts = judge.submissions.length;
+      const beforeCandidates = bridge.state.candidates.length;
+      const duplicateSend = await duplicateNative(entry.tabId, 'send-before-submit');
+      await duplicateSend.waitForTimeout(500);
+      assert.equal(judge.submissions.length, beforePosts);
+      assert.equal(bridge.state.candidates.length, beforeCandidates);
+      await duplicateSend.close();
+      await tab.bringToFront();
+
+      await tab.getByRole('button', {name: 'Enviar'}).click();
+      await tab.waitForURL('**/submission.php?id=9007199254741508');
+      await waitFor(async () => bridge.state.candidates.length > beforeCandidates,
+        {label: '508 candidato correlacionado'});
+      assert.equal(judge.submissions.length, beforePosts + 1);
+      assert.equal(bridge.state.candidates.at(-1).intentId, intentId);
+      assert.equal(bridge.state.candidates.at(-1).change, 'UNCHANGED');
+      assert.equal(bridge.state.candidates.at(-1).receipt, undefined);
+
+      const duplicateResult = await duplicateNative(entry.tabId, 'result-after-submit');
+      await duplicateResult.waitForTimeout(500);
+      assert.equal(judge.submissions.length, beforePosts + 1);
+      assert.equal(bridge.state.candidates.length, beforeCandidates + 1);
+      await duplicateResult.close();
+
+      await tab.goBack();
+      await tab.waitForURL('**/send.php?id=508');
+      await tab.waitForTimeout(300);
+      const replayEntryId = await tab.evaluate((receipt, fallback) => {
+        const current = navigation.currentEntry.id || fallback;
+        sessionStorage.setItem(`algora:s8:${current}`, receipt);
+        return current;
+      }, {receipt: validReceipt, fallback: sendEntryId});
+      await tab.evaluate(() => { location.href = '/problem/submission.php?id=90210'; });
+      await tab.waitForURL('**/submission.php?id=90210');
+      await waitFor(async () => serviceWorker.evaluate(async () => {
+        const all = await chrome.storage.session.get(null);
+        return Object.values(all).some((value) => value?.remoteId === '90210');
+      }), {label: 'replay 90210 procesado sin correlación'});
+      await tab.waitForTimeout(500);
+      assert.equal(judge.submissions.length, beforePosts + 1);
+      assert.equal(bridge.state.candidates.length, beforeCandidates + 1);
+      assert.equal(bridge.state.candidates.filter((candidate) => candidate.intentId === intentId).length, 1);
+      assert.equal(bridge.state.requests.filter((request) =>
+        request.pathname.endsWith(`/${intentId}/observed`)).length, 1);
+      assert.equal(bridge.state.candidates.some((candidate) => candidate.remoteId === '90210'), false);
+      console.log(`NATIVE ${name} duplicateSend=0 duplicateResult=0 POST=1 observed=1 replayEntry=${replayEntryId === sendEntryId} replay90210=0`);
+      await tab.close();
+    }
+    await checkNativeDuplicateAndReplay();
+""")
 with tempfile.NamedTemporaryFile(mode="w",dir=base.parent,suffix=".mjs") as test:
     test.write(src)
     test.flush()

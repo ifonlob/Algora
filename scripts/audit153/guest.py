@@ -238,7 +238,7 @@ runuser -u postgres -- psql -XAt -d algora -c "UPDATE import_job SET state='FAIL
             else:
                 raise AssertionError("El puerto siguió abierto tras uninstall")
             print("GUEST uninstall port closed", flush=True)
-            guest_shell("cd /work/new && bash install.sh", timeout=1800)
+            guest_shell("rm -rf /work/new/app && cd /work/new && bash install.sh", timeout=1800)
             assert current() == candidate_digest and identity() == updated_identity
             assert api("workspace")["generation"] == ws["generation"]
             upgrade.compare(before, api("backup"))
@@ -247,6 +247,10 @@ runuser -u postgres -- psql -XAt -d algora -c "UPDATE import_job SET state='FAIL
             print("GUEST reinstall preserves generation/tables/BKT+Elo", flush=True)
             print("PASS guest systemd old->failed-V23->recovery->V23->uninstall/reinstall")
         finally:
+            # El instalador deja directorios de root en las copias montadas;
+            # se retiran desde dentro para que el temporal del host se pueda borrar.
+            command("docker", "exec", name, "bash", "-ec",
+                    "rm -rf /work/old/app /work/new/app /work/newfail/app")
             command("docker", "rm", "-f", name)
             if built:
                 command("docker", "image", "rm", IMAGE)

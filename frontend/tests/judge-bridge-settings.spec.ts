@@ -163,6 +163,13 @@ test('Ajustes muestra G1 desactivado, perfil vacío 200, alta/borrado y guía MV
   await expect(section.getByText('Puente MV3: desactivado (G1)')).toBeVisible();
   await expect(section.getByText('Consulta WS: desactivada (G1)')).toBeVisible();
 
+  // Perfil autodeclarado es opcional y aparece plegado cuando lookup=false y no hay perfil guardado.
+  const profileSummary = section.getByText('Cuenta autodeclarada (opcional · solo consulta automática WS / G2-B)');
+  await expect(profileSummary).toBeVisible();
+  await expect(section.getByLabel('ID numérico de usuario')).toBeHidden();
+  await profileSummary.click();
+  await expect(section.getByText(/No inventes identificadores/i)).toBeVisible();
+
   await section.getByLabel('ID numérico de usuario').fill('4242');
   await section.getByRole('button', { name: 'Guardar perfil' }).click();
   await expect(section.getByText('#4242')).toBeVisible();
@@ -211,6 +218,7 @@ test('Ajustes muestra HTTP 429 acotado, sin plazo y expirado, y envía lookupEna
   let section = page.getByRole('region', { name: 'Juez oficial (¡Acepta el reto!)' });
   await expect(section.getByText(/Consulta WS detenida \(HTTP 429\)/)).toBeVisible();
   await expect(section.getByText(/Límite temporal activo hasta/)).toBeVisible();
+  await section.getByText('Cuenta autodeclarada (opcional · solo consulta automática WS / G2-B)').click();
   await expect(section.getByRole('checkbox', { name: /Permitir consulta WS/ })).toBeDisabled();
 
   // HTTP 429 sin plazo
@@ -229,6 +237,7 @@ test('Ajustes muestra HTTP 429 acotado, sin plazo y expirado, y envía lookupEna
   section = pageUnbounded.getByRole('region', { name: 'Juez oficial (¡Acepta el reto!)' });
   await expect(section.getByText(/Consulta WS detenida \(HTTP 429\)/)).toBeVisible();
   await expect(section.getByText(/Límite temporal sin plazo/)).toBeVisible();
+  await section.getByText('Cuenta autodeclarada (opcional · solo consulta automática WS / G2-B)').click();
   await expect(section.getByRole('checkbox', { name: /Permitir consulta WS/ })).toBeDisabled();
   await pageUnbounded.close();
 
@@ -391,6 +400,25 @@ test('Ajustes muestra aviso de código caducado cuando expiran los 90 segundos',
   await section.getByRole('button', { name: 'Generar código de emparejamiento' }).click();
   await expect(section.getByText('PAIR-CODE-90S-RENEWED')).toBeVisible();
   await expect(section.getByText(/Código caducado/i)).toHaveCount(0);
+});
+
+test('Ajustes prioriza la extensión sobre el perfil opcional y permite emparejar con judgeEpoch=0', async ({ page }) => {
+  await mockBaseSettings(page, { bridgeEnabled: true, paired: false, lookupEnabled: false });
+  await page.goto('/#/ajustes');
+
+  const section = page.getByRole('region', { name: 'Juez oficial (¡Acepta el reto!)' });
+  const extHeading = section.getByRole('heading', { name: /Extensión Algora Judge Bridge/i });
+  const profileSummary = section.getByText('Cuenta autodeclarada (opcional · solo consulta automática WS / G2-B)');
+  await expect(extHeading).toBeVisible();
+  await expect(profileSummary).toBeVisible();
+  await expect(section.getByText(/no necesitas introducir un ID numérico/i)).toBeVisible();
+  const extBox = await extHeading.boundingBox();
+  const profileBox = await profileSummary.boundingBox();
+  expect(extBox && profileBox && extBox.y < profileBox.y).toBe(true);
+  await expect(section.getByLabel('ID numérico de usuario')).toBeHidden();
+
+  await section.getByRole('button', { name: 'Generar código de emparejamiento' }).click();
+  await expect(section.getByText('PAIR-CODE-90S-DEMO')).toBeVisible();
 });
 
 test('Ajustes mantiene diseño sin desbordamiento en temas claro y oscuro (360px y 1280px)', async ({ page }) => {

@@ -3,6 +3,7 @@ package es.retolab;
 import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 interface JudgeBridgeIntentPort {
@@ -15,8 +16,24 @@ interface JudgeBridgeIntentPort {
 
     List<PendingIntent> findPending(UUID generation, long expectedEpoch);
 
+    default List<PendingIntent> findPending(UUID generation, long expectedEpoch, Set<UUID> allowedIntentIds) {
+        return findPending(generation, expectedEpoch);
+    }
+
     Optional<PendingIntent> claimOne(UUID generation, long expectedEpoch, UUID intentId, long expectedVersion);
+
+    default Optional<PendingIntent> claimOne(UUID generation, long expectedEpoch, UUID pairId,
+                                             UUID intentId, long expectedVersion) {
+        return claimOne(generation, expectedEpoch, intentId, expectedVersion);
+    }
 
     ObservedOutcome recordObserved(UUID generation, long expectedEpoch, UUID intentId, String eventId,
                                    long expectedVersion, String remoteId, String change, String phase);
+
+    default ObservedOutcome recordObserved(UUID generation, long expectedEpoch, UUID pairId,
+                                           UUID intentId, String eventId, long expectedVersion,
+                                           String remoteId, String change, String phase) {
+        return recordObserved(generation, expectedEpoch, intentId, eventId, expectedVersion,
+                remoteId, change, phase);
+    }
 }

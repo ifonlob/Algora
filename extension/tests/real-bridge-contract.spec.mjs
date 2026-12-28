@@ -504,12 +504,13 @@ async function runBrowserContract({ name, executablePath, bridgeOrigin, judgeOri
     assert.equal(wsRes.status, 200);
     let workspace = wsRes.json.generation;
 
-    // Configurar perfil autodeclarado y emitir código de emparejamiento real
-    const profRes = await apiJson(bridgeOrigin, '/judge/profile', {
-      method: 'PUT', workspace, body: { accountId: '4242', lookupEnabled: false },
-    });
+    // G2-A sin perfil declarado: GET /judge/profile devuelve configured=false, accountId=null, epoch=0.
+    const profRes = await apiJson(bridgeOrigin, '/judge/profile');
     assert.equal(profRes.status, 200);
-    assert.equal(profRes.json.accountId, '4242');
+    assert.equal(profRes.json.configured, false);
+    assert.equal(profRes.json.accountId, null);
+    assert.equal(profRes.json.epoch, 0);
+    assert.equal(profRes.json.lookupEnabled, false);
 
     const pairIssue = await apiJson(bridgeOrigin, '/judge/bridge/pair', {
       method: 'POST', workspace, body: { extensionId },
@@ -592,6 +593,7 @@ async function runBrowserContract({ name, executablePath, bridgeOrigin, judgeOri
         },
       });
       assert.equal(prep.status, 201, `Prepare ${tc.language} falló: ${prep.text}`);
+      assert.equal(prep.json.expectedAccount, null, 'G2-A sin perfil debe guardar expectedAccount=null');
       assert.equal(prep.json.codeSha256, sha256Hex(tc.code));
 
       const popup = await attachPopupDriver(context, page, serviceWorker, extensionId);
@@ -644,6 +646,8 @@ async function runBrowserContract({ name, executablePath, bridgeOrigin, judgeOri
       assert.equal(confirmed.status, 200, `Confirm ${tc.language} falló: ${confirmed.text}`);
       assert.equal(confirmed.json.official.verdict, tc.verdict);
       assert.equal(confirmed.json.judgeLink.binding, 'DECLARADO');
+      assert.equal(confirmed.json.judgeLink.accountId, null, 'G2-A sin perfil debe guardar judge_link.account_id=null');
+      assert.equal(confirmed.json.judgeLink.remoteEvidence, 'OBSERVED_ID');
     }
 
     // 3. Caso CHANGED: editar textarea antes del envío humano
@@ -738,11 +742,57 @@ async function runBrowserContract({ name, executablePath, bridgeOrigin, judgeOri
     assert.equal(backup.json.formatVersion ?? backup.json.version, 6);
     assert.equal(backup.text.includes(retryClaim.token), false, 'Backup no debe incluir bearer token');
 
-    // UNLINK real desde popup -> 204 y bearer revocado (401)
+    // Verificar aislamiento de sesiones: PREPARED creado en S1 debe cancelarse en UNLINK y no aparecer en S2.
+    const stalePrep = await apiJson(bridgeOrigin, '/problems/116/judge-submissions', {
+      method: 'POST',
+      workspace,
+      body: {
+        clientOperationId: crypto.randomUUID(),
+        code: 'class StaleSessionIntent {}',
+        language: 'JAVA',
+        sessionId: null,
+        channel: 'BRIDGE',
+      },
+    });
+    assert.equal(stalePrep.status, 201);
+    assert.equal(stalePrep.json.state, 'PREPARED');
+
+    // UNLINK real desde popup -> 204, intento PREPARED de S1 -> CANCELED y bearer revocado (401)
     const unlinked = await popup.evaluate(async () => chrome.runtime.sendMessage({ type: 'UNLINK' }));
     assert.equal(unlinked.ok, true, `UNLINK falló: ${JSON.stringify(unlinked)}`);
     const afterUnlinkStatus = await popup.evaluate(async () => chrome.runtime.sendMessage({ type: 'STATUS' }));
     assert.equal(afterUnlinkStatus.paired, false);
+    const staleAfterUnlink = await apiJson(bridgeOrigin, `/judge-submissions/${stalePrep.json.id}`);
+    assert.equal(staleAfterUnlink.json.state, 'CANCELED', 'UNLINK debe cancelar intentos BRIDGE PREPARED de la sesión');
+
+    // S2 emparejado tras UNLINK no ve intentos previos y con perfil vacío conserva pairEpoch=0.
+    const pairIssue2 = await apiJson(bridgeOrigin, '/judge/bridge/pair', {
+      method: 'POST', workspace, body: { extensionId },
+    });
+    assert.equal(pairIssue2.status, 201);
+    const s2Pair = await popup.evaluate(async (code) => chrome.runtime.sendMessage({ type: 'PAIR', pairingCode: code }),
+      pairIssue2.json.code);
+    assert.equal(s2Pair.ok, true);
+    assert.equal(s2Pair.pairEpoch, 0);
+    const s2Pend = await popup.evaluate(async () => chrome.runtime.sendMessage({ type: 'FETCH_PENDING' }));
+    assert.equal(s2Pend.ok, true);
+    assert.equal(s2Pend.pendingIntent, null);
+    await popup.evaluate(async () => chrome.runtime.sendMessage({ type: 'UNLINK' }));
+
+    // Sin sesión emparejada, prepare(BRIDGE) devuelve 409 puente_no_emparejado.
+    const noSessionPrep = await apiJson(bridgeOrigin, '/problems/116/judge-submissions', {
+      method: 'POST',
+      workspace,
+      body: {
+        clientOperationId: crypto.randomUUID(),
+        code: 'class BlockedWithoutSession {}',
+        language: 'JAVA',
+        sessionId: null,
+        channel: 'BRIDGE',
+      },
+    });
+    assert.equal(noSessionPrep.status, 409);
+    assert.equal(noSessionPrep.json.code, 'puente_no_emparejado');
 
     const revokedProbe = await serviceWorker.evaluate(async ({ origin, token }) => {
       const res = await fetch(`${origin}/api/v1/judge-bridge/pending`, {

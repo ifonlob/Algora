@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Ejecuta la suite permanente de mutantes (M1-M26) sobre una copia limpia de git archive HEAD.
+"""Ejecuta la suite permanente de mutantes (M1-M30) sobre una copia limpia de git archive HEAD.
 
 No modifica el árbol de trabajo ni el repositorio. Comprueba primero que la línea base
 pasa sin fallos y después que cada mutante es detectado por su prueba objetivo.
@@ -99,6 +99,44 @@ BACKEND_MUTANTS = [
         "        // Revalidar G1 tras readBounded para evitar carrera entre lectura de cuerpo y ejecución.\n        if (!security.isEnabled()) {",
         "        // Revalidar G1 tras readBounded para evitar carrera entre lectura de cuerpo y ejecución.\n        if (false) {",
         "JudgeBridgeApiTest#revocationDuringBodyReadBlocksControllerExecution",
+    ),
+    (
+        "M27-bridge-prepare-requires-active-session",
+        "backend/src/main/java/es/retolab/JudgeSubmissions.java",
+        """            UUID activePairId = null;
+            if ("BRIDGE".equals(channel) && bridgeSessionGuard != null) {
+                activePairId = bridgeSessionGuard.activePairId(effectiveGeneration)""",
+        """            UUID activePairId = null;
+            if (false && "BRIDGE".equals(channel) && bridgeSessionGuard != null) {
+                activePairId = bridgeSessionGuard.activePairId(effectiveGeneration)""",
+        "JudgeBridgeSessionIsolationTest#prepareBridgeRequiresActiveSessionAndIsolatesConcurrentRevoke",
+    ),
+    (
+        "M28-bridge-session-end-isolates-intents",
+        "backend/src/main/java/es/retolab/JudgeBridgeSecurity.java",
+        "                WHERE generation = ? AND channel = 'BRIDGE' AND state = 'PREPARED'",
+        "                WHERE generation = ? AND channel = 'BRIDGE' AND state = 'NEVER_MATCH_M28'",
+        "JudgeBridgeSessionIsolationTest#unlinkRevokeAndReplacementIsolatePreparedAndClaimedWhilePreservingHistoryAndDPlus",
+    ),
+    (
+        "M29-bridge-claim-scoped-to-session",
+        "backend/src/main/java/es/retolab/JudgeSubmissions.java",
+        """                if (!bridgeSessionGuard.isIntentOwnedBySession(pairId, intentId)) {
+                    return Optional.empty();
+                }""",
+        """                if (false && !bridgeSessionGuard.isIntentOwnedBySession(pairId, intentId)) {
+                    return Optional.empty();
+                }""",
+        "JudgeBridgeSessionIsolationTest#newSessionCannotSeeClaimOrObservePreviousSessionIntents",
+    ),
+    (
+        "M30-bridge-observed-scoped-to-session",
+        "backend/src/main/java/es/retolab/JudgeSubmissions.java",
+        """                if (!bridgeSessionGuard.isIntentOwnedBySession(pairId, intentId)) {
+                    throw new Api(409, "reclamo_rechazado",""",
+        """                if (false && !bridgeSessionGuard.isIntentOwnedBySession(pairId, intentId)) {
+                    throw new Api(409, "reclamo_rechazado",""",
+        "JudgeBridgeSessionIsolationTest#newSessionCannotSeeClaimOrObservePreviousSessionIntents",
     ),
 ]
 
@@ -316,7 +354,7 @@ def main() -> int:
         backend_dir = root / "backend"
 
         # Línea base limpia (backend + extensión + lanzador G2).
-        for base_cls in ("JudgeAuditRegressionTest", "JudgeBridgeSecurityTest", "JudgeBridgeApiTest"):
+        for base_cls in ("JudgeAuditRegressionTest", "JudgeBridgeSecurityTest", "JudgeBridgeApiTest", "JudgeBridgeSessionIsolationTest"):
             base_failures = run_maven_test(backend_dir, base_cls, env)
             if base_failures:
                 print(f"ERROR: la línea base backend ({base_cls}) falló: {base_failures}", file=sys.stderr)
@@ -357,7 +395,7 @@ def main() -> int:
             print(cm3_base.stdout[-2000:], file=sys.stderr)
             print("ERROR: la línea base de CodeMirror 3.18.1 falló.", file=sys.stderr)
             return 1
-        print("BASELINE PASS: JudgeAuditRegressionTest, JudgeBridgeSecurityTest, JudgeBridgeApiTest, pairing-lock.test.mjs, test_g2.py y codemirror3-contract.spec.mjs")
+        print("BASELINE PASS: JudgeAuditRegressionTest, JudgeBridgeSecurityTest, JudgeBridgeApiTest, JudgeBridgeSessionIsolationTest, pairing-lock.test.mjs, test_g2.py y codemirror3-contract.spec.mjs")
 
         detected = 0
         total = len(BACKEND_MUTANTS) + len(EXTENSION_MUTANTS) + len(CODEMIRROR_MUTANTS) + len(G2_MUTANTS)

@@ -267,42 +267,7 @@ export function JudgeSettings({ workspace, judge, reloadServices, loading }: {
       El modo manual D+ sigue disponible. Consulta la guía de autorización y operación para el procedimiento de levantamiento autorizado.
     </Notice>}
 
-    <h3>Cuenta autodeclarada</h3>
-    <p className="muted">
-      Se usa únicamente como referencia local y para contrastar que el ID de envío consultado coincide con tu perfil.
-      Algora no solicita ni guarda contraseñas ni cookies de ¡Acepta el reto!.
-    </p>
-    {profile.error ? <Notice error>{profile.error} <button className="button compact" type="button" onClick={profile.reload}>Reintentar</button></Notice>
-      : <form className="stack" onSubmit={event => void saveProfile(event)}>
-        <div className="form-grid">
-          <label>ID numérico de usuario
-            <input inputMode="numeric" placeholder="Ejemplo: 12345" maxLength={16}
-              value={accountInput} onChange={event => setAccountInput(event.target.value)}/>
-          </label>
-          <label className="check">
-            <input type="checkbox" checked={serverLookupActive ? lookupInput : false}
-              disabled={!serverLookupActive || busy}
-              onChange={event => setLookupInput(event.target.checked)}/>
-            Permitir consulta WS de solo lectura para mis intentos conciliados
-          </label>
-        </div>
-        <div className="actions wrap">
-          <button className="button" type="submit" disabled={busy || !accountInput.trim()}>Guardar perfil</button>
-          {profileValid && profile.value?.configured && (
-            <button className="button danger" type="button" disabled={busy} onClick={() => void removeProfile()}>
-              <Trash2 size={14} aria-hidden="true"/> Eliminar perfil
-            </button>
-          )}
-        </div>
-        {profileValid && profile.value?.configured && (
-          <p className="muted">
-            Perfil actual: <span className="mono">#{profile.value.accountId}</span> · época {profile.value.epoch}
-            {profile.value.updatedAt ? ` · actualizado ${timestamp(profile.value.updatedAt)}` : ''}.
-          </p>
-        )}
-      </form>}
-
-    <h3>Extensión Algora Judge Bridge (Chrome y Brave)</h3>
+    <h3>Extensión Algora Judge Bridge (Chrome, Chromium y Brave)</h3>
     {bridge.error ? <Notice error>{bridge.error} <button className="button compact" type="button" onClick={bridge.reload}>Reintentar</button></Notice>
       : bridgeValid && bridge.value && <>
         <div className="actions wrap">
@@ -314,6 +279,10 @@ export function JudgeSettings({ workspace, judge, reloadServices, loading }: {
           )}
         </div>
         {bridge.value.enabled ? <>
+          <p className="muted">
+            Para la asistencia al envío (<strong>G2-A</strong>, con <code>lookup=false</code>) <strong>no necesitas introducir un ID numérico</strong> de usuario.
+            Desvincular o sustituir la extensión cancela cualquier intento <em>Bridge</em> pendiente de la sesión anterior.
+          </p>
           <form className="stack" onSubmit={event => void startPairing(event)}>
             <label>ID de la extensión instalada (32 letras a–p)
               <input className="mono" maxLength={32} autoComplete="off" spellCheck={false} translate="no"
@@ -389,9 +358,47 @@ export function JudgeSettings({ workspace, judge, reloadServices, loading }: {
         <li>Abre <code>chrome://extensions</code> (Chrome) o <code>brave://extensions</code> (Brave) y activa el <strong>Modo de desarrollador</strong>.</li>
         <li>Pulsa <strong>Cargar descomprimida</strong> y selecciona la carpeta <code>extension/</code> del repositorio (perfil nativo <code>127.0.0.1:8741</code>; usa <code>manifest.portable.json</code> como <code>manifest.json</code> para la edición portátil en <code>127.0.0.1:18741</code>).</li>
         <li>Copia el ID de 32 letras asignado a <em>Algora Judge Bridge</em> y configúralo en <code>RETOLAB_JUDGE_BRIDGE_EXTENSION_IDS</code> (o <code>--retolab.judge.bridge-extension-ids</code>) cuando el entorno esté autorizado.</li>
-        <li>En esta pantalla, genera un código de emparejamiento (90 s), abre el popup de la extensión, pega el código y confirma el emparejamiento.</li>
+        <li>En esta pantalla, genera un código de emparejamiento (90 s), abre el popup de la extensión, pega el código y confirma el emparejamiento (no hace falta configurar ningún ID numérico para <strong>G2-A</strong>).</li>
         <li>La extensión nunca envía automáticamente ni lee contraseñas o cookies: prepara código y lenguaje en <code>send.php</code> para que revises y pulses Enviar tú mismo.</li>
       </ol>
+    </details>
+
+    <details open={serverLookupActive || (profileValid && !!profile.value?.configured)}>
+      <summary>Cuenta autodeclarada (opcional · solo consulta automática WS / G2-B)</summary>
+      <p className="muted">
+        <strong>No es necesaria</strong> para el flujo manual <strong>D+</strong> ni para la asistencia al envío <strong>G2-A</strong> (<code>lookup=false</code>).
+        No inventes identificadores ni uses valores ficticios o de terceros. Solo se utilizará si en el futuro se acuerda con el operador un mecanismo de acreditación de titularidad (<strong>G2-B</strong> / <code>JudgeOwnership</code>).
+        Algora no solicita ni guarda contraseñas ni cookies de ¡Acepta el reto!.
+      </p>
+      {profile.error ? <Notice error>{profile.error} <button className="button compact" type="button" onClick={profile.reload}>Reintentar</button></Notice>
+        : <form className="stack" onSubmit={event => void saveProfile(event)}>
+          <div className="form-grid">
+            <label>ID numérico de usuario
+              <input inputMode="numeric" placeholder="Ejemplo: 12345" maxLength={16}
+                value={accountInput} onChange={event => setAccountInput(event.target.value)}/>
+            </label>
+            <label className="check">
+              <input type="checkbox" checked={serverLookupActive ? lookupInput : false}
+                disabled={!serverLookupActive || busy}
+                onChange={event => setLookupInput(event.target.checked)}/>
+              Permitir consulta WS de solo lectura para mis intentos conciliados
+            </label>
+          </div>
+          <div className="actions wrap">
+            <button className="button" type="submit" disabled={busy || !accountInput.trim()}>Guardar perfil</button>
+            {profileValid && profile.value?.configured && (
+              <button className="button danger" type="button" disabled={busy} onClick={() => void removeProfile()}>
+                <Trash2 size={14} aria-hidden="true"/> Eliminar perfil
+              </button>
+            )}
+          </div>
+          {profileValid && profile.value?.configured && (
+            <p className="muted">
+              Perfil actual: <span className="mono">#{profile.value.accountId}</span> · época {profile.value.epoch}
+              {profile.value.updatedAt ? ` · actualizado ${timestamp(profile.value.updatedAt)}` : ''}.
+            </p>
+          )}
+        </form>}
     </details>
 
     {notice && <Notice error={notice.error}>{notice.text}</Notice>}

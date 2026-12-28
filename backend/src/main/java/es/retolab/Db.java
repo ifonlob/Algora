@@ -68,6 +68,16 @@ class Db {
         });
     }
 
+    // Serializa el reemplazo o revocación de sesión del puente contra prepare/claim/observed.
+    void withExclusiveWorkspace(UUID generation, Runnable operation) {
+        var fresh = new TransactionTemplate(transactions.getTransactionManager());
+        fresh.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        fresh.executeWithoutResult(status -> {
+            checkWorkspace(generation, true);
+            operation.run();
+        });
+    }
+
     <T> T replace(UUID generation, Supplier<T> operation) {
         return locked(generation, true, operation);
     }

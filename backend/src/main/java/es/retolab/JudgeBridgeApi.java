@@ -120,8 +120,12 @@ class JudgeBridgeApi {
         security.consumeNonce(session, request.nonce());
         security.requireMatchingWorkspace(session);
 
+        java.util.Set<UUID> allowedIntentIds = security.ownedIntentIds(session.pairId());
+        if (allowedIntentIds.isEmpty()) {
+            return ResponseEntity.ok().contentType(MediaType.APPLICATION_JSON).body("null");
+        }
         List<JudgeBridgeIntentPort.PendingIntent> pending =
-                intentPort.findPending(session.workspaceGeneration(), session.judgeEpoch());
+                intentPort.findPending(session.workspaceGeneration(), session.judgeEpoch(), allowedIntentIds);
         if (pending.isEmpty()) {
             return ResponseEntity.ok().contentType(MediaType.APPLICATION_JSON).body("null");
         }
@@ -141,7 +145,8 @@ class JudgeBridgeApi {
         security.requireMatchingWorkspace(session);
 
         Optional<JudgeBridgeIntentPort.PendingIntent> claimed =
-                intentPort.claimOne(session.workspaceGeneration(), session.judgeEpoch(), id, request.version());
+                intentPort.claimOne(session.workspaceGeneration(), session.judgeEpoch(),
+                        session.pairId(), id, request.version());
         if (claimed.isEmpty()) {
             throw new Api(409, "reclamo_rechazado",
                     "El intento ya fue reclamado, caducó o no está disponible.");
@@ -175,7 +180,7 @@ class JudgeBridgeApi {
             throw Api.invalid("El cambio observado no es válido.");
         }
         return intentPort.recordObserved(session.workspaceGeneration(), session.judgeEpoch(),
-                id, request.eventId(), request.version(), request.remoteId(),
+                session.pairId(), id, request.eventId(), request.version(), request.remoteId(),
                 request.change(), request.phase());
     }
 
@@ -185,7 +190,7 @@ class JudgeBridgeApi {
         var session = requireSession(httpRequest);
         security.consumeNonce(session, request.nonce());
         security.requireMatchingWorkspace(session);
-        security.revokeIfCurrent(session.pairId());
+        security.revokeIfCurrentAndIsolate(session.pairId(), session.workspaceGeneration());
         return ResponseEntity.noContent().build();
     }
 

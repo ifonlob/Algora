@@ -151,7 +151,7 @@ class JudgeBridgeApiTest {
         g1FixtureFile = JudgeBridgeSecurityTest.writeSyntheticG1Fixture(
                 g1FixtureDir, clock, Set.of(EXT_A, EXT_B));
         security = new JudgeBridgeSecurity(db, true, Set.of(EXT_A, EXT_B), clock, API_PORT, g1FixtureFile);
-        judge = new JudgeSubmissions(db, practice, learning, List.of(security));
+        judge = new JudgeSubmissions(db, practice, learning, List.of(security), false, null, security);
         backup = new Backup(db, learning, null, List.of(security));
 
         var bridgeFilter = new JudgeBridgeFilter(security, json);
@@ -444,14 +444,13 @@ class JudgeBridgeApiTest {
     void fullBridgeLifecycleWithoutExposingCodeInPendingOrWritingOfficialResult() throws Exception {
         fixture(116);
         UUID gen = generation();
+        String token = pairAndGetToken(EXT_A, ORIGIN_A);
         String source1 = "public class Main { /* SENTINEL_ONE */ }";
         String source2 = "public class Main { /* SENTINEL_TWO */ }";
         var intent1 = judge.prepare(116, gen, new JudgeSubmissions.PrepareRequest(
                 UUID.randomUUID(), null, source1, Language.JAVA, null, "BRIDGE")).intent();
         judge.prepare(116, gen, new JudgeSubmissions.PrepareRequest(
                 UUID.randomUUID(), null, source2, Language.JAVA, null, "BRIDGE"));
-
-        String token = pairAndGetToken(EXT_A, ORIGIN_A);
 
         // Estado UI sin secretos
         mvc.perform(get("/api/v1/judge/bridge/pair")
@@ -743,7 +742,7 @@ class JudgeBridgeApiTest {
     void profileRejectsDisabledLookupAndPairedObservationAloneCannotStartPolling() throws Exception {
         fixture(116);
         UUID gen = generation();
-        var judgeOn = new JudgeSubmissions(db, practice, learning, List.of(security), true, id -> null);
+        var judgeOn = new JudgeSubmissions(db, practice, learning, List.of(security), true, id -> null, security);
         var judgeOff = new JudgeSubmissions(db, practice, learning, List.of(security), false);
 
         var offMvc = MockMvcBuilders.standaloneSetup(new JudgeApi(judgeOff))

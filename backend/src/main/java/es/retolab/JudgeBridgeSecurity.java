@@ -36,7 +36,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 @Service
-class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContributor {
+class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContributor, JudgeBridgeSessionGuard {
     static final Pattern EXTENSION_ID_PATTERN = Pattern.compile("^[a-p]{32}$");
     static final Pattern NONCE_PATTERN = Pattern.compile("^[A-Za-z0-9_-]{8,64}$");
     static final Duration PAIRING_TTL = Duration.ofSeconds(90);
@@ -121,6 +121,7 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
         final Instant expiresAt;
         final RateBucket pairBucket;
         final Set<String> usedNonces = new HashSet<>();
+        final Set<UUID> ownedIntentIds = new HashSet<>();
         Instant lastUsedAt;
 
         BridgeSession(UUID pairId, byte[] tokenHash, UUID instanceId, int port,
@@ -555,13 +556,21 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
                 challenge.workspaceGeneration(), challenge.extensionId(), challenge.judgeEpoch(),
                 createdAt, expiresAt, new RateBucket(PAIR_LIMIT_PER_MIN, RATE_WINDOW, clock));
 
-        db.withCommittedWorkspace(challenge.workspaceGeneration(), () -> {
+        db.withExclusiveWorkspace(challenge.workspaceGeneration(), () -> {
             long currentEpoch = currentEpoch();
             if (currentEpoch != challenge.judgeEpoch()) {
                 throw new Api(409, "perfil_cambiado",
                         "El perfil de Acepta el Reto cambió durante el emparejamiento. Vuelve a emparejar.");
             }
             requireEnabled();
+            synchronized (stateLock) {
+                if (revocationEpoch != observedRevocation) {
+                    throw new Api(409, "espacio_cambiado",
+                            "El espacio de trabajo cambió durante el emparejamiento. Vuelve a emparejar.");
+                }
+            }
+            // Aislar cualquier intento BRIDGE no terminal de sesiones previas en la misma transacción FOR UPDATE.
+            isolateSessionBridgeIntentsInTx(challenge.workspaceGeneration());
             synchronized (stateLock) {
                 if (revocationEpoch != observedRevocation) {
                     throw new Api(409, "espacio_cambiado",
@@ -706,14 +715,50 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
     }
 
     void revoke(UUID workspaceGeneration) {
-        db.write(workspaceGeneration, () -> {
-            synchronized (stateLock) {
-                revocationEpoch++;
-                pendingPairing = null;
-                revokeSessionLocked();
+        try {
+            db.replace(workspaceGeneration, () -> {
+                synchronized (stateLock) {
+                    revocationEpoch++;
+                    pendingPairing = null;
+                    revokeSessionLocked();
+                }
+                isolateSessionBridgeIntentsInTx(workspaceGeneration);
+                return null;
+            });
+        } catch (RuntimeException ex) {
+            if (!(ex instanceof Api)) {
+                synchronized (stateLock) {
+                    revocationEpoch++;
+                    pendingPairing = null;
+                    revokeSessionLocked();
+                }
             }
-            return null;
-        });
+            throw ex;
+        }
+    }
+
+    void revokeIfCurrentAndIsolate(UUID pairId, UUID workspaceGeneration) {
+        try {
+            db.replace(workspaceGeneration, () -> {
+                boolean revoked;
+                synchronized (stateLock) {
+                    revoked = activeSession != null && activeSession.pairId.equals(pairId);
+                    if (revoked) {
+                        revocationEpoch++;
+                        revokeSessionLocked();
+                    }
+                }
+                if (revoked) {
+                    isolateSessionBridgeIntentsInTx(workspaceGeneration);
+                }
+                return null;
+            });
+        } catch (RuntimeException ex) {
+            if (!(ex instanceof Api)) {
+                revokeIfCurrent(pairId);
+            }
+            throw ex;
+        }
     }
 
     void revokeIfCurrent(UUID pairId) {
@@ -723,6 +768,127 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
                 revokeSessionLocked();
             }
         }
+    }
+
+    @Override
+    public java.util.Optional<UUID> activePairId(UUID workspaceGeneration) {
+        if (!isEnabled() || workspaceGeneration == null) {
+            return java.util.Optional.empty();
+        }
+        Instant now = clock.instant();
+        synchronized (stateLock) {
+            if (activeSession == null) {
+                return java.util.Optional.empty();
+            }
+            if (activeSession.isExpired(now)) {
+                revokeSessionLocked();
+                return java.util.Optional.empty();
+            }
+            if (!Objects.equals(activeSession.workspaceGeneration, workspaceGeneration)) {
+                return java.util.Optional.empty();
+            }
+            return java.util.Optional.of(activeSession.pairId);
+        }
+    }
+
+    @Override
+    public boolean bindPreparedIntent(UUID pairId, UUID intentId) {
+        if (!isEnabled() || pairId == null || intentId == null) {
+            return false;
+        }
+        Instant now = clock.instant();
+        synchronized (stateLock) {
+            if (activeSession == null || !activeSession.pairId.equals(pairId)) {
+                return false;
+            }
+            if (activeSession.isExpired(now)) {
+                revokeSessionLocked();
+                return false;
+            }
+            activeSession.ownedIntentIds.add(intentId);
+            return true;
+        }
+    }
+
+    @Override
+    public boolean isSessionActive(UUID pairId, UUID workspaceGeneration) {
+        if (!isEnabled() || pairId == null || workspaceGeneration == null) {
+            return false;
+        }
+        Instant now = clock.instant();
+        synchronized (stateLock) {
+            if (activeSession == null || !activeSession.pairId.equals(pairId)) {
+                return false;
+            }
+            if (activeSession.isExpired(now)) {
+                revokeSessionLocked();
+                return false;
+            }
+            return Objects.equals(activeSession.workspaceGeneration, workspaceGeneration);
+        }
+    }
+
+    @Override
+    public boolean isIntentOwnedBySession(UUID pairId, UUID intentId) {
+        if (!isEnabled() || pairId == null || intentId == null) {
+            return false;
+        }
+        Instant now = clock.instant();
+        synchronized (stateLock) {
+            if (activeSession == null || !activeSession.pairId.equals(pairId)) {
+                return false;
+            }
+            if (activeSession.isExpired(now)) {
+                revokeSessionLocked();
+                return false;
+            }
+            return activeSession.ownedIntentIds.contains(intentId);
+        }
+    }
+
+    @Override
+    public Set<UUID> ownedIntentIds(UUID pairId) {
+        if (!isEnabled() || pairId == null) {
+            return Set.of();
+        }
+        Instant now = clock.instant();
+        synchronized (stateLock) {
+            if (activeSession == null || !activeSession.pairId.equals(pairId)) {
+                return Set.of();
+            }
+            if (activeSession.isExpired(now)) {
+                revokeSessionLocked();
+                return Set.of();
+            }
+            return Set.copyOf(activeSession.ownedIntentIds);
+        }
+    }
+
+    private void isolateSessionBridgeIntentsInTx(UUID generation) {
+        // Debe invocarse siempre dentro de workspace FOR UPDATE y fuera de stateLock.
+        db.sql.update("""
+                UPDATE judge_intent
+                SET state = 'CANCELED',
+                    close_reason = 'bridge_session_ended',
+                    lease_owner = NULL,
+                    lease_until = NULL,
+                    next_poll_at = NULL,
+                    version = version + 1,
+                    updated_at = statement_timestamp()
+                WHERE generation = ? AND channel = 'BRIDGE' AND state = 'PREPARED'
+                """, generation);
+        db.sql.update("""
+                UPDATE judge_intent
+                SET state = 'RECONCILE',
+                    remote_error_code = 'bridge_session_ended',
+                    remote_error_message = 'La sesión del puente finalizó antes de observar el envío; concilia o confirma manualmente si llegaste a enviarlo.',
+                    lease_owner = NULL,
+                    lease_until = NULL,
+                    next_poll_at = NULL,
+                    version = version + 1,
+                    updated_at = statement_timestamp()
+                WHERE generation = ? AND channel = 'BRIDGE' AND state = 'CLAIMED'
+                """, generation);
     }
 
     @Override
@@ -743,6 +909,7 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
     private void revokeSessionLocked() {
         if (activeSession != null) {
             activeSession.usedNonces.clear();
+            activeSession.ownedIntentIds.clear();
             activeSession = null;
         }
     }

@@ -108,36 +108,46 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
     private final List<WorkspaceResetHook> resetHooks;
     private final boolean serverLookupEnabled;
     private final JudgeOwnership ownership;
+    private final JudgeBridgeSessionGuard bridgeSessionGuard;
 
     JudgeSubmissions(Db db, Practice practice, Learning learning) {
-        this(db, practice, learning, List.of(), false);
+        this(db, practice, learning, List.of(), false, null, null);
     }
 
     JudgeSubmissions(Db db, Practice practice, Learning learning, List<WorkspaceResetHook> resetHooks) {
-        this(db, practice, learning, resetHooks, false);
+        this(db, practice, learning, resetHooks, false, null, null);
     }
 
     JudgeSubmissions(Db db, Practice practice, Learning learning, List<WorkspaceResetHook> resetHooks,
                      boolean serverLookupEnabled) {
-        this(db, practice, learning, resetHooks, serverLookupEnabled, null);
+        this(db, practice, learning, resetHooks, serverLookupEnabled, null, null);
     }
 
     JudgeSubmissions(Db db, Practice practice, Learning learning, List<WorkspaceResetHook> resetHooks,
                      boolean serverLookupEnabled, JudgeOwnership ownership) {
+        this(db, practice, learning, resetHooks, serverLookupEnabled, ownership, null);
+    }
+
+    JudgeSubmissions(Db db, Practice practice, Learning learning, List<WorkspaceResetHook> resetHooks,
+                     boolean serverLookupEnabled, JudgeOwnership ownership,
+                     JudgeBridgeSessionGuard bridgeSessionGuard) {
         this.db = db;
         this.practice = practice;
         this.learning = learning;
         this.resetHooks = resetHooks == null ? List.of() : List.copyOf(resetHooks);
         this.serverLookupEnabled = serverLookupEnabled;
         this.ownership = ownership;
+        this.bridgeSessionGuard = bridgeSessionGuard;
     }
 
     @Autowired
     JudgeSubmissions(Db db, Practice practice, Learning learning, ObjectProvider<WorkspaceResetHook> resetHooks,
                      @Value("${retolab.judge.lookup-enabled:false}") boolean serverLookupEnabled,
-                     ObjectProvider<JudgeOwnership> ownership) {
+                     ObjectProvider<JudgeOwnership> ownership,
+                     JudgeBridgeSessionGuard bridgeSessionGuard) {
         this(db, practice, learning, resetHooks == null ? List.of() : resetHooks.orderedStream().toList(),
-                serverLookupEnabled, ownership.getIfAvailable());
+                serverLookupEnabled, ownership.getIfAvailable(),
+                Objects.requireNonNull(bridgeSessionGuard, "bridgeSessionGuard"));
     }
 
     Profile profile() {
@@ -222,6 +232,13 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
                 return replayPrepared(existing.intent(), problemId, request, channel);
             }
 
+            UUID activePairId = null;
+            if ("BRIDGE".equals(channel) && bridgeSessionGuard != null) {
+                activePairId = bridgeSessionGuard.activePairId(effectiveGeneration)
+                        .orElseThrow(() -> new Api(409, "puente_no_emparejado",
+                                "Empareja la extensión Algora Judge Bridge en Ajustes antes de preparar un envío asistido."));
+            }
+
             UUID revisionId;
             Language language;
             byte[] codeBytes;
@@ -257,6 +274,10 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
                     sha256, codeBytes.length, request.sessionId(), request.clientOperationId(),
                     channel, expectedAccount);
             if (inserted != null) {
+                if (activePairId != null && !bridgeSessionGuard.bindPreparedIntent(activePairId, inserted.id())) {
+                    throw new Api(409, "puente_no_emparejado",
+                            "La sesión del puente cambió durante la preparación. Vuelve a emparejar.");
+                }
                 return new PrepareResult(inserted, true);
             }
             StoredIntent raced = findByOperation(effectiveGeneration, request.clientOperationId());
@@ -835,8 +856,7 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
 
     // ---- JudgeBridgeIntentPort ----
 
-    @Override
-    public List<PendingIntent> findPending(UUID generation, long expectedEpoch) {
+    private List<PendingIntent> findPendingRows(UUID generation, long expectedEpoch) {
         if (!Objects.equals(generation, currentGeneration()) || currentEpoch() != expectedEpoch) {
             return List.of();
         }
@@ -850,9 +870,49 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
                 """, this::pendingRow, generation);
     }
 
+    private void requireNoProductionSessionGuard() {
+        if (bridgeSessionGuard != null) {
+            throw new IllegalStateException("Operación del puente sin ámbito de sesión no permitida en producción.");
+        }
+    }
+
+    @Override
+    public List<PendingIntent> findPending(UUID generation, long expectedEpoch) {
+        requireNoProductionSessionGuard();
+        return findPendingRows(generation, expectedEpoch);
+    }
+
+    @Override
+    public List<PendingIntent> findPending(UUID generation, long expectedEpoch, Set<UUID> allowedIntentIds) {
+        if (bridgeSessionGuard != null) {
+            if (allowedIntentIds == null || allowedIntentIds.isEmpty()) {
+                return List.of();
+            }
+            return findPendingRows(generation, expectedEpoch).stream()
+                    .filter(item -> allowedIntentIds.contains(item.id()))
+                    .toList();
+        }
+        return findPendingRows(generation, expectedEpoch);
+    }
+
     @Override
     public Optional<PendingIntent> claimOne(UUID generation, long expectedEpoch, UUID intentId, long expectedVersion) {
+        requireNoProductionSessionGuard();
+        return claimOne(generation, expectedEpoch, null, intentId, expectedVersion);
+    }
+
+    @Override
+    public Optional<PendingIntent> claimOne(UUID generation, long expectedEpoch, UUID pairId,
+                                            UUID intentId, long expectedVersion) {
         return db.write(generation, () -> {
+            if (bridgeSessionGuard != null) {
+                if (pairId == null || !bridgeSessionGuard.isSessionActive(pairId, generation)) {
+                    throw new Api(401, "no_autorizado", "La sesión del puente ya no está activa.");
+                }
+                if (!bridgeSessionGuard.isIntentOwnedBySession(pairId, intentId)) {
+                    return Optional.empty();
+                }
+            }
             if (currentEpoch() != expectedEpoch) return Optional.empty();
             PendingIntent claimed = db.one("""
                     UPDATE judge_intent
@@ -863,6 +923,10 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
                     RETURNING id, generation, problem_id, revision_id, language, code_sha256, code_bytes,
                         channel, expected_account, state, version, prepared_at, expires_at
                     """, this::pendingRow, intentId, generation, expectedVersion);
+            if (claimed != null && bridgeSessionGuard != null
+                    && !bridgeSessionGuard.isSessionActive(pairId, generation)) {
+                throw new Api(401, "no_autorizado", "La sesión del puente ya no está activa.");
+            }
             return Optional.ofNullable(claimed);
         });
     }
@@ -870,6 +934,15 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
     @Override
     public ObservedOutcome recordObserved(UUID generation, long expectedEpoch, UUID intentId, String eventId,
                                           long expectedVersion, String remoteId, String change, String phase) {
+        requireNoProductionSessionGuard();
+        return recordObserved(generation, expectedEpoch, null, intentId, eventId, expectedVersion,
+                remoteId, change, phase);
+    }
+
+    @Override
+    public ObservedOutcome recordObserved(UUID generation, long expectedEpoch, UUID pairId, UUID intentId,
+                                          String eventId, long expectedVersion, String remoteId,
+                                          String change, String phase) {
         if (eventId == null || eventId.isBlank() || eventId.length() > 80) {
             throw Api.invalid("El identificador de evento no es válido.");
         }
@@ -883,6 +956,15 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
         final String finalPhase = canonicalPhase;
 
         return db.write(generation, () -> {
+            if (bridgeSessionGuard != null) {
+                if (pairId == null || !bridgeSessionGuard.isSessionActive(pairId, generation)) {
+                    throw new Api(401, "no_autorizado", "La sesión del puente ya no está activa.");
+                }
+                if (!bridgeSessionGuard.isIntentOwnedBySession(pairId, intentId)) {
+                    throw new Api(409, "reclamo_rechazado",
+                            "El intento pertenece a otra sesión del puente.");
+                }
+            }
             lockAdmissionParents();
             if (currentEpoch() != expectedEpoch) {
                 throw Api.conflict("La época del perfil de Acepta el Reto cambió.");
@@ -986,6 +1068,9 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
                     canonicalRemoteId, canonicalRemoteId,
                     startPolling, startPolling, startPolling,
                     intentId);
+            if (bridgeSessionGuard != null && !bridgeSessionGuard.isSessionActive(pairId, generation)) {
+                throw new Api(401, "no_autorizado", "La sesión del puente ya no está activa.");
+            }
             return new ObservedOutcome(true, false, updated.state(), updated.version(),
                     updated.observedRemoteId(), updated.observedChange(), updated.observedPhase());
         });

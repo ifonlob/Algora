@@ -80,12 +80,12 @@ export RETOLAB_JUDGE_BRIDGE_EXTENSION_IDS="abcdefghijklmnopabcdefghijklmnop"
 ## 5. Emparejamiento inicial (código de un solo uso, 90 s)
 
 1. Abre Algora en `http://127.0.0.1:5173` y ve a **Ajustes → Juez oficial (¡Acepta el reto!)**.
-2. Introduce tu **ID numérico de usuario** (solo dígitos, sin ceros iniciales) y guarda el perfil.
-3. En la sección **Extensión Algora Judge Bridge**, verifica o pega el ID de 32 letras de la extensión y pulsa **Generar código de emparejamiento**.
-4. Antes de que caduque (**90 segundos**, un solo uso), haz clic en el icono de **Algora Judge Bridge** en la barra del navegador.
-5. Pega el código en el popup y pulsa **Vincular**. Cuando aparezca **Vinculada**, vuelve a Ajustes.
+2. En la sección **Extensión Algora Judge Bridge**, verifica o pega el ID de 32 letras de la extensión y pulsa **Generar código de emparejamiento**. **No necesitas introducir ningún ID numérico de usuario** para operar en modo asistencia **G2-A** (`lookup=false`).
+3. Antes de que caduque (**90 segundos**, un solo uso), haz clic en el icono de **Algora Judge Bridge** en la barra del navegador.
+4. Pega el código en el popup y pulsa **Vincular**. Cuando aparezca **Vinculada**, vuelve a Ajustes.
    Sin recargar, comprueba **Emparejada**, la desaparición del código y el botón **Desvincular extensión**.
-6. La sesión se guarda **exclusivamente en memoria de sesión (`chrome.storage.session`)** con `TRUSTED_CONTEXTS`: caduca tras **10 min** de inactividad o **30 min** absolutos, y se borra al cerrar el navegador.
+5. La sesión se guarda **exclusivamente en memoria de sesión (`chrome.storage.session`)** con `TRUSTED_CONTEXTS`: caduca tras **10 min** de inactividad o **30 min** absolutos, y se borra al cerrar el navegador.
+6. *Opcional (solo G2-B / `lookup=true`):* el bloque **Cuenta autodeclarada** queda plegado porque la consulta automática WS permanece deshabilitada hasta acordar `JudgeOwnership` con el operador. No introduzcas identificadores ficticios ni de terceros.
 
 ---
 
@@ -115,7 +115,8 @@ Al enviar un formulario HTML `<textarea>` con `application/x-www-form-urlencoded
 | **`401` (no autorizado)** | En rutas de sesión: sesión MV3 caducada, desvinculada o reinicio del backend. En `/pair/complete`: el código no fue aceptado (inválido, ya consumido o caducado; el backend devuelve `401` genérico y no diagnostica «caducado» por sí solo). La extensión **conserva** la sesión previa si existía. | Vuelve a generar un código de emparejamiento en **Ajustes → Juez oficial**. |
 | **`403` (prohibido)** | En el puente: `Origin` o `X-RetoLab-Bridge` inválido, puente apagado o ID no permitido. En WS (`judge_poll_scope`): parada **permanente** por HTTP `403` del operador | Verifica el ID de 32 letras y flags. Si es un `403` de WS, **no** lo levantes sin autorización; usa **D+**. |
 | **`409 espacio_cambiado` / `perfil_cambiado` / `nonce_repetido`** | Cambió el espacio de trabajo o el perfil numérico, o se repitió un nonce | La extensión borra la sesión automáticamente. Empareja de nuevo desde Ajustes. |
-| **`409 reclamo_rechazado` / `integridad_codigo`** | El intento ya fue reclamado/no es reclamable o falló la comprobación del código | El emparejamiento **se conserva**. Prepara un intento nuevo o usa **D+**. |
+| **`409 reclamo_rechazado` / `integridad_codigo`** | El intento ya fue reclamado, pertenece a otra sesión del puente o falló la comprobación del código | El emparejamiento **se conserva**. Prepara un intento nuevo o usa **D+**. |
+| **`409 puente_no_emparejado`** | Intentaste preparar un envío `BRIDGE` sin una sesión activa de la extensión | Empareja la extensión en **Ajustes → Juez oficial** (sin necesidad de ID numérico en G2-A) o usa **D+**. |
 | **`429` / `UNLINK_UNCONFIRMED`** | Demasiadas peticiones locales o `Retry-After` remoto activo; en **desvinculación**, si el servidor responde `429`, `409 reclamo_rechazado`, `5xx`, timeout o error de red, la extensión **borra igualmente la sesión local** en memoria, **no** reintenta automáticamente y muestra `UNLINK_UNCONFIRMED`. | Verifica y revoca manualmente la sesión en **Ajustes → Juez oficial**. Si es un `429` de WS con plazo, espera a `blockedUntil`; si es indefinido, revisa [`juez-oficial-autorizacion-y-operacion.md`](juez-oficial-autorizacion-y-operacion.md). |
 | **Aviso `CHANGED`** | El contenido del formulario cambió entre el autorrelleno y el evento `submit` | Comprueba manualmente qué código recibió Acepta el Reto antes de confirmar la revisión en Algora. |
 | **Error de compilación (`CE`)** | La extensión **no** raspa el mensaje privado de compilación | Pulsa el enlace **Ver envío oficial** (`submission.php?id=<n>`) para consultarlo directamente en Acepta el Reto. |
@@ -126,7 +127,7 @@ Al enviar un formulario HTML `<textarea>` con `application/x-www-form-urlencoded
 
 ## 8. Desvincular la extensión y volver al flujo manual `D+`
 
-1. En **Ajustes → Juez oficial**, pulsa **Desvincular extensión** (o usa el botón de desvinculación en el popup). Solo una respuesta **`204 No Content`** confirma la revocación en el servidor (`serverRevoked: true`); si se obtiene `429`, error de red o fallo de servidor, el popup borra la sesión local (`localCleared: true`) pero muestra **`UNLINK_UNCONFIRMED`** para que verifiques y revoques en **Ajustes → Juez oficial** sin reintentos automáticos.
+1. En **Ajustes → Juez oficial**, pulsa **Desvincular extensión** (o usa el botón de desvinculación en el popup). Al desvincular, revocar o sustituir un emparejamiento, Algora aísla inmediatamente los intentos `BRIDGE` no terminales de la sesión anterior (`PREPARED` → `CANCELED`, `CLAIMED` → `RECONCILE`) sin tocar registros históricos (`CANDIDATE`, `OBSERVED`, `DECLARED`, `judge_link`, `official_result`) ni intentos `D+`. Solo una respuesta **`204 No Content`** confirma la revocación en el servidor (`serverRevoked: true`); si se obtiene `429`, error de red o fallo de servidor, el popup borra la sesión local (`localCleared: true`) pero muestra **`UNLINK_UNCONFIRMED`** para que verifiques y revoques en **Ajustes → Juez oficial** sin reintentos automáticos.
 2. Opcionalmente, desactiva o elimina la extensión en `chrome://extensions` o `brave://extensions`.
 3. Opcionalmente, pulsa **Eliminar perfil** en Ajustes.
 4. Todo tu historial confirmado (`official_result`, `judge_link`, sesiones y aprendizaje) permanece intacto y **D+** sigue disponible siempre.

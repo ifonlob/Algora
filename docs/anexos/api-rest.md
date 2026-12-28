@@ -40,7 +40,7 @@ Los errores incluyen `code`, `detail` y `diagnosticId`. `409` indica desactualiz
 | `/learning/fsrs/shadow[?problemId=…]` | GET | Prototipo FSRS-7 en sombra (R-605, `calibrado: false`) |
 | `/learning/hybrid/shadow` | GET | Híbrido en sombra (R-609, `calibrated: false`) |
 | `/learning/experiment/…` | GET / PUT | Captura y evaluación de decisiones adaptativas (R-610/611) |
-| `/judge/profile` | GET / PUT / DELETE | Perfil numérico declarado de ¡Acepta el reto! (GET siempre `200` JSON; activar `lookupEnabled` exige flag de servidor y fuente de titularidad) |
+| `/judge/profile` | GET / PUT / DELETE | Perfil numérico autodeclarado **opcional** de ¡Acepta el reto! (no requerido para G2-A con `lookup=false`; GET siempre `200` JSON; activar `lookupEnabled` exige flag de servidor y fuente de titularidad) |
 | `/judge/bridge/pair` | GET / POST / DELETE | Estado, emisión de código efímero (90 s) y revocación del puente MV3 (superficie UI) |
 | `/judge-bridge/pair/complete`, `/pending`, `/unlink`, `/intents/{id}/claim`, `/intents/{id}/observed` | POST | Frontera separada del puente MV3 (`Origin: chrome-extension://<id>`, `Host: 127.0.0.1:<puerto>`, `X-RetoLab-Bridge: 1`, `Sec-Fetch-*`, bearer en RAM y `nonce` único; rechaza `Cookie`, `Transfer-Encoding` y `Content-Encoding`; `/unlink` devuelve `204`) |
 | `/problems/{id}/judge-submissions` | GET / POST | Historial y preparación idempotente de intentos (`D+` / `BRIDGE`) |
@@ -54,8 +54,8 @@ Los errores incluyen `code`, `detail` y `diagnosticId`. `409` indica desactualiz
 
 `GET /api/v1/judge/profile` devuelve siempre **`200 OK`** con cuerpo JSON (nunca cuerpo vacío):
 
-- Sin perfil configurado (0 filas en `judge_profile`): `{ "configured": false, "judge": "ACEPTA_EL_RETO", "accountId": null, "epoch": 0, "lookupEnabled": false, "updatedAt": null }`.
-- Con perfil configurado: `{ "configured": true, "judge": "ACEPTA_EL_RETO", "accountId": "<decimal>", "epoch": <n>, "lookupEnabled": <boolean>, "updatedAt": "<iso-8601>" }`.
+- Sin perfil configurado (0 filas en `judge_profile`): `{ "configured": false, "judge": "ACEPTA_EL_RETO", "accountId": null, "epoch": 0, "lookupEnabled": false, "updatedAt": null }`. Este es el estado habitual y plenamente soportado en **G2-A (`lookup=false`)**: no se exige ni se inventa un ID numérico, `judge_intent.expected_account` y `judge_link.account_id` quedan en `NULL` y no se atribuye titularidad verificada.
+- Con perfil configurado (exclusivo de **G2-B / `lookup=true`**): `{ "configured": true, "judge": "ACEPTA_EL_RETO", "accountId": "<decimal>", "epoch": <n>, "lookupEnabled": <boolean>, "updatedAt": "<iso-8601>" }`.
 
 `PUT /api/v1/judge/profile` actualiza la cuenta numérica canónica (`^[1-9][0-9]{0,15}$`), incrementa `epoch`, cancela intentos no terminales y devuelve el mismo DTO con `configured: true`. `lookupEnabled=true` requiere tanto `retolab.judge.lookup-enabled=true` como una fuente local independiente de titularidad. En su ausencia responde `403 consulta_desactivada` y `/services` indica `judge.lookup=false`, aunque se conserve una preferencia anterior en el perfil. `DELETE /api/v1/judge/profile` responde `204 No Content`.
 
@@ -69,7 +69,9 @@ nueva emisión. Al recuperar el foco, Ajustes compara las referencias para retir
 revocados o sustituidos. Sin estas referencias en servidores anteriores, solo infiere un primer
 vínculo al pasar de no emparejada a emparejada con la extensión solicitada.
 
-`GET /api/v1/services` expone `judge.pollScope` (solo lectura: `stopped`, `httpStatus`, `blockedUntil`, `reason`) reflejando `judge_poll_scope` sin añadir ninguna ruta HTTP para limpiar una parada `403`. `POST /api/v1/judge-bridge/unlink` (con `nonce` de un uso) revoca exclusivamente la sesión activa del puente y responde `204 No Content`.
+`POST /api/v1/problems/{id}/judge-submissions` con `channel="BRIDGE"` requiere una sesión del puente activa (`pairId`) y asocia el intento recién creado a dicha sesión (si no hay sesión activa responde `409 puente_no_emparejado` sin crear fila ni revisión huérfana). El canal manual `D_PLUS` funciona siempre sin sesión ni perfil. `POST /api/v1/judge-bridge/pending`, `/claim` y `/observed` están estrictamente acotados a los intentos creados bajo el `pairId` de la sesión autenticada (`null` o `409 reclamo_rechazado` para intentos de sesiones previas).
+
+`GET /api/v1/services` expone `judge.pollScope` (solo lectura: `stopped`, `httpStatus`, `blockedUntil`, `reason`) reflejando `judge_poll_scope` sin añadir ninguna ruta HTTP para limpiar una parada `403`. `POST /api/v1/judge-bridge/unlink` (con `nonce` de un uso), `DELETE /api/v1/judge/bridge/pair` y la sustitución de sesión mediante `POST /api/v1/judge-bridge/pair/complete` revocan la sesión previa y, bajo bloqueo exclusivo `workspace FOR UPDATE`, aíslan en la misma transacción sus intentos `BRIDGE` no terminales (`PREPARED` → `CANCELED`, `CLAIMED` → `RECONCILE` con motivo `bridge_session_ended`), preservando intactos los intentos `D_PLUS` y los registros históricos (`CANDIDATE`, `OBSERVED`, `DECLARED`, `judge_link`, `official_result`). `/unlink` responde `204 No Content`.
 
 G0 ratificada el 26-12-2026. Por defecto `retolab.judge.lookup-enabled=false` y `retolab.judge.bridge-enabled=false`. Ensayo aislado G2 tras acreditar G1, producción tras G1–G3. `D+` manual permanece siempre disponible en `/api/v1/services` (`judge.manual=true`). La tabla operativa `judge_poll_scope` conserva las paradas `403`/`429` entre reinicios y no se exporta en copias ni se borra con `BORRAR`/restauración.
 

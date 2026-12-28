@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Ejecuta la suite permanente de 8 mutantes sobre una copia limpia de git archive HEAD.
+"""Ejecuta la suite permanente de mutantes (M1-M11) sobre una copia limpia de git archive HEAD.
 
 No modifica el árbol de trabajo ni el repositorio. Comprueba primero que la línea base
 pasa sin fallos y después que cada mutante es detectado por su prueba objetivo.
@@ -108,6 +108,17 @@ EXTENSION_MUTANTS = [
     }""",
         ["node", "--test", "extension/tests/pairing-lock.test.mjs"],
     ),
+    (
+        "M11-sw-late-deliver-intent",
+        "extension/src/service_worker.js",
+        """    if (current.bearerToken !== pairing.bearerToken || current.pairEpoch !== pairing.pairEpoch) {
+      return { ok: false, error: 'PAIR_EPOCH_MISMATCH' };
+    }""",
+        """    if (false) {
+      return { ok: false, error: 'PAIR_EPOCH_MISMATCH' };
+    }""",
+        ["node", "--test", "extension/tests/pairing-lock.test.mjs"],
+    ),
 ]
 
 
@@ -151,7 +162,7 @@ def run_maven_test(backend_dir: Path, target: str, env: dict[str, str]) -> list[
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Verifica 8 mutantes sobre git archive HEAD.")
+    parser = argparse.ArgumentParser(description="Verifica la suite permanente de mutantes sobre git archive HEAD.")
     parser.add_argument("--ref", default="HEAD", help="Referencia Git a archivar (por defecto: HEAD)")
     args = parser.parse_args()
 

@@ -283,6 +283,66 @@ class JudgeWsClientTest {
     }
 
     @Test
+    void retryAfterStrictlyFollowsRfc9110AndFailsConservative() {
+        var fixedNow = java.time.Instant.parse("2030-06-15T12:00:00Z");
+        var fixedClock = java.time.Clock.fixed(fixedNow, ZoneOffset.UTC);
+
+        // Casos válidos
+        assertThat(JudgeWsClient.parseRetryAfter(
+                java.net.http.HttpHeaders.of(Map.of("Retry-After", List.of("60")), (k, v) -> true), fixedClock))
+                .isEqualTo(Duration.ofSeconds(60));
+        assertThat(JudgeWsClient.parseRetryAfter(
+                java.net.http.HttpHeaders.of(Map.of("Retry-After", List.of("86400")), (k, v) -> true), fixedClock))
+                .isEqualTo(Duration.ofSeconds(86400));
+        assertThat(JudgeWsClient.parseRetryAfter(
+                java.net.http.HttpHeaders.of(
+                        Map.of("Retry-After", List.of("Sat, 15 Jun 2030 12:05:00 GMT")), (k, v) -> true), fixedClock))
+                .isEqualTo(Duration.ofMinutes(5));
+
+        // Casos inválidos, ambiguos, múltiples, con signo, cero o fuera de rango -> null (parada hasta revisión)
+        List<List<String>> invalidCases = List.of(
+                List.of(""),
+                List.of("   "),
+                List.of("0"),
+                List.of("+60"),
+                List.of("-60"),
+                List.of("86401"),
+                List.of("99999999999999999999999"),
+                List.of("60s"),
+                List.of("60, 3600"),
+                List.of("٦٠"),
+                List.of("60", "3600"),
+                List.of("60", "60"),
+                List.of("60", ""),
+                List.of("Sat, 15 Jun 2030 12:00:00 GMT"),
+                List.of("Sat, 15 Jun 2030 11:59:59 GMT"),
+                List.of("Mon, 17 Jun 2030 12:00:00 GMT"),
+                List.of("Sat, 15 Jun 2030 12:05:00 +0000"),
+                List.of("Sun, 31 Feb 2030 12:05:00 GMT"),
+                List.of("Sat, 15 Jun 2030 12:05:00 GMT, Sat, 15 Jun 2030 12:10:00 GMT"));
+        for (var values : invalidCases) {
+            var headers = java.net.http.HttpHeaders.of(Map.of("Retry-After", values), (k, v) -> true);
+            assertThat(JudgeWsClient.parseRetryAfter(headers, fixedClock))
+                    .as("Retry-After=%s", values)
+                    .isNull();
+        }
+        assertThat(JudgeWsClient.parseRetryAfter(
+                java.net.http.HttpHeaders.of(Map.of(), (k, v) -> true), fixedClock))
+                .isNull();
+
+        // Extremo a extremo con servidor HTTP simulado: +60 y múltiples cabeceras => HttpStop(429, null)
+        server.onRequest(req -> SimulatedJudgeServer.MockResponse.status(429,
+                Map.of("Retry-After", List.of("+60"))));
+        assertThat(client.fetch("123"))
+                .isEqualTo(new JudgeWsClient.FetchResult.HttpStop(429, null));
+
+        server.onRequest(req -> SimulatedJudgeServer.MockResponse.status(429,
+                Map.of("Retry-After", List.of("60", "3600"))));
+        assertThat(client.fetch("123"))
+                .isEqualTo(new JudgeWsClient.FetchResult.HttpStop(429, null));
+    }
+
+    @Test
     void rejectsOversizedRawBodyAndCompressionBombsAndDisallowedEncodings() {
         byte[] raw65537 = new byte[65537];
         java.util.Arrays.fill(raw65537, (byte) ' ');

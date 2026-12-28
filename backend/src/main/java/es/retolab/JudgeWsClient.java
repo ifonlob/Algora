@@ -13,19 +13,23 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.net.http.HttpTimeoutException;
 import java.nio.ByteBuffer;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Flow;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.regex.Pattern;
 import java.util.zip.GZIPInputStream;
 import java.util.zip.InflaterInputStream;
 
@@ -39,6 +43,13 @@ final class JudgeWsClient {
     private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(4);
     private static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(10);
     private static final Duration MAX_RETRY_AFTER = Duration.ofHours(24);
+    private static final Pattern ASCII_DIGITS = Pattern.compile("^[0-9]+$");
+    private static final Pattern IMF_FIXDATE = Pattern.compile(
+            "^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), [0-9]{2} "
+                    + "(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) "
+                    + "[0-9]{4} [0-9]{2}:[0-9]{2}:[0-9]{2} GMT$");
+    private static final DateTimeFormatter IMF_FIXDATE_FORMATTER =
+            DateTimeFormatter.RFC_1123_DATE_TIME.withLocale(Locale.US).withZone(ZoneOffset.UTC);
 
     sealed interface FetchResult {
         record Success(JudgeVerdictMapper.ParsedSubmission submission) implements FetchResult {}
@@ -51,13 +62,18 @@ final class JudgeWsClient {
     private final URI baseUri;
     private final ObjectMapper json;
     private final boolean allowLoopbackForTests;
+    private final Clock clock;
     private final HttpClient client;
 
     JudgeWsClient(ObjectMapper json) {
-        this(PROD_ORIGIN, json, false);
+        this(PROD_ORIGIN, json, false, Clock.systemUTC());
     }
 
     JudgeWsClient(URI baseUri, ObjectMapper json, boolean allowLoopbackForTests) {
+        this(baseUri, json, allowLoopbackForTests, Clock.systemUTC());
+    }
+
+    JudgeWsClient(URI baseUri, ObjectMapper json, boolean allowLoopbackForTests, Clock clock) {
         if (baseUri == null || json == null) {
             throw new IllegalArgumentException("Se requiere origen y ObjectMapper.");
         }
@@ -65,6 +81,7 @@ final class JudgeWsClient {
         this.baseUri = baseUri;
         this.json = json;
         this.allowLoopbackForTests = allowLoopbackForTests;
+        this.clock = Objects.requireNonNull(clock, "clock");
         this.client = HttpClient.newBuilder()
                 .connectTimeout(CONNECT_TIMEOUT)
                 .followRedirects(HttpClient.Redirect.NEVER)
@@ -138,7 +155,7 @@ final class JudgeWsClient {
             return new FetchResult.RedirectRejected(status);
         }
         if (status == 401 || status == 403 || status == 429) {
-            return new FetchResult.HttpStop(status, parseRetryAfter(response.headers()));
+            return new FetchResult.HttpStop(status, status == 429 ? parseRetryAfter(response.headers(), clock) : null);
         }
         if (status >= 500 && status < 600) {
             return new FetchResult.TransientFailure("http_" + status,
@@ -364,29 +381,52 @@ final class JudgeWsClient {
         }
     }
 
-    private static Duration parseRetryAfter(HttpHeaders headers) {
-        String raw = headers.firstValue("retry-after").orElse(null);
+    static Duration parseRetryAfter(HttpHeaders headers) {
+        return parseRetryAfter(headers, Clock.systemUTC());
+    }
+
+    static Duration parseRetryAfter(HttpHeaders headers, Clock clock) {
+        if (headers == null || clock == null) {
+            return null;
+        }
+        List<String> all = headers.allValues("retry-after");
+        if (all.size() != 1) {
+            // Cabecera ausente o múltiples valores (potencialmente discordantes) => parada conservadora.
+            return null;
+        }
+        String raw = all.getFirst();
         if (raw == null || raw.isBlank()) {
             return null;
         }
         String value = raw.strip();
-        try {
-            long seconds = Long.parseLong(value);
-            if (seconds < 0) return null;
-            Duration d = Duration.ofSeconds(seconds);
-            // Una espera no representada como plazo acotado exige revisión, nunca acortarla.
-            return d.compareTo(MAX_RETRY_AFTER) > 0 ? null : d;
-        } catch (NumberFormatException ignored) {
-            // Intentar formato fecha HTTP RFC 1123.
+        if (ASCII_DIGITS.matcher(value).matches()) {
+            try {
+                long seconds = Long.parseLong(value);
+                if (seconds <= 0 || seconds > MAX_RETRY_AFTER.toSeconds()) {
+                    return null;
+                }
+                return Duration.ofSeconds(seconds);
+            } catch (NumberFormatException overflow) {
+                return null;
+            }
         }
-        try {
-            Instant target = ZonedDateTime.parse(value, DateTimeFormatter.RFC_1123_DATE_TIME).toInstant();
-            Duration d = Duration.between(Instant.now(), target);
-            if (d.isNegative()) return Duration.ZERO;
-            return d.compareTo(MAX_RETRY_AFTER) > 0 ? null : d;
-        } catch (DateTimeParseException ignored) {
-            return null;
+        if (IMF_FIXDATE.matcher(value).matches()) {
+            try {
+                ZonedDateTime parsed = ZonedDateTime.parse(value, IMF_FIXDATE_FORMATTER);
+                // Exigir coincidencia exacta tras formatear para rechazar fechas imposibles (p. ej. 31 Feb).
+                if (!value.equals(IMF_FIXDATE_FORMATTER.format(parsed))) {
+                    return null;
+                }
+                Duration d = Duration.between(clock.instant(), parsed.toInstant());
+                if (d.isZero() || d.isNegative() || d.compareTo(MAX_RETRY_AFTER) > 0) {
+                    return null;
+                }
+                return d;
+            } catch (DateTimeParseException ignored) {
+                return null;
+            }
         }
+        return null;
     }
 
     private static final class BodyTooLargeException extends IOException {}

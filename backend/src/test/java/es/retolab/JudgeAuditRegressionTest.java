@@ -299,6 +299,26 @@ class JudgeAuditRegressionTest {
         assertEquals("99", store.profile().accountId());
     }
 
+    @Test
+    void retryAfterRequiresUnambiguousDeltaSeconds() throws Exception {
+        var parser = JudgeWsClient.class.getDeclaredMethod("parseRetryAfter", java.net.http.HttpHeaders.class);
+        parser.setAccessible(true);
+        var mismatches = new ArrayList<String>();
+        for (var values : List.of(
+                List.of("60"),
+                List.of("86401"),
+                List.of("+60"),
+                List.of("60", "3600"))) {
+            var headers = java.net.http.HttpHeaders.of(java.util.Map.of("Retry-After", values), (k, v) -> true);
+            var parsed = (Duration) parser.invoke(null, headers);
+            var expected = values.equals(List.of("60")) ? Duration.ofMinutes(1) : null;
+            if (!java.util.Objects.equals(expected, parsed)) {
+                mismatches.add(values + " => " + parsed);
+            }
+        }
+        assertTrue(mismatches.isEmpty(), "Espera inválida o ambigua debe detener hasta revisión: " + mismatches);
+    }
+
     private void resetDbState() {
         sql.update("DELETE FROM judge_submission_budget");
         sql.update("UPDATE judge_request_gate SET ticket=null,reserved_at=null,next_catalog_at='-infinity',next_ws_at='-infinity'");

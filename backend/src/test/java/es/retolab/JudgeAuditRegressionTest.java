@@ -328,6 +328,8 @@ class JudgeAuditRegressionTest {
         store.recordScopeStop(429, now.plusSeconds(90), "a");
         store.recordScopeStop(429, now.plusSeconds(15), "b");
         assertTrue(store.scopeState(now.plusSeconds(89)).stopped());
+        assertTrue(quota.activeScopeStop(now.plusSeconds(89)).stopped());
+        assertFalse(quota.activeScopeStop(now.plusSeconds(90)).stopped());
         assertFalse(quota.reserve(UUID.randomUUID(), now.plusSeconds(89), true),
                 "El catálogo debe respetar parada 429 vigente");
         UUID okTicket = UUID.randomUUID();

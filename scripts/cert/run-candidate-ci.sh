@@ -58,8 +58,8 @@ find_new_run_id() {
   local ref="$2"
   local expected_sha="$3"
   local since="$4"
-  local attempt
-  for attempt in $(seq 1 30); do
+  local _
+  for _ in $(seq 1 30); do
     local found
     found=$(gh run list \
       --workflow "$workflow" \

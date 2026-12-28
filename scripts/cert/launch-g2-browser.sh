@@ -69,7 +69,8 @@ PROFILE_DIR="$PROFILES/$BROWSER"
 if [[ "$RESET_PROFILE" -eq 1 && -d "$PROFILE_DIR" ]]; then
   rm -rf -- "$PROFILE_DIR"
 fi
-mkdir -p -m 0700 "$PROFILE_DIR"
+mkdir -p "$PROFILE_DIR"
+chmod 0700 "$PROFILE_DIR"
 
 echo "Iniciando $BROWSER ($BIN) con perfil aislado en $PROFILE_DIR → $URL"
 exec "$BIN" \

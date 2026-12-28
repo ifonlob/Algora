@@ -19,6 +19,12 @@ G0 ratificada: [F-011](../SPEC.md), [INV-04 e INV-15](../ARCHITECTURE.md),
 según [recuperación](recuperacion-g2.md). Se aplican las enmiendas vigentes sobre la guía histórica.
 G1 carece de procedencia fechada verificable, vigencia y confirmación de las cuotas propuestas.
 
+**Ampliación:** se añadió la duplicación nativa real de pestañas y el replay de una
+referencia válida en S8, se ejecutaron los JAR publicados de v1.0.0, v1.1.0 y v1.1.1 en la
+matriz de migración/rollback y se completó el ciclo de instalación en un invitado systemd
+real desechable. Los veredictos NO-GO no cambian; persisten los tres P1 y los bloqueos de
+autorización. El detalle está en las secciones de #151 y de actualización/distribución.
+
 ## Hallazgos y criterios de corrección
 
 **P0:** ninguno confirmado en el alcance ejercitado. No se infiere ausencia general de defectos.
@@ -184,19 +190,26 @@ encabeza la entrega como 1.1.0; distinguir versión del producto y versión MV3 
 
 ### Actualización y distribución
 
-| Origen compilado de Git | Directa / JSON vacío | `pg_restore` y arranque anterior | Activación portátil con fallo posterior y reintento |
+| Origen (JAR de la release pública) | Directa / JSON vacío | `pg_restore` y arranque anterior | Activación portátil con fallo posterior y reintento |
 |---|---|---|---|
 | 1.0.0 `d2ecbec` V18 | V23 / V23 | V18 | V18 → V23 |
 | 1.1.0 `e37c753` V18 | V23 / V23 | V18 | V18 → V23 |
 | 1.1.1 `61b445c` V19 | V23 / V23 | V19 | V19 → V23 |
 
 Tablas exportadas, preferencias y estados BKT/Elo comparados. Generación conservada en
-actualización y rollback, renovada en importación. PostgreSQL 17 desechable y JAR nativo
-del candidato; instalador portátil real con gestor de servicios del invitado simulado.
-Se adaptó el arnés de rollback a V19 y se inyectó `after` en los tres orígenes. No se
-ensayaron todos los demás fallos de instalación ni se usaron binarios históricos publicados.
-`scripts/tests/portable.py` 2/2. Seis ZIP con sumas correctas y payload idéntico. Sin
-instalación en máquinas personales, sin VM de plataforma ni certificación Windows/macOS/ARM.
+actualización y rollback, renovada en importación. Los tres orígenes se ejecutaron desde
+los JAR de las releases públicas de GitHub, con SHA-256 comprobados contra `SHA256SUMS`
+de cada release y el digest de la API (esquemas V18/V18/V19; el ZIP Linux y el tar comparten
+payload y JAR). Además del arnés con gestor simulado, `scripts/audit153/guest.py` instaló
+el ZIP publicado 1.1.1 en un contenedor systemd Debian 13 desechable (privilegiado, cgroup
+del host), sembró un cuaderno sintético, indujo un fallo tras migrar a V23 con recuperación
+al binario/OID/V19 anteriores, actualizó a V23, desinstaló y reinstaló conservando
+generación, tablas y BKT/Elo, con `lookup=false` y `assist=false` comprobados por API.
+El dominio del juez se redirigió a loopback dentro del invitado y se desactivó la carga de
+muestras tras la primera activación; la API se ejercitó por curl dentro del propio invitado.
+Ese contenedor no es una VM Lima/QEMU: no certifica Windows/macOS/ARM, el corpus congelado
+ni todos los fallos posibles del instalador. `scripts/tests/portable.py` 2/2. Seis ZIP con
+sumas correctas y payload idéntico. Sin instalación en máquinas personales.
 
 ```text
 SHA-256 tar 1.2.0-audit.153  0db3441918f5622f807a022133f38e7bc3e20de7971ee79d444b799553e596a6

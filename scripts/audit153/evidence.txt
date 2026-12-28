@@ -163,3 +163,18 @@ PORTABLE 61b445c95564445b14bd0e29249772493bee60fa
 Injected: after after migration
 PASS after V19
 PASS retry/upgrade V23
+
+guest.py / invitado systemd real (resumen; OID/generación omitidos)
+GUEST resume: stop/edit/start with samples disabled
+GUEST old profiles=C/CPP/JAVA sin campo judge (sin lookup/assist)
+GUEST seed (16385, 19) generation preserved
+GUEST induced failure after V23
+GUEST recovered-old profiles=C/CPP/JAVA sin campo judge (sin lookup/assist)
+GUEST recovery old digest/OID/V19/generation/tables/BKT+Elo OK
+GUEST update candidate
+GUEST candidate profiles=C/CPP/JAVA manual=true lookup=false assist=false
+GUEST update (17575, 23) generation/tables/BKT+Elo OK
+GUEST uninstall port closed
+GUEST reinstalled profiles=C/CPP/JAVA manual=true lookup=false assist=false
+GUEST reinstall preserves generation/tables/BKT+Elo
+PASS guest systemd old->failed-V23->recovery->V23->uninstall/reinstall

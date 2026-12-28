@@ -70,13 +70,15 @@ class Importer {
     private record Volume(int internalId, int number, int count) {}
     private record CategoryNode(CatalogTopics.Category category, int direct, int total) {}
     private record Listing(Map<Integer, JsonNode> items, OffsetDateTime observedAt) {}
-    private static final class SourceLimit extends IOException {
+    static final class SourceLimit extends IOException {
         SourceLimit(int code) { super("El sitio limitó o rechazó la consulta (HTTP " + code + "). Inténtalo más tarde."); }
     }
 
     private final Db db;
     private final RetolabApplication.Settings settings;
     private final boolean shareWsInterval;
+    private final URI baseUri;
+    private final boolean allowLoopbackForTests;
 
     Importer(Db db, RetolabApplication.Settings settings) {
         this(db, settings, false);
@@ -85,9 +87,22 @@ class Importer {
     @Autowired
     Importer(Db db, RetolabApplication.Settings settings,
              @Value("${retolab.judge.lookup-enabled:false}") boolean shareWsInterval) {
+        this(db, settings, shareWsInterval, BASE, false);
+    }
+
+    /** Constructor solo para pruebas locales con transporte HTTP simulado en loopback (nunca en producción). */
+    Importer(Db db, RetolabApplication.Settings settings, boolean shareWsInterval,
+             URI baseUri, boolean allowLoopbackForTests) {
         this.db = db;
         this.settings = settings;
         this.shareWsInterval = shareWsInterval;
+        this.baseUri = baseUri == null ? BASE : baseUri;
+        this.allowLoopbackForTests = allowLoopbackForTests;
+        if (allowLoopbackForTests) {
+            if (!"http".equals(this.baseUri.getScheme()) || !"127.0.0.1".equals(this.baseUri.getHost())) {
+                throw new IllegalArgumentException("El transporte de pruebas del importador solo admite http://127.0.0.1.");
+            }
+        }
     }
 
     @PostConstruct
@@ -524,9 +539,9 @@ class Importer {
         });
     }
 
-    private void addOptionalMetadata(int id, ObjectNode meta, boolean refresh) throws InterruptedException, SourceLimit {
+    void addOptionalMetadata(int id, ObjectNode meta, boolean refresh) throws InterruptedException, SourceLimit {
         try {
-            URI credits = BASE.resolve("/problem/credits.php?id=" + id);
+            URI credits = baseUri.resolve("/problem/credits.php?id=" + id);
             var html = Jsoup.parse(utf8(fetch(credits, false, refresh).body()));
             for (Element link : html.select("#credits b + a")) {
                 var label = link.previousElementSibling().text().strip().toLowerCase(Locale.ROOT);
@@ -542,7 +557,7 @@ class Importer {
             // Las fichas sin autor verificado se muestran con ese campo desconocido.
         }
         try {
-            JsonNode cats = readJson(fetch(BASE.resolve("/ws/problem/" + id + "/cat"), true, refresh).body()).path("category");
+            JsonNode cats = readJson(fetch(baseUri.resolve("/ws/problem/" + id + "/cat"), true, refresh).body()).path("category");
             if (cats.isObject()) cats = db.json.createArrayNode().add(cats);
             if (cats.isArray() && !cats.isEmpty() && cats.size() <= 40) {
                 var names = db.json.createArrayNode();
@@ -562,8 +577,15 @@ class Importer {
         }
     }
 
-    private Download fetch(URI uri, boolean cache, boolean refresh) throws IOException, InterruptedException {
-        verifyDestination(uri);
+    Download fetch(URI uri, boolean cache, boolean refresh) throws IOException, InterruptedException {
+        if (allowLoopbackForTests) {
+            if (!"http".equals(uri.getScheme()) || !"127.0.0.1".equals(uri.getHost())
+                    || uri.getPort() != baseUri.getPort()) {
+                throw new IOException("Destino de pruebas fuera del servidor simulado en loopback.");
+            }
+        } else {
+            verifyDestination(uri);
+        }
         Cached previous = cache ? db.one("SELECT etag,last_modified,body,fetched_at FROM source_cache WHERE uri=?",
                 (r, n) -> new Cached(r.getString(1), r.getString(2), r.getBytes(3), r.getObject(4, OffsetDateTime.class)),
                 uri.toString()) : null;
@@ -603,6 +625,8 @@ class Importer {
                     quota.recordScopeStop(code, until, "El catálogo recibió HTTP " + code + " del origen oficial.");
                     throw new SourceLimit(code);
                 }
+            } catch (SourceLimit e) {
+                throw e;
             } catch (IOException e) {
                 continue;
             } finally {

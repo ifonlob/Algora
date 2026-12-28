@@ -1,6 +1,6 @@
 # Protocolo interactivo G2 — Java, C y C++ con envío humano y verificación de aprendizaje adaptativo
 
-> **Estado actual:** **G0 ratificada** · **G1 PENDIENTE** · **Fuente de titularidad pendiente** · **NO EJECUTAR contra `aceptaelreto.com` hasta acreditar G1 auténtica y resolver la vía de titularidad.**
+> **Estado actual (28-12-2026):** **G0 ratificada** · **G1 acreditada experimentalmente para G2-A (`lookup=false`, 90 días, cota conservadora `2027-03-28`)** · **G2-B bloqueada (`JudgeOwnership` pendiente de acuerdo con el operador; `lookup=false` obligatorio)** · **NO EJECUTAR contra `aceptaelreto.com` sin autorización expresa del propietario para iniciar la Fase 7.**
 > Este protocolo opera exclusivamente sobre un laboratorio **V23 aislado** (independiente del laboratorio V22 y de la instalación personal) y perfiles temporales de navegador.
 
 ---
@@ -10,25 +10,21 @@
 | Puerta | Requisito verificable | Acción si falla |
 |---|---|---|
 | **G0** | Ratificación expresa del propietario (26-12-2026): `D+` independiente, cero autoenvío, `binding=DECLARADO`, sin auto-FSRS. | Detener (`NO-GO`). |
-| **G1** | Permiso auténtico y verificable del operador de ¡Acepta el reto! (procedencia, alcances cubiertos, cuotas, vigencia y mecanismo de revocación). | **Detener (`G1 PENDIENTE`).** Mantener `bridge-enabled=false` y `lookup-enabled=false`. |
-| **Titularidad** | Fuente legítima `JudgeOwnership` implementada y auditada, **o** autorización G1 ampliada + enmienda G0 (ver [titularidad-y-autorizacion-g1.md](titularidad-y-autorizacion-g1.md)), **o** alcance G2 limitado explícitamente a modo sin WS (`lookup=false`). | Detener WS (`lookup=false`). |
-| **Laboratorio V23** | Worktree independiente (`flyway_schema_history` = **`23|t`**), PG17 desechable en `tmpfs`, `RETOLAB_LOAD_SAMPLES=false`, `profiles=["C","CPP","JAVA"]`, puerto distinto de `55432` y separado del laboratorio V22. | No ejecutar sobre instancias personales ni V22. |
+| **G1 (G2-A experimental)** | Respuesta oficial del operador recibida el `28-12-2026` (`https://aceptaelreto.com/doc/contact.php`): autorrelleno tras acción expresa, envío manual, captura pasiva de ID, almacenamiento local privado, CE solo directo; cuentas propias en Chrome, Chromium y Brave para Java, C y C++; vigencia inicial 90 días (`<= 2027-03-28`) y revocable. | **Detener (`G1 NO VIGENTE / REVOCADA`).** Mantener `bridge-enabled=false` y `lookup-enabled=false`. |
+| **Titularidad (solo G2-B)** | **Bloqueada por el operador hasta acuerdo conjunto de `JudgeOwnership`.** Para **G2-A** se opera estrictamente en modo sin WS (**`lookup=false`**). | Mantener `lookup=false` (prohibido activar WS). |
+| **Laboratorio V23** | Worktree independiente (`flyway_schema_history` = **`23|t`**), PG17 desechable en `tmpfs`, `RETOLAB_LOAD_SAMPLES=false`, `profiles=["C","CPP","JAVA"]`, puerto distinto de `55432` y separado del laboratorio V22 y de la instalación personal. | No ejecutar sobre instancias personales ni V22. |
 | **Navegadores aislados** | **Google Chrome Stable** (aislado en `.retolab/g2/chrome`), **Brave Browser** (con **Shields activo**) y **Playwright Chromium**, cada uno con `--user-data-dir` temporal propio. | Ejecutar `python3 scripts/cert/prepare-browsers.py`. |
 
 ---
 
 ## 2. Arranque del laboratorio y navegadores aislados
 
-1. Comprobar el estado del laboratorio V23:
-   ```bash
-   python3 scripts/g2.py status
-   ```
-2. Verificar los tres navegadores y las sumas SHA-256 de la extensión MV3 (`native` para puerto `8741`, `portable` para puerto `18741`):
+1. Comprobar los tres navegadores y las sumas SHA-256 de la extensión MV3 (`native` para puerto `8741`, `portable` para puerto `18741`):
    ```bash
    python3 scripts/cert/prepare-browsers.py --status
    (cd .retolab/g2/extension && sha256sum -c SHA256SUMS)
    ```
-3. Abrir cada navegador **exclusivamente** con perfil temporal aislado (nunca abre `aceptaelreto.com` automáticamente):
+2. Abrir cada navegador **exclusivamente** con perfil temporal aislado (nunca abre `aceptaelreto.com` automáticamente), cargar la extensión descomprimida y anotar su ID de 32 letras (`[a-p]{32}`):
    ```bash
    bash scripts/cert/launch-g2-browser.sh chrome --reset-profile
    bash scripts/cert/launch-g2-browser.sh brave --reset-profile
@@ -36,6 +32,19 @@
    ```
    - **Nota sobre Google Chrome Stable (151+):** Chrome con marca comercial ignora la bandera CLI `--load-extension`, por lo que la extensión se carga manualmente en `chrome://extensions` → activar **Modo de desarrollador** → **Cargar descomprimida** sobre la carpeta descomprimida del ZIP correspondiente al puerto del laboratorio. Anotar el ID de 32 letras asignado en cada navegador.
    - **Nota sobre Brave:** mantener **Brave Shields activo** sin desactivarlo ni añadir excepciones para el juez.
+3. Arrancar el laboratorio V23 en modo offline por defecto (`assist=false`, `lookup=false`) o, **únicamente cuando el propietario autorice las pruebas interactivas G2-A**, con la modalidad explícita `--assist` (que exige manifiesto G1 vigente y no revocado e IDs de extensión de 32 letras, manteniendo **`lookup=false`**):
+   ```bash
+   # Modo seguro por defecto (offline, assist=false, lookup=false):
+   python3 scripts/g2.py start
+   python3 scripts/g2.py status
+
+   # Modo G2-A experimental (solo tras integrar la PR de scripts/g2.py y con autorización del propietario):
+   python3 scripts/g2.py start --assist --g1-auth .retolab/g2/g1-auth.json --extension-id <id32_chrome> --extension-id <id32_brave>
+   python3 scripts/g2.py status
+
+   # Revocación y parada inmediata ante incidente o finalización:
+   python3 scripts/g2.py revoke --g1-auth .retolab/g2/g1-auth.json --reason "<motivo_anonimizado>"
+   ```
 
 ---
 
@@ -123,4 +132,7 @@ Detener el ensayo inmediatamente, **preservar la base de datos y los registros**
 | Brave Browser (Shields activo) | `JAVA` | Confirmado (1 envío manual) | OK | +1 | +1 | +1 | v6 | PASS |
 | Brave Browser (Shields activo) | `C` | Confirmado (1 envío manual) | OK | +1 | +1 | +1 | v6 | PASS |
 | Brave Browser (Shields activo) | `CPP` | Confirmado (1 envío manual) | OK | +1 | +1 | +1 | v6 | PASS |
+| Playwright Chromium | `JAVA` | Confirmado (1 envío manual) | OK | +1 | +1 | +1 | v6 | PASS |
+| Playwright Chromium | `C` | Confirmado (1 envío manual) | OK | +1 | +1 | +1 | v6 | PASS |
+| Playwright Chromium | `CPP` | Confirmado (1 envío manual) | OK | +1 | +1 | +1 | v6 | PASS |
 ```

@@ -106,6 +106,15 @@ function renderObservedError(activeTab) {
   observedErrorNotice.hidden = false;
 }
 
+function setControlBusy(el, busy) {
+  el.disabled = busy;
+  if (busy) {
+    el.setAttribute('aria-busy', 'true');
+  } else {
+    el.removeAttribute('aria-busy');
+  }
+}
+
 function renderTabState(activeTab, paired) {
   fallbackNotice.hidden = true;
   candidateNotice.hidden = true;
@@ -128,8 +137,22 @@ function renderTabState(activeTab, paired) {
 
   switch (activeTab.pageState) {
     case 'FORM_READY':
-      currentTabReady = true;
-      tabStateText.textContent = `Formulario listo para el problema #${activeTab.problemId || '—'}.`;
+      if (activeTab.state === 'DELIVERED') {
+        tabStateText.textContent = `Formulario preparado para el problema #${activeTab.problemId || '—'}. Revisa el código y pulsa Enviar manualmente.`;
+      } else if (activeTab.state === 'CLAIMING') {
+        tabStateText.textContent = `Preparando el formulario del problema #${activeTab.problemId || '—'}…`;
+      } else if (activeTab.state === 'CLAIM_LOST') {
+        tabStateText.textContent = `No se pudo completar la entrega en esta pestaña (problema #${activeTab.problemId || '—'}).`;
+        fallbackNotice.hidden = false;
+        if (Number.isInteger(currentTabId)) {
+          reloadTabHint.textContent =
+            'El intento no se reintentará automáticamente. Recarga la pestaña si quieres preparar uno nuevo o usa el flujo manual D+.';
+          reloadTabCallout.hidden = false;
+        }
+      } else {
+        currentTabReady = true;
+        tabStateText.textContent = `Formulario listo para el problema #${activeTab.problemId || '—'}.`;
+      }
       break;
     case 'LOGIN_REQUIRED':
       tabStateText.textContent = 'La página requiere iniciar sesión manualmente en el juez.';
@@ -233,16 +256,23 @@ async function refreshStatus(bannerText, bannerTone, { allowAutoFetch = false } 
   }
   renderStatus(result);
 
-  // Solo consulta metadatos una vez al abrir el popup en FORM_READY; nunca autorrellena ni envía.
-  if (
+  // E-02: solo consulta metadatos una vez al abrir el popup en FORM_READY cuando no hay intento
+  // o cuando el intento en caché pertenece a otro problema; nunca autorrellena ni envía.
+  const needsAutoFetch =
     allowAutoFetch &&
     !autoFetchedOnOpen &&
     result.paired &&
-    !result.pendingIntent &&
-    result.activeTab?.pageState === 'FORM_READY'
-  ) {
+    result.activeTab?.pageState === 'FORM_READY' &&
+    result.activeTab?.state !== 'DELIVERED' &&
+    result.activeTab?.state !== 'CLAIMING' &&
+    result.activeTab?.state !== 'CLAIM_LOST' &&
+    (!result.pendingIntent ||
+      (result.activeTab?.problemId &&
+        result.pendingIntent.problemId !== result.activeTab.problemId));
+  if (needsAutoFetch) {
     autoFetchedOnOpen = true;
-    fetchBtn.disabled = true;
+    setControlBusy(fetchBtn, true);
+    setBanner('Comprobando si hay un intento pendiente en Algora…', 'neutral');
     try {
       const fetched = await chrome.runtime.sendMessage({ type: 'FETCH_PENDING' });
       if (fetched?.ok && fetched.pendingIntent) {
@@ -253,10 +283,10 @@ async function refreshStatus(bannerText, bannerTone, { allowAutoFetch = false } 
         await refreshStatus(describeError(fetched?.error), 'error');
         return;
       }
-      setBanner('Extensión vinculada. No hay ningún intento pendiente ahora mismo.', 'neutral');
+      await refreshStatus('Extensión vinculada. No hay ningún intento pendiente ahora mismo.', 'neutral');
       return;
     } finally {
-      fetchBtn.disabled = false;
+      setControlBusy(fetchBtn, false);
     }
   }
 
@@ -284,7 +314,8 @@ pairForm.addEventListener('submit', async (event) => {
     pairingCodeInput.focus();
     return;
   }
-  pairBtn.disabled = true;
+  setControlBusy(pairBtn, true);
+  setBanner('Vinculando extensión con Algora…', 'neutral');
   try {
     const res = await chrome.runtime.sendMessage({ type: 'PAIR', pairingCode: code });
     if (!res?.ok) {
@@ -300,12 +331,13 @@ pairForm.addEventListener('submit', async (event) => {
       'ok',
     );
   } finally {
-    pairBtn.disabled = false;
+    setControlBusy(pairBtn, false);
   }
 });
 
 fetchBtn.addEventListener('click', async () => {
-  fetchBtn.disabled = true;
+  setControlBusy(fetchBtn, true);
+  setBanner('Buscando intento pendiente en Algora…', 'neutral');
   try {
     const res = await chrome.runtime.sendMessage({ type: 'FETCH_PENDING' });
     if (!res?.ok) {
@@ -318,12 +350,13 @@ fetchBtn.addEventListener('click', async () => {
       await refreshStatus('No hay ningún intento pendiente en el puente local.', 'neutral');
     }
   } finally {
-    fetchBtn.disabled = false;
+    setControlBusy(fetchBtn, false);
   }
 });
 
 unlinkBtn.addEventListener('click', async () => {
-  unlinkBtn.disabled = true;
+  setControlBusy(unlinkBtn, true);
+  setBanner('Desvinculando extensión…', 'neutral');
   try {
     const res = await chrome.runtime.sendMessage({ type: 'UNLINK' });
     autoFetchedOnOpen = false;
@@ -344,7 +377,7 @@ unlinkBtn.addEventListener('click', async () => {
       );
     }
   } finally {
-    unlinkBtn.disabled = false;
+    setControlBusy(unlinkBtn, false);
   }
 });
 
@@ -372,7 +405,8 @@ deliverBtn.addEventListener('click', async () => {
   if (!currentPending || !Number.isInteger(currentTabId) || !confirmDisclosure.checked) {
     return;
   }
-  deliverBtn.disabled = true;
+  setControlBusy(deliverBtn, true);
+  setBanner('Preparando el formulario en esta pestaña…', 'neutral');
   try {
     const res = await chrome.runtime.sendMessage({
       type: 'DELIVER_INTENT',
@@ -390,6 +424,7 @@ deliverBtn.addEventListener('click', async () => {
       'ok',
     );
   } finally {
+    deliverBtn.removeAttribute('aria-busy');
     updateDeliverButtonState();
   }
 });

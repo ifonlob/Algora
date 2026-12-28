@@ -422,14 +422,22 @@ class JudgeG2BReceiptAndPollingTest {
         assertThat(polling.state()).isEqualTo("POLLING");
         assertThat(receiptStore.find(intent.id())).isNotNull();
 
+        // updateProfile (invocado en prepareObservedCandidate) revoca la prueba anterior en memoria.
         var intent2 = prepareObservedCandidate("12345", "91001", Language.JAVA);
+        assertThat(receiptStore.find(polling.id())).isNull();
         assertThatThrownBy(() -> judge.submitOwnershipReceipt(intent2.id(), gen,
                 new JudgeSubmissions.SubmitReceiptRequest(intent2.version(), okReceipt)))
                 .isInstanceOf(Api.class).satisfies(e -> assertThat(((Api) e).code).isEqualTo("recibo_repetido"));
 
-        // Revocación en caliente de kid invalida inmediatamente la prueba y bloquea el GET (0 peticiones HTTP).
+        // Revocación en caliente de kid invalida inmediatamente una prueba activa y bloquea el GET (0 peticiones HTTP).
+        String revokeReceipt = validReceipt("12345", "91001", 116, "JAVA", "jti-revoke-kid-1");
+        var pollingRevoke = judge.submitOwnershipReceipt(intent2.id(), gen,
+                new JudgeSubmissions.SubmitReceiptRequest(intent2.version(), revokeReceipt));
+        assertThat(pollingRevoke.state()).isEqualTo("POLLING");
+        assertThat(receiptStore.find(pollingRevoke.id())).isNotNull();
+
         writeKeyset("REVOKED", "aer-test-1", keyPair);
-        assertThat(receiptStore.find(polling.id())).isNull();
+        assertThat(receiptStore.find(pollingRevoke.id())).isNull();
         assertThat(poller.pollOnce()).isFalse();
         assertThat(wsRequests.get()).isZero();
     }

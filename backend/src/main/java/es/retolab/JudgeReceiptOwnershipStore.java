@@ -141,6 +141,12 @@ class JudgeReceiptOwnershipStore implements JudgeOwnership, WorkspaceResetHook, 
         }
     }
 
+    void revokeIntent(UUID intentId, StoredProof expected) {
+        if (intentId != null && expected != null) {
+            proofsByIntent.remove(intentId, expected);
+        }
+    }
+
     @Override
     public void onWorkspaceReplaced(UUID previousGeneration) {
         synchronized (lock) {

@@ -470,7 +470,7 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
                     @Override
                     public void afterCompletion(int status) {
                         if (status != STATUS_COMMITTED) {
-                            receiptStore.revokeIntent(intentId);
+                            receiptStore.revokeIntent(intentId, stored);
                         }
                     }
                 });

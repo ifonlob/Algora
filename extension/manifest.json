@@ -1,0 +1,47 @@
+{
+  "manifest_version": 3,
+  "name": "Algora Judge Bridge",
+  "version": "0.1.0",
+  "description": "Puente local opcional entre Algora y el navegador para preparar formularios de envío manual.",
+  "permissions": [
+    "storage"
+  ],
+  "host_permissions": [
+    "http://127.0.0.1:8741/*"
+  ],
+  "content_security_policy": {
+    "extension_pages": "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src http://127.0.0.1:8741; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'"
+  },
+  "background": {
+    "service_worker": "src/service_worker.js",
+    "type": "module"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Algora Judge Bridge"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://aceptaelreto.com/problem/send.php*"
+      ],
+      "js": [
+        "src/content_send.js"
+      ],
+      "world": "ISOLATED",
+      "run_at": "document_idle",
+      "all_frames": false
+    },
+    {
+      "matches": [
+        "https://aceptaelreto.com/problem/submission.php*"
+      ],
+      "js": [
+        "src/content_submission.js"
+      ],
+      "world": "ISOLATED",
+      "run_at": "document_idle",
+      "all_frames": false
+    }
+  ]
+}

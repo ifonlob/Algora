@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 import subprocess
 import sys
 import tarfile
@@ -19,6 +20,13 @@ from urllib.request import build_opener, ProxyHandler
 import zipfile
 
 import upgrade
+
+ROOT = Path(__file__).resolve().parents[2]
+CANDIDATE_VERSION = max(
+    int(match.group(1))
+    for path in (ROOT / "backend/src/main/resources/db/migration").glob("V*__*.sql")
+    if (match := re.match(r"^V(\d+)__", path.name))
+)
 
 
 def extract(folder, dest):
@@ -64,18 +72,18 @@ def browser(dest, launch):
             server.shutdown()
 
 
-def failed_upgrade(guest, env, package):
+def failed_upgrade(guest, env, package, target_version=CANDIDATE_VERSION):
     """Wait for the real JAR, runner and committed migration before failing activation."""
     with tempfile.TemporaryFile() as tests, tempfile.TemporaryDirectory() as work:
         control = Path(work) / "run.sh"
         script = (package / "run.sh").read_text()
         assert script.count("then exit 0; fi") == 1
-        control.write_text(script.replace("then exit 0; fi", """then
+        control.write_text(script.replace("then exit 0; fi", f"""then
                 cd /
-                version=$(runuser -u postgres -- psql -XAt -d algora -c \
+                version=$(runuser -u postgres -- psql -XAt -d algora -c \\
                     'SELECT max(version::int) FROM flyway_schema_history WHERE success')
-                [[ $version == 19 ]]
-                echo 'Fallo inducido después de V19' >&2
+                [[ $version == {target_version} ]]
+                echo 'Fallo inducido después de V{target_version}' >&2
                 exit 42
             fi"""))
         with tarfile.open(fileobj=tests, mode="w") as archive:
@@ -91,7 +99,7 @@ def failed_upgrade(guest, env, package):
             bash install.sh
         """], env=env, stdin=tests, capture_output=True)
     diagnostic = result.stderr.decode(errors="replace")
-    assert result.returncode != 0 and "Fallo inducido después de V19" in diagnostic, diagnostic
+    assert result.returncode != 0 and f"Fallo inducido después de V{target_version}" in diagnostic, diagnostic
     assert "Se recuperó la instalación anterior" in diagnostic, diagnostic
 
 
@@ -103,24 +111,25 @@ def database(guest, env):
     return tuple(map(int, row.strip().split("|")))
 
 
-def certify_x64(guest, env, request, control, package, old, generation):
+def certify_x64(guest, env, request, control, package, legacy_archives, generation):
     subprocess.run([*guest, "bash", "-ec",
                     "systemctl is-active algora postgresql@17-main; java -version; /opt/algora/jdk/bin/javac -version; "
                     "python3 -V; uname -a; test -c /dev/kvm && echo nested-kvm || echo no-nested-kvm"],
                    env=env, check=True)
-    with tempfile.TemporaryFile() as tests:
-        with tarfile.open(fileobj=tests, mode="w") as archive:
-            archive.add(old, arcname="old.tar.gz")
-            archive.add("scripts/ci/upgrade.py", arcname="upgrade.py")
-            archive.add(package / "algora.tar.gz", arcname="new.tar.gz")
-        tests.seek(0)
-        subprocess.run([*guest, "runuser", "-u", "algora", "--", "bash", "-ec", """
-            d=$(mktemp -d)
-            trap 'rm -rf -- "$d"' EXIT
-            cd "$d"
-            tar -xf -
-            python3 upgrade.py old.tar.gz new.tar.gz --guest
-        """], env=env, stdin=tests, check=True, timeout=360)
+    for old in legacy_archives:
+        with tempfile.TemporaryFile() as tests:
+            with tarfile.open(fileobj=tests, mode="w") as archive:
+                archive.add(old, arcname="old.tar.gz")
+                archive.add("scripts/ci/upgrade.py", arcname="upgrade.py")
+                archive.add(package / "algora.tar.gz", arcname="new.tar.gz")
+            tests.seek(0)
+            subprocess.run([*guest, "runuser", "-u", "algora", "--", "bash", "-ec", """
+                d=$(mktemp -d)
+                trap 'rm -rf -- "$d"' EXIT
+                cd "$d"
+                tar -xf -
+                python3 upgrade.py old.tar.gz new.tar.gz --guest
+            """], env=env, stdin=tests, check=True, timeout=360)
     with tempfile.TemporaryDirectory() as output:
         subprocess.run(["node", "node_modules/@playwright/test/cli.js", "test", "confirm-ac.spec.ts",
                         "--forbid-only", "--retries=0", "--reporter=list", f"--output={output}"],
@@ -213,8 +222,8 @@ def vm(dest, launch, disposable, upgrade_dest, reports, legacy=None):
         control("start")
         assert request("workspace")["generation"] == generation
         if upgrade_dest:
-            oid, version = database(guest, env)
-            assert version == 18
+            oid, source_version = database(guest, env)
+            assert 18 <= source_version < CANDIDATE_VERSION, (source_version, CANDIDATE_VERSION)
             # The first restart requeues STARTER. It can still update problem,
             # problem_source and samples between the snapshot and systemctl stop.
             upgrade.wait(lambda: request("imports/latest")["state"] not in ("QUEUED", "RUNNING"))
@@ -223,7 +232,7 @@ def vm(dest, launch, disposable, upgrade_dest, reports, legacy=None):
             print("Importación antes de la referencia:", initial["state"], initial["processed"], flush=True)
             practice = request("sessions", "POST", {"problemId": 116, "goal": "Práctica", "minutes": 25}, generation)
             source = {"code": code, "language": "CPP"}
-            rev = request("problems/116/revisions", "POST", {**source, "name": "Antes de V19"}, generation)
+            rev = request("problems/116/revisions", "POST", {**source, "name": f"Antes de V{CANDIDATE_VERSION}"}, generation)
             request("problems/116/official", "POST", {"revisionId": rev["id"], "verdict": "AC",
                     "date": date.today().isoformat(), "reference": "Sintética", "clientOperationId": str(uuid.uuid4()),
                     "sessionId": practice["id"]}, generation)
@@ -232,21 +241,23 @@ def vm(dest, launch, disposable, upgrade_dest, reports, legacy=None):
             snapshot = request("backup")
             model = upgrade.adaptive(request)
             before = snapshot["tables"]["draft"]
-            failed_upgrade(guest, env, upgrade_dest)
+            failed_upgrade(guest, env, upgrade_dest, CANDIDATE_VERSION)
             installed(dest)
-            assert database(guest, env) == (oid, 18)
+            assert database(guest, env) == (oid, source_version)
             assert request("workspace")["generation"] == generation and upgrade.adaptive(request) == model
             upgrade.compare(snapshot, request("backup"))
-            print("Fallo tras V19: binario anterior, OID original, V18, generación, tablas, BKT y Elo verificados.",
+            print(f"Fallo tras V{CANDIDATE_VERSION}: binario anterior, OID original, V{source_version}, generación, tablas, BKT y Elo verificados.",
                   flush=True)
         control("update", upgrade_dest or dest)
         installed(upgrade_dest or dest)
         assert request("workspace")["generation"] == generation
+        judge_caps = request("services")["judge"]
+        assert judge_caps["lookup"] is False and judge_caps["assist"] is False, judge_caps
         if upgrade_dest:
             updated_oid, version = database(guest, env)
-            assert updated_oid != oid and version == 19 and upgrade.adaptive(request) == model
+            assert updated_oid != oid and version == CANDIDATE_VERSION and upgrade.adaptive(request) == model
             upgrade.compare(snapshot, request("backup"))
-            print("Reintento: base nueva V19, generación, tablas, BKT y Elo verificados.", flush=True)
+            print(f"Reintento: base nueva V{CANDIDATE_VERSION}, generación, tablas, BKT y Elo verificados.", flush=True)
         else:
             assert request("backup")["tables"]["draft"] == before
         print("Persistencia: misma generación y tres borradores Unicode/CRLF después de reiniciar y actualizar.",
@@ -344,13 +355,14 @@ if __name__ == "__main__":
     parser.add_argument("--folder", type=Path, default=Path("entrega/candidatos"))
     parser.add_argument("--disposable", action="store_true", help="Confirm a fresh dedicated test host/account")
     parser.add_argument("--upgrade-from", type=Path, help="Candidate folder to install before updating to --folder")
-    parser.add_argument("--legacy", type=Path, help="Full x64 checks including the official v1.0.0 tarball")
+    parser.add_argument("--legacy", type=Path, action="append",
+                        help="Official published tarball(s) to check with upgrade.py --guest (repeatable)")
     parser.add_argument("--frozen", action="store_true", help="Require exact parity of the 2,078 observations in the guest")
     parser.add_argument("--reports", type=Path, default=Path("evidencia-candidato"),
                         help="Directory for synthetic corpus reports when using --frozen")
     args = parser.parse_args()
-    if not __debug__ or (args.legacy and (args.mode != "vm" or not args.legacy.is_file())):
-        parser.error("Enable assertions; --legacy requires vm and a v1.0.0 archive")
+    if not __debug__ or (args.legacy and (args.mode != "vm" or not all(p.is_file() for p in args.legacy))):
+        parser.error("Enable assertions; --legacy requires vm and existing release archives")
     if args.legacy and not args.frozen:
         print("Validación dirigida del paquete; no repite el corpus histórico.", flush=True)
     reports = args.reports if args.frozen else None

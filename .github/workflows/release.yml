@@ -16,6 +16,8 @@ on:
       - 'frontend/tests/**'
       - 'scripts/ci/**'
       - 'scripts/prepare-release.sh'
+      - 'scripts/package-extension.sh'
+      - 'extension/**'
       - 'runner/**'
       - 'scripts/*-release.sh'
       - 'scripts/portable/**'
@@ -24,6 +26,7 @@ on:
       - 'scripts/ci/candidate.py'
       - 'scripts/ci/publication.py'
       - 'docs/distribucion.md'
+      - 'docs/guia-extension-juez-bridge.md'
       - 'docs/editor-semantico.md'
       - 'docs/consolidacion-editor.md'
       - 'docs/depurador.md'
@@ -67,16 +70,33 @@ jobs:
           package-manager-cache: false
       - name: Compilar y verificar
         env:
-          VERSION: ${{ inputs.version || (github.head_ref == 'release/v1.1.0' && format('1.1.0-rc.{0}', github.run_number)) || (github.event_name == 'pull_request' && format('0.0.0-ci.{0}', github.run_number)) || github.ref_name }}
+          VERSION: ${{ inputs.version || (github.event_name == 'pull_request' && format('0.0.0-ci.{0}', github.run_number)) || github.ref_name }}
         run: |
           python3 scripts/tests/portable.py
-          shellcheck --severity=warning scripts/portable/*.sh scripts/portable/Algora.command
+          shellcheck --severity=warning scripts/portable/*.sh scripts/portable/Algora.command scripts/package-extension.sh
           scripts/prepare-release.sh "$VERSION" "$RUNNER_TEMP/entrega"
           python3 scripts/portable/package.py "$RUNNER_TEMP"/entrega/algora-*.tar.gz "$RUNNER_TEMP/candidatos"
+          ./scripts/package-extension.sh --out "$RUNNER_TEMP/extension"
+          (cd "$RUNNER_TEMP/extension" && sha256sum --strict -c SHA256SUMS)
+          python3 - "$RUNNER_TEMP/extension" <<'PY'
+          import glob, json, os, sys, zipfile
+          out = sys.argv[1]
+          for profile, port in (("native", "8741"), ("portable", "18741")):
+              matches = glob.glob(os.path.join(out, f"algora-judge-bridge-{profile}-*.zip"))
+              assert len(matches) == 1, matches
+              with zipfile.ZipFile(matches[0]) as zf:
+                  names = zf.namelist()
+                  assert not any(n.startswith("tests/") or "/tests/" in n for n in names), names
+                  manifest = json.loads(zf.read("manifest.json"))
+                  assert manifest["permissions"] == ["storage"], manifest["permissions"]
+                  assert manifest["host_permissions"] == [f"http://127.0.0.1:{port}/*"], manifest["host_permissions"]
+          PY
           cd "$RUNNER_TEMP/entrega"
           cp "$RUNNER_TEMP"/candidatos/*-linux-x86_64.zip .
           grep -- '-linux-x86_64.zip$' "$RUNNER_TEMP/candidatos/SHA256SUMS" >> SHA256SUMS
-          sha256sum -c SHA256SUMS
+          cp "$RUNNER_TEMP"/extension/algora-judge-bridge-*.zip .
+          cat "$RUNNER_TEMP/extension/SHA256SUMS" >> SHA256SUMS
+          sha256sum --strict -c SHA256SUMS
       - name: Comprobar el manifiesto interno del candidato
         run: |
           mkdir "$RUNNER_TEMP/prueba"
@@ -98,7 +118,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        version: ['1.0.0', '1.1.0']
+        version: ['1.0.0', '1.1.0', '1.1.1']
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -153,7 +173,7 @@ jobs:
       matrix:
         os: [ubuntu-24.04]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -181,16 +201,23 @@ jobs:
         env:
           FROZEN: ${{ inputs.frozen }}
         run: |
-          curl -fsSL https://github.com/ifonlob/Algora/releases/download/v1.0.0/algora-1.0.0.tar.gz -o old.tar.gz
-          echo '51e23c5ce3db90a148184a649792a92dc996b98179acc1ad71661968a9d21dc9  old.tar.gz' | sha256sum -c -
+          curl -fsSL https://github.com/ifonlob/Algora/releases/download/v1.0.0/algora-1.0.0.tar.gz -o old-1.0.0.tar.gz
+          curl -fsSL https://github.com/ifonlob/Algora/releases/download/v1.1.0/algora-1.1.0.tar.gz -o old-1.1.0.tar.gz
+          curl -fsSL https://github.com/ifonlob/Algora/releases/download/v1.1.1/algora-1.1.1.tar.gz -o old-1.1.1.tar.gz
+          cat <<'SUMS' | sha256sum --strict -c -
+          51e23c5ce3db90a148184a649792a92dc996b98179acc1ad71661968a9d21dc9  old-1.0.0.tar.gz
+          f55f8ec5f2048611900b5273f59593d6ae8fbfc1246a21a9103829f3db0cb0b2  old-1.1.0.tar.gz
+          8c8a3b1e3e14b6715d426dd3853689249ef05c184babfc959be50097bc5fd83c  old-1.1.1.tar.gz
+          SUMS
           mkdir previous
-          curl -fsSL https://github.com/ifonlob/Algora/releases/download/v1.1.0/algora-1.1.0-linux-x86_64.zip \
-            -o previous/algora-1.1.0-linux-x86_64.zip
-          echo '519d1cc472a38cd9a949f3b151b8daf45b674b8afe4d2b80da435d4f15de7332  algora-1.1.0-linux-x86_64.zip' > previous/SHA256SUMS
+          curl -fsSL https://github.com/ifonlob/Algora/releases/download/v1.1.1/algora-1.1.1-linux-x86_64.zip \
+            -o previous/algora-1.1.1-linux-x86_64.zip
+          echo '9e3cc2a16553b029d28da5a90a822978fc752622f801576c2d1497e76673bf10  algora-1.1.1-linux-x86_64.zip' > previous/SHA256SUMS
           (cd previous && sha256sum --strict -c SHA256SUMS)
           extra=()
           if [[ $FROZEN == true ]]; then extra=(--frozen); fi
-          python scripts/ci/candidate.py vm --folder entrega --upgrade-from previous --legacy old.tar.gz "${extra[@]}"
+          python scripts/ci/candidate.py vm --folder entrega --upgrade-from previous \
+            --legacy old-1.0.0.tar.gz --legacy old-1.1.0.tar.gz --legacy old-1.1.1.tar.gz "${extra[@]}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always() && inputs.frozen
         with:

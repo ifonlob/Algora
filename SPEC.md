@@ -230,6 +230,10 @@ Los tiempos y memoria son locales; no miden complejidad asintótica ni garantiza
 
 **Aceptación:** registrar AC para revisión A; ejecutar revisión B con fallo; comprobar que A conserva el veredicto declarado y B no lo hereda; distinguir en catálogo e historial las tres dimensiones de estado.
 
+**NORMA · G0 ratificada el 26-12-2026.** Judge Bridge separa canal (`D_PLUS` o `BRIDGE`), evidencia (`NONE`, `OBSERVED_ID`, `WS_CONTRASTED`) y vínculo (`DECLARADO`). `D+` permanece disponible independientemente del puente. Tras acreditar G1 se admiten ensayos controlados G2: autorrelleno de código y lenguaje en `send.php` tras acción expresa, envío exclusivamente humano, identificación pasiva por la URL de `submission.php` y `GET /ws/submission/{id}` solo sobre envíos propios autorizados. Respetar cuotas, `Retry-After` y paradas persistentes 403/429. Prohibido capturar cookies o credenciales, automatizar envíos, eludir restricciones o extraer CE privado. Todo cambio de S8 que altere la semántica del envío humano requiere aprobación adicional.
+
+Mostrar «Resultado consultado · código sin confirmar». Solo la confirmación humana (`attested: true`, `binding=DECLARADO`) permite vincular el resultado. Preservar BKT, Elo y FSRS sin valoraciones automáticas. Publicar v1.2.0 exige integración funcional y G1, G2 y G3 acreditadas independientemente. Véase [dossier operativo](docs/juez-oficial-autorizacion-y-operacion.md).
+
 ## 14. F-012 — Tutor contextual y aprendizaje autónomo
 
 **BASE.** Panel plegable con acciones: pista, explicación de error, revisión de enfoque, caso límite, comparación de alternativas, recomendación y solución completa. Las primeras pistas y recomendaciones funcionan sin IA. La ayuda avanzada utiliza proveedor compatible con `/v1/models` y `/v1/chat/completions`, con salida estructurada. Una integración local está documentada; no garantiza la calidad de todas las respuestas.

@@ -13,6 +13,7 @@ import java.net.URI;
 import java.net.http.HttpRequest;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -29,6 +30,8 @@ import org.jsoup.Jsoup;
 import org.jsoup.nodes.Element;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.sql.init.dependency.DependsOnDatabaseInitialization;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -67,16 +70,39 @@ class Importer {
     private record Volume(int internalId, int number, int count) {}
     private record CategoryNode(CatalogTopics.Category category, int direct, int total) {}
     private record Listing(Map<Integer, JsonNode> items, OffsetDateTime observedAt) {}
-    private static final class SourceLimit extends IOException {
+    static final class SourceLimit extends IOException {
         SourceLimit(int code) { super("El sitio limitó o rechazó la consulta (HTTP " + code + "). Inténtalo más tarde."); }
     }
 
     private final Db db;
     private final RetolabApplication.Settings settings;
+    private final boolean shareWsInterval;
+    private final URI baseUri;
+    private final boolean allowLoopbackForTests;
 
     Importer(Db db, RetolabApplication.Settings settings) {
+        this(db, settings, false);
+    }
+
+    @Autowired
+    Importer(Db db, RetolabApplication.Settings settings,
+             @Value("${retolab.judge.lookup-enabled:false}") boolean shareWsInterval) {
+        this(db, settings, shareWsInterval, BASE, false);
+    }
+
+    /** Constructor solo para pruebas locales con transporte HTTP simulado en loopback (nunca en producción). */
+    Importer(Db db, RetolabApplication.Settings settings, boolean shareWsInterval,
+             URI baseUri, boolean allowLoopbackForTests) {
         this.db = db;
         this.settings = settings;
+        this.shareWsInterval = shareWsInterval;
+        this.baseUri = baseUri == null ? BASE : baseUri;
+        this.allowLoopbackForTests = allowLoopbackForTests;
+        if (allowLoopbackForTests) {
+            if (!"http".equals(this.baseUri.getScheme()) || !"127.0.0.1".equals(this.baseUri.getHost())) {
+                throw new IllegalArgumentException("El transporte de pruebas del importador solo admite http://127.0.0.1.");
+            }
+        }
     }
 
     @PostConstruct
@@ -513,9 +539,9 @@ class Importer {
         });
     }
 
-    private void addOptionalMetadata(int id, ObjectNode meta, boolean refresh) throws InterruptedException, SourceLimit {
+    void addOptionalMetadata(int id, ObjectNode meta, boolean refresh) throws InterruptedException, SourceLimit {
         try {
-            URI credits = BASE.resolve("/problem/credits.php?id=" + id);
+            URI credits = baseUri.resolve("/problem/credits.php?id=" + id);
             var html = Jsoup.parse(utf8(fetch(credits, false, refresh).body()));
             for (Element link : html.select("#credits b + a")) {
                 var label = link.previousElementSibling().text().strip().toLowerCase(Locale.ROOT);
@@ -531,7 +557,7 @@ class Importer {
             // Las fichas sin autor verificado se muestran con ese campo desconocido.
         }
         try {
-            JsonNode cats = readJson(fetch(BASE.resolve("/ws/problem/" + id + "/cat"), true, refresh).body()).path("category");
+            JsonNode cats = readJson(fetch(baseUri.resolve("/ws/problem/" + id + "/cat"), true, refresh).body()).path("category");
             if (cats.isObject()) cats = db.json.createArrayNode().add(cats);
             if (cats.isArray() && !cats.isEmpty() && cats.size() <= 40) {
                 var names = db.json.createArrayNode();
@@ -551,8 +577,15 @@ class Importer {
         }
     }
 
-    private Download fetch(URI uri, boolean cache, boolean refresh) throws IOException, InterruptedException {
-        verifyDestination(uri);
+    Download fetch(URI uri, boolean cache, boolean refresh) throws IOException, InterruptedException {
+        if (allowLoopbackForTests) {
+            if (!"http".equals(uri.getScheme()) || !"127.0.0.1".equals(uri.getHost())
+                    || uri.getPort() != baseUri.getPort()) {
+                throw new IOException("Destino de pruebas fuera del servidor simulado en loopback.");
+            }
+        } else {
+            verifyDestination(uri);
+        }
         Cached previous = cache ? db.one("SELECT etag,last_modified,body,fetched_at FROM source_cache WHERE uri=?",
                 (r, n) -> new Cached(r.getString(1), r.getString(2), r.getBytes(3), r.getObject(4, OffsetDateTime.class)),
                 uri.toString()) : null;
@@ -566,13 +599,40 @@ class Importer {
         for (int attempt = 0; attempt < 2; attempt++) {
             Thread.sleep(attempt == 0 ? 300 : 900);
             java.net.http.HttpResponse<byte[]> response;
+            var quota = new JudgeRequestQuota(db);
+            JudgePollStore.PollScopeState stopped = quota.activeScopeStop(Instant.now());
+            if (stopped.stopped()) {
+                throw new SourceLimit(stopped.httpStatus() != null ? stopped.httpStatus() : 429);
+            }
+            UUID ticket = UUID.randomUUID();
+            int waits = 0;
+            while (!quota.reserve(ticket, Instant.now(), true)) {
+                JudgePollStore.PollScopeState currentStop = quota.activeScopeStop(Instant.now());
+                if (currentStop.stopped()) {
+                    throw new SourceLimit(currentStop.httpStatus() != null ? currentStop.httpStatus() : 429);
+                }
+                if (++waits > 100) throw new IOException("El acceso al juez está ocupado. Revisa la cuota local.");
+                Thread.sleep(250);
+            }
             try {
                 response = Http.send(request.GET().build(), CAP, 9);
+                int code = response.statusCode();
+                if (code == 429 || code == 403) {
+                    java.time.Duration retryAfter = code == 429 ? JudgeWsClient.parseRetryAfter(response.headers()) : null;
+                    Instant until = (code == 429 && retryAfter != null && !retryAfter.isNegative() && !retryAfter.isZero())
+                            ? Instant.now().plus(retryAfter)
+                            : null;
+                    quota.recordScopeStop(code, until, "El catálogo recibió HTTP " + code + " del origen oficial.");
+                    throw new SourceLimit(code);
+                }
+            } catch (SourceLimit e) {
+                throw e;
             } catch (IOException e) {
                 continue;
+            } finally {
+                quota.finish(ticket, Instant.now(), JudgePoller.DEFAULT_MIN_INTERVAL, shareWsInterval);
             }
             int code = response.statusCode();
-            if (code == 429 || code == 403) throw new SourceLimit(code);
             if (code >= 500) continue;
             if (code != 200 && (code != 304 || previous == null)) throw new IOException("La fuente respondió HTTP " + code + ".");
             byte[] body = code == 304 ? previous.body() : response.body();

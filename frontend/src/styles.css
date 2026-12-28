@@ -187,6 +187,10 @@ select[data-level] option:disabled { color: var(--muted); }
 .notice .button { margin-top: .35rem; margin-right: .25rem; }
 .notice-error { background: var(--danger-bg); color: var(--danger); border-color: var(--danger); }
 .notice-error > svg { color: inherit; }
+.notice-warn { background: var(--warn-bg); color: var(--warn); border-color: var(--warn); }
+.notice-warn > svg { color: inherit; }
+.code-command { display: block; margin-top: .35rem; padding: .42rem .55rem; border-radius: var(--control-radius); background: var(--surface); border: 1px solid var(--line); color: var(--ink); overflow-wrap: anywhere; user-select: all; }
+.tabular { font-variant-numeric: tabular-nums; }
 .loading { display: flex; align-items: center; gap: .6rem; padding: 1rem; color: var(--muted); }
 .empty { display: flex; align-items: flex-start; gap: .8rem; color: var(--muted); padding: 1.1rem; background: var(--inset); border-radius: 8px; }
 .empty h3 { color: var(--ink); margin-bottom: .25rem; }

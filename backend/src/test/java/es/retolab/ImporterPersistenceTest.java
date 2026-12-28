@@ -311,6 +311,8 @@ class ImporterPersistenceTest {
                     && "aceptaelreto.com".equals(invocation.getArgument(0))) return new InetAddress[]{official};
             return invocation.callRealMethod(); // PostgreSQL still opens its real local connection.
         }); var http = mockStatic(Http.class, invocation -> {
+            assertThat(db.sql.queryForObject("SELECT ticket IS NOT NULL FROM judge_request_gate", Boolean.class))
+                    .as("El importador debe reservar el turno antes de iniciar HTTP").isTrue();
             HttpRequest incoming = invocation.getArgument(0);
             String route = incoming.uri().getRawPath();
             if (incoming.uri().getRawQuery() != null) route += "?" + incoming.uri().getRawQuery();
@@ -321,6 +323,9 @@ class ImporterPersistenceTest {
         })) {
             var queued = importer.enqueue(null, request);
             importer.processQueue();
+            assertThat(db.sql.queryForObject("""
+                    SELECT ticket IS NULL AND next_ws_at > '-infinity' FROM judge_request_gate
+                    """, Boolean.class)).as("El catálogo libera el turno y espacia el siguiente WS").isTrue();
             var finished = importer.latest();
             assertThat(finished.id()).isEqualTo(queued.id());
             return finished;

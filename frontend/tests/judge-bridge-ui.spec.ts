@@ -1,0 +1,449 @@
+import { expect, test } from '@playwright/test';
+import type { Page, Route } from '@playwright/test';
+
+const generation = 'gen-bridge-ui-1';
+const problemId = 595;
+const EXT_ID = 'abcdefghijklmnopabcdefghijklmnop';
+const shaA = 'abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789';
+
+interface IntentStub {
+  id: string;
+  generation: string;
+  judge: string;
+  problemId: number;
+  revisionId: string;
+  language: 'JAVA' | 'C' | 'CPP';
+  codeSha256: string;
+  codeBytes: number;
+  sessionId: string | null;
+  clientOperationId: string;
+  channel: 'D_PLUS' | 'BRIDGE';
+  expectedAccount: string | null;
+  state: string;
+  version: number;
+  preparedAt: string;
+  expiresAt: string;
+  claimedAt: string | null;
+  observedRemoteId: string | null;
+  observedChange: string;
+  observedPhase: string | null;
+  pollCount: number;
+  nextPollAt: string | null;
+  pollStartedAt: string | null;
+  pollExpiresAt: string | null;
+  remoteEvidence: string;
+  remoteVerdictRaw: string | null;
+  remoteVerdict: string | null;
+  remoteExecutionMs: number | null;
+  remoteMemoryKib: number | null;
+  remoteRanking: number | null;
+  remoteSubmittedAt: string | null;
+  remoteErrorCode: string | null;
+  remoteErrorMessage: string | null;
+  confirmOperationId: string | null;
+  confirmBaseVersion: number | null;
+  officialResultId: string | null;
+  closedSessionId: string | null;
+  closeReason: string | null;
+  updatedAt: string;
+  sendUrl: string;
+}
+
+interface BridgeMockState {
+  intents: Map<string, IntentStub>;
+  revisions: Map<string, { id: string; code: string; name: string; kind: string; restoredFrom: string | null; createdAt: string; language: 'JAVA' | 'C' | 'CPP' }>;
+  officials: Array<{ id: string; revisionId: string; verdict: string; date: string; reference: string; provenance: 'DECLARADO' }>;
+  officialLinks: Array<Record<string, unknown>>;
+  preparePayloads: Array<Record<string, unknown>>;
+  confirmPayloads: Array<{ intentId: string; body: Record<string, unknown> }>;
+  sendUrlOverride?: string;
+  nextSeq: number;
+}
+
+function createState(): BridgeMockState {
+  return {
+    intents: new Map(),
+    revisions: new Map(),
+    officials: [],
+    officialLinks: [],
+    preparePayloads: [],
+    confirmPayloads: [],
+    nextSeq: 0,
+  };
+}
+
+function makeIntent(id: string, revisionId: string, body: Record<string, unknown>, seq: number, sendUrlOverride?: string): IntentStub {
+  const now = new Date().toISOString();
+  const code = typeof body.code === 'string' ? body.code : '';
+  return {
+    id,
+    generation,
+    judge: 'ACEPTA_EL_RETO',
+    problemId,
+    revisionId,
+    language: (body.language as 'JAVA' | 'C' | 'CPP') ?? 'JAVA',
+    codeSha256: `${String(seq).padStart(8, '0')}${shaA.slice(8)}`,
+    codeBytes: new TextEncoder().encode(code).length,
+    sessionId: (body.sessionId as string | null) ?? null,
+    clientOperationId: String(body.clientOperationId),
+    channel: (body.channel as 'D_PLUS' | 'BRIDGE') ?? 'BRIDGE',
+    expectedAccount: '4242',
+    state: 'PREPARED',
+    version: 1,
+    preparedAt: now,
+    expiresAt: new Date(Date.now() + 600_000).toISOString(),
+    claimedAt: null,
+    observedRemoteId: null,
+    observedChange: 'UNKNOWN',
+    observedPhase: null,
+    pollCount: 0,
+    nextPollAt: null,
+    pollStartedAt: null,
+    pollExpiresAt: null,
+    remoteEvidence: 'NONE',
+    remoteVerdictRaw: null,
+    remoteVerdict: null,
+    remoteExecutionMs: null,
+    remoteMemoryKib: null,
+    remoteRanking: null,
+    remoteSubmittedAt: null,
+    remoteErrorCode: null,
+    remoteErrorMessage: null,
+    confirmOperationId: null,
+    confirmBaseVersion: null,
+    officialResultId: null,
+    closedSessionId: null,
+    closeReason: null,
+    updatedAt: now,
+    sendUrl: sendUrlOverride ?? `https://aceptaelreto.com/problem/send.php?id=${problemId}`,
+  };
+}
+
+async function installBridgeMocks(page: Page, state: BridgeMockState) {
+  const fulfill = (route: Route, body: unknown, status = 200) => route.fulfill({
+    status, contentType: 'application/json', body: JSON.stringify(body),
+  });
+  await page.route('**/api/v1/**', async route => {
+    const request = route.request();
+    const url = new URL(request.url());
+    const path = url.pathname.replace('/api/v1', '');
+    const method = request.method();
+
+    if (path === '/workspace') {
+      return fulfill(route, {
+        generation, preferencesVersion: 'pref-v1',
+        preferences: { goal: '', minutes: 30, concepts: [], intervals: [1, 3, 7], allowAi: false, dismissed: [], recommender: 'hibrido-v2' },
+        skills: [],
+      });
+    }
+    if (path === '/services') {
+      return fulfill(route, {
+        runner: { available: false, profiles: {}, message: null },
+        ai: { configured: false, provider: '', model: '', destination: null, local: true, version: 'v0', temporary: false, serverDestination: null },
+        judge: {
+          manual: true, lookup: true, assist: true, receipt: false, reviewRatingSupported: true, reason: null,
+          pollScope: { stopped: false, httpStatus: null, blockedUntil: null, reason: null },
+        },
+      });
+    }
+    if (path === '/judge/bridge/pair' && method === 'GET') {
+      return fulfill(route, {
+        enabled: true, paired: true, extensionId: EXT_ID,
+        expiresAt: '2026-12-25T12:00:00Z', idleExpiresAt: '2026-12-25T10:10:00Z',
+        instanceId: '11111111-1111-1111-1111-111111111111',
+        allowedExtensionIds: [EXT_ID],
+      });
+    }
+    if (path === '/imports/latest') return fulfill(route, null);
+    if (path === '/dashboard' || path === '/learning/experiment/dashboard/main') {
+      return fulfill(route, {
+        resume: null, reviews: [], suggestions: [], skills: [], observations: [], active: null,
+        week: { executions: 0, hints: 0, reflections: 0, reviews: 0, corrections: 0 },
+        recommenderPolicy: 'hibrido-v2', fallbackFamilies: [], decisionId: null,
+      });
+    }
+    if (path === '/sessions' && method === 'GET') return fulfill(route, []);
+    if (path === `/problems/${problemId}` && method === 'GET') {
+      const draft = (language: string, code: string) => ({ version: `v-${language}`, code, updatedAt: null, language });
+      return fulfill(route, {
+        problem: {
+          id: problemId, title: '¿En qué volumen?', volume: 5, url: `https://aceptaelreto.com/problem/statement.php?id=${problemId}`,
+          state: 'IMPORTED', starter: false, hasSample: true, concepts: ['División'], classification: null,
+          classificationSource: null, provisional: false, needsReview: false, scheme: 'COUNT',
+          favorite: false, work: 'ACTIVE', reviewDue: false, stats: null,
+        },
+        source: null, reading: null, topicSource: null, sourceVersion: 'v-stub', checkedAt: null,
+        drafts: {
+          JAVA: draft('JAVA', 'public class solution { /* bridge ui */ }'),
+          C: draft('C', '#include <stdio.h>\nint main(void) { return 0; }'),
+          CPP: draft('CPP', '#include <iostream>\nint main() { return 0; }'),
+        },
+        study: {
+          version: 'v1', work: 'ACTIVE', favorite: false, notes: '', personalLevel: null, reviewAt: null,
+          inputScheme: null, classification: null, privateStatement: '',
+        },
+        tests: [{
+          id: 'test-1', origin: 'PUBLIC', name: 'Muestra', stdin: '1\n306\n', expected: '3\n', sourceVersion: 'v-stub',
+          validation: null, validatedFor: null, createdAt: '2026-12-23T10:00:00Z',
+        }],
+      });
+    }
+    if (path === `/problems/${problemId}/draft` && method === 'PUT') {
+      const body = request.postDataJSON() as { code: string; language: string };
+      return fulfill(route, { version: `v-${Date.now()}`, code: body.code, updatedAt: new Date().toISOString(), language: body.language });
+    }
+    if (path === `/problems/${problemId}/runs` && method === 'GET') return fulfill(route, []);
+    if (path === `/problems/${problemId}/official` && method === 'GET') return fulfill(route, state.officials);
+    if (path === `/problems/${problemId}/official-links` && method === 'GET') return fulfill(route, state.officialLinks);
+    if (path === `/problems/${problemId}/revisions` && method === 'GET') return fulfill(route, [...state.revisions.values()]);
+    const revMatch = new RegExp(`^/problems/${problemId}/revisions/([^/]+)$`).exec(path);
+    if (revMatch && method === 'GET') {
+      const rev = state.revisions.get(revMatch[1]!);
+      return rev ? fulfill(route, rev) : fulfill(route, { detail: 'No encontrada.' }, 404);
+    }
+    if (path === `/problems/${problemId}/judge-submissions` && method === 'GET') {
+      return fulfill(route, [...state.intents.values()]);
+    }
+    if (path === `/problems/${problemId}/judge-submissions` && method === 'POST') {
+      const body = request.postDataJSON() as Record<string, unknown>;
+      state.preparePayloads.push(body);
+      state.nextSeq += 1;
+      const seq = state.nextSeq;
+      const intentId = `30000000-0000-4000-8000-${String(seq).padStart(12, '0')}`;
+      const revId = `40000000-0000-4000-8000-${String(seq).padStart(12, '0')}`;
+      state.revisions.set(revId, {
+        id: revId,
+        code: String(body.code ?? ''),
+        name: 'Envío al juez',
+        kind: 'MANUAL',
+        restoredFrom: null,
+        createdAt: new Date().toISOString(),
+        language: (body.language as 'JAVA' | 'C' | 'CPP') ?? 'JAVA',
+      });
+      const intent = makeIntent(intentId, revId, body, seq, state.sendUrlOverride);
+      state.intents.set(intentId, intent);
+      return fulfill(route, intent, 201);
+    }
+    const intentMatch = /^\/judge-submissions\/([^/]+)$/.exec(path);
+    if (intentMatch && method === 'GET') {
+      const intent = state.intents.get(intentMatch[1]!);
+      return intent ? fulfill(route, intent) : fulfill(route, { detail: 'No existe.' }, 404);
+    }
+    const reconcileMatch = /^\/judge-submissions\/([^/]+)\/reconcile$/.exec(path);
+    if (reconcileMatch && method === 'POST') {
+      const intent = state.intents.get(reconcileMatch[1]!);
+      if (!intent) return fulfill(route, { detail: 'No existe.' }, 404);
+      const body = request.postDataJSON() as { version: number; remoteId: string };
+      if (body.version !== intent.version) {
+        return fulfill(route, { code: 'conflicto_version', detail: 'El intento cambió en otra pestaña. Actualizando.' }, 409);
+      }
+      intent.version += 1;
+      intent.observedRemoteId = body.remoteId;
+      intent.state = 'POLLING';
+      intent.remoteEvidence = 'OBSERVED_ID';
+      return fulfill(route, intent, 200);
+    }
+    const confirmMatch = /^\/judge-submissions\/([^/]+)\/confirm$/.exec(path);
+    if (confirmMatch && method === 'POST') {
+      const intent = state.intents.get(confirmMatch[1]!);
+      if (!intent) return fulfill(route, { detail: 'No existe.' }, 404);
+      const body = request.postDataJSON() as {
+        version: number; clientOperationId: string; attested: boolean; remoteId: string | null;
+        verdict: string; date: string; reference: string;
+      };
+      if (body.version !== intent.version) {
+        return fulfill(route, { code: 'conflicto_version', detail: 'El intento cambió en otra pestaña.' }, 409);
+      }
+      state.confirmPayloads.push({ intentId: intent.id, body });
+      intent.version += 1;
+      intent.state = 'DECLARED';
+      intent.officialResultId = `50000000-0000-4000-8000-${String(state.officials.length + 1).padStart(12, '0')}`;
+      const official = {
+        id: intent.officialResultId,
+        revisionId: intent.revisionId,
+        verdict: body.verdict,
+        date: body.date,
+        reference: body.reference,
+        provenance: 'DECLARADO' as const,
+      };
+      state.officials.push(official);
+      return fulfill(route, {
+        intent,
+        official,
+        judgeLink: body.remoteId ? { remoteId: body.remoteId, binding: 'DECLARADO' } : null,
+        closedSessionId: null,
+        closeReason: 'NO_SESSION',
+      }, 201);
+    }
+    return fulfill(route, null);
+  });
+}
+
+test('BRIDGE: preparar, transición POLLING -> WS_CONTRASTED (AC con métricas y OL sin métricas) y safeSendUrl estricto', async ({ page }) => {
+  const state = createState();
+  // URL maliciosa con parámetros extra: safeSendUrl debe ignorarla y volver al enlace canónico
+  state.sendUrlOverride = `https://aceptaelreto.com/problem/send.php?id=${problemId}&evil=1`;
+  await installBridgeMocks(page, state);
+  await page.addInitScript(() => {
+    window.open = () => null;
+  });
+
+  await page.goto(`/#/reto/${problemId}`);
+  await page.getByRole('button', { name: 'Preparar con extensión' }).click();
+  await expect.poll(() => state.preparePayloads.length).toBe(1);
+  expect(state.preparePayloads[0]?.channel).toBe('BRIDGE');
+
+  // P3-3: enlace «Abrir juez» debe descartar &evil=1
+  await expect(page.getByRole('link', { name: 'Abrir juez' })).toHaveAttribute(
+    'href',
+    `https://aceptaelreto.com/problem/send.php?id=${problemId}`,
+  );
+
+  const intent = [...state.intents.values()][0]!;
+  // Simular CLAIMED -> POLLING -> WS_CONTRASTED (AC con métricas)
+  intent.version = 2;
+  intent.state = 'CLAIMED';
+  intent.observedRemoteId = '7654321';
+  intent.remoteEvidence = 'OBSERVED_ID';
+  await page.getByRole('button', { name: 'Confirmar AC' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Declarar veredicto del juez' });
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByText('Declarado por mí · Canal Bridge')).toBeVisible();
+  await expect(dialog.getByText(/Envío #7654321 observado/)).toBeVisible();
+  await dialog.getByRole('button', { name: 'Cancelar', exact: true }).click();
+
+  // Avanzar a POLLING y luego a WS_CONTRASTED con AC + métricas (el polling de 2,5 s lo recoge automáticamente)
+  intent.version = 3;
+  intent.state = 'POLLING';
+  intent.remoteEvidence = 'OBSERVED_ID';
+  await page.waitForTimeout(2800);
+
+  intent.version = 4;
+  intent.state = 'OBSERVED';
+  intent.remoteEvidence = 'WS_CONTRASTED';
+  intent.remoteVerdictRaw = 'AC';
+  intent.remoteVerdict = 'AC';
+  intent.remoteExecutionMs = 120;
+  intent.remoteMemoryKib = 4096;
+  intent.remoteRanking = 7;
+
+  await page.getByRole('button', { name: 'Confirmar AC' }).click();
+  await expect(dialog.getByText(/Resultado consultado · código sin confirmar/)).toBeVisible();
+  await expect(dialog.getByText('120 ms')).toBeVisible();
+  await expect(dialog.getByText('4096 KiB')).toBeVisible();
+  await expect(dialog.getByText('Puesto #7')).toBeVisible();
+  await expect(dialog.getByRole('button', { name: 'Sí, registrar AC de hoy' })).toBeDisabled();
+  await expect(dialog.getByRole('link', { name: 'Ver envío oficial' })).toHaveAttribute(
+    'href',
+    'https://aceptaelreto.com/problem/submission.php?id=7654321',
+  );
+  await dialog.getByRole('button', { name: 'Cancelar', exact: true }).click();
+
+  // Caso OL: sin métricas y etiqueta OLE
+  intent.version = 5;
+  intent.remoteVerdictRaw = 'OL';
+  intent.remoteVerdict = 'OTRO';
+  intent.remoteExecutionMs = 999;
+  intent.remoteMemoryKib = 8192;
+  intent.remoteRanking = 3;
+  await page.getByRole('button', { name: 'Confirmar AC' }).click();
+  await expect(dialog.getByText('OLE')).toBeVisible();
+  await expect(dialog.getByText('999 ms')).toHaveCount(0);
+  await expect(dialog.getByText('8192 KiB')).toHaveCount(0);
+  await expect(dialog.getByText('Puesto #3')).toHaveCount(0);
+
+  // Veredicto editable y attestation obligatoria
+  await dialog.getByRole('combobox', { name: 'Veredicto' }).selectOption('WA');
+  await expect(dialog.getByRole('button', { name: 'Confirmar WA' })).toBeDisabled();
+  await dialog.getByRole('checkbox', { name: /Confirmo que revisé el veredicto/ }).check();
+  await expect(dialog.getByRole('button', { name: 'Confirmar WA' })).toBeEnabled();
+  await dialog.getByRole('button', { name: 'Confirmar WA' }).click();
+  await expect(dialog).not.toBeVisible();
+  expect(state.officials).toHaveLength(1);
+  expect(state.officials[0]?.verdict).toBe('WA');
+});
+
+test('BRIDGE: advertencia error en CHANGED y estado EXPIRED bloquea confirmación', async ({ page }) => {
+  const state = createState();
+  await installBridgeMocks(page, state);
+  await page.addInitScript(() => {
+    window.open = () => null;
+  });
+
+  await page.goto(`/#/reto/${problemId}`);
+  await page.getByRole('button', { name: 'Preparar con extensión' }).click();
+  await expect.poll(() => state.intents.size).toBe(1);
+  const intent = [...state.intents.values()][0]!;
+  intent.version = 2;
+  intent.state = 'RECONCILE';
+  intent.observedChange = 'CHANGED';
+  intent.observedRemoteId = '7654322';
+
+  await page.getByRole('button', { name: 'Confirmar AC' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Declarar veredicto del juez' });
+  await expect(dialog.getByText(/Se detectó un cambio en el formulario antes del envío/)).toBeVisible();
+  await expect(dialog.getByText('Pendiente de conciliar')).toBeVisible();
+  await dialog.getByRole('button', { name: 'Cancelar', exact: true }).click();
+
+  intent.version = 3;
+  intent.state = 'EXPIRED';
+  await page.getByRole('button', { name: 'Confirmar AC' }).click();
+  await expect(dialog.getByText('Expirado')).toBeVisible();
+  await expect(dialog.getByRole('button', { name: 'Sí, registrar AC de hoy' })).toBeDisabled();
+  await expect(dialog.getByRole('button', { name: 'Vincular ID de envío' })).toHaveCount(0);
+});
+
+test('BRIDGE: concurrencia de dos pestañas sobre el mismo intentId (409 sin duplicado oficial)', async ({ context }) => {
+  const state = createState();
+  const pageA = await context.newPage();
+  const pageB = await context.newPage();
+  await installBridgeMocks(pageA, state);
+  await installBridgeMocks(pageB, state);
+  await pageA.addInitScript(() => { window.open = () => null; });
+  await pageB.addInitScript(() => { window.open = () => null; });
+
+  await pageA.goto(`/#/reto/${problemId}`);
+  await pageA.getByRole('button', { name: 'Preparar con extensión' }).click();
+  await expect.poll(() => state.intents.size).toBe(1);
+  const intent = [...state.intents.values()][0]!;
+
+  // Compartir el puntero local del mismo intentId con pageB (simula pestaña duplicada en la misma sesión)
+  const storageSnapshot = await pageA.evaluate(() => ({ ...localStorage }));
+  await pageB.goto(`/#/reto/${problemId}`);
+  await pageB.evaluate(data => {
+    for (const [k, v] of Object.entries(data)) localStorage.setItem(k, v);
+  }, storageSnapshot);
+  await pageB.reload();
+
+  // Ambas pestañas abren el diálogo con v1 antes de que ninguna confirme
+  await pageA.getByRole('button', { name: 'Confirmar AC' }).click();
+  await pageB.getByRole('button', { name: 'Confirmar AC' }).click();
+  const dialogA = pageA.getByRole('dialog', { name: 'Declarar veredicto del juez' });
+  const dialogB = pageB.getByRole('dialog', { name: 'Declarar veredicto del juez' });
+  await expect(dialogA).toBeVisible();
+  await expect(dialogB).toBeVisible();
+
+  // pageA concilia v1 -> v2
+  await dialogA.getByLabel(/ID de envío en Acepta el Reto/).fill('7654399');
+  await dialogA.getByRole('button', { name: 'Vincular ID de envío' }).click();
+  await expect(dialogA.getByText(/Envío #7654399 observado/)).toBeVisible();
+  expect(intent.version).toBe(2);
+
+  // pageB aún tiene v1 en memoria y al conciliar recibe 409 -> refresca a v2 sin duplicar
+  await dialogB.getByLabel(/ID de envío en Acepta el Reto/).fill('7654398');
+  await dialogB.getByRole('button', { name: 'Vincular ID de envío' }).click();
+  await expect(dialogB.getByText(/El intento cambió en otra pestaña/)).toBeVisible();
+  await expect(dialogB.getByText(/Envío #7654399 observado/)).toBeVisible();
+
+  // pageA confirma v2 -> v3
+  await dialogA.getByRole('checkbox', { name: /Confirmo que revisé el veredicto/ }).check();
+  await dialogA.getByRole('button', { name: 'Sí, registrar AC de hoy' }).click();
+  await expect(dialogA).not.toBeVisible();
+  expect(state.officials).toHaveLength(1);
+
+  // pageB intenta confirmar con v2 obsoleto -> 409, no duplica official_result
+  await dialogB.getByRole('checkbox', { name: /Confirmo que revisé el veredicto/ }).check();
+  await dialogB.getByRole('button', { name: 'Sí, registrar AC de hoy' }).click();
+  await expect(dialogB.getByText(/El intento cambió en otra pestaña/)).toBeVisible();
+  expect(state.officials).toHaveLength(1);
+});

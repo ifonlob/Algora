@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
 import type { APIRequestContext } from '@playwright/test';
+import type { Dashboard, Session } from '../src/types';
 
 // Aislamiento entre specs (#108): otra spec (o una corrida anterior de esta)
 // puede dejar una sesión activa. Se cierra por API al empezar los tests que
@@ -102,17 +103,20 @@ public class solution {
   // declaración de cierre (reflexión/autonomía) va en el propio diálogo.
   await page.getByRole('dialog').getByLabel(/Reflexión \(opcional\)/).fill('He practicado la lectura y la repetición del saludo.');
   await page.getByRole('dialog').getByLabel(/Puedo volver a explicar/).check();
-  const response = page.waitForResponse(r => r.url().endsWith('/official') && r.request().method() === 'POST');
-  await button('Sí, registrar AC de hoy').click();
-  const official = await response;
-  const payload = official.request().postDataJSON();
-  expect(payload).toMatchObject({ revisionId: sent.id, sessionId: a.id, verdict: 'AC', autonomous: true, scheduleReview: false });
+  await page.getByRole('dialog').getByLabel(/Confirmo que revisé el veredicto/).check();
+  const response = page.waitForResponse(r => r.url().endsWith('/confirm') && r.request().method() === 'POST');
+  await page.getByRole('dialog').getByRole('button', { name: 'Sí, registrar AC de hoy' }).click();
+  const confirm = await response;
+  const payload = confirm.request().postDataJSON();
+  expect(payload).toMatchObject({ attested: true, sessionId: a.id, verdict: 'AC', close: true, autonomous: true, scheduleReview: false });
   expect(payload.clientOperationId).toBeTruthy();
   await expect(page.getByText(/Aceptación del juez \(AC\) registrada/)).toBeVisible();
   await expect.poll(async () => (await get('/dashboard')).active).toBeNull();
   await expect(page.getByText('Terminar sesión y reflexionar')).toHaveCount(0);
-  const retry = await request.post(official.url(), { headers: { 'X-RetoLab': '1', 'X-RetoLab-Workspace': generation! }, data: payload });
-  expect((await retry.json()).id).toBe((await official.json()).id);
+  const retry = await request.post(confirm.url(), { headers: { 'X-RetoLab': '1', 'X-RetoLab-Workspace': generation! }, data: payload });
+  const confirmBody = await confirm.json();
+  expect(confirmBody.official.revisionId).toBe(sent.id);
+  expect((await retry.json()).official.id).toBe(confirmBody.official.id);
   expect(await get('/problems/116/official')).toHaveLength(1);
   const observations = await get('/learning-observations?problemId=116');
   expect(observations).toHaveLength(1);
@@ -259,19 +263,41 @@ test('sesión abandonada, Inicio, Catálogo, repaso suspendido y pestaña obsole
   await page.reload();
   await expect(editor).toContainText('SOLO REPASO 621');
   const nav = page.getByRole('navigation', { name: 'Navegación principal' });
+  const offered = page.waitForResponse(r => r.url().endsWith('/learning/experiment/dashboard/main'));
   await nav.getByText('Inicio').click();
-  const suggestion = page.getByRole('button', { name: /^Practicar / }).first();
+  const dashboard: Dashboard = await (await offered).json();
+  expect(dashboard.decisionId, 'La oferta híbrida debe tener una decisión vigente').toBeTruthy();
+  const target = dashboard.suggestions.find(s => s.problemId && s.family !== 'REVIEW');
+  if (!target) throw new Error('Se necesita una sugerencia de práctica para suspender el repaso');
+  const suggestion = page.getByRole('button', { name: `Practicar ${target.title}`, exact: true });
   await suggestion.click();
   await button('Cancelar').click();
   expect((await get('/dashboard')).active.id).toBe(review.id);
+  // El flujo anterior deja #217 suspendido. Retomarlo conserva su decisión original.
+  const paused: Session[] = await get('/sessions/paused');
+  const previous = paused.find(s => s.problemId === target.problemId && !s.review);
+  const expectedPath = previous ? `/api/v1/sessions/${previous.id}/resume`
+    : `/api/v1/learning/experiment/decisions/${dashboard.decisionId}/choice`;
   await suggestion.click();
-  const selected = page.waitForResponse(r => new URL(r.url()).pathname.endsWith('/choice'));
+  const selected = page.waitForResponse(r =>
+    (r.request().method() === 'PUT' && /\/(choice|resume)$/.test(new URL(r.url()).pathname)) ||
+    (r.request().method() === 'POST' && new URL(r.url()).pathname.endsWith('/sessions')));
   await button('Suspender y cambiar').click();
   const chosen = await selected;
+  const url = new URL(chosen.url());
+  expect(url.pathname).toBe(expectedPath);
+  expect(url.searchParams.get('previous')).toBe(review.id);
   expect(chosen.ok()).toBeTruthy();
   const session = await chosen.json();
-  const replay = await request.put(chosen.url(), { headers, data: chosen.request().postDataJSON() });
-  expect((await replay.json()).id).toBe(session.id);
+  expect(session.problemId).toBe(target.problemId);
+  if (previous) {
+    expect(session.id).toBe(previous.id);
+  } else {
+    const replay = await request.put(chosen.url(), { headers, data: chosen.request().postDataJSON() });
+    expect(replay.ok()).toBeTruthy();
+    expect((await replay.json()).id).toBe(session.id);
+  }
+  console.log('Cambio verificado:', previous ? 'resume' : 'choice', 'reto:', session.problemId);
   await expect(page).toHaveURL(new RegExp(`/reto/${session.problemId}$`));
   await nav.getByText('Catálogo').click();
   // La oferta puede incluir el 149. El cambio exige un destino distinto.

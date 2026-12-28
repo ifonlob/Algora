@@ -61,14 +61,22 @@ class Practice {
     record Declare(@NotNull UUID revisionId, @NotNull Verdict verdict, @NotNull @PastOrPresent LocalDate date,
                    @NotBlank @Size(max = 250) String reference,
                    UUID clientOperationId, UUID sessionId, UUID correctsId,
-                   @Size(max = 4000) String reflection, Boolean autonomous, Boolean scheduleReview) {
+                   @Size(max = 4000) String reflection, Boolean autonomous, Boolean scheduleReview,
+                   @Size(max = 5) String reviewRating) {
         Declare(UUID revisionId, Verdict verdict, LocalDate date, String reference) {
-            this(revisionId, verdict, date, reference, null, null, null, null, null, null);
+            this(revisionId, verdict, date, reference, null, null, null, null, null, null, null);
         }
 
         Declare(UUID revisionId, Verdict verdict, LocalDate date, String reference,
                 UUID clientOperationId, UUID sessionId, UUID correctsId) {
-            this(revisionId, verdict, date, reference, clientOperationId, sessionId, correctsId, null, null, null);
+            this(revisionId, verdict, date, reference, clientOperationId, sessionId, correctsId, null, null, null, null);
+        }
+
+        Declare(UUID revisionId, Verdict verdict, LocalDate date, String reference,
+                UUID clientOperationId, UUID sessionId, UUID correctsId,
+                String reflection, Boolean autonomous, Boolean scheduleReview) {
+            this(revisionId, verdict, date, reference, clientOperationId, sessionId, correctsId,
+                    reflection, autonomous, scheduleReview, null);
         }
     }
 
@@ -336,6 +344,7 @@ class Practice {
     DeclareOutcome declareOutcome(int problem, UUID generation, Declare request) {
         Db.checkedText(request.reference(), 1000, "La referencia");
         Db.checkedText(request.reflection(), 16000, "La reflexión");
+        Learning.parseReviewRating(request.reviewRating());
         if (request.clientOperationId() == null) {
             return db.write(generation, () -> new DeclareOutcome(insertOfficial(problem, request, false).official(), true));
         }
@@ -371,6 +380,7 @@ class Practice {
     }
 
     private static String closeFingerprint(int problem, Declare request) {
+        Learning.ReviewRating rating = Learning.parseReviewRating(request.reviewRating());
         String reflection = request.reflection() == null ? "" : request.reflection();
         byte[] reflectionBytes = reflection.getBytes(StandardCharsets.UTF_8);
         boolean autonomous = Boolean.TRUE.equals(request.autonomous());
@@ -378,6 +388,9 @@ class Practice {
         String canonical = "algora-official-close-v1\0" + problem + "\0" + request.clientOperationId()
                 + "\0" + reflectionBytes.length + ":" + reflection
                 + "\0" + (autonomous ? "1" : "0") + "\0" + (scheduleReview ? "1" : "0");
+        if (rating != null) {
+            canonical += "\0rating:" + rating.name();
+        }
         return Db.hash(canonical);
     }
 
@@ -437,6 +450,13 @@ class Practice {
 
     private StoredOfficial storedOfficialRow(ResultSet row, int ignored) throws SQLException {
         return new StoredOfficial(officialRow(row, ignored), row.getString("close_fingerprint_v1"));
+    }
+
+    Official officialById(int problem, UUID officialId) {
+        return db.one("""
+                SELECT id,revision_id,verdict,submitted_on,reference,declared_at,client_operation_id,session_id,corrects_id
+                FROM official_result WHERE problem_id=? AND id=?
+                """, this::officialRow, problem, officialId);
     }
 
     List<Official> official(int id, int page) {

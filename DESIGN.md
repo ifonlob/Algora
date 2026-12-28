@@ -262,6 +262,8 @@ Usar bloques de código legibles, fórmulas accesibles y explicaciones progresiv
 
 En Ajustes → Tutor y privacidad, mostrar destino y duración antes de guardar una clave en un campo enmascarado. Distinguir el proveedor temporal del de arranque, separar el guardado del permiso de envío y mostrar el resultado de cada acción. En el cuaderno, un cambio de proveedor requiere confirmar el nuevo destino.
 
+**G0 ratificada el 26-12-2026.** En Ajustes → Juez oficial, distinguir el modo manual `D+` independiente y permanente, el estado del puente MV3 (código de 90 s, guía Chrome/Brave y desvinculación) y el WS de lectura para envíos propios (bloqueado hasta acreditar G1). Mostrar las paradas `403`/`429` y su motivo sin controles de evasión. El popup prepara código y lenguaje solo tras acción expresa; el usuario envía en el sitio oficial. Separar resultado local, resultado consultado («código sin confirmar») y confirmación humana (`attested: true`, `binding=DECLARADO`). Advertir si cambió el formulario. Para CE privado, ofrecer solo el enlace oficial. La valoración FSRS corresponde al usuario.
+
 ## 17. Progreso y aprendizaje
 
 Priorizar respuestas accionables: qué he practicado, qué evidencia tengo de dominio, qué debo reforzar y qué reto conviene hacer después.

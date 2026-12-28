@@ -116,6 +116,8 @@ Propuesta: casos de uso coordinan dominio y puertos; adaptadores concretan acces
 | INV-14 | Las copias privadas excluyen secretos; restaurar exige espacio personal vacío, validación y desactivación de permiso remoto. |
 | INV-15 | Los resultados oficiales son declarados manualmente y asociados a la revisión enviada, no inferidos del runner. |
 
+**G0 ratificada el 26-12-2026 (`INV-04`/`INV-15`).** El WS autorizado para envíos propios aporta una cuarta señal informativa (`remote_evidence = 'WS_CONTRASTED'`). Ni el ID ni el WS modifican el estado de trabajo, el resultado local, `official_result`, BKT, Elo o FSRS. Solo la confirmación humana explícita (`attested: true`) crea el resultado vinculado y `judge_link` con `binding = 'DECLARADO'`. Se preservan las reglas de aprendizaje y la valoración FSRS manual. El envío es exclusivamente humano; alterar esa semántica en S8 requiere aprobación adicional. Ensayos aislados G2 tras acreditar G1; publicación tras G1–G3. Véase [dossier operativo](docs/juez-oficial-autorizacion-y-operacion.md).
+
 El [análisis semántico del editor](docs/editor-semantico.md) usa un cupo
 aislado del ejecutor local. No crea revisiones ni resultados; solo una
 edición explícita aceptada vuelve al flujo normal del borrador.

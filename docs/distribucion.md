@@ -1,20 +1,35 @@
-# Algora 1.1.0 · instalación y actualización
+# Algora 1.2.0 · instalación y actualización
 
-## Compatibilidad oficial
+> **Estado actual: `NO-GO` para activación externa, fusión y publicación de `v1.2.0`.**
+> - **Versión del producto:** `1.2.0` (esquema Flyway **V23**).
+> - **Versión de la extensión MV3:** `0.1.0` (empaquetada aparte en perfiles `native` `:8741` y `portable` `:18741`).
+> - `G0` ratificada (26-12-2026, sin ampliar). **`G1` PENDIENTE.** Sin proveedor real de titularidad (`hasOwnershipSource() == false`). Flags `lookup=false` y `assist=false` por defecto (la única excepción aislada es el test de contrato con juez simulado en loopback `extension/tests/real-bridge-contract.spec.mjs`).
+> - **Trazabilidad:** estabilizado sobre candidato `#153` (`23dc7fd`), auditoría independiente `#154` (`4d2fdd7`) y preparación de certificación `#155` (`35a2e1a`), con correcciones de distribución en PR `#161`.
+
+## Compatibilidad oficial (solo plataformas efectivamente probadas)
 
 | Anfitrión x86-64 | Descarga | Requisitos |
 |---|---|---|
-| Ubuntu 24.04 LTS | `algora-1.1.0-linux-x86_64.zip` | KVM, QEMU, UEFI; ejecuta Debian 13 en Lima 2.3.1 |
-| Ubuntu 25.10 | `algora-1.1.0.tar.gz` | Instalación nativa, systemd, Bubblewrap, JDK, GCC, clangd, GDB y PostgreSQL en Docker Compose |
+| Ubuntu 24.04 LTS | `algora-1.2.0-linux-x86_64.zip` | KVM, QEMU, UEFI; ejecuta Debian 13 en Lima 2.3.1 |
+| Linux x86-64 (verificado en Ubuntu 25.10 nativo; pruebas informales de desarrollo también en Pop!_OS) | `algora-1.2.0.tar.gz` | Instalación nativa, systemd de usuario, Bubblewrap, JDK, GCC, clangd, GDB y PostgreSQL 17 en Docker Compose |
 
-No se acredita Debian como anfitrión, Fedora, Arch, Pop!_OS, Windows, macOS
-ni ARM64. El perfil del juez es aproximado: OpenJDK 17 con `--release 7`
-y GCC para C17/C++11. Los resultados del juez externo se declaran manualmente.
+**No se certifican** Windows, macOS, ARM64, Fedora, Arch, Debian como anfitrión
+ni Pop!_OS como anfitrión de entrega formal. En navegadores, las suites
+automatizadas MV3 cubren **Playwright Chromium** y **Brave Browser**; **Google
+Chrome 151+** desactiva `--load-extension` por CLI y solo queda preparado para
+carga descomprimida manual durante `G2` autorizado. El perfil del juez es
+aproximado: OpenJDK 17 con `--release 7` y GCC para C17/C++11. Los resultados
+del juez externo se declaran manualmente.
 
-Descarga el archivo correspondiente y `SHA256SUMS` de la
-[release oficial](https://github.com/ifonlob/Algora/releases/tag/v1.1.0).
-Verifica la línea del archivo elegido en una carpeta nueva. El manifiesto
-permite detectar corrupción, no sustituye una firma.
+Descarga los artefactos y `SHA256SUMS` del workflow **Preparar distribución**
+(`release.yml`): el tarball nativo (que incluye
+`docs/guia-extension-juez-bridge.md`), el ZIP portátil **`linux-x86_64`** (el
+script `scripts/portable/package.py` puede generar además los seis ZIP
+multiplataforma en local) y los dos ZIP deterministas de la extensión MV3
+(`algora-judge-bridge-native-0.1.0.zip` y
+`algora-judge-bridge-portable-0.1.0.zip`). Verifica la línea del archivo
+elegido en una carpeta nueva. El manifiesto permite detectar corrupción, no
+sustituye una firma.
 
 ### ZIP · Ubuntu 24.04 LTS
 
@@ -24,9 +39,9 @@ virtuales, 6 GiB de RAM para la VM, 32 GiB de disco, conexión inicial y
 `unzip` y Bash. El puerto local 18741 debe estar libre.
 
 ```bash
-grep '  algora-1.1.0-linux-x86_64.zip$' SHA256SUMS | sha256sum -c -
-unzip algora-1.1.0-linux-x86_64.zip -d algora-1.1.0-vm
-cd algora-1.1.0-vm
+grep '  algora-1.2.0-linux-x86_64.zip$' SHA256SUMS | sha256sum -c -
+unzip algora-1.2.0-linux-x86_64.zip -d algora-1.2.0-vm
+cd algora-1.2.0-vm
 bash Algora.command doctor
 bash Algora.command install
 ```
@@ -38,7 +53,7 @@ No borres `~/.algora` si necesitas recuperarlos. `update` se ejecuta desde
 el ZIP nuevo cuando ya hay una instalación portable. No ejecutes el lanzador
 como root ni abras los puertos en el cortafuegos.
 
-### Actualizar desde 1.0.0 o 1.1.0 y volver atrás
+### Actualizar desde 1.0.0, 1.1.0 o 1.1.1 (→ V23) y volver atrás
 
 1. Exporta el cuaderno desde Ajustes y guarda una copia privada fuera del
    directorio de instalación. Guarda aparte `.env`, credenciales y la versión
@@ -50,10 +65,12 @@ como root ni abras los puertos en el cortafuegos.
 3. Verifica borradores, sesiones, revisiones, preferencias y observaciones.
    Si falla, detén la versión nueva, vuelve a la anterior con su base original
    o restaura una copia anterior en un volumen vacío. No arranques el binario
-   antiguo sobre una base migrada. La recuperación de activación del ZIP no
+   antiguo sobre una base migrada (`1.0.0`/`1.1.0` usan V18; `1.1.1` usa V19 y
+   conserva `close_fingerprint_v1`). La recuperación de activación del ZIP no
    sustituye un backup de los datos. No se exportan claves externas.
+   Consulta los [procedimientos completos de actualización v1.2.0](procedimientos-actualizacion-v1.2.0.md).
 
-#### Actualización del ZIP desde 1.1.0
+#### Actualización del ZIP desde 1.1.0 o 1.1.1
 
 Ejecuta `bash Algora.command update` desde la carpeta del **nuevo** ZIP.
 Cierra las pestañas y no uses el cuaderno hasta que termine. Mantén espacio
@@ -137,7 +154,7 @@ y descomprime el ZIP de Actions antes de verificarlo. El flujo conserva el
 artefacto siete días; no crea etiquetas ni publicaciones. Las acciones se fijan
 por SHA según la [guía de GitHub](https://docs.github.com/en/actions/reference/security/secure-use).
 
-## Tarball nativo · Ubuntu 25.10 x86-64
+## Tarball nativo · Linux x86-64 (Ubuntu 25.10)
 
 Necesitas Java 21+, Python 3.10+, Docker con Compose y acceso a la imagen
 PostgreSQL 17 fijada en `compose.yaml`. Para ejecutar soluciones necesitas
@@ -151,9 +168,9 @@ La [depuración](depurador.md) requiere GDB con Python en C/C++ y el JDK
 
 ```bash
 # En el directorio con el tar.gz y SHA256SUMS obtenidos de una fuente de confianza:
-grep '  algora-1.1.0.tar.gz$' SHA256SUMS | sha256sum -c -
-mkdir instalacion && tar -xzf algora-1.1.0.tar.gz -C instalacion
-cd instalacion/algora-1.1.0
+grep '  algora-1.2.0.tar.gz$' SHA256SUMS | sha256sum -c -
+mkdir instalacion && tar -xzf algora-1.2.0.tar.gz -C instalacion
+cd instalacion/algora-1.2.0
 sha256sum -c SHA256SUMS
 install -m 600 .env.example .env
 ```

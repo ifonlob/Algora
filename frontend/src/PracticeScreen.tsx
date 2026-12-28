@@ -315,7 +315,7 @@ function WorkbenchInner({ detail, refresh, importJob, pollImport, id, workspace,
             <Play size={17}/>{posting ? 'Enviando…' : <>Ejecutar<span className="action-detail"> muestras</span></>} <kbd>Ctrl ↵</kbd>
           </button>
           <JudgeActions key={`${id}:${language}:${reviewSessionId ?? review}`} id={id} generation={workspace.generation}
-            language={language} code={draft.code} sessionId={linkedSession}
+            language={language} code={draft.code} sessionId={linkedSession} judgeStatus={services?.judge}
             review={review} disabled={dashboard.loading || !!dashboard.error || restoring || applying || (review && !reviewSessionId)}
             onOfficial={() => { recentOfficial.reload(); dashboard.reload(); }}/>
         </div>

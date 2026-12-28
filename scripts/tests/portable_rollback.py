@@ -5,6 +5,7 @@ import hashlib
 import io
 import os
 from pathlib import Path
+import re
 import secrets
 import subprocess
 import sys
@@ -18,7 +19,12 @@ sys.path[:0] = [str(ROOT / "scripts/ci"), str(ROOT / "scripts/portable")]
 import activate
 import upgrade
 
-PREVIOUS = {"1.0.0": upgrade.OLD, "1.1.0": "f55f8ec5f2048611900b5273f59593d6ae8fbfc1246a21a9103829f3db0cb0b2"}
+PREVIOUS = {ver: sha for ver, (sha, _) in upgrade.PUBLISHED.items()}
+CANDIDATE_VERSION = max(
+    int(match.group(1))
+    for path in (ROOT / "backend/src/main/resources/db/migration").glob("V*__*.sql")
+    if (match := re.match(r"^V(\d+)__", path.name))
+)
 
 
 def extract(archive, base):
@@ -49,7 +55,7 @@ def seed(api):
     return ws, backup, upgrade.adaptive(api)
 
 
-def exercise(base, old, new, container, password):
+def exercise(base, old, new, container, password, source_version, target_version=CANDIDATE_VERSION):
     def backend(binary):
         return upgrade.backend(base / binary / "backend/algora.jar", container, password, "algora", user="algora")
 
@@ -119,14 +125,17 @@ def exercise(base, old, new, container, password):
                         raise RuntimeError("unexpected startup")
                 except AssertionError:
                     assert self.sql("algora", "SELECT is_called FROM ddl_seen") == "t"
-                    assert self.identity("algora")["version"] == 18
+                    assert self.identity("algora")["version"] == source_version
                     self.migrated = True
                     raise OSError("migration") from None
             with backend(binary) as api:
                 assert api("workspace") == ws
-                upgrade.compare(before, api("backup"))
+                after_backup = api("backup")
+                upgrade.compare(before, after_backup)
                 assert upgrade.adaptive(api) == model
-                assert self.identity("algora")["version"] == (18 if binary == old else 19)
+                assert self.identity("algora")["version"] == (source_version if binary == old else target_version)
+                if binary == new and source_version >= 19:
+                    assert any(r.get("close_fingerprint_v1") for r in after_backup["tables"]["official_result"])
                 if binary == new:
                     self.migrated = True
                 if binary == new and self.fault:
@@ -137,7 +146,7 @@ def exercise(base, old, new, container, password):
 
     guest = Guest(base, base / "unit")
     original = guest.identity("algora")
-    assert original["version"] == 18
+    assert original["version"] == source_version, (original["version"], source_version)
     for fault in ("dump", "truncated", "migration", "after", "generation", "restore", "old-health",
                   "kill", "kill-restore", ""):
         guest.fault = fault
@@ -171,7 +180,7 @@ def exercise(base, old, new, container, password):
             guest.recover()
         assert not guest.pending.exists() and guest.running
         assert os.readlink(base / "current") == (old if fault else new)
-        assert guest.identity("algora")["version"] == (18 if fault else 19)
+        assert guest.identity("algora")["version"] == (source_version if fault else target_version)
         print("PASS", fault or "retry/upgrade", guest.identity("algora"), flush=True)
     assert guest.identity("algora")["oid"] != original["oid"]
     backups = list(base.glob("backup-*.dump"))
@@ -185,19 +194,22 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("old", type=Path)
     parser.add_argument("new", type=Path)
+    parser.add_argument("--target-version", type=int, default=CANDIDATE_VERSION)
     args = parser.parse_args()
     if not __debug__:
         parser.error("Enable assertions")
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
-        assert hashlib.sha256(args.old.read_bytes()).hexdigest() in PREVIOUS.values()
+        old_sha = hashlib.sha256(args.old.read_bytes()).hexdigest()
+        assert old_sha in upgrade.BY_SHA256, f"SHA-256 histórico no reconocido: {old_sha}"
+        source_label, source_version = upgrade.BY_SHA256[old_sha]
         previous = extract(args.old, root)
         candidate = extract(args.new, root)
-        print("Testing", previous, "->", candidate, flush=True)
+        print(f"Testing v{source_label} (V{source_version}) {previous} -> V{args.target_version} {candidate}", flush=True)
         secret = secrets.token_hex(32)
         cid = upgrade.command("docker", "run", "--rm", "-d", "--tmpfs", "/var/lib/postgresql/data",
                               "-e", f"POSTGRES_PASSWORD={secret}", "-p", "127.0.0.1::5432", upgrade.POSTGRES)
         try:
-            exercise(root, previous, candidate, cid, secret)
+            exercise(root, previous, candidate, cid, secret, source_version, args.target_version)
         finally:
             upgrade.command("docker", "rm", "-f", cid)

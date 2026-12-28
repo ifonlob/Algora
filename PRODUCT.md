@@ -38,6 +38,7 @@ para instalación y [docs/verificacion.md](docs/verificacion.md) para cobertura.
 - [x] **Consolidación privada**: instalación local, respaldo, restauración,
   borrado explícito, estados de recuperación, temas y navegación por teclado.
   La restauración protege también un plan personal guardado como único dato.
-- [ ] **Ampliaciones**: comprobadores especiales, verificación permitida de
-  envíos oficiales y acceso remoto autenticado. La verificación oficial
-  depende de que exista una integración autorizada.
+- [ ] **Ampliaciones**: comprobadores especiales, **Algora Judge Bridge**
+  (requisito funcional de `v1.2.0`, G0 ratificada el 26-12-2026; exige autorización
+  acreditada `G1`, validación real en Chrome y Brave con Shields activo `G2` y verificación `G3`;
+  `D+` manual permanece siempre disponible) y acceso remoto autenticado.

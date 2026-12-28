@@ -1,0 +1,236 @@
+# Judge Bridge — Autorización (G0/G1), operación de bloqueos 403/429 y protocolo G2
+
+> **Estado actual: `NO-GO` para activación externa y publicación de `v1.2.0`.**
+> Los flags `retolab.judge.bridge-enabled` y `retolab.judge.lookup-enabled` permanecen en **`false`** por defecto.
+> El flujo manual **`D+`** funciona siempre sin cuenta vinculada, sin extensión y sin red.
+> Para instalar, emparejar y operar la extensión en Chrome o Brave, consulta la [Guía de instalación y uso de Algora Judge Bridge](guia-extension-juez-bridge.md).
+
+---
+
+## 1. Enmiendas normativas G0 ratificadas
+
+**Decisión del propietario, 26-12-2026.** Ratificación expresa durante la recuperación de
+v1.2.0 sobre `e7e4f99`, registrada en [#148](https://github.com/ifonlob/Algora/pull/148).
+Las condiciones obligatorias son:
+
+- `D+` permanece disponible de forma independiente. La extensión solo prepara código y
+  lenguaje tras acción expresa. El usuario envía exclusivamente en la plataforma oficial.
+  Toda solución S8 que altere la semántica del envío humano requiere aprobación adicional.
+- Identificar pasivamente el envío por su URL. Solo consultar el WS de lectura para envíos
+  propios dentro de G1. Respetar cuotas, `Retry-After` y paradas HTTP 403/429. Prohibido
+  capturar cookies o credenciales, automatizar envíos, eludir restricciones o extraer CE privado.
+- La evidencia remota es informativa. Nunca atribuir automáticamente un veredicto al código
+  local. La confirmación humana exige `attested: true` y `binding=DECLARADO`. Preservar
+  los invariantes de BKT, Elo y FSRS; nunca generar valoraciones FSRS automáticamente.
+- Solo tras acreditar G1 caben pruebas controladas G2 en un entorno aislado. La activación
+  general y publicación de v1.2.0 requieren G1, G2 y G3 acreditadas independientemente y
+  Judge Bridge plenamente operativo y validado en el juez real. D+ por sí solo no satisface esta meta.
+
+Estas enmiendas formalizan el cambio de alcance respecto a v1.1.1 sin degradar la honestidad epistémica ni las invariantes de aprendizaje:
+
+| Documento | Sección | Norma ratificada |
+|---|---|---|
+| `SPEC.md` | §13 `F-011` | Distinguir `channel` (`D_PLUS` / `BRIDGE`), `remoteEvidence` (`NONE` / `OBSERVED_ID` / `WS_CONTRASTED`) y `binding` (`DECLARADO`). Aplicar las condiciones anteriores en cada flujo. |
+| `ARCHITECTURE.md` | `INV-04`, `INV-15` | Mantener separadas estado de trabajo, ejecución local, resultado consultado (sin confirmar código) y veredicto oficial declarado. Solo la confirmación humana explícita (`attested: true`) registra `official_result` y alimenta el aprendizaje (`#109`/`#110`). |
+| `PRODUCT.md` | Alcance / Juez | Exigir Judge Bridge funcional y G1–G3 para `v1.2.0`; mantener `D+` permanente. |
+| `ROADMAP.md` | `M8` / `v1.2.0` | Registrar puertas `G0`–`G3` y exclusión de `G4` (envío directo automático). |
+| `docs/arquitectura.md` | `R-201` | Separar las condiciones del importador de catálogo respecto al puente de envío y la lectura WS por ID propio (`/ws/submission/{id}`). |
+| `DESIGN.md` | Panel Juez y Ajustes | Documentar la nueva sección **Juez oficial** en Ajustes (perfil autodeclarado, aviso `403`/`429`, guía de instalación y emparejamiento MV3) y el selector dual `D+` / `Bridge` en el editor. |
+| `docs/anexos/api-rest.md` | Endpoints `/judge*` | Documentar `judge.pollScope` en `/services`, `lookupEnabled` en `PUT /judge/profile` (fail-closed con `403` si el flag de servidor está apagado) y `POST /api/v1/judge-bridge/unlink` (`204 No Content`). |
+
+### Inventario de flujos de datos y privacidad (G0)
+
+| Dato | Origen | Destino | Persistencia / retención |
+|---|---|---|---|
+| Código fuente de la revisión | Servidor local Algora | `textarea` de `send.php` tras clic humano en popup MV3 (`claim` único) | No se guarda en `chrome.storage.local` ni en logs; el servidor local no duplica el código en `judge_intent` |
+| Referencia S8 (UUID aleatorio) | Script aislado al observar el envío | `sessionStorage` del origen, clave `algora:s8:` + ID de entrada de navegación | Visible y modificable por la página. Se retira al detectar el candidato; si este no llega puede permanecer durante la sesión de pestaña. Sin código, token, ID de intento, ID remoto ni diagnóstico legible. La tabla que la interpreta se limita a la entrega en `chrome.storage.session`. |
+| `remoteId`, `change` (`UNCHANGED`/`CHANGED`/`UNKNOWN`) | Extensión MV3 (`submission.php?id=...`) | `POST /api/v1/judge-bridge/intents/{id}/observed` | En `judge_intent` (operativa, no exportada en copia JSON) |
+| ID numérico de cuenta de ¡Acepta el reto! | Declarado por el usuario en Ajustes | `judge_profile` | Excluido de backups JSON v6; cambiarlo/borrarlo invalida intentos y sesión MV3 |
+| Token bearer y código de emparejamiento | Servidor local (RAM) | `chrome.storage.session` (`TRUSTED_CONTEXTS`) | Solo memoria de sesión (10 min inactivo / 30 min absoluto); nunca en disco ni backups |
+| Consulta WS `GET /ws/submission/{id}` | Backend aislado sin cookies | `judge_intent` (`remote_*`) | Solo si `G1` y perfil activos; `0` peticiones por defecto; sin CE privado ni avatar/nick |
+| Vínculo histórico confirmado | Acción humana `attested: true` | `judge_link` (`binding='DECLARADO'`) | Exportado en Backup v6; al restaurar se marca `imported_history=true` |
+
+### Plan de retirada / apagado seguro (Rollback a `D+`)
+
+1. Detener la activación cambiando `retolab.judge.bridge-enabled=false` y `retolab.judge.lookup-enabled=false` (valores por defecto).
+2. Desvincular la extensión desde **Ajustes → Juez oficial → Desvincular extensión** (o desinstalarla en `chrome://extensions` / `brave://extensions`).
+3. Eliminar opcionalmente el perfil numérico autodeclarado.
+4. Todo el historial confirmado (`official_result`, `judge_link`, `learning_observation`) permanece intacto y el flujo manual `D+` sigue operando sin interrupciones.
+
+---
+
+## 2. Dossier G1 — Autorizaciones necesarias y borrador para el operador
+
+**G1 en contraste.** El 26-12-2026 el propietario aportó un texto de autorización. Esta fecha
+corresponde a su recepción en la sesión, no a la emisión por el operador. Se registra un resumen
+sin datos personales. Faltan procedencia fechada, vigencia y confirmación de las cuotas que el
+texto denomina «propuestas». Mantener el acceso real desactivado. El borrador inferior es una
+referencia histórica; no se ha enviado ninguna consulta desde la recuperación.
+
+### Matriz de 7 alcances que requieren respuesta explícita
+
+| # | Alcance | Estado actual |
+|---|---|---|
+| 1 | Autorrelleno de código y lenguaje tras acción expresa | Incluido; envío exclusivamente manual |
+| 2 | ID pasivo por URL de resultados | Incluido |
+| 3 | `GET /ws/submission/{id}` | Incluido para envíos propios, solo lectura, sin cookies |
+| 4 | Una petición simultánea, intervalo global ≥10 s, máximo ocho por envío y ventana de cinco minutos | Propuesta; confirmar obligatoriedad y coordinación con catálogo. Respetar 403/429 y `Retry-After` |
+| 5 | ID, veredicto, tiempo, memoria, ranking y fecha | Solo almacenamiento local privado |
+| 6 | CE privado | Solo consulta directa del usuario en la plataforma oficial |
+| 7 | Vigencia, contacto y revocación | No especificados |
+
+El texto incluye validación funcional con cuentas propias en Chrome y Brave para Java, C y C++,
+y distribución pública de Algora y su extensión como proyecto independiente y no oficial.
+La distribución sigue condicionada al cierre de G1, G2 y G3.
+
+### Presupuesto WS por envío (V23, verificación local)
+
+`e7e4f99` limitaba cada `judge_intent` por separado y mantenía el intervalo en la JVM.
+V23 añade dos tablas operativas en la misma base PostgreSQL. Quedan fuera de las copias
+personales, `BORRAR` y restauración para que cambiar de espacio o de cuenta no reinicie la cuota.
+
+- `judge_submission_budget`: una huella SHA-256 del ID numérico canónico con sal propia de
+  la instalación, contador y vencimiento. No guarda el ID en claro, cuenta, código ni resultado.
+  La huella es seudónima, no anónima. Se conserva incluso tras vencer para impedir la reapertura.
+  Máximo ocho reservas por envío, incluida cualquier consulta fallida, y una sola ventana de
+  hasta cinco minutos. Prevalece el vencimiento anterior si el intento tiene menos tiempo.
+  Un rechazo por cuota deja el intento en `RECONCILE` sin GET ni escritura académica.
+- `judge_request_gate`: una reserva exclusiva antes de HTTP. La reserva, la selección del
+  intento y el débito WS se confirman juntos. HTTP se ejecuta fuera de la transacción.
+  El siguiente WS espera al menos diez segundos **desde el cierre** de la petición anterior.
+  El importador adquiere el mismo turno, espera tras un WS y, si el servidor permite lookup,
+  aplica el intervalo también entre sus propias peticiones. Con lookup desactivado se conserva
+  la cadencia propia del catálogo. No hay coordinación entre instalaciones con bases distintas:
+  no ejecutar varios laboratorios ni otras consultas en paralelo durante G2.
+- Tras un reinicio normal, permanecen el intervalo y los débitos. Si se interrumpe el proceso
+  con una reserva en curso, la recuperación del lease del intento **no** libera la reserva global.
+  El cierre incierto bloquea también el catálogo. Inspección local sin identificadores:
+  `SELECT ticket IS NOT NULL AS ocupado, reserved_at, next_ws_at, next_catalog_at FROM judge_request_gate;`.
+  Si el turno persiste sin proceso activo, detener las consultas, conservar la base y revisar
+  el incidente con el operador. No borrar la reserva ni recrear la base para reintentar.
+- Actualizar con los procesos antiguos detenidos. V23 consolida por ID las lecturas conocidas
+  en V22 y conserva la ventana más restrictiva y las paradas. No puede reconstruir el consumo
+  de IDs borrados o sustituidos antes de la migración. Usar solo envíos nuevos y autorizados en G2.
+
+**Control previo de titularidad.** El perfil es autodeclarado. Una URL, la correlación S8,
+el vínculo con la extensión, una declaración manual y el historial de copias carecen por sí
+solos de autoridad para consultar. El backend exige una prueba local independiente vinculada a
+intento, generación, juez, época del perfil, cuenta, ID remoto, problema y lenguaje. Para iniciar
+automáticamente desde el puente exige además `CLAIMED`, `UNCHANGED` y `SUBMISSION_PAGE`.
+Se comprueba al programar, antes de consumir cuota y antes de cada GET, incluidos los reintentos.
+Una revocación después de reservar conserva el débito por precaución. También se contrasta
+la respuesta tras el GET. Un fallo de titularidad nunca genera una consulta exploratoria.
+
+**Bloqueo de producción:** falta acreditar G1 y acordar con el operador qué evidencia
+independiente puede obtenerse sin consultar el ID ni acceder a credenciales. `JudgeOwnership`
+solo tiene implementaciones en pruebas. La distribución indica `lookup=false` incluso si
+se enciende accidentalmente el flag; la API rechaza activar la preferencia. Antes de G2 con WS
+hay que implementar y auditar la fuente autorizada, su caducidad y revocación.
+El límite de ocho y las demás cuotas deberán ajustarse si el operador exige más restricciones.
+
+### Borrador listo para enviar en `https://aceptaelreto.com/doc/contact.php`
+
+> **Asunto:** Consulta de autorización para asistente local de estudio (sin autoenvío ni redistribución)
+>
+> Hola equipo de ¡Acepta el reto!,
+>
+> Soy desarrollador de **Algora**, una aplicación personal, local y monousuario para practicar problemas de programación (Java, C y C++). La herramienta nunca automatiza el inicio de sesión, no envía soluciones automáticamente, no almacena contraseñas ni cookies, no elude CAPTCHA/restricciones y no redistribuye enunciados ni datos.
+>
+> Antes de activar una integración opcional (**Judge Bridge**), quiero pedir autorización expresa y conocer vuestras condiciones para los siguientes alcances separados:
+>
+> 1. Una extensión de navegador (Chrome/Brave, Manifest V3) que, **solo tras clic explícito del usuario**, rellena el código y el lenguaje en `/problem/send.php?id={num}`. El usuario siempre revisa y pulsa «Enviar» manualmente.
+> 2. La lectura únicamente del parámetro `id` de la URL `/problem/submission.php?id={num}` tras el envío humano (sin leer ni guardar HTML privado ni errores de compilación).
+> 3. Consultas puntuales `GET https://aceptaelreto.com/ws/submission/{num}` (sin cookies, 1 en vuelo, mínimo 10 s entre peticiones, máximo 8 lecturas por envío y 5 min de ventana, parada persistente inmediata ante HTTP 403/429 respetando `Retry-After`) para mostrar el veredicto y métricas al usuario en su cuaderno local antes de su confirmación manual.
+> 4. La conservación exclusivamente local y privada de `num`, veredicto, tiempo, memoria, ranking y fecha en la base personal del usuario (sin publicación ni compartición).
+> 5. Indicación de si existe un límite de frecuencia recomendado o un entorno/problema de pruebas para validar la integración de forma respetuosa.
+> 6. ¿Qué evidencia admitís para acreditar, **antes del primer GET**, que un envío pertenece a la cuenta del usuario? ¿Disponéis de un comprobante verificable localmente que vincule cuenta e ID sin compartir credenciales ni consultar envíos de titularidad incierta? Agradeceríamos detalles sobre su vigencia y revocación.
+>
+> Si cualquiera de estos alcances no está permitido o preferís que no se utilice, mantendremos únicamente el flujo manual (enlace al problema y registro declarado por el usuario).
+>
+> Agradezco de antemano vuestro tiempo y respuesta. Indicad también por favor si existen condiciones de vigencia o un canal preferente para avisos/revocación.
+
+### Registro de procedencia y condiciones
+
+| Campo | Valor |
+|---|---|
+| Fecha de envío | *Pendiente* |
+| Fecha de respuesta | *Pendiente* |
+| Canal / referencia | *Pendiente* |
+| Mecanismo de acreditación de cuenta e ID previo al GET | *Pendiente de confirmación por el operador* |
+| Alcances descritos | Ver matriz anterior; atribución pendiente de contraste |
+| Fuera de alcance | Envío automático, credenciales, cookies, evasión y extracción de CE privado |
+| Cuota acordada | Pendiente de confirmar; verificar presupuesto por envío aunque se repita su ID en varios intentos |
+| Vigencia y revisión | *Pendiente* |
+| Contacto de revocación | *Pendiente* |
+
+---
+
+## 3. Gestión de bloqueos persistentes `403`/`429` (`judge_poll_scope`) y levantamiento autorizado
+
+### Semántica implementada (`V22__judge_poll_scope.sql`)
+
+- Tabla operativa `judge_poll_scope` independiente del espacio de trabajo:
+  - **No se exporta** en copias JSON v6.
+  - **No se borra** con `POST /api/v1/personal-data/deletion` (`BORRAR`) ni al restaurar una copia JSON.
+  - **No existe endpoint HTTP/UI** para saltarse o limpiar el bloqueo (`clearScopeStop()` carece de llamantes en producción).
+- **Reglas de dominancia concurrente (`FOR UPDATE`) y coordinación catálogo + WS (`JudgeRequestQuota`):**
+  - `403` domina sobre `429` y fija `blocked_until = NULL` (parada **permanente**).
+  - `Retry-After` se valida de forma estricta según RFC 9110 §10.2.3 (`JudgeWsClient.parseRetryAfter`): exige **una única cabecera**, dígitos ASCII `^[0-9]+$` en `1..86400` (sin signo `+`) o `IMF-fixdate` exacta sin división por coma en `(0, 24h]`. Ante cabecera ausente, múltiple, inválida o espera superior a 24 h, se detiene indefinidamente para revisión. Nunca se reduce una espera larga a 24 h. La parada indefinida domina sobre `429` acotado.
+  - Entre dos `429` acotados prevalece `max(blocked_until)`.
+  - Solo un `429` con `blocked_until` vencido se reabre de forma perezosa.
+  - `JudgeRequestQuota.reserve(...)` consulta `judge_poll_scope` también para tráfico de **catálogo** (`Importer`), y `Importer` propaga cualquier `403`/`429` remoto (con `parseRetryAfter`) al mismo ámbito unificado (`activeScopeStop` / `recordScopeStop`).
+  - Al registrar una parada, todos los intentos en `POLLING` pasan a `RECONCILE` y `claimNextDue`/`recordObserved`/`reconcile`/`admitBeforeTransport` bloquean nuevos sondeos.
+- **Admisión de titularidad en dos fases (`verifyOwnershipLocked` + `admitBeforeTransport`):** lectura inicial sin bloqueo seguida de una transacción corta `FOR SHARE` sobre `workspace`, `judge_profile`, `judge_poll_scope` y `judge_intent` que reconfirma generación, época, cuenta, `lookupEnabled`, versión, estado `POLLING`, lease, ventana, parada de ámbito y segunda llamada a `ownership.find` antes de emitir HTTP fuera de toda transacción SQL. En producción `hasOwnershipSource()` sigue devolviendo `false` (sin proveedor real acreditado).
+- **Flags por defecto:** `lookup=false` y `assist=false` fuera de ensayos locales simulados en loopback expresamente autorizados (como la suite aislada `extension/tests/real-bridge-contract.spec.mjs`).
+- **Limitación residual F2 documentada (aceptada por Astra):** restaurar un `pg_dump` anterior a la parada o migrar el cuaderno a una base nueva mediante copia JSON reinicia `judge_poll_scope` porque es estado operativo de instalación, no histórico pedagógico. En el modelo monousuario local equivale a reinstalar la aplicación; nunca usar una restauración para evadir un `403`/`429` activo del operador.
+
+### Procedimiento de levantamiento autorizado (solo para `403` permanente o `429` indefinido)
+
+Antes de levantar manualmente una parada persistente:
+1. Verificar la **causa raíz** (cuota excedida, configuración de red, revocación de permiso, mantenimiento) en logs del backend (`judge_poller evento=ambito_detenido`).
+2. Confirmar que **no** existe una revocación vigente del operador (G1). Si fue un `403` por prohibición o bloqueo deliberado, **no levantar la parada** y mantener solo `D+`.
+3. Solo tras corregir la causa y contar con autorización vigente del operador, ejecutar en PostgreSQL de forma auditada:
+
+```sql
+-- 1. Inspeccionar estado actual (solo lectura)
+SELECT judge, stopped, http_status, blocked_until, reason, updated_at
+FROM judge_poll_scope;
+
+-- 2. Levantamiento autorizado (solo tras confirmar causa resuelta y permiso G1 vigente)
+UPDATE judge_poll_scope
+SET stopped = false, http_status = NULL, blocked_until = NULL,
+    reason = 'Levantado por operador tras corregir causa (AAAA-MM-DD)',
+    updated_at = statement_timestamp()
+WHERE judge = 'ACEPTA_EL_RETO';
+```
+
+4. Comprobar en **Ajustes → Juez oficial** (o `GET /api/v1/services`) que `judge.pollScope.stopped` pasa a `false`. Los intentos que pasaron a `RECONCILE` **no** se reactivan automáticamente; requieren conciliación manual explícita si procede.
+
+---
+
+## 4. Protocolo G2 — Validación autenticada real en Chrome y Brave con Shields activo
+
+> Ejecutar **únicamente después de**: (a) ratificación de **G0**, (b) autorización expresa **G1** y (c) sesión autenticada aportada manualmente por el propietario. Usar siempre un problema de prueba propio/permitido y un entorno aislado (no la instancia personal).
+
+### Lista de verificación obligatoria
+
+| Paso | Comprobación en Chrome | Comprobación en Brave (Shields **activo**) | Evidencia anonimizada |
+|---|---|---|---|
+| 1. Instalación MV3 | Cargar `extension/` en `chrome://extensions`; anotar ID de 32 letras | Cargar `extension/` en `brave://extensions`; anotar ID de 32 letras | Captura sin cookies ni rutas personales |
+| 2. Emparejamiento | Ajustes → generar código (90 s) → popup → `Paired` | Igual, verificando si Shields bloquea loopback `127.0.0.1` | Resultado y avisos exactos sin relajar Shields |
+| 3. Selector `send.php` | Verificar `form`, si hay uno o dos `<textarea>` (código + comentario), presencia/precedencia de `<input type="file">`, `value`/`textContent` exactos del `<select>` (Java/C/C++ y si hay variantes múltiples como `C++11`/`C++17`), campos ocultos de ID (`problem`/`id`), dominio apex (`aceptaelreto.com` vs `www.`), codificación UTF-8/CRLF y `action` real | Igual | Estructura anonimizada (sin valores de CSRF/sesión) |
+| 4. Precarga sin autoenvío | Abrir `/problem/send.php?id=<prueba>`, preparar `BRIDGE`, pulsar «Preparar formulario en esta pestaña» en popup; comprobar `submitCount=0`, código/lenguaje exactos y que un posible comentario o `<input type="file">` no se altera (`FILE_INPUT_OCCUPIED` / `CHANGED`) | Igual | Confirmación visual + SHA-256 coincidente |
+| 5. Envío humano | Revisar y pulsar **Enviar** manualmente; comprobar URL exacta tras redirección (`/problem/submission.php?id=<num>`, sin parámetros extra ni `#`, y sin activación en `/statistics/submissions.php`) | Igual | ID anonimizado (`<ID>`) |
+| 6. Seguimiento WS | Solo con G1 y prueba de titularidad verificada antes del GET. Si falta, detener y conservar D+. Contrastar `num`, `user.id`, `problem.num`, `language`, `result`, **unidades reales de `executionTime` y `memoryUsed`** (frente a la presentación HTML en segundos), `ranking`, `submissionDate` y ausencia de recargas automáticas en `CE`/`RTE` | Igual | Método de verificación y JSON anonimizados (sin comprobante, nick, avatar ni nombre) |
+| 7. Confirmación y aprendizaje | En Algora, comprobar estado `OBSERVED`/`WS_CONTRASTED`, marcar atestación humana, confirmar `AC` / no-`AC` (incl. `CE` con enlace directo), verificar sesión y observación única | Igual | Conteos SQL `official_result=1`, `learning_observation=1`, `binding='DECLARADO'` |
+| 8. Estados negativos | Comprobar detección de `LOGIN_REQUIRED` (incluyendo página solo con texto *«debes hacer login»*), `CHALLENGE_DETECTED` (si aparece) y `UNKNOWN_FORM` (fallback a `D+`) | Igual | Estado reportado en popup |
+| 9. `D+` sin extensión | Desvincular extensión y completar flujo manual completo | Igual | Estado `D+` operativo |
+
+### Plantilla de discrepancias de selectores / WS (si se detectan en G2)
+
+Los hallazgos del contraste diferencial *clean-room* con *AceptaElReto Sync v2.0* y su matriz de compatibilidad se detallan en [contraste-tecnico-juez-bridge-sync.md](contraste-tecnico-juez-bridge-sync.md).
+
+- ¿El formulario real usa solo `<input type="file">`, `<textarea>` dual (código + comentario) con otros atributos, `<select>` con múltiples variantes (`C++11`/`C++17`) o radio buttons? → Adaptar `locateCandidateForm()` y `findLanguageOption()` en `extension/src/content_send.js` con TDD y fixture anonimizada antes de re-ejecutar G2.
+- ¿La redirección tras enviar cae en `/problem/submission.php?id=...` o en `/problem/sent.php` / `/user/submissions.php` / con `#` o parámetros extra? → Ajustar `content_submission.js` / `manifest.json` solo con evidencia real.
+- ¿El dominio autenticado usa `www.aceptaelreto.com` en vez del apex `aceptaelreto.com`? → Verificar antes de ampliar ningún `matches`.
+- ¿Las unidades reales de `executionTime` (¿segundos o ms?) y `memoryUsed` (¿KiB o bytes?) coinciden con `JudgeVerdictMapper.java`? → Verificar con un `AC` real y añadir test de regresión.

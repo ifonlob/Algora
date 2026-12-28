@@ -753,6 +753,14 @@ class LearningObservationCaptureTest {
                         .contentType("application/json").content(body))
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.id").value(officialId));
+        mvc.perform(post("/api/v1/problems/{id}/official", fixture.problemId())
+                        .param("includeClose", "true").header(Api.WORKSPACE, currentGeneration())
+                        .contentType("application/json").content(body))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.official.id").value(officialId))
+                .andExpect(jsonPath("$.fresh").value(false))
+                .andExpect(jsonPath("$.closedSessionId").isEmpty())
+                .andExpect(jsonPath("$.closeReason").value("REPLAY"));
         assertThat(jdbc.queryForObject("SELECT count(*) FROM official_result WHERE problem_id=?",
                 Integer.class, fixture.problemId())).isOne();
         assertThat(observations(fixture.problemId())).hasSize(1);
@@ -802,8 +810,12 @@ class LearningObservationCaptureTest {
                 """.formatted(revisionA, java.time.LocalDate.now(java.time.ZoneOffset.UTC),
                 UUID.randomUUID(), sessionId);
         mvc.perform(post("/api/v1/problems/{id}/official", fixture.problemId())
-                        .header(Api.WORKSPACE, generation).contentType("application/json").content(body))
-                .andExpect(status().isCreated());
+                        .param("includeClose", "true").header(Api.WORKSPACE, generation)
+                        .contentType("application/json").content(body))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.fresh").value(true))
+                .andExpect(jsonPath("$.closedSessionId").isEmpty())
+                .andExpect(jsonPath("$.closeReason").value("PAUSED"));
         assertThat(jdbc.queryForObject("SELECT finished_at IS NULL AND paused_at IS NOT NULL FROM practice_session WHERE id=?",
                 Boolean.class, sessionId)).isTrue();
 

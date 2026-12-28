@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Ejecuta la suite permanente de mutantes (M1-M18) sobre una copia limpia de git archive HEAD.
+"""Ejecuta la suite permanente de mutantes (M1-M20) sobre una copia limpia de git archive HEAD.
 
 No modifica el árbol de trabajo ni el repositorio. Comprueba primero que la línea base
 pasa sin fallos y después que cada mutante es detectado por su prueba objetivo.
@@ -85,6 +85,20 @@ BACKEND_MUTANTS = [
         "            if (!\"ACTIVE\".equals(textOrNull(root, \"status\"))\n                    || revoked == null || !revoked.isBoolean() || revoked.booleanValue()\n                    || (revokedAt != null && !revokedAt.isNull())) {",
         "            if (false) {",
         "JudgeBridgeSecurityTest#g1RevocationOrCorruptionOnDiskImmediatelyBlocksActiveSession",
+    ),
+    (
+        "M19-bridge-g1-file-required",
+        "backend/src/main/java/es/retolab/JudgeBridgeSecurity.java",
+        "        if (g1AuthFile == null) {\n            return false;\n        }",
+        "        if (g1AuthFile == null) {\n            return true;\n        }",
+        "JudgeBridgeSecurityTest#failClosedWhenEnabledWithoutG1AuthFile",
+    ),
+    (
+        "M20-bridge-filter-post-body-g1-check",
+        "backend/src/main/java/es/retolab/JudgeBridgeFilter.java",
+        "        // Revalidar G1 tras readBounded para evitar carrera entre lectura de cuerpo y ejecución.\n        if (!security.isEnabled()) {",
+        "        // Revalidar G1 tras readBounded para evitar carrera entre lectura de cuerpo y ejecución.\n        if (false) {",
+        "JudgeBridgeApiTest#revocationDuringBodyReadBlocksControllerExecution",
     ),
 ]
 
@@ -231,7 +245,7 @@ def main() -> int:
         backend_dir = root / "backend"
 
         # Línea base limpia (backend + extensión + lanzador G2).
-        for base_cls in ("JudgeAuditRegressionTest", "JudgeBridgeSecurityTest"):
+        for base_cls in ("JudgeAuditRegressionTest", "JudgeBridgeSecurityTest", "JudgeBridgeApiTest"):
             base_failures = run_maven_test(backend_dir, base_cls, env)
             if base_failures:
                 print(f"ERROR: la línea base backend ({base_cls}) falló: {base_failures}", file=sys.stderr)
@@ -260,7 +274,7 @@ def main() -> int:
             print(g2_base.stdout[-2000:], file=sys.stderr)
             print("ERROR: la línea base de scripts/g2.py falló.", file=sys.stderr)
             return 1
-        print("BASELINE PASS: JudgeAuditRegressionTest, JudgeBridgeSecurityTest, pairing-lock.test.mjs y test_g2.py")
+        print("BASELINE PASS: JudgeAuditRegressionTest, JudgeBridgeSecurityTest, JudgeBridgeApiTest, pairing-lock.test.mjs y test_g2.py")
 
         detected = 0
         total = len(BACKEND_MUTANTS) + len(EXTENSION_MUTANTS) + len(G2_MUTANTS)

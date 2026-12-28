@@ -15,23 +15,32 @@ import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
+import jakarta.servlet.ReadListener;
+import jakarta.servlet.ServletInputStream;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.springframework.http.MediaType;
 import org.springframework.http.ProblemDetail;
 import org.springframework.http.converter.json.ProblemDetailJacksonMixin;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
@@ -70,6 +79,9 @@ class JudgeBridgeApiTest {
     private static Learning learning;
 
     private JudgeBridgeSecurity security;
+    private Path g1FixtureFile;
+    @TempDir
+    Path g1FixtureDir;
     private JudgeSubmissions judge;
     private Backup backup;
     private MockMvc mvc;
@@ -136,7 +148,9 @@ class JudgeBridgeApiTest {
         jdbc.update("DELETE FROM problem");
         jdbc.update("UPDATE workspace SET settings='{}'::jsonb");
 
-        security = new JudgeBridgeSecurity(db, true, Set.of(EXT_A, EXT_B), clock, API_PORT);
+        g1FixtureFile = JudgeBridgeSecurityTest.writeSyntheticG1Fixture(
+                g1FixtureDir, clock, Set.of(EXT_A, EXT_B));
+        security = new JudgeBridgeSecurity(db, true, Set.of(EXT_A, EXT_B), clock, API_PORT, g1FixtureFile);
         judge = new JudgeSubmissions(db, practice, learning, List.of(security));
         backup = new Backup(db, learning, null, List.of(security));
 
@@ -767,5 +781,108 @@ class JudgeBridgeApiTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.state").value("CANDIDATE"));
         assertThat(judgeOn.get(intent.id()).nextPollAt()).isNull();
+    }
+
+    @Test
+    void revocationDuringBodyReadBlocksControllerExecution() throws Exception {
+        fixture(116);
+        UUID gen = generation();
+        judge.updateProfile(gen, "12345");
+        String token = pairAndGetToken(EXT_A, ORIGIN_A);
+        var intent = judge.prepare(116, gen, new JudgeSubmissions.PrepareRequest(
+                UUID.randomUUID(), null, "class solution{}", Language.JAVA, null, "BRIDGE")).intent();
+
+        String uri = "/api/v1/judge-bridge/intents/" + intent.id() + "/claim";
+        byte[] payload = "{\"nonce\":\"nonce_body_race\",\"version\":1}".getBytes(StandardCharsets.UTF_8);
+        var filter = new JudgeBridgeFilter(security, json);
+
+        MockHttpServletRequest req = new MockHttpServletRequest("POST", uri) {
+            @Override
+            public int getContentLength() {
+                return payload.length;
+            }
+
+            @Override
+            public long getContentLengthLong() {
+                return payload.length;
+            }
+
+            @Override
+            public ServletInputStream getInputStream() {
+                ByteArrayInputStream bais = new ByteArrayInputStream(payload);
+                return new ServletInputStream() {
+                    private boolean revokedOnce = false;
+
+                    @Override public boolean isFinished() { return bais.available() == 0; }
+                    @Override public boolean isReady() { return true; }
+                    @Override public void setReadListener(ReadListener readListener) {}
+
+                    private void revokeDuringRead() throws IOException {
+                        if (!revokedOnce) {
+                            revokedOnce = true;
+                            String current = Files.readString(g1FixtureFile);
+                            String revoked = current
+                                    .replace("\"status\": \"ACTIVE\"", "\"status\": \"REVOKED\"")
+                                    .replace("\"revoked\": false", "\"revoked\": true")
+                                    .replace("\"revokedAt\": null", "\"revokedAt\": \"2026-12-23T12:01:00Z\"");
+                            Files.writeString(g1FixtureFile, revoked);
+                        }
+                    }
+
+                    @Override
+                    public int read() throws IOException {
+                        revokeDuringRead();
+                        return bais.read();
+                    }
+
+                    @Override
+                    public int read(byte[] b, int off, int len) throws IOException {
+                        revokeDuringRead();
+                        return bais.read(b, off, len);
+                    }
+                };
+            }
+        };
+        req.setLocalPort(API_PORT);
+        req.addHeader("Host", HOST);
+        req.addHeader("Origin", ORIGIN_A);
+        req.addHeader("Sec-Fetch-Site", "none");
+        req.addHeader("Sec-Fetch-Mode", "cors");
+        req.addHeader("Sec-Fetch-Dest", "empty");
+        req.addHeader("X-RetoLab-Bridge", "1");
+        req.addHeader("Authorization", "Bearer " + token);
+        req.addHeader("Content-Length", String.valueOf(payload.length));
+        req.setContentType(MediaType.APPLICATION_JSON_VALUE);
+
+        MockHttpServletResponse res = new MockHttpServletResponse();
+        var chainCalled = new java.util.concurrent.atomic.AtomicBoolean(false);
+        filter.doFilter(req, res, (r, s) -> chainCalled.set(true));
+
+        assertThat(res.getStatus()).isEqualTo(403);
+        assertThat(res.getContentAsString()).contains("puente_desactivado");
+        assertThat(chainCalled.get()).isFalse();
+        assertThat(judge.get(intent.id()).state()).isEqualTo("PREPARED");
+        assertThat(security.status().paired()).isFalse();
+
+        // Con bridge-enabled=true y g1AuthFile=null, JudgeBridgeFilter también responde 403 fail-closed.
+        var noG1Security = new JudgeBridgeSecurity(db, true, Set.of(EXT_A), clock, API_PORT);
+        var noG1Filter = new JudgeBridgeFilter(noG1Security, json);
+        MockHttpServletRequest req2 = new MockHttpServletRequest("POST", uri);
+        req2.setLocalPort(API_PORT);
+        req2.addHeader("Host", HOST);
+        req2.addHeader("Origin", ORIGIN_A);
+        req2.addHeader("Sec-Fetch-Site", "none");
+        req2.addHeader("Sec-Fetch-Mode", "cors");
+        req2.addHeader("Sec-Fetch-Dest", "empty");
+        req2.addHeader("X-RetoLab-Bridge", "1");
+        req2.addHeader("Authorization", "Bearer " + token);
+        req2.setContentType(MediaType.APPLICATION_JSON_VALUE);
+        req2.setContent(payload);
+        MockHttpServletResponse res2 = new MockHttpServletResponse();
+        noG1Filter.doFilter(req2, res2, (r, s) -> {
+            throw new AssertionError("No debe invocar la cadena sin manifiesto G1");
+        });
+        assertThat(res2.getStatus()).isEqualTo(403);
+        assertThat(res2.getContentAsString()).contains("puente_desactivado");
     }
 }

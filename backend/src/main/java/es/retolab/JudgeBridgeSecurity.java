@@ -11,6 +11,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
@@ -263,8 +264,12 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
         return Collections.unmodifiableSet(valid);
     }
 
+    boolean isStaticallyConfigured() {
+        return enabledFlag && !allowedExtensionIds.isEmpty() && g1AuthFile != null;
+    }
+
     boolean isEnabled() {
-        if (!enabledFlag || allowedExtensionIds.isEmpty()) {
+        if (!isStaticallyConfigured()) {
             return false;
         }
         if (!isG1AuthorizationValid()) {
@@ -284,15 +289,13 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
 
     private boolean isG1AuthorizationValid() {
         if (g1AuthFile == null) {
-            return true;
+            return false;
         }
         try {
-            if (Files.isSymbolicLink(g1AuthFile)
-                    || !Files.isRegularFile(g1AuthFile, LinkOption.NOFOLLOW_LINKS)) {
-                return false;
-            }
-            long size = Files.size(g1AuthFile);
-            if (size <= 0 || size > G1_MAX_FILE_BYTES) {
+            BasicFileAttributes attrs = Files.readAttributes(
+                    g1AuthFile, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+            if (attrs.isSymbolicLink() || !attrs.isRegularFile()
+                    || attrs.size() <= 0 || attrs.size() > G1_MAX_FILE_BYTES) {
                 return false;
             }
             byte[] bytes;

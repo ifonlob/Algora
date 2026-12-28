@@ -63,7 +63,7 @@ class JudgeBridgeFilter extends OncePerRequestFilter {
             reject(response, new Api(403, "ruta_invalida", "La ruta solicitada no está permitida."));
             return;
         }
-        if (!security.isEnabled()) {
+        if (!security.isStaticallyConfigured()) {
             reject(response, new Api(403, "puente_desactivado",
                     "El puente local de extensión está desactivado hasta autorización (G1)."));
             return;
@@ -134,7 +134,13 @@ class JudgeBridgeFilter extends OncePerRequestFilter {
         }
 
         JudgeBridgeSecurity.BridgeSessionView session = null;
-        if (!PAIR_COMPLETE_PATH.equals(rawUri)) {
+        if (PAIR_COMPLETE_PATH.equals(rawUri)) {
+            if (!security.isEnabled()) {
+                reject(response, new Api(403, "puente_desactivado",
+                        "El puente local de extensión está desactivado hasta autorización (G1)."));
+                return;
+            }
+        } else {
             String authHeader = singleHeader(request, "Authorization");
             if (authHeader == null) {
                 reject(response, security.recordAuthFailure());
@@ -151,6 +157,13 @@ class JudgeBridgeFilter extends OncePerRequestFilter {
         byte[] body = readBounded(request.getInputStream());
         if (body == null || body.length == 0) {
             reject(response, new Api(413, "tamano", "La solicitud supera el tamaño permitido."));
+            return;
+        }
+
+        // Revalidar G1 tras readBounded para evitar carrera entre lectura de cuerpo y ejecución.
+        if (!security.isEnabled()) {
+            reject(response, new Api(403, "puente_desactivado",
+                    "El puente local de extensión está desactivado hasta autorización (G1)."));
             return;
         }
 

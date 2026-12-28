@@ -4,11 +4,13 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.Set;
@@ -17,6 +19,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Collectors;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -52,6 +55,8 @@ class JudgeBridgeSecurityTest {
     private static Learning learning;
 
     private MutableClock clock;
+    @TempDir
+    Path g1FixtureDir;
 
     static final class MutableClock extends Clock {
         private Instant current;
@@ -105,8 +110,72 @@ class JudgeBridgeSecurityTest {
         return jdbc.queryForObject("SELECT generation FROM workspace", UUID.class);
     }
 
+    static Path writeSyntheticG1Fixture(Path dir, Clock clock, Set<String> extensionIds) {
+        try {
+            LocalDate received = clock.instant().atZone(ZoneOffset.UTC).toLocalDate();
+            LocalDate validUntil = received.plusDays(30);
+            String extList = extensionIds.isEmpty()
+                    ? ""
+                    : ",\n  \"allowedExtensionIds\": ["
+                    + extensionIds.stream().map(id -> "\"" + id + "\"").collect(Collectors.joining(", "))
+                    + "]";
+            String jsonBody = """
+                    {
+                      "schemaVersion": 1,
+                      "gate": "G1",
+                      "status": "ACTIVE",
+                      "revoked": false,
+                      "revokedAt": null,
+                      "mode": "G2_A_EXPERIMENTAL",
+                      "operator": "aceptaelreto.com",
+                      "provenance": "https://aceptaelreto.com/doc/contact.php",
+                      "receivedDate": "%s",
+                      "validUntil": "%s",
+                      "manualSubmitOnly": true,
+                      "lookupAllowed": false,
+                      "scopes": ["form_autofill", "passive_submission_id", "local_private_storage", "direct_ce_only"],
+                      "browsers": ["chrome", "chromium", "brave"],
+                      "languages": ["JAVA", "C", "CPP"]%s
+                    }
+                    """.formatted(received, validUntil, extList);
+            Path target = dir.resolve("synthetic-g1-" + UUID.randomUUID() + ".json");
+            Files.writeString(target, jsonBody);
+            return target;
+        } catch (IOException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
     private JudgeBridgeSecurity enabledSecurity(Set<String> ids) {
-        return new JudgeBridgeSecurity(db, true, ids, clock, PORT);
+        Path fixture = writeSyntheticG1Fixture(g1FixtureDir, clock, ids);
+        return new JudgeBridgeSecurity(db, true, ids, clock, PORT, fixture);
+    }
+
+    @Test
+    void failClosedWhenEnabledWithoutG1AuthFile() {
+        var noFile = new JudgeBridgeSecurity(db, true, Set.of(EXT_A), clock, PORT);
+        assertThat(noFile.isEnabled()).isFalse();
+        assertThat(noFile.contribute().assist()).isFalse();
+        assertThat(noFile.contribute().lookup()).isFalse();
+        assertThat(noFile.status().enabled()).isFalse();
+        assertThatThrownBy(() -> noFile.startPairing(generation(), EXT_A))
+                .isInstanceOf(Api.class)
+                .hasFieldOrPropertyWithValue("status", 403)
+                .hasFieldOrPropertyWithValue("code", "puente_desactivado");
+
+        var emptyProp = new JudgeBridgeSecurity(db, true, EXT_A, PORT, "");
+        assertThat(emptyProp.isEnabled()).isFalse();
+        assertThatThrownBy(() -> emptyProp.startPairing(generation(), EXT_A))
+                .isInstanceOf(Api.class)
+                .hasFieldOrPropertyWithValue("status", 403)
+                .hasFieldOrPropertyWithValue("code", "puente_desactivado");
+
+        var blankProp = new JudgeBridgeSecurity(db, true, EXT_A, PORT, "   ");
+        assertThat(blankProp.isEnabled()).isFalse();
+        assertThatThrownBy(() -> blankProp.startPairing(generation(), EXT_A))
+                .isInstanceOf(Api.class)
+                .hasFieldOrPropertyWithValue("status", 403)
+                .hasFieldOrPropertyWithValue("code", "puente_desactivado");
     }
 
     @Test
@@ -529,5 +598,34 @@ class JudgeBridgeSecurityTest {
         Files.writeString(authFile, validG1Json("ACTIVE", false, "2027-03-28", false, defaultScopes)
                 .replace("\"revoked\": false,", "\"revoked\": true, \"revoked\": false,"));
         assertThat(security.isEnabled()).isFalse();
+    }
+
+    @Test
+    void g1RevocationDuringCompletePairingRacePreventsSessionCreation(@TempDir Path tempDir)
+            throws Exception {
+        Path authFile = tempDir.resolve("g1-race.json");
+        String defaultScopes = "[\"form_autofill\",\"passive_submission_id\",\"local_private_storage\",\"direct_ce_only\"]";
+        Files.writeString(authFile, validG1Json("ACTIVE", false, "2027-03-28", false, defaultScopes));
+        clock = new MutableClock(Instant.parse("2026-12-29T12:00:00Z"), ZoneOffset.UTC);
+
+        var security = new JudgeBridgeSecurity(db, true, Set.of(EXT_A), clock, PORT, authFile);
+        UUID gen = generation();
+        var pairing = security.startPairing(gen, EXT_A);
+
+        // Revocar G1 en disco justo antes de completePairing: no debe crear sesión ni devolver bearer.
+        Files.writeString(authFile, validG1Json("REVOKED", true, "2027-03-28", false, defaultScopes));
+        assertThatThrownBy(() -> security.completePairing(pairing.code(), EXT_A, PORT))
+                .isInstanceOf(Api.class)
+                .hasFieldOrPropertyWithValue("status", 403)
+                .hasFieldOrPropertyWithValue("code", "puente_desactivado");
+        assertThat(security.status().paired()).isFalse();
+        assertThat(security.status().enabled()).isFalse();
+
+        // Restaurar el archivo no debe permitir consumir el reto invalidado.
+        Files.writeString(authFile, validG1Json("ACTIVE", false, "2027-03-28", false, defaultScopes));
+        assertThatThrownBy(() -> security.completePairing(pairing.code(), EXT_A, PORT))
+                .isInstanceOf(Api.class)
+                .hasFieldOrPropertyWithValue("status", 401);
+        assertThat(security.status().paired()).isFalse();
     }
 }

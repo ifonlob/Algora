@@ -348,9 +348,36 @@ async function setupDatabase() {
   };
 }
 
-function startBackend({ jarPath, apiPort, db, extensionId }) {
+function createSyntheticG1Fixture(extensionId) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'algora-test-g1-'));
+  const today = new Date().toISOString().slice(0, 10);
+  const filePath = path.join(dir, 'synthetic-g1.json');
+  const manifest = {
+    schemaVersion: 1,
+    gate: 'G1',
+    status: 'ACTIVE',
+    revoked: false,
+    revokedAt: null,
+    mode: 'G2_A_EXPERIMENTAL',
+    operator: 'aceptaelreto.com',
+    provenance: 'https://aceptaelreto.com/doc/contact.php',
+    receivedDate: today,
+    validUntil: today,
+    manualSubmitOnly: true,
+    lookupAllowed: false,
+    scopes: ['form_autofill', 'passive_submission_id', 'local_private_storage', 'direct_ce_only'],
+    browsers: ['chrome', 'chromium', 'brave'],
+    languages: ['JAVA', 'C', 'CPP'],
+    allowedExtensionIds: [extensionId],
+  };
+  fs.writeFileSync(filePath, `${JSON.stringify(manifest, null, 2)}\n`, { mode: 0o600 });
+  return { dir, filePath };
+}
+
+function startBackend({ jarPath, apiPort, db, extensionId, withG1Fixture = true }) {
   const logs = [];
-  const child = spawn('java', [
+  const g1Fixture = withG1Fixture ? createSyntheticG1Fixture(extensionId) : null;
+  const args = [
     '-jar', jarPath,
     `--server.port=${apiPort}`,
     '--server.address=127.0.0.1',
@@ -358,7 +385,11 @@ function startBackend({ jarPath, apiPort, db, extensionId }) {
     `--retolab.judge.bridge-extension-ids=${extensionId}`,
     '--retolab.judge.lookup-enabled=false',
     '--retolab.load-samples=false',
-  ], {
+  ];
+  if (g1Fixture) {
+    args.push(`--retolab.judge.bridge-g1-auth-file=${g1Fixture.filePath}`);
+  }
+  const child = spawn('java', args, {
     env: {
       ...process.env,
       RETOLAB_JDBC_URL: db.jdbcUrl,
@@ -393,18 +424,25 @@ function startBackend({ jarPath, apiPort, db, extensionId }) {
       }, { timeoutMs: 45000, intervalMs: 300, label: 'Spring Boot JAR listo' });
     },
     async stop() {
-      if (child.exitCode !== null) return;
-      child.kill('SIGTERM');
-      await new Promise((resolve) => {
-        const timer = setTimeout(() => {
-          child.kill('SIGKILL');
-          resolve();
-        }, 5000);
-        child.once('exit', () => {
-          clearTimeout(timer);
-          resolve();
-        });
-      });
+      try {
+        if (child.exitCode === null) {
+          child.kill('SIGTERM');
+          await new Promise((resolve) => {
+            const timer = setTimeout(() => {
+              child.kill('SIGKILL');
+              resolve();
+            }, 5000);
+            child.once('exit', () => {
+              clearTimeout(timer);
+              resolve();
+            });
+          });
+        }
+      } finally {
+        if (g1Fixture) {
+          fs.rmSync(g1Fixture.dir, { recursive: true, force: true });
+        }
+      }
     },
   };
 }
@@ -791,6 +829,22 @@ async function main() {
     assert.equal(svcAfterRestart.json.judge.pollScope.httpStatus, 403);
     assert.equal(svcAfterRestart.json.judge.pollScope.blockedUntil, null);
     console.log('[OK] Parada HTTP 403 persiste tras reinicio JVM y se expone en /api/v1/services (solo lectura)');
+
+    // Cierre P2-1 end-to-end contra JAR real: bridge-enabled=true sin bridge-g1-auth-file => fail-closed.
+    await backend.stop();
+    backend = startBackend({ jarPath, apiPort, db, extensionId, withG1Fixture: false });
+    await backend.waitReady(bridgeOrigin);
+    const svcNoG1 = await apiJson(bridgeOrigin, '/services');
+    assert.equal(svcNoG1.status, 200);
+    assert.equal(svcNoG1.json.judge.assist, false);
+    assert.equal(svcNoG1.json.judge.lookup, false);
+    const wsNoG1 = await apiJson(bridgeOrigin, '/workspace');
+    assert.equal(wsNoG1.status, 200);
+    const pairNoG1 = await apiJson(bridgeOrigin, '/judge/bridge/pair', {
+      method: 'POST', workspace: wsNoG1.json.generation, body: { extensionId },
+    });
+    assert.equal(pairNoG1.status, 403);
+    console.log('[OK] JAR real fail-closed con bridge-enabled=true sin manifiesto G1 (P2-1 cerrado)');
   } finally {
     await backend.stop();
     await db.cleanup();

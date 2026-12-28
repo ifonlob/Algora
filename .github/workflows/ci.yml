@@ -108,6 +108,8 @@ jobs:
           GIT_CONFIG_GLOBAL: /dev/null
           GIT_CONFIG_NOSYSTEM: '1'
         run: bash scripts/tests/task.sh
+      - name: Verificar contrato fail-closed del lanzador V23 (scripts/g2.py)
+        run: python3 -m unittest scripts/tests/test_g2.py
 
   runner-static:
     name: Runner Static CI

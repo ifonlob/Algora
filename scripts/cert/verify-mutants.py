@@ -208,7 +208,7 @@ def run_maven_test(backend_dir: Path, target: str, env: dict[str, str]) -> list[
     if bool(failures) != bool(proc.returncode):
         print(proc.stdout[-2000:], file=sys.stderr)
         raise RuntimeError(f"Estado inconsistente en {target}: rc={proc.returncode} failures={failures}")
-    if method and failures and failures != [method]:
+    if method and failures and not all(f == method or f.startswith(f"{method}(") for f in failures):
         raise RuntimeError(f"Fallo inesperado para {target}: {failures}")
     return failures
 
@@ -230,11 +230,12 @@ def main() -> int:
         extract_archive(sha, root)
         backend_dir = root / "backend"
 
-        # Línea base limpia (backend + extensión).
-        base_failures = run_maven_test(backend_dir, "JudgeAuditRegressionTest", env)
-        if base_failures:
-            print(f"ERROR: la línea base backend falló: {base_failures}", file=sys.stderr)
-            return 1
+        # Línea base limpia (backend + extensión + lanzador G2).
+        for base_cls in ("JudgeAuditRegressionTest", "JudgeBridgeSecurityTest"):
+            base_failures = run_maven_test(backend_dir, base_cls, env)
+            if base_failures:
+                print(f"ERROR: la línea base backend ({base_cls}) falló: {base_failures}", file=sys.stderr)
+                return 1
         ext_base = subprocess.run(
             ["node", "--test", "extension/tests/pairing-lock.test.mjs"],
             cwd=root,
@@ -259,7 +260,7 @@ def main() -> int:
             print(g2_base.stdout[-2000:], file=sys.stderr)
             print("ERROR: la línea base de scripts/g2.py falló.", file=sys.stderr)
             return 1
-        print("BASELINE PASS: JudgeAuditRegressionTest, pairing-lock.test.mjs y test_g2.py")
+        print("BASELINE PASS: JudgeAuditRegressionTest, JudgeBridgeSecurityTest, pairing-lock.test.mjs y test_g2.py")
 
         detected = 0
         total = len(BACKEND_MUTANTS) + len(EXTENSION_MUTANTS) + len(G2_MUTANTS)

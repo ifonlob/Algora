@@ -1,6 +1,7 @@
 package es.retolab;
 
 import com.fasterxml.jackson.annotation.JsonProperty;
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.validation.constraints.NotBlank;
@@ -52,6 +53,19 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
             "passive_submission_id",
             "local_private_storage",
             "direct_ce_only");
+    private static final Set<String> G1_ALLOWED_BROWSERS = Set.of("chrome", "chromium", "brave");
+    private static final Set<String> G1_ALLOWED_LANGUAGES = Set.of("JAVA", "C", "CPP");
+    private static final Set<String> G1_FORBIDDEN_KEY_FRAGMENTS = Set.of(
+            "cookie", "password", "passwd", "token", "bearer", "secret",
+            "email", "username", "personalname", "recipient", "privatekey",
+            "authorization", "apikey", "sessionid");
+    private static final Pattern G1_FORBIDDEN_VALUE_PATTERN = Pattern.compile(
+            "(?:/home|/Users)/[^\\s'\"\\\\,;]+|[A-Za-z]:\\\\Users\\\\[^\\s'\";/]+"
+                    + "|BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY"
+                    + "|\\bgh[pousr]_[A-Za-z0-9]{20,}\\b|\\bgithub_pat_[A-Za-z0-9_]{20,}\\b"
+                    + "|\\bsk-[A-Za-z0-9_-]{20,}\\b|\\b(?:AKIA|ASIA)[A-Z0-9]{16}\\b|JSESSIONID"
+                    + "|\\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}\\b",
+            Pattern.CASE_INSENSITIVE);
     private static final Pattern G1_ISO_DATE_PATTERN = Pattern.compile("^\\d{4}-\\d{2}-\\d{2}$");
     private static final int UNAUTH_LIMIT_PER_MIN = 10;
     private static final int PAIRING_LIMIT_PER_MIN = 10;
@@ -183,7 +197,9 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
     private final Clock clock;
     private final int instancePort;
     private final Path g1AuthFile;
-    private final ObjectMapper g1Json = new ObjectMapper();
+    private final ObjectMapper g1Json = new ObjectMapper()
+            .enable(DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY)
+            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
     private final UUID instanceId;
     private final RateBucket unauthBucket;
     private final RateBucket pairingBucket;
@@ -260,11 +276,9 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
 
     private void revokeForG1Invalidation() {
         synchronized (stateLock) {
-            if (pendingPairing != null || activeSession != null) {
-                revocationEpoch++;
-                pendingPairing = null;
-                revokeSessionLocked();
-            }
+            revocationEpoch++;
+            pendingPairing = null;
+            revokeSessionLocked();
         }
     }
 
@@ -289,11 +303,11 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
                 return false;
             }
             JsonNode root = g1Json.readTree(bytes);
-            if (root == null || !root.isObject()) {
+            if (root == null || !root.isObject() || hasForbiddenPiiOrSecrets(root)) {
                 return false;
             }
             JsonNode schema = root.get("schemaVersion");
-            if (schema == null || !schema.isIntegralNumber() || schema.asInt() != 1) {
+            if (schema == null || !schema.isInt() || schema.intValue() != 1) {
                 return false;
             }
             if (!"G1".equals(textOrNull(root, "gate"))) {
@@ -369,6 +383,10 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
             if (!scopeSet.equals(G1_REQUIRED_SCOPES_G2A)) {
                 return false;
             }
+            if (!isAllowedNonEmptyStringSubset(root.get("browsers"), G1_ALLOWED_BROWSERS)
+                    || !isAllowedNonEmptyStringSubset(root.get("languages"), G1_ALLOWED_LANGUAGES)) {
+                return false;
+            }
             JsonNode allowedIdsNode = root.get("allowedExtensionIds");
             if (allowedIdsNode != null && !allowedIdsNode.isNull()) {
                 if (!allowedIdsNode.isArray() || allowedIdsNode.isEmpty()) {
@@ -389,6 +407,49 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
         } catch (IOException | RuntimeException e) {
             return false;
         }
+    }
+
+    private static boolean isAllowedNonEmptyStringSubset(JsonNode node, Set<String> allowed) {
+        if (node == null || !node.isArray() || node.isEmpty()) {
+            return false;
+        }
+        for (JsonNode item : node) {
+            if (!item.isTextual() || !allowed.contains(item.asText())) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean hasForbiddenPiiOrSecrets(JsonNode node) {
+        if (node.isObject()) {
+            var fields = node.fields();
+            while (fields.hasNext()) {
+                var entry = fields.next();
+                String norm = entry.getKey().toLowerCase(java.util.Locale.ROOT).replaceAll("[^a-z0-9]", "");
+                for (String frag : G1_FORBIDDEN_KEY_FRAGMENTS) {
+                    if (norm.contains(frag)) {
+                        return true;
+                    }
+                }
+                if (hasForbiddenPiiOrSecrets(entry.getValue())) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        if (node.isArray()) {
+            for (JsonNode item : node) {
+                if (hasForbiddenPiiOrSecrets(item)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        if (node.isTextual()) {
+            return G1_FORBIDDEN_VALUE_PATTERN.matcher(node.asText()).find();
+        }
+        return false;
     }
 
     private static String textOrNull(JsonNode node, String field) {
@@ -422,11 +483,16 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
             throw new Api(403, "extension_no_autorizada", "La extensión no está en la lista autorizada.");
         }
         record WorkspaceSnapshot(UUID generation, long judgeEpoch) {}
+        long observedRevocation;
+        synchronized (stateLock) {
+            observedRevocation = revocationEpoch;
+        }
         WorkspaceSnapshot snap = db.write(workspace, () -> {
             UUID currentGen = currentGeneration();
             long epoch = currentEpoch();
             return new WorkspaceSnapshot(currentGen, epoch);
         });
+        requireEnabled();
         String rawCode = generateSecret();
         byte[] codeHash = sha256(rawCode);
         Instant now = clock.instant();
@@ -434,6 +500,10 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
         // Referencia pública de la emisión, independiente del secreto y sin valor de autenticación.
         UUID challengeId = UUID.randomUUID();
         synchronized (stateLock) {
+            if (revocationEpoch != observedRevocation) {
+                throw new Api(409, "espacio_cambiado",
+                        "El espacio de trabajo o la autorización cambió durante el emparejamiento. Vuelve a emparejar.");
+            }
             pendingPairing = new PairingChallenge(challengeId, codeHash, instanceId, instancePort,
                     snap.generation(), extensionId, snap.judgeEpoch(), now, expiresAt);
         }
@@ -488,6 +558,7 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
                 throw new Api(409, "perfil_cambiado",
                         "El perfil de Acepta el Reto cambió durante el emparejamiento. Vuelve a emparejar.");
             }
+            requireEnabled();
             synchronized (stateLock) {
                 if (revocationEpoch != observedRevocation) {
                     throw new Api(409, "espacio_cambiado",

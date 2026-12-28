@@ -508,5 +508,26 @@ class JudgeBridgeSecurityTest {
         Files.createSymbolicLink(link, target);
         var symSecurity = new JudgeBridgeSecurity(db, true, Set.of(EXT_A), clock, PORT, link);
         assertThat(symSecurity.isEnabled()).isFalse();
+
+        // 3) Endurecimiento auditado: overflow entero en schemaVersion, browsers/languages, PII y claves duplicadas.
+        Files.writeString(authFile, validG1Json("ACTIVE", false, "2027-03-28", false, defaultScopes)
+                .replace("\"schemaVersion\": 1", "\"schemaVersion\": 4294967297"));
+        assertThat(security.isEnabled()).isFalse();
+
+        Files.writeString(authFile, validG1Json("ACTIVE", false, "2027-03-28", false, defaultScopes)
+                .replace("\"chrome\", \"chromium\", \"brave\"", "\"firefox\""));
+        assertThat(security.isEnabled()).isFalse();
+
+        Files.writeString(authFile, validG1Json("ACTIVE", false, "2027-03-28", false, defaultScopes)
+                .replace("\"JAVA\", \"C\", \"CPP\"", "\"PYTHON\""));
+        assertThat(security.isEnabled()).isFalse();
+
+        Files.writeString(authFile, validG1Json("ACTIVE", false, "2027-03-28", false, defaultScopes)
+                .replace("\"gate\": \"G1\",", "\"gate\": \"G1\", \"email\": \"a@b.org\","));
+        assertThat(security.isEnabled()).isFalse();
+
+        Files.writeString(authFile, validG1Json("ACTIVE", false, "2027-03-28", false, defaultScopes)
+                .replace("\"revoked\": false,", "\"revoked\": true, \"revoked\": false,"));
+        assertThat(security.isEnabled()).isFalse();
     }
 }

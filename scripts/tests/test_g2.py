@@ -119,6 +119,13 @@ class G2DefaultsAndCliTest(unittest.TestCase):
                 assist=True,
                 extension_ids=(VALID_EXT_1,),
             )
+        with self.assertRaises(g2.G2ConfigError):
+            g2.build_api_command(
+                Path("backend/target/retolab-1.1.0.jar"),
+                assist=True,
+                extension_ids=(VALID_EXT_1,),
+                g1_auth="   ",
+            )
 
     def test_accidental_lookup_flag_is_rejected_everywhere(self):
         with self.assertRaises(g2.G2ConfigError):
@@ -203,9 +210,14 @@ class G1ValidationAdversarialTest(unittest.TestCase):
             p1 = write_manifest(Path(tmp), make_g1_manifest(lookupAllowed=True), "l1.json")
             p2 = write_manifest(Path(tmp), make_g1_manifest(manualSubmitOnly=False), "l2.json")
             p3 = write_manifest(Path(tmp), make_g1_manifest(lookup=True), "l3.json")
-            for p in (p1, p2, p3):
+            p4 = write_manifest(Path(tmp), make_g1_manifest(lookupEnabled=0), "l4.json")
+            for p in (p1, p2, p3, p4):
                 with self.assertRaises(g2.G2ConfigError):
                     g2.validate_g1_authorization(p, now=NOW_OK)
+            dup = Path(tmp) / "dup.json"
+            dup.write_text(json.dumps(make_g1_manifest()).replace('"revoked": false', '"revoked": true, "revoked": false'), encoding="utf-8")
+            with self.assertRaises(g2.G2ConfigError):
+                g2.validate_g1_authorization(dup, now=NOW_OK)
 
     def test_invalid_extension_ids_and_manifest_allowlist_enforced(self):
         for bad in ("", "abc", "q" * 32, "A" * 32, "a" * 31, "a" * 33, f"{VALID_EXT_1};rm"):

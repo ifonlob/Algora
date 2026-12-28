@@ -77,6 +77,8 @@ Para pasar del bloqueo actual a una implementación auditable de `JudgeOwnership
 
 Mientras ese acuerdo no exista, **G2-A progresa de forma independiente con `lookup=false`**, `#136` permanece abierta y `hasOwnershipSource()` permanece en `false`.
 
+> **Especificación offline lista para estudio conjunto:** Algora incluye el verificador offline de recibos Ed25519 y el almacén en memoria (desactivados por defecto: `retolab.judge.receipt.enabled=false`, `retolab.judge.lookup-enabled=false`) documentados en [`docs/contrato-recibos-g2b-judge-ownership.md`](contrato-recibos-g2b-judge-ownership.md).
+
 ---
 
 ## 3. Qué autorización adicional es necesaria si ninguna fuente independiente está disponible

@@ -59,7 +59,9 @@ Los errores incluyen `code`, `detail` y `diagnosticId`. `409` indica desactualiz
 
 `PUT /api/v1/judge/profile` actualiza la cuenta numérica canónica (`^[1-9][0-9]{0,15}$`), incrementa `epoch`, cancela intentos no terminales y devuelve el mismo DTO con `configured: true`. `lookupEnabled=true` requiere tanto `retolab.judge.lookup-enabled=true` como una fuente local independiente de titularidad. En su ausencia responde `403 consulta_desactivada` y `/services` indica `judge.lookup=false`, aunque se conserve una preferencia anterior en el perfil. `DELETE /api/v1/judge/profile` responde `204 No Content`.
 
-No hay proveedor de titularidad en el paquete actual. El ID de conciliación o del puente se conserva como candidato para revisión manual. La API no acepta pruebas de titularidad del cliente. Una fila `POLLING` previa sin prueba válida pasa a `RECONCILE` al intentar despacharla (`ownership_unverified` si hay cuenta esperada). El diagnóstico `CHANGED` sigue en `OBSERVED` sin consulta.
+`POST /api/v1/judge-submissions/{id}/ownership-receipt` permite entregar un recibo criptográfico efímero JWS **Ed25519** (`{version, receipt}`) para acreditar titularidad previa antes de `GET /ws/submission/{id}`, conforme al [contrato técnico propuesto G2-B](../contrato-recibos-g2b-judge-ownership.md). **Permanece desactivado por defecto** (`retolab.judge.receipt.enabled=false` → `403 recibos_desactivados`, `judge.receipt=false`, `judge.lookup=false`).
+
+No hay proveedor de titularidad activo en producción hasta acordar el contrato con el operador. El ID de conciliación o del puente se conserva como candidato para revisión manual. Una fila `POLLING` previa sin prueba válida pasa a `RECONCILE` al intentar despacharla (`ownership_unverified` si hay cuenta esperada). El diagnóstico `CHANGED` sigue en `OBSERVED` sin consulta.
 
 `POST /api/v1/judge/bridge/pair` devuelve `challengeId` (UUID aleatorio independiente del código).
 `GET` en la misma ruta devuelve `pendingChallengeId` mientras la emisión esté pendiente y vigente,

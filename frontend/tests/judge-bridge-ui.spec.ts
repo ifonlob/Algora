@@ -447,3 +447,65 @@ test('BRIDGE: concurrencia de dos pestañas sobre el mismo intentId (409 sin dup
   await expect(dialogB.getByText(/El intento cambió en otra pestaña/)).toBeVisible();
   expect(state.officials).toHaveLength(1);
 });
+
+test('G2-B UI: actualización en vivo POLLING (IQ) -> OBSERVED (AC con métricas), WA preseleccionado y CE con enlace directo', async ({ page }) => {
+  const state = createState();
+  await installBridgeMocks(page, state);
+  await page.addInitScript(() => {
+    window.open = () => null;
+  });
+
+  await page.goto(`/#/reto/${problemId}`);
+  await page.getByRole('button', { name: 'Preparar con extensión' }).click();
+  await expect.poll(() => state.intents.size).toBe(1);
+  const intent = [...state.intents.values()][0]!;
+
+  // Simular transición en vivo sin recargar la página: PREPARED -> POLLING (IQ) -> OBSERVED (AC)
+  intent.version = 2;
+  intent.state = 'POLLING';
+  intent.observedRemoteId = '95001';
+  intent.remoteVerdictRaw = 'IQ';
+  intent.pollCount = 1;
+  await expect(page.getByText(/En cola de evaluación \(IQ\)/)).toBeVisible({ timeout: 6000 });
+
+  intent.version = 3;
+  intent.state = 'OBSERVED';
+  intent.remoteEvidence = 'WS_CONTRASTED';
+  intent.remoteVerdictRaw = 'AC';
+  intent.remoteVerdict = 'AC';
+  intent.remoteExecutionMs = 142;
+  intent.remoteMemoryKib = 32768;
+  intent.remoteRanking = 7;
+  await expect(page.getByText(/142 ms/)).toBeVisible({ timeout: 6000 });
+  await expect(page.getByText(/32768 KiB/)).toBeVisible();
+  await expect(page.getByText(/Puesto #7/)).toBeVisible();
+
+  // Al abrir el diálogo con WA consultado, preselecciona WA (no resetea a AC)
+  intent.version = 4;
+  intent.remoteVerdictRaw = 'WA';
+  intent.remoteVerdict = 'WA';
+  intent.remoteRanking = null;
+  await page.getByRole('button', { name: 'Confirmar AC' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Declarar veredicto del juez' });
+  await expect(dialog.getByRole('combobox', { name: 'Veredicto' })).toHaveValue('WA');
+  await dialog.getByRole('button', { name: 'Cancelar', exact: true }).click();
+
+  // En CE muestra enlace directo al juez y oculta métricas
+  intent.version = 5;
+  intent.remoteVerdictRaw = 'CE';
+  intent.remoteVerdict = 'CE';
+  intent.remoteExecutionMs = null;
+  intent.remoteMemoryKib = null;
+  await page.getByRole('button', { name: 'Confirmar AC' }).click();
+  await expect(dialog.getByRole('link', { name: /Ver error de compilación en Acepta el Reto/ })).toBeVisible();
+  await expect(dialog.getByText('142 ms')).toHaveCount(0);
+  await dialog.getByRole('button', { name: 'Cancelar', exact: true }).click();
+
+  // En RECONCILE con parada 429 muestra remoteErrorMessage en el aviso
+  intent.version = 6;
+  intent.state = 'RECONCILE';
+  intent.remoteErrorCode = 'http_429';
+  intent.remoteErrorMessage = 'El juez detuvo las consultas automáticas (HTTP 429).';
+  await page.getByRole('button', { name: 'Confirmar AC' }).click();
+  await expect(dialog.getByText(/HTTP 429/)).toBeVisible();
+});

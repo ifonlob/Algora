@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Ejecuta la suite permanente de mutantes (M1-M31) sobre una copia limpia de git archive HEAD.
+"""Ejecuta la suite permanente de mutantes (M1-M31, M34-M38) sobre una copia limpia de git archive HEAD.
 
 No modifica el árbol de trabajo ni el repositorio. Comprueba primero que la línea base
 pasa sin fallos y después que cada mutante es detectado por su prueba objetivo.
@@ -144,6 +144,41 @@ BACKEND_MUTANTS = [
         "                WHERE generation = ? AND channel = 'BRIDGE' AND state = 'CLAIMED'",
         "                WHERE generation = ? AND channel = 'BRIDGE' AND state = 'NEVER_MATCH_M31'",
         "JudgeBridgeSessionIsolationTest#unlinkRevokeAndReplacementIsolatePreparedAndClaimedWhilePreservingHistoryAndDPlus",
+    ),
+    (
+        "M34-g2b-receipt-signature-required",
+        "backend/src/main/java/es/retolab/JudgeReceiptVerifier.java",
+        "        if (!verifyEd25519(keyEntry.publicKey(), signingInput, sigBytes)) {",
+        "        if (false) {",
+        "JudgeG2BReceiptAndPollingTest#rejectsTamperedAlgNoneUnknownKidRevokedKidExpiredTtlReplayAndClaimMismatches",
+    ),
+    (
+        "M35-g2b-receipt-expiry-enforced",
+        "backend/src/main/java/es/retolab/JudgeReceiptVerifier.java",
+        "        if (!now.isBefore(expiresAt)) {",
+        "        if (false) {",
+        "JudgeG2BReceiptAndPollingTest#rejectsTamperedAlgNoneUnknownKidRevokedKidExpiredTtlReplayAndClaimMismatches",
+    ),
+    (
+        "M36-g2b-receipt-jti-replay-blocked",
+        "backend/src/main/java/es/retolab/JudgeReceiptOwnershipStore.java",
+        "            if (existingExpiry != null && existingExpiry.isAfter(now)) {",
+        "            if (false) {",
+        "JudgeG2BReceiptAndPollingTest#rejectsTamperedAlgNoneUnknownKidRevokedKidExpiredTtlReplayAndClaimMismatches",
+    ),
+    (
+        "M37-g2b-receipt-kid-revocation-enforced",
+        "backend/src/main/java/es/retolab/JudgeReceiptOwnershipStore.java",
+        "        if (!now.isBefore(stored.expiresAt()) || !verifier.isKeyActive(stored.kid())) {",
+        "        if (!now.isBefore(stored.expiresAt())) {",
+        "JudgeG2BReceiptAndPollingTest#rejectsTamperedAlgNoneUnknownKidRevokedKidExpiredTtlReplayAndClaimMismatches",
+    ),
+    (
+        "M38-g2b-receipt-disabled-by-default",
+        "backend/src/main/java/es/retolab/JudgeSubmissions.java",
+        "        if (receiptStore == null || !receiptStore.isActive()) {",
+        "        if (false && receiptStore == null) {",
+        "JudgeG2BReceiptAndPollingTest#disabledByDefaultRejectsReceiptsAndKeepsLookupFalse",
     ),
 ]
 
@@ -361,7 +396,7 @@ def main() -> int:
         backend_dir = root / "backend"
 
         # Línea base limpia (backend + extensión + lanzador G2).
-        for base_cls in ("JudgeAuditRegressionTest", "JudgeBridgeSecurityTest", "JudgeBridgeApiTest", "JudgeBridgeSessionIsolationTest"):
+        for base_cls in ("JudgeAuditRegressionTest", "JudgeBridgeSecurityTest", "JudgeBridgeApiTest", "JudgeBridgeSessionIsolationTest", "JudgeG2BReceiptAndPollingTest"):
             base_failures = run_maven_test(backend_dir, base_cls, env)
             if base_failures:
                 print(f"ERROR: la línea base backend ({base_cls}) falló: {base_failures}", file=sys.stderr)

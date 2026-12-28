@@ -741,6 +741,30 @@ async function runSuiteForBrowser({ name, executablePath }) {
     await cdpS8.detach().catch(() => {});
     await cm7S8.page.close();
     console.log(`[${name}] CM7 OK: invalidación en vuelo (FILL_ABORTED), cancelación y S8 real con CM 3.18.1`);
+
+    // CM8: montaje tardío de CodeMirror 3.18.1 tras document_idle debe transicionar UNKNOWN_FORM -> FORM_READY.
+    const cm8Page = await context.newPage();
+    await cm8Page.route(`${judge.origin}/problem/send.php?id=723`, async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'text/html; charset=utf-8',
+        body: `<!doctype html><html lang="es"><head><meta charset="utf-8"><link rel="stylesheet" href="${judge.origin}/cm/codemirror.css"><script src="${judge.origin}/cm/codemirror.js"></script></head><body><main id="host"><p>Cargando editor...</p></main><script>
+          setTimeout(() => {
+            const host = document.getElementById('host');
+            host.innerHTML = '<form id="late-form" method="post" action="/bin/submitproblem.php"><input type="hidden" name="id" value="723"><input type="radio" name="sentCode" id="sentCodeFile" value="sentCodeFile" checked><input type="radio" name="sentCode" id="inlineSentCode" value="inlineSentCode"><select name="language" id="language"><option value="JAVA">Java</option><option value="C">C</option><option value="CPP">C++</option></select><div class="col-lg-10"><textarea name="immediateCode" id="immediateCode"></textarea></div><textarea name="comment" id="comment"></textarea><button type="submit">Enviar</button></form>';
+            const ta = document.getElementById('immediateCode');
+            CodeMirror.fromTextArea(ta, { lineNumbers: true });
+          }, 250);
+        </script></body></html>`,
+      });
+    });
+    await cm8Page.goto(`${judge.origin}/problem/send.php?id=723`, { waitUntil: 'domcontentloaded' });
+    await waitFor(
+      async () => (await findTabEntryByProblem(serviceWorker, '723'))?.pageState === 'FORM_READY',
+      { label: 'CM8 transición UNKNOWN_FORM -> FORM_READY tras montaje tardío' },
+    );
+    await cm8Page.close();
+    console.log(`[${name}] CM8 OK: montaje tardío de CodeMirror 3.18.1 detectado`);
   } finally {
     await context?.close().catch(() => {});
     await bridge.close();

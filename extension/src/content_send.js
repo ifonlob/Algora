@@ -361,10 +361,59 @@
   let filledSnapshot = null;
   let boundForm = null;
   let fillInProgress = false;
+  let lateMountObserver = null;
+  let lateMountTimer = null;
+  let lateMountRecheckTimer = null;
+
+  function stopLateMountObserver() {
+    if (lateMountObserver) {
+      lateMountObserver.disconnect();
+      lateMountObserver = null;
+    }
+    if (lateMountTimer !== null) {
+      clearTimeout(lateMountTimer);
+      lateMountTimer = null;
+    }
+    if (lateMountRecheckTimer !== null) {
+      clearTimeout(lateMountRecheckTimer);
+      lateMountRecheckTimer = null;
+    }
+  }
+
+  function startLateMountObserver() {
+    if (lateMountObserver || typeof MutationObserver !== 'function') return;
+    const root = document.documentElement || document.body;
+    if (!root) return;
+    lateMountObserver = new MutationObserver(() => {
+      if (lateMountRecheckTimer !== null) return;
+      lateMountRecheckTimer = setTimeout(() => {
+        lateMountRecheckTimer = null;
+        const classified = classifyPage(problemId);
+        if (classified.pageState !== 'UNKNOWN_FORM') {
+          stopLateMountObserver();
+          const detectedLanguage = classified.target ? detectSelectedLanguage(classified.target.select) : null;
+          void chrome.runtime.sendMessage({
+            type: 'SEND_PAGE_READY',
+            problemId,
+            pageState: classified.pageState,
+            navigationEpoch,
+            detectedLanguage,
+          }).catch(() => {});
+        }
+      }, 50);
+    });
+    lateMountObserver.observe(root, { childList: true, subtree: true });
+    lateMountTimer = setTimeout(() => stopLateMountObserver(), 3000);
+  }
 
   function reportPageReady() {
     const classified = classifyPage(problemId);
     const detectedLanguage = classified.target ? detectSelectedLanguage(classified.target.select) : null;
+    if (classified.pageState === 'UNKNOWN_FORM') {
+      startLateMountObserver();
+    } else {
+      stopLateMountObserver();
+    }
     void chrome.runtime.sendMessage({
       type: 'SEND_PAGE_READY',
       problemId,
@@ -607,6 +656,10 @@
       .catch(() => sendResponse({ ok: false, reason: 'FILL_ERROR' }));
 
     return true;
+  });
+
+  window.addEventListener('pagehide', () => {
+    stopLateMountObserver();
   });
 
   window.addEventListener('pageshow', (event) => {

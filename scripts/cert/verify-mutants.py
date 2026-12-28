@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Ejecuta la suite permanente de mutantes (M1-M31) sobre una copia limpia de git archive HEAD.
+"""Ejecuta la suite permanente de mutantes (M1-M33) sobre una copia limpia de git archive HEAD.
 
 No modifica el árbol de trabajo ni el repositorio. Comprueba primero que la línea base
 pasa sin fallos y después que cada mutante es detectado por su prueba objetivo.
@@ -190,6 +190,20 @@ EXTENSION_MUTANTS = [
         """    if (false) {
       return { ok: false, error: 'PAIR_EPOCH_MISMATCH' };
     }""",
+        ["node", "--test", "extension/tests/pairing-lock.test.mjs"],
+    ),
+    (
+        "M32-sw-idle-expiry-enforced",
+        "extension/src/service_worker.js",
+        "  if (Number.isFinite(effectiveMs) && effectiveMs <= Date.now()) {",
+        "  if (false) {",
+        ["node", "--test", "extension/tests/pairing-lock.test.mjs"],
+    ),
+    (
+        "M33-sw-nav-clears-stale-form-ready",
+        "extension/src/service_worker.js",
+        "      if (!existing || existing.state === 'CLAIMING' || existing.state === 'DELIVERED') {",
+        "      if (true) {",
         ["node", "--test", "extension/tests/pairing-lock.test.mjs"],
     ),
 ]

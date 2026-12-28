@@ -219,6 +219,25 @@ function startMockJudge() {
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://127.0.0.1');
 
+    if (req.method === 'POST' && url.pathname === '/bin/submitproblem.php') {
+      const body = await readRequestBody(req);
+      const params = new URLSearchParams(body);
+      const problemId = params.get('id');
+      const remoteId = params.get('expectedRemoteId') || '9007199254741616';
+      submissions.push({
+        endpoint: '/bin/submitproblem.php',
+        problemId,
+        language: params.get('language'),
+        code: params.get('immediateCode'),
+        comment: params.get('comment'),
+        sentCode: params.get('sentCode'),
+        remoteId,
+      });
+      res.writeHead(303, { Location: `/problem/submission.php?id=${remoteId}` });
+      res.end();
+      return;
+    }
+
     if (req.method === 'POST' && url.pathname === '/problem/submit') {
       const body = await readRequestBody(req);
       const params = new URLSearchParams(body);
@@ -412,6 +431,111 @@ function startMockJudge() {
               <textarea id="code" name="code"></textarea>
               <button id="submit-btn" type="submit">Enviar</button>
             </form>
+          </body></html>`;
+      } else if (id === '616' || id === '617' || id === '618' || id === '619' || id === '620' || id === '621') {
+        // Fixture anonimizado fiel del DOM real de send.php (3 formularios + radios sentCode + CodeMirror 3.18.1).
+        const initialDoc = id === '616' ? '// previo\\n' : '';
+        const remoteId = `9007199254741${id}`;
+        const extraTextarea =
+          id === '620' ? '<textarea id="extra" name="extra_field"></textarea>' : '';
+        const cmBlock =
+          id === '621'
+            ? '<div class="CodeMirror cm-s-default" style="display: block;"><div><textarea style="display: block;"></textarea><textarea style="display: block;"></textarea></div></div>'
+            : '<div class="CodeMirror cm-s-default" style="display: block;"><div><textarea style="display: block;"></textarea></div></div>';
+        html = `<!doctype html><html lang="es"><head><meta charset="utf-8"><title>Enviar ${id}</title></head>
+          <body>
+            <form method="get" action="/bin/search.php">
+              <input type="text" name="search_query" id="search_query" style="display: block;">
+              <input type="hidden" name="search_currentPage" value="/problem/send.php?id=${id}">
+            </form>
+            <form method="post" action="/bin/logout.php">
+              <input type="hidden" name="logout_currentPage" value="/problem/send.php?id=${id}">
+              <input type="submit" name="commit" value="Salir">
+            </form>
+            <form method="post" action="../bin/submitproblem.php" class="form-horizontal" id="real-send-form">
+              <input type="hidden" name="currentPage" value="/problem/send.php?id=${id}">
+              <input type="hidden" name="cat" value="1">
+              <input type="hidden" name="id" id="id" value="${id}">
+              <input type="hidden" name="expectedRemoteId" value="${remoteId}">
+              <select name="language" id="language" style="display: block;">
+                <option value="C">C</option>
+                <option value="CPP">C++</option>
+                <option value="JAVA">Java</option>
+              </select>
+              <input type="radio" name="sentCode" id="sentCodeFile" value="sentCodeFile" checked>
+              <input type="file" name="inputFile" id="fileSent" style="display: block;">
+              <input type="radio" name="sentCode" id="inlineSentCode" value="inlineSentCode">
+              <div class="col-lg-10">
+                <textarea name="comment" id="comment" style="display: inline-block;" placeholder="Comentario de este envío para diferenciarlo de otros (opcional).">comentario previo</textarea>
+              </div>
+              <div class="col-lg-10">
+                <textarea name="immediateCode" id="immediateCode" class="completeWidth" style="display: none;"></textarea>
+                ${cmBlock}
+              </div>
+              ${extraTextarea}
+              <button id="submit-btn" type="submit">Enviar</button>
+            </form>
+            <script>
+              (() => {
+                const backing = document.getElementById('immediateCode');
+                const cmDiv = document.querySelector('.CodeMirror');
+                const cmTa = cmDiv?.querySelector('textarea');
+                const fileRadio = document.getElementById('sentCodeFile');
+                const inlineRadio = document.getElementById('inlineSentCode');
+                const form = document.getElementById('real-send-form');
+                let doc = '${initialDoc}';
+                let readOnly = !inlineRadio.checked;
+                let selectedAll = false;
+                let pendingPoll = null;
+                function syncReadOnly() {
+                  readOnly = !inlineRadio.checked;
+                }
+                fileRadio.addEventListener('change', syncReadOnly);
+                inlineRadio.addEventListener('change', syncReadOnly);
+                function ingestFromTextarea() {
+                  if (readOnly || !cmTa) return;
+                  let v = cmTa.value;
+                  // Simulación fiel de CodeMirror 3.18.1: recorta 1 salto de línea final al pegar.
+                  if (v.endsWith('\\n')) v = v.slice(0, -1);
+                  if (selectedAll || doc.length === 0) {
+                    doc = v;
+                  } else {
+                    doc = doc + v;
+                  }
+                  selectedAll = false;
+                }
+                if (cmTa) {
+                  cmTa.addEventListener('keydown', (e) => {
+                    if (e.ctrlKey && (e.key === 'a' || e.key === 'A')) {
+                      setTimeout(() => {
+                        cmTa.value = doc;
+                        cmTa.selectionStart = 0;
+                        cmTa.selectionEnd = doc.length;
+                        selectedAll = true;
+                      }, 10);
+                    }
+                  });
+                  cmTa.addEventListener('paste', () => {
+                    // CM 3.18.1 ignora ClipboardEvent.clipboardData sintético; espera fastPoll sobre cmTa.value.
+                    clearTimeout(pendingPoll);
+                    pendingPoll = setTimeout(ingestFromTextarea, 40);
+                  });
+                  cmTa.addEventListener('input', () => {
+                    clearTimeout(pendingPoll);
+                    pendingPoll = setTimeout(ingestFromTextarea, 40);
+                  });
+                }
+                // Listener bubble de submit que vuelca el documento al textarea oculto antes de formdata.
+                form.addEventListener('submit', () => {
+                  backing.value = doc;
+                }, false);
+                window.__cmMock = {
+                  getDoc: () => doc,
+                  setDoc: (v) => { doc = v; },
+                  isReadOnly: () => readOnly,
+                };
+              })();
+            </script>
           </body></html>`;
       } else {
         html = `<!doctype html><html lang="es"><head><meta charset="utf-8"><title>Enviar ${id}</title></head>
@@ -1429,6 +1553,141 @@ async function runSuiteForBrowser({ name, executablePath }) {
     assert.equal(bridge.state.candidates.length, beforeS9, 'S9 no debe llamar /observed');
     await tabS9.close();
     console.log(`[${name}] 4b OK: casos clean-room S1–S9 verificados`);
+
+    // ------------------------------------------------------------
+    // 4c. Regresión piloto real G2-A (#179): send.php con 3 formularios, radios sentCode y CodeMirror 3.18.1
+    // ------------------------------------------------------------
+    // 616: reemplaza contenido previo, activa inlineSentCode, recorte de 1 \n final -> UNCHANGED
+    const code616 = 'class Main {\n    public static void main(String[] args) {\n        System.out.println("Hola");\n    }\n}\n';
+    bridge.state.intents.set('intent-616', {
+      id: 'intent-616', problemId: '616', language: 'JAVA', version: 1, sourceCode: code616,
+    });
+    const tab616 = await context.newPage();
+    await tab616.goto(`${judge.origin}/problem/send.php?id=616`, { waitUntil: 'domcontentloaded' });
+    await waitFor(async () => (await findTabEntryByProblem(serviceWorker, '616'))?.pageState === 'FORM_READY', {
+      label: 'CM3 616 FORM_READY',
+    });
+    const entry616 = await findTabEntryByProblem(serviceWorker, '616');
+    bridge.state.pendingIntent = { id: 'intent-616', problemId: 616, language: 'JAVA', state: 'PREPARED', version: 1 };
+    const popup616 = await attachPopupDriver(context, tab616, serviceWorker, extensionId);
+    await popup616.evaluate(async () => chrome.runtime.sendMessage({ type: 'FETCH_PENDING' }));
+    const res616 = await popup616.evaluate(async ({ intentId, tabId }) => chrome.runtime.sendMessage({
+      type: 'DELIVER_INTENT', intentId, tabId, acknowledgeDisclosure: true,
+    }), { intentId: 'intent-616', tabId: entry616.tabId });
+    await popup616.close();
+    assert.equal(res616.ok, true, `CM3 616 fallo: ${JSON.stringify(res616)}`);
+    assert.equal(await tab616.locator('#inlineSentCode').isChecked(), true, 'Debe activar inlineSentCode');
+    assert.equal(await tab616.locator('#sentCodeFile').isChecked(), false, 'Debe desmarcar sentCodeFile');
+    assert.equal(await tab616.locator('#language').inputValue(), 'JAVA');
+    assert.equal(await tab616.locator('#comment').inputValue(), 'comentario previo', 'Nunca tocar #comment');
+    assert.equal(await tab616.evaluate(() => window.__cmMock.isReadOnly()), false, 'CM3 debe quedar editable');
+    assert.equal(await tab616.evaluate(() => window.__cmMock.getDoc()), code616.slice(0, -1), 'CM3 debe contener código exacto (sin 1 \\n final)');
+    const beforeSub616 = judge.submissions.length;
+    const beforeCand616 = bridge.state.candidates.length;
+    await tab616.getByRole('button', { name: 'Enviar' }).click();
+    await waitFor(async () => bridge.state.candidates.length > beforeCand616, { label: 'CM3 616 candidato recibido' });
+    assert.equal(judge.submissions.length, beforeSub616 + 1, 'Solo envío humano');
+    const sub616 = judge.submissions.at(-1);
+    assert.equal(sub616.endpoint, '/bin/submitproblem.php');
+    assert.equal(sub616.sentCode, 'inlineSentCode');
+    assert.equal(sub616.language, 'JAVA');
+    // HTML5 application/x-www-form-urlencoded serializa los saltos de línea de <textarea> como CRLF.
+    assert.equal(sub616.code.replace(/\r\n/g, '\n'), code616.slice(0, -1));
+    assert.equal(sub616.comment, 'comentario previo');
+    assert.equal(bridge.state.candidates.at(-1).change, 'UNCHANGED', 'Recorte de 1 \\n final de CM3 debe ser UNCHANGED');
+    await tab616.close();
+
+    // 617: edición manual en CodeMirror 3 antes de enviar -> CHANGED
+    const code617 = 'int main() { return 0; }\n';
+    bridge.state.intents.set('intent-617', {
+      id: 'intent-617', problemId: '617', language: 'C', version: 1, sourceCode: code617,
+    });
+    const tab617 = await context.newPage();
+    await tab617.goto(`${judge.origin}/problem/send.php?id=617`, { waitUntil: 'domcontentloaded' });
+    await waitFor(async () => (await findTabEntryByProblem(serviceWorker, '617'))?.pageState === 'FORM_READY', {
+      label: 'CM3 617 FORM_READY',
+    });
+    const entry617 = await findTabEntryByProblem(serviceWorker, '617');
+    bridge.state.pendingIntent = { id: 'intent-617', problemId: 617, language: 'C', state: 'PREPARED', version: 1 };
+    const popup617 = await attachPopupDriver(context, tab617, serviceWorker, extensionId);
+    await popup617.evaluate(async () => chrome.runtime.sendMessage({ type: 'FETCH_PENDING' }));
+    const res617 = await popup617.evaluate(async ({ intentId, tabId }) => chrome.runtime.sendMessage({
+      type: 'DELIVER_INTENT', intentId, tabId, acknowledgeDisclosure: true,
+    }), { intentId: 'intent-617', tabId: entry617.tabId });
+    await popup617.close();
+    assert.equal(res617.ok, true);
+    await tab617.evaluate(() => window.__cmMock.setDoc('int main() { return 1; }'));
+    const beforeCand617 = bridge.state.candidates.length;
+    await tab617.getByRole('button', { name: 'Enviar' }).click();
+    await waitFor(async () => bridge.state.candidates.length > beforeCand617, { label: 'CM3 617 candidato recibido' });
+    assert.equal(bridge.state.candidates.at(-1).change, 'CHANGED', 'Editar CM3 debe reportar CHANGED');
+    await tab617.close();
+
+    // 618: archivo ya adjunto en #fileSent -> fail-closed FILE_INPUT_OCCUPIED
+    const code618 = 'int main() { return 0; }';
+    bridge.state.intents.set('intent-618', {
+      id: 'intent-618', problemId: '618', language: 'CPP', version: 1, sourceCode: code618,
+    });
+    const tab618 = await context.newPage();
+    await tab618.goto(`${judge.origin}/problem/send.php?id=618`, { waitUntil: 'domcontentloaded' });
+    await waitFor(async () => (await findTabEntryByProblem(serviceWorker, '618'))?.pageState === 'FORM_READY', {
+      label: 'CM3 618 FORM_READY',
+    });
+    await tab618.locator('#fileSent').setInputFiles({
+      name: 'existing.cpp', mimeType: 'text/plain', buffer: Buffer.from('int main() {}'),
+    });
+    const entry618 = await findTabEntryByProblem(serviceWorker, '618');
+    bridge.state.pendingIntent = { id: 'intent-618', problemId: 618, language: 'CPP', state: 'PREPARED', version: 1 };
+    const popup618 = await attachPopupDriver(context, tab618, serviceWorker, extensionId);
+    await popup618.evaluate(async () => chrome.runtime.sendMessage({ type: 'FETCH_PENDING' }));
+    const res618 = await popup618.evaluate(async ({ intentId, tabId }) => chrome.runtime.sendMessage({
+      type: 'DELIVER_INTENT', intentId, tabId, acknowledgeDisclosure: true,
+    }), { intentId: 'intent-618', tabId: entry618.tabId });
+    await popup618.close();
+    assert.equal(res618.ok, false);
+    assert.equal(res618.error, 'FILE_INPUT_OCCUPIED');
+    assert.equal(await tab618.locator('#sentCodeFile').isChecked(), true, 'No debe cambiar radio si falla');
+    await tab618.close();
+
+    // 619: cambiar radio de vuelta a sentCodeFile tras rellenar -> CHANGED
+    const code619 = 'int main() { return 0; }';
+    bridge.state.intents.set('intent-619', {
+      id: 'intent-619', problemId: '619', language: 'CPP', version: 1, sourceCode: code619,
+    });
+    const tab619 = await context.newPage();
+    await tab619.goto(`${judge.origin}/problem/send.php?id=619`, { waitUntil: 'domcontentloaded' });
+    await waitFor(async () => (await findTabEntryByProblem(serviceWorker, '619'))?.pageState === 'FORM_READY', {
+      label: 'CM3 619 FORM_READY',
+    });
+    const entry619 = await findTabEntryByProblem(serviceWorker, '619');
+    bridge.state.pendingIntent = { id: 'intent-619', problemId: 619, language: 'CPP', state: 'PREPARED', version: 1 };
+    const popup619 = await attachPopupDriver(context, tab619, serviceWorker, extensionId);
+    await popup619.evaluate(async () => chrome.runtime.sendMessage({ type: 'FETCH_PENDING' }));
+    const res619 = await popup619.evaluate(async ({ intentId, tabId }) => chrome.runtime.sendMessage({
+      type: 'DELIVER_INTENT', intentId, tabId, acknowledgeDisclosure: true,
+    }), { intentId: 'intent-619', tabId: entry619.tabId });
+    await popup619.close();
+    assert.equal(res619.ok, true);
+    await tab619.locator('#sentCodeFile').check();
+    const beforeCand619 = bridge.state.candidates.length;
+    await tab619.getByRole('button', { name: 'Enviar' }).click();
+    await waitFor(async () => bridge.state.candidates.length > beforeCand619, { label: 'CM3 619 candidato recibido' });
+    assert.equal(bridge.state.candidates.at(-1).change, 'CHANGED', 'Cambiar radio a sentCodeFile debe reportar CHANGED');
+    await tab619.close();
+
+    // 620 y 621: ambigüedades con CodeMirror deben fallar cerradas (UNKNOWN_FORM)
+    for (const tc of [
+      { id: '620', expected: 'UNKNOWN_FORM' },
+      { id: '621', expected: 'UNKNOWN_FORM' },
+    ]) {
+      const p = await context.newPage();
+      await p.goto(`${judge.origin}/problem/send.php?id=${tc.id}`, { waitUntil: 'domcontentloaded' });
+      await waitFor(async () => (await findTabEntryByProblem(serviceWorker, tc.id))?.pageState === tc.expected, {
+        label: `clasificación fail-closed ${tc.expected} en ${tc.id}`,
+      });
+      await p.close();
+    }
+    console.log(`[${name}] 4c OK: send.php real con CodeMirror 3.18.1 (616–621) verificado`);
 
     // ------------------------------------------------------------
     // 5. Aislamiento entre dos pestañas y rehidratación tras reinicio del SW

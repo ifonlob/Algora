@@ -20,7 +20,8 @@
     /debes\s+hacer\s+login|inicia(?:r)?\s+sesi[oó]n\s+para\s+enviar|must\s+log\s*in/i;
   const PROBLEM_HIDDEN_KEY_RE = /^(?:id|problem|problemid|problema)$/i;
   const COMMENT_FIELD_RE = /(?:^|[^a-z])(comment|coment|comentario|note|nota|search|buscar)(?:$|[^a-z])/i;
-  const CODE_FIELD_RE = /(?:^|[^a-z])(code|codigo|source|fuente|solution|solucion|program|programa)(?:$|[^a-z])/i;
+  const CODE_FIELD_RE =
+    /(?:^|[^a-z])(code|codigo|source|fuente|solution|solucion|program|programa|immediatecode)(?:$|[^a-z])/i;
 
   const encoder = new TextEncoder();
 
@@ -209,17 +210,60 @@
     return codeCandidates.length === 1 ? codeCandidates[0] : null;
   }
 
+  function locateCodeMirrorEditor(form) {
+    const backingCandidates = Array.from(form.querySelectorAll('textarea')).filter((ta) => {
+      if (ta.disabled || ta.form !== form || isVisible(ta)) return false;
+      const tokens = fieldTokens(ta);
+      return CODE_FIELD_RE.test(tokens) && !COMMENT_FIELD_RE.test(tokens);
+    });
+    if (backingCandidates.length === 0) {
+      return { status: 'NONE', editor: null };
+    }
+    if (backingCandidates.length !== 1) {
+      return { status: 'INVALID', editor: null };
+    }
+    const backingTextarea = backingCandidates[0];
+    const parent = backingTextarea.parentElement;
+    if (!parent) {
+      return { status: 'INVALID', editor: null };
+    }
+    const cmContainers = Array.from(parent.children).filter(
+      (child) => child.classList.contains('CodeMirror') && isVisible(child),
+    );
+    if (cmContainers.length !== 1) {
+      return { status: 'INVALID', editor: null };
+    }
+    const cmContainer = cmContainers[0];
+    const cmTextareas = Array.from(cmContainer.querySelectorAll('textarea')).filter(
+      (t) => !t.disabled && !t.name && !t.id,
+    );
+    if (cmTextareas.length !== 1) {
+      return { status: 'INVALID', editor: null };
+    }
+    return {
+      status: 'FOUND',
+      editor: { backingTextarea, cmTextarea: cmTextareas[0], cmContainer },
+    };
+  }
+
+  function locateInlineCodeRadio(form) {
+    const radios = Array.from(form.querySelectorAll('input[type="radio"][name="sentCode"]'));
+    if (radios.length === 0) {
+      return { ok: true, radio: null };
+    }
+    const matches = radios.filter(
+      (r) => !r.disabled && (r.id === 'inlineSentCode' || r.value === 'inlineSentCode'),
+    );
+    return matches.length === 1 ? { ok: true, radio: matches[0] } : { ok: false, radio: null };
+  }
+
   function locateCandidateForm(expectedProblemId) {
     const forms = Array.from(document.querySelectorAll('form')).filter((form) => isVisible(form));
     const matches = [];
     for (const form of forms) {
       if (hasMismatchedProblemId(form, expectedProblemId)) continue;
-      const textareas = Array.from(form.querySelectorAll('textarea')).filter((t) => isVisible(t) && !t.disabled);
       const selects = Array.from(form.querySelectorAll('select')).filter((s) => isVisible(s) && !s.disabled);
-      if (textareas.length < 1 || selects.length < 1) continue;
-
-      const codeTextarea = selectCodeTextarea(textareas);
-      if (!codeTextarea) continue;
+      if (selects.length < 1) continue;
 
       const langSelects = selects.filter((s) => {
         const opts = Array.from(s.options);
@@ -227,7 +271,41 @@
       });
       if (langSelects.length !== 1) continue;
 
-      matches.push({ form, textarea: codeTextarea, select: langSelects[0] });
+      const visibleTextareas = Array.from(form.querySelectorAll('textarea')).filter(
+        (t) => isVisible(t) && !t.disabled,
+      );
+      const cmResult = locateCodeMirrorEditor(form);
+      if (cmResult.status === 'INVALID') continue;
+
+      if (cmResult.status === 'FOUND') {
+        const { editor } = cmResult;
+        const outsideTextareas = visibleTextareas.filter((t) => !editor.cmContainer.contains(t));
+        if (outsideTextareas.some((t) => !COMMENT_FIELD_RE.test(fieldTokens(t)))) continue;
+
+        const radioResult = locateInlineCodeRadio(form);
+        if (!radioResult.ok) continue;
+
+        matches.push({
+          form,
+          textarea: editor.backingTextarea,
+          select: langSelects[0],
+          codeMirror: editor,
+          inlineRadio: radioResult.radio,
+        });
+        continue;
+      }
+
+      if (visibleTextareas.length < 1) continue;
+      const codeTextarea = selectCodeTextarea(visibleTextareas);
+      if (!codeTextarea) continue;
+
+      matches.push({
+        form,
+        textarea: codeTextarea,
+        select: langSelects[0],
+        codeMirror: null,
+        inlineRadio: null,
+      });
     }
     return matches.length === 1 ? matches[0] : null;
   }
@@ -290,6 +368,55 @@
     }).catch(() => {});
   }
 
+  function delay(ms) {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+  }
+
+  async function fillCodeMirror3(cm, sourceCode) {
+    cm.cmTextarea.focus();
+    cm.cmTextarea.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'a',
+        code: 'KeyA',
+        keyCode: 65,
+        which: 65,
+        ctrlKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    await delay(30);
+    cm.cmTextarea.dispatchEvent(new Event('paste', { bubbles: true }));
+    setNativeValue(cm.cmTextarea, sourceCode);
+    await delay(150);
+    setNativeValue(cm.backingTextarea, sourceCode);
+  }
+
+  function computeChangeReport(form, snapshot) {
+    const {
+      textarea,
+      select,
+      expectedCode,
+      expectedLanguage,
+      isCodeMirror,
+      inlineRadio,
+    } = snapshot;
+    if (
+      hasAttachedFile(form) ||
+      (inlineRadio && (!document.contains(inlineRadio) || !inlineRadio.checked))
+    ) {
+      return 'CHANGED';
+    }
+    if (textarea && select && document.contains(textarea) && document.contains(select)) {
+      const currentLang = detectSelectedLanguage(select);
+      const codeMatches =
+        textarea.value === expectedCode ||
+        (isCodeMirror && expectedCode.endsWith('\n') && textarea.value === expectedCode.slice(0, -1));
+      return codeMatches && currentLang === expectedLanguage ? 'UNCHANGED' : 'CHANGED';
+    }
+    return 'UNKNOWN';
+  }
+
   function bindSubmitObserver(form) {
     if (boundForm === form) return;
     boundForm = form;
@@ -298,22 +425,13 @@
       (event) => {
         if (!filledSnapshot || event.target !== form || !event.isTrusted ||
             !navigator.userActivation.isActive || filledSnapshot.textarea.form !== form) return;
-        let report = 'UNKNOWN';
-        const { textarea, select, expectedCode, expectedLanguage, intentId } = filledSnapshot;
-        if (hasAttachedFile(form)) {
-          report = 'CHANGED';
-        } else if (textarea && select && document.contains(textarea) && document.contains(select)) {
-          const currentLang = detectSelectedLanguage(select);
-          report =
-            textarea.value === expectedCode && currentLang === expectedLanguage
-              ? 'UNCHANGED'
-              : 'CHANGED';
-        }
         const snapshot = filledSnapshot;
-        // El navegador construye el formulario tras submit. No leer ni cambiar sus campos.
+        // El navegador construye el formulario tras submit (y CodeMirror 3 vuelca el código en
+        // bubble submit antes de formdata). No leer ni cambiar event.formData.
         const observe = (dataEvent) => {
           if (event.defaultPrevented || !dataEvent.isTrusted || event.eventPhase !== Event.NONE ||
               snapshot !== filledSnapshot) return;
+          const report = computeChangeReport(form, snapshot);
           if (snapshot.entryId && snapshot.entryId === navigation.currentEntry?.id) {
             try {
               // Transporte no fiable: solo una referencia aleatoria, sin IDs ni diagnóstico.
@@ -321,7 +439,7 @@
             } catch { /* Si el origen bloquea almacenamiento, queda el canal directo. */ }
           }
           void chrome.runtime.sendMessage({
-            type: 'SEND_CHANGE_REPORT', problemId, navigationEpoch, report, intentId,
+            type: 'SEND_CHANGE_REPORT', problemId, navigationEpoch, report, intentId: snapshot.intentId,
           }).catch(() => {});
         };
         form.addEventListener('formdata', observe, { once: true, capture: true });
@@ -385,7 +503,7 @@
         return { ok: false, reason: classified.pageState };
       }
 
-      const { form, textarea, select } = classified.target;
+      const { form, textarea, select, codeMirror, inlineRadio } = classified.target;
       if (hasAttachedFile(form)) {
         return { ok: false, reason: 'FILE_INPUT_OCCUPIED' };
       }
@@ -394,22 +512,38 @@
         return { ok: false, reason: langResult.reason };
       }
 
-      // Rellenar exclusivamente textarea de código y select de lenguaje.
-      // Nunca tocar campos ocultos, CSRF, contraseñas ni comentarios; nunca autoenviar.
+      // Rellenar exclusivamente el selector de código (y radio inlineSentCode si procede)
+      // y el select de lenguaje. Nunca tocar campos ocultos, CSRF, contraseñas ni comentarios;
+      // nunca autoenviar.
+      if (inlineRadio && !inlineRadio.checked) {
+        inlineRadio.checked = true;
+        inlineRadio.dispatchEvent(new Event('input', { bubbles: true }));
+        inlineRadio.dispatchEvent(new Event('change', { bubbles: true }));
+      }
       setNativeValue(select, langResult.option.value);
-      setNativeValue(textarea, msg.sourceCode);
+      if (codeMirror) {
+        await fillCodeMirror3(codeMirror, msg.sourceCode);
+      } else {
+        setNativeValue(textarea, msg.sourceCode);
+      }
+      if (!document.contains(form) || !document.contains(textarea) || !document.contains(select)) {
+        return { ok: false, reason: 'FILL_ERROR' };
+      }
 
       const entryId = window.navigation?.currentEntry?.id;
       const receipts = {
         CHANGED: crypto.randomUUID(), UNCHANGED: crypto.randomUUID(), UNKNOWN: crypto.randomUUID(),
       };
       filledSnapshot = {
-        entryId, receipts,
+        entryId,
+        receipts,
         intentId: msg.intentId,
         textarea,
         select,
         expectedCode: msg.sourceCode,
         expectedLanguage: msg.language,
+        isCodeMirror: Boolean(codeMirror),
+        inlineRadio,
       };
       bindSubmitObserver(form);
 

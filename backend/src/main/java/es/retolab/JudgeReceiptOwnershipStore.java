@@ -26,7 +26,12 @@ import org.springframework.stereotype.Service;
 class JudgeReceiptOwnershipStore implements JudgeOwnership, WorkspaceResetHook, JudgeCapabilityContributor {
     private static final int MAX_REPLAY_ENTRIES = 4096;
 
-    record StoredProof(Proof proof, String kid, String jti, Instant expiresAt) {}
+    record StoredProof(Proof proof, String kid, String jti, Instant expiresAt) {
+        @Override
+        public String toString() {
+            return "StoredProof[kid=" + kid + ", jti=<REDACTED>, expiresAt=" + expiresAt + "]";
+        }
+    }
 
     private final JudgeReceiptVerifier verifier;
     private final Clock clock;

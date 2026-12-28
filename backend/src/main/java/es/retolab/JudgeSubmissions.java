@@ -73,7 +73,12 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
 
     record ReconcileRequest(@NotNull @Min(1) Long version, @NotBlank @Size(max = 16) String remoteId) {}
 
-    record SubmitReceiptRequest(@NotNull @Min(1) Long version, @NotBlank @Size(max = 4096) String receipt) {}
+    record SubmitReceiptRequest(@NotNull @Min(1) Long version, @NotBlank @Size(max = 4096) String receipt) {
+        @Override
+        public String toString() {
+            return "SubmitReceiptRequest[version=" + version + ", receipt=<REDACTED>]";
+        }
+    }
 
     record ConfirmRequest(@NotNull @Min(1) Long version, @NotNull UUID clientOperationId,
                           @NotNull Boolean attested, @Size(max = 16) String remoteId,
@@ -463,6 +468,24 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
                         "El intento todavía no tiene un identificador remoto observado.");
             }
             Profile currentProfile = profile();
+            Instant now = db.snapshotTime().toInstant();
+            if (currentProfile == null || !currentProfile.lookupEnabled()) {
+                throw new Api(403, "consulta_desactivada",
+                        "Activa la consulta automática en el perfil antes de acreditar el recibo.");
+            }
+            if (!hasOwnershipSource()) {
+                throw new Api(403, "consulta_desactivada",
+                        "La consulta automática está desactivada en el servidor (G1).");
+            }
+            if (scopeStateReadOnly(now).stopped()) {
+                throw new Api(409, "ambito_detenido",
+                        "Las consultas automáticas están detenidas por HTTP 403/429. El recibo no se ha consumido.");
+            }
+            if (intent.pollCount() >= MAX_POLLS
+                    || (intent.pollExpiresAt() != null && !now.isBefore(intent.pollExpiresAt().toInstant()))) {
+                throw new Api(409, "quota_exhausted",
+                        "Se agotó el presupuesto o la ventana de consulta de este envío. El recibo no se ha consumido.");
+            }
             JudgeReceiptOwnershipStore.StoredProof stored =
                     receiptStore.registerVerifiedReceipt(intent, currentProfile, request.receipt().trim());
             if (TransactionSynchronizationManager.isSynchronizationActive()) {
@@ -476,10 +499,6 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
                 });
             }
 
-            boolean canPoll = hasOwnershipSource()
-                    && currentProfile != null && currentProfile.lookupEnabled()
-                    && !scopeStateReadOnly(db.snapshotTime().toInstant()).stopped();
-            Instant now = db.snapshotTime().toInstant();
             Instant cappedExpiry = stored.expiresAt();
             Instant defaultWindow = now.plus(Duration.ofMinutes(5));
             if (defaultWindow.isBefore(cappedExpiry)) {
@@ -489,22 +508,19 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
                 cappedExpiry = intent.pollExpiresAt().toInstant();
             }
             OffsetDateTime effectiveExpiry = OffsetDateTime.ofInstant(cappedExpiry, ZoneOffset.UTC);
-            String nextState = canPoll ? "POLLING" : intent.state();
             return db.one("""
                     UPDATE judge_intent
-                    SET state = ?,
-                        next_poll_at = CASE WHEN ? THEN statement_timestamp() ELSE NULL END,
-                        poll_started_at = CASE WHEN ? THEN COALESCE(poll_started_at, statement_timestamp()) ELSE poll_started_at END,
-                        poll_expires_at = CASE WHEN ? THEN ? ELSE poll_expires_at END,
-                        remote_error_code = CASE WHEN ? THEN NULL ELSE remote_error_code END,
-                        remote_error_message = CASE WHEN ? THEN NULL ELSE remote_error_message END,
+                    SET state = 'POLLING',
+                        next_poll_at = statement_timestamp(),
+                        poll_started_at = COALESCE(poll_started_at, statement_timestamp()),
+                        poll_expires_at = ?,
+                        remote_error_code = NULL,
+                        remote_error_message = NULL,
                         version = version + 1,
                         updated_at = statement_timestamp()
                     WHERE id = ? AND version = ?
                     RETURNING *
-                    """, this::intentRow, nextState,
-                    canPoll, canPoll, canPoll, effectiveExpiry, canPoll, canPoll,
-                    intentId, request.version());
+                    """, this::intentRow, effectiveExpiry, intentId, request.version());
         });
     }
 

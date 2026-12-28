@@ -471,12 +471,164 @@ class JudgeG2BReceiptAndPollingTest {
         assertThat(poller.isScopeStopped()).isTrue();
         assertThat(poller.blockedUntil()).isEqualTo(clock.instant().plusSeconds(120));
 
-        // Cambio de perfil revoca recibos activos.
+        // Limpiar parada de prueba para verificar revocación de recibos al cancelar un intento.
+        judge.clearScopeStop();
         var intentCancel = prepareObservedCandidate("12345", "92003", Language.JAVA);
         judge.submitOwnershipReceipt(intentCancel.id(), gen, new JudgeSubmissions.SubmitReceiptRequest(
                 intentCancel.version(), validReceipt("12345", "92003", 116, "JAVA", "jti-rev-00003")));
         assertThat(receiptStore.find(intentCancel.id())).isNotNull();
         judge.cancel(intentCancel.id(), gen);
         assertThat(receiptStore.find(intentCancel.id())).isNull();
+    }
+
+    @Test
+    void enforcesStrictJwsHeaderUtf8RedactionKeysetHardeningNonConsumingCanPollFalseAndJvmRestartFailClosed()
+            throws Exception {
+        UUID gen = generation();
+        long now = clock.instant().getEpochSecond();
+
+        // 1) Cabecera crit y cabeceras extra (jwk/b64) rechazadas
+        for (Map<String, Object> badHeader : List.<Map<String, Object>>of(
+                Map.of("alg", "EdDSA", "kid", "aer-test-1", "crit", List.of("exp")),
+                Map.of("alg", "EdDSA", "kid", "aer-test-1", "jwk", Map.of("kty", "OKP")),
+                Map.of("alg", "EdDSA", "kid", "aer-test-1", "b64", false))) {
+            Map<String, Object> payload = Map.of(
+                    "iss", ISSUER,
+                    "aud", JudgeReceiptVerifier.EXPECTED_AUDIENCE,
+                    "sub", "12345",
+                    "submission_id", "93001",
+                    "problem_id", 116,
+                    "language", "JAVA",
+                    "jti", "jti-hdr-" + UUID.randomUUID().toString().substring(0, 8),
+                    "iat", now,
+                    "exp", now + 120);
+            String h = B64URL.encodeToString(json.writeValueAsBytes(badHeader));
+            String p = B64URL.encodeToString(json.writeValueAsBytes(payload));
+            Signature sig = Signature.getInstance("Ed25519");
+            sig.initSign(keyPair.getPrivate());
+            sig.update((h + "." + p).getBytes(StandardCharsets.US_ASCII));
+            String token = h + "." + p + "." + B64URL.encodeToString(sig.sign());
+            assertThatThrownBy(() -> verifier.verify(token))
+                    .isInstanceOf(Api.class)
+                    .satisfies(e -> assertThat(((Api) e).code).isEqualTo("recibo_invalido"));
+        }
+
+        // 2) UTF-8 malformado rechazado
+        byte[] invalidUtf8 = new byte[] { '{', '"', 'a', '"', ':', (byte) 0xFF, '}' };
+        String badH = B64URL.encodeToString(invalidUtf8);
+        String okP = B64URL.encodeToString("{\"iss\":\"x\"}".getBytes(StandardCharsets.UTF_8));
+        Signature sigUtf8 = Signature.getInstance("Ed25519");
+        sigUtf8.initSign(keyPair.getPrivate());
+        sigUtf8.update((badH + "." + okP).getBytes(StandardCharsets.US_ASCII));
+        String utf8Token = badH + "." + okP + "." + B64URL.encodeToString(sigUtf8.sign());
+        assertThatThrownBy(() -> verifier.verify(utf8Token))
+                .isInstanceOf(Api.class)
+                .satisfies(e -> assertThat(((Api) e).code).isEqualTo("recibo_invalido"));
+
+        // 3) Base64URL no canónico (bits sobrantes en el último carácter) rechazado
+        String validTok = validReceipt("12345", "93001", 116, "JAVA", "jti-canon-0001");
+        String[] parts = validTok.split("\\.");
+        byte[] sigRaw = Base64.getUrlDecoder().decode(parts[2]);
+        assertThat(sigRaw.length).isEqualTo(64); // 64 bytes -> 86 chars Base64URL; último char tiene 4 bits sobrantes
+        char last = parts[2].charAt(parts[2].length() - 1);
+        char mutated = last == 'A' ? 'B' : 'A';
+        String nonCanonicalSig = parts[2].substring(0, parts[2].length() - 1) + mutated;
+        if (java.util.Arrays.equals(sigRaw, Base64.getUrlDecoder().decode(nonCanonicalSig))) {
+            String nonCanonicalTok = parts[0] + "." + parts[1] + "." + nonCanonicalSig;
+            assertThatThrownBy(() -> verifier.verify(nonCanonicalTok))
+                    .isInstanceOf(Api.class)
+                    .satisfies(e -> assertThat(((Api) e).code).isEqualTo("recibo_invalido"));
+        }
+
+        // 4) Redacción en toString() de todos los records sensibles
+        String secretToken = "eyJhbGciOiJFZERTQSJ9.secretpayload.secretsig";
+        assertThat(new JudgeSubmissions.SubmitReceiptRequest(1L, secretToken).toString())
+                .doesNotContain(secretToken).contains("REDACTED");
+        var verified = verifier.verify(validTok);
+        assertThat(verified.toString())
+                .doesNotContain("jti-canon-0001").doesNotContain("12345").doesNotContain("93001").contains("REDACTED");
+        var proof = new JudgeOwnership.Proof(UUID.randomUUID(), gen, JudgeSubmissions.JUDGE, 1L,
+                "12345", "93001", 116, Language.JAVA);
+        assertThat(proof.toString())
+                .doesNotContain("12345").doesNotContain("93001").contains("REDACTED");
+        var storedProof = new JudgeReceiptOwnershipStore.StoredProof(proof, "aer-test-1", "jti-canon-0001", clock.instant());
+        assertThat(storedProof.toString())
+                .doesNotContain("jti-canon-0001").contains("REDACTED");
+
+        // 5) Keyset symlink rechazado, sustitución de igual tamaño/mtime detectada y revocación total apaga isConfigured
+        Path linkPath = tempDir.resolve("symlink-keyset.json");
+        Files.createSymbolicLink(linkPath, keysetFile);
+        var symlinkVerifier = new JudgeReceiptVerifier(json, linkPath, clock);
+        assertThat(symlinkVerifier.isConfigured()).isFalse();
+        assertThatThrownBy(() -> symlinkVerifier.verify(validTok))
+                .isInstanceOf(Api.class)
+                .satisfies(e -> assertThat(((Api) e).code).isEqualTo("recibos_desactivados"));
+
+        // Sustitución de igual tamaño y mismo mtime (aer-test-1 -> aer-test-2, misma clave) invalida caché por SHA-256
+        FileTime fixedTime = FileTime.from(Instant.parse("2026-12-28T18:00:00Z"));
+        writeKeyset("ACTIVE", "aer-test-1", keyPair);
+        Files.setLastModifiedTime(keysetFile, fixedTime);
+        assertThat(verifier.isKeyActive("aer-test-1")).isTrue();
+        writeKeyset("ACTIVE", "aer-test-2", keyPair);
+        Files.setLastModifiedTime(keysetFile, fixedTime);
+        assertThat(verifier.isKeyActive("aer-test-1")).isFalse();
+        assertThat(verifier.isKeyActive("aer-test-2")).isTrue();
+        // Todas las claves revocadas -> isConfigured() == false
+        writeKeyset("REVOKED", "aer-test-2", keyPair);
+        assertThat(verifier.isConfigured()).isFalse();
+        // Restaurar clave activa para las pruebas siguientes
+        writeKeyset("ACTIVE", "aer-test-1", keyPair);
+        assertThat(verifier.isConfigured()).isTrue();
+
+        // 6) canPoll=false (parada 429 activa) NO consume jti; al levantarse la parada se usa una sola vez
+        var intentStop = prepareObservedCandidate("12345", "93005", Language.JAVA);
+        String reusableReceipt = validReceipt("12345", "93005", 116, "JAVA", "jti-stop-reuse");
+        judge.recordScopeStop(429, clock.instant().plusSeconds(60), "Stop test");
+        assertThatThrownBy(() -> judge.submitOwnershipReceipt(intentStop.id(), gen,
+                new JudgeSubmissions.SubmitReceiptRequest(intentStop.version(), reusableReceipt)))
+                .isInstanceOf(Api.class)
+                .satisfies(e -> assertThat(((Api) e).code).isEqualTo("ambito_detenido"));
+        assertThat(receiptStore.find(intentStop.id())).isNull();
+        // Al levantar la parada, el mismo recibo no fue consumido y sí entra a POLLING
+        judge.clearScopeStop();
+        var afterLift = judge.submitOwnershipReceipt(intentStop.id(), gen,
+                new JudgeSubmissions.SubmitReceiptRequest(intentStop.version(), reusableReceipt));
+        assertThat(afterLift.state()).isEqualTo("POLLING");
+        // Un segundo intento con ese mismo recibo sí se rechaza como replay
+        var intentReplay = prepareObservedCandidate("12345", "93005", Language.JAVA);
+        assertThatThrownBy(() -> judge.submitOwnershipReceipt(intentReplay.id(), gen,
+                new JudgeSubmissions.SubmitReceiptRequest(intentReplay.version(), reusableReceipt)))
+                .isInstanceOf(Api.class)
+                .satisfies(e -> assertThat(((Api) e).code).isEqualTo("recibo_repetido"));
+
+        // 7) Reinicio inesperado de JVM con intento en POLLING: RAM vacía -> RECONCILE sin GET ni débito de presupuesto
+        var intentJvm = prepareObservedCandidate("12345", "93006", Language.JAVA);
+        String jvmReceipt = validReceipt("12345", "93006", 116, "JAVA", "jti-jvm-restart");
+        var jvmPolling = judge.submitOwnershipReceipt(intentJvm.id(), gen,
+                new JudgeSubmissions.SubmitReceiptRequest(intentJvm.version(), jvmReceipt));
+        assertThat(jvmPolling.state()).isEqualTo("POLLING");
+        jdbc.update("UPDATE judge_request_gate SET ticket = NULL, reserved_at = NULL, next_ws_at = '-infinity', next_catalog_at = '-infinity'");
+        int wsBefore = wsRequests.get();
+
+        var freshStore = new JudgeReceiptOwnershipStore(new JudgeReceiptVerifier(json, keysetFile, clock), clock);
+        var freshJudge = new JudgeSubmissions(db, practice, learning, List.of(security, freshStore),
+                true, freshStore, security, freshStore);
+        var freshPoller = new JudgePoller(freshJudge, wsClient, true, clock, Duration.ofSeconds(10), "restarted-poller");
+        freshPoller.recoverLeasesOnStartup();
+        assertThat(freshPoller.pollOnce()).isFalse();
+        var afterRestart = freshJudge.get(intentJvm.id());
+        assertThat(afterRestart.state()).isEqualTo("RECONCILE");
+        assertThat(afterRestart.remoteErrorCode()).isEqualTo("ownership_unverified");
+        assertThat(wsRequests.get()).isEqualTo(wsBefore);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM judge_submission_budget", Integer.class)).isZero();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM official_result", Integer.class)).isZero();
+
+        // 8) deleteProfile y onWorkspaceReplaced revocan recibos en RAM
+        var intentDel = prepareObservedCandidate("12345", "93007", Language.JAVA);
+        judge.submitOwnershipReceipt(intentDel.id(), gen, new JudgeSubmissions.SubmitReceiptRequest(
+                intentDel.version(), validReceipt("12345", "93007", 116, "JAVA", "jti-del-prof-1")));
+        assertThat(receiptStore.find(intentDel.id())).isNotNull();
+        judge.deleteProfile(gen);
+        assertThat(receiptStore.find(intentDel.id())).isNull();
     }
 }

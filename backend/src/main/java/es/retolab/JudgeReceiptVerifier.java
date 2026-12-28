@@ -7,20 +7,27 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.IOException;
 import java.io.InputStream;
 import java.math.BigInteger;
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.security.GeneralSecurityException;
 import java.security.KeyFactory;
+import java.security.MessageDigest;
 import java.security.PublicKey;
 import java.security.Signature;
 import java.security.spec.X509EncodedKeySpec;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.HashMap;
+import java.util.Iterator;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -46,10 +53,12 @@ final class JudgeReceiptVerifier {
     private static final Pattern JTI_PATTERN = Pattern.compile("^[A-Za-z0-9._:-]{8,128}$");
     private static final Pattern CANONICAL_ID = Pattern.compile("^[1-9][0-9]{0,15}$");
     private static final Set<String> ALLOWED_LANGUAGES = Set.of("JAVA", "C", "CPP");
+    private static final Set<String> ALLOWED_HEADER_KEYS = Set.of("alg", "kid", "typ");
     private static final byte[] ED25519_SPKI_PREFIX = new byte[] {
         0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00
     };
     private static final Base64.Decoder B64URL = Base64.getUrlDecoder();
+    private static final Base64.Encoder B64URL_ENC = Base64.getUrlEncoder().withoutPadding();
 
     record VerifiedReceipt(
             String kid,
@@ -60,19 +69,24 @@ final class JudgeReceiptVerifier {
             int problemId,
             Language language,
             Instant issuedAt,
-            Instant expiresAt) {}
+            Instant expiresAt) {
+        @Override
+        public String toString() {
+            return "VerifiedReceipt[kid=" + kid + ", problemId=" + problemId + ", language=" + language
+                    + ", jti=<REDACTED>, accountId=<REDACTED>, remoteId=<REDACTED>]";
+        }
+    }
 
     private record KeyEntry(PublicKey publicKey, boolean active) {}
 
-    private record LoadedKeyset(String issuer, String audience, Map<String, KeyEntry> keys) {}
+    private record LoadedKeyset(String issuer, String audience, Map<String, KeyEntry> keys, boolean hasActiveKey) {}
 
     private final ObjectMapper json;
     private final Path keysetFile;
     private final Clock clock;
 
     private final Object cacheLock = new Object();
-    private long cachedSize = -1L;
-    private Instant cachedMtime;
+    private byte[] cachedSha256;
     private LoadedKeyset cachedKeyset;
 
     JudgeReceiptVerifier(ObjectMapper json, Path keysetFile, Clock clock) {
@@ -82,7 +96,8 @@ final class JudgeReceiptVerifier {
     }
 
     boolean isConfigured() {
-        return keysetFile != null && loadKeyset() != null;
+        LoadedKeyset keyset = keysetFile == null ? null : loadKeyset();
+        return keyset != null && keyset.hasActiveKey();
     }
 
     boolean isKeyActive(String kid) {
@@ -129,6 +144,14 @@ final class JudgeReceiptVerifier {
         }
 
         JsonNode header = parseStrictObject(headerBytes, "cabecera");
+        Iterator<String> headerFields = header.fieldNames();
+        while (headerFields.hasNext()) {
+            String fieldName = headerFields.next();
+            if (!ALLOWED_HEADER_KEYS.contains(fieldName)) {
+                throw new Api(400, "recibo_invalido",
+                        "La cabecera del recibo contiene un campo no admitido.");
+            }
+        }
         String alg = textOrNull(header, "alg");
         if (!"EdDSA".equals(alg)) {
             throw new Api(400, "recibo_algoritmo_invalido",
@@ -216,34 +239,34 @@ final class JudgeReceiptVerifier {
         }
         synchronized (cacheLock) {
             try {
-                if (!Files.isRegularFile(keysetFile)) {
+                BasicFileAttributes attrs = Files.readAttributes(
+                        keysetFile, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+                if (attrs.isSymbolicLink() || !attrs.isRegularFile()) {
                     clearCacheLocked();
                     return null;
                 }
-                BasicFileAttributes attrs = Files.readAttributes(keysetFile, BasicFileAttributes.class);
                 long size = attrs.size();
-                Instant mtime = attrs.lastModifiedTime().toInstant();
                 if (size <= 0 || size > MAX_KEYSET_BYTES) {
                     clearCacheLocked();
                     return null;
                 }
-                if (cachedKeyset != null && size == cachedSize && Objects.equals(mtime, cachedMtime)) {
-                    return cachedKeyset;
-                }
                 byte[] raw;
-                try (InputStream in = Files.newInputStream(keysetFile)) {
+                try (InputStream in = Files.newInputStream(keysetFile, LinkOption.NOFOLLOW_LINKS)) {
                     raw = in.readNBytes(MAX_KEYSET_BYTES + 1);
                 }
                 if (raw.length == 0 || raw.length > MAX_KEYSET_BYTES) {
                     clearCacheLocked();
                     return null;
                 }
+                byte[] sha256 = MessageDigest.getInstance("SHA-256").digest(raw);
+                if (cachedKeyset != null && cachedSha256 != null && Arrays.equals(sha256, cachedSha256)) {
+                    return cachedKeyset;
+                }
                 LoadedKeyset parsed = parseKeyset(raw);
-                cachedSize = size;
-                cachedMtime = mtime;
+                cachedSha256 = sha256;
                 cachedKeyset = parsed;
                 return parsed;
-            } catch (IOException | RuntimeException e) {
+            } catch (IOException | GeneralSecurityException | RuntimeException e) {
                 clearCacheLocked();
                 return null;
             }
@@ -251,8 +274,7 @@ final class JudgeReceiptVerifier {
     }
 
     private void clearCacheLocked() {
-        cachedSize = -1L;
-        cachedMtime = null;
+        cachedSha256 = null;
         cachedKeyset = null;
     }
 
@@ -268,6 +290,7 @@ final class JudgeReceiptVerifier {
             throw new IllegalArgumentException("Keyset sin claves.");
         }
         Map<String, KeyEntry> keys = new HashMap<>();
+        boolean hasActive = false;
         for (JsonNode item : keysNode) {
             if (!item.isObject()) {
                 throw new IllegalArgumentException("Entrada de clave inválida.");
@@ -284,10 +307,18 @@ final class JudgeReceiptVerifier {
             if (pubB64 == null || !B64URL_SEGMENT.matcher(pubB64).matches()) {
                 throw new IllegalArgumentException("Clave pública inválida en keyset.");
             }
-            PublicKey key = parseEd25519PublicKey(B64URL.decode(pubB64));
-            keys.put(kid, new KeyEntry(key, "ACTIVE".equals(status)));
+            byte[] pubBytes = B64URL.decode(pubB64);
+            if (!B64URL_ENC.encodeToString(pubBytes).equals(pubB64)) {
+                throw new IllegalArgumentException("Clave pública Base64URL no canónica.");
+            }
+            PublicKey key = parseEd25519PublicKey(pubBytes);
+            boolean active = "ACTIVE".equals(status);
+            if (active) {
+                hasActive = true;
+            }
+            keys.put(kid, new KeyEntry(key, active));
         }
-        return new LoadedKeyset(issuer, audience, Map.copyOf(keys));
+        return new LoadedKeyset(issuer, audience, Map.copyOf(keys), hasActive);
     }
 
     private static PublicKey parseEd25519PublicKey(byte[] decoded) {
@@ -326,18 +357,32 @@ final class JudgeReceiptVerifier {
 
     private byte[] decodeB64Url(String segment, String label) {
         try {
-            return B64URL.decode(segment);
+            byte[] decoded = B64URL.decode(segment);
+            if (!B64URL_ENC.encodeToString(decoded).equals(segment)) {
+                throw new Api(400, "recibo_invalido", "La codificación Base64URL de " + label + " no es canónica.");
+            }
+            return decoded;
         } catch (IllegalArgumentException e) {
             throw new Api(400, "recibo_invalido", "No se pudo decodificar " + label + " del recibo.");
         }
     }
 
     private JsonNode parseStrictObject(byte[] bytes, String label) {
+        String text;
+        try {
+            text = StandardCharsets.UTF_8.newDecoder()
+                    .onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT)
+                    .decode(ByteBuffer.wrap(bytes))
+                    .toString();
+        } catch (CharacterCodingException e) {
+            throw new Api(400, "recibo_invalido", "El contenido " + label + " del recibo no es UTF-8 válido.");
+        }
         try {
             JsonNode node = json.reader()
                     .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
                     .with(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
-                    .readTree(new String(bytes, StandardCharsets.UTF_8));
+                    .readTree(text);
             if (node == null || !node.isObject()) {
                 throw new Api(400, "recibo_invalido", "El contenido " + label + " del recibo no es un objeto JSON.");
             }

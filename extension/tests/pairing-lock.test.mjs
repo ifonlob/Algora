@@ -272,3 +272,217 @@ test('respuesta 401 tardía de token A no borra una sesión nueva B', async () =
   assert.equal(store.get('session:pairing')?.bearerToken, 'tok-B',
     'Un 401 tardío de tok-A jamás debe borrar tok-B');
 });
+
+test('A2-02: 200 tardío de FETCH_PENDING tras re-emparejar (cambio de pairEpoch/cuenta) no contamina la nueva sesión', async () => {
+  let releaseOldPending;
+  const oldPendingGate = new Promise((resolve) => {
+    releaseOldPending = resolve;
+  });
+
+  const { sw, store } = await loadSw({
+    initialSession: { 'session:pairing': makePairing('tok-A', 1) },
+    fetchImpl: async (url) => {
+      if (url.endsWith('/pending')) {
+        await oldPendingGate;
+        return new Response(
+          JSON.stringify({
+            id: '11111111-1111-4111-8111-111111111111',
+            problemId: 116,
+            language: 'JAVA',
+            codeSha256: 'a'.repeat(64),
+            codeBytes: 12,
+            state: 'PREPARED',
+            version: 1,
+            expiresAt: new Date(Date.now() + 60_000).toISOString(),
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          token: 'tok-B',
+          pairEpoch: 2,
+          expiresAt: new Date(Date.now() + 60_000).toISOString(),
+        }),
+        { status: 200 },
+      );
+    },
+  });
+
+  const oldPendingPromise = sw.handleFetchPending(CONFIG);
+  await tick();
+  const pairRes = await sw.handlePair(CONFIG, { pairingCode: 'ACCOUNT-B' });
+  assert.equal(pairRes.ok, true);
+  assert.equal(pairRes.pairEpoch, 2);
+
+  releaseOldPending();
+  const lateRes = await oldPendingPromise;
+  assert.equal(lateRes.ok, false);
+  assert.equal(lateRes.error, 'PAIR_EPOCH_MISMATCH');
+  assert.equal(store.get('session:pending'), undefined,
+    'Un 200 tardío de sesión A no debe escribir PENDING_KEY en sesión B');
+  const statusB = await sw.handleStatus(CONFIG, {});
+  assert.equal(statusB.paired, true);
+  assert.equal(statusB.pairEpoch, 2);
+  assert.equal(statusB.pendingIntent, null);
+});
+
+test('A2-02: 200 tardío (con intento o null) tras UNLINK o con sesión B ya poblada no contamina ni borra PENDING_KEY', async () => {
+  // 1. Tras UNLINK, un 200 tardío no debe crear PENDING_KEY en una sesión borrada.
+  {
+    let releaseOld;
+    const gate = new Promise((r) => { releaseOld = r; });
+    const { sw, store } = await loadSw({
+      initialSession: { 'session:pairing': makePairing('tok-A', 1) },
+      fetchImpl: async (url) => {
+        if (url.endsWith('/pending')) {
+          await gate;
+          return new Response(
+            JSON.stringify({
+              id: '22222222-2222-4222-8222-222222222222',
+              problemId: 116,
+              language: 'C',
+              codeSha256: 'b'.repeat(64),
+              codeBytes: 10,
+              state: 'PREPARED',
+              version: 1,
+              expiresAt: new Date(Date.now() + 60_000).toISOString(),
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(null, { status: 204 });
+      },
+    });
+    const oldP = sw.handleFetchPending(CONFIG);
+    await tick();
+    const unlinkRes = await sw.handleUnlink(CONFIG);
+    assert.equal(unlinkRes.ok, true);
+    releaseOld();
+    const lateRes = await oldP;
+    assert.equal(lateRes.ok, false);
+    assert.equal(lateRes.error, 'SESSION_CLEARED');
+    assert.equal(store.size, 0, 'Tras UNLINK no debe quedar PENDING_KEY residual');
+  }
+
+  // 2. Un 200 null tardío de sesión A no debe borrar el pendingIntent legítimo ya cargado en sesión B.
+  {
+    let releaseOld;
+    const gate = new Promise((r) => { releaseOld = r; });
+    const { sw, store } = await loadSw({
+      initialSession: { 'session:pairing': makePairing('tok-A', 1) },
+      fetchImpl: async (url, init) => {
+        if (url.endsWith('/pending') && init?.headers?.Authorization === 'Bearer tok-A') {
+          await gate;
+          return new Response('null', { status: 200 });
+        }
+        if (url.endsWith('/pending') && init?.headers?.Authorization === 'Bearer tok-B') {
+          return new Response(
+            JSON.stringify({
+              id: '33333333-3333-4333-8333-333333333333',
+              problemId: 200,
+              language: 'CPP',
+              codeSha256: 'c'.repeat(64),
+              codeBytes: 20,
+              state: 'PREPARED',
+              version: 1,
+              expiresAt: new Date(Date.now() + 60_000).toISOString(),
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            token: 'tok-B',
+            pairEpoch: 2,
+            expiresAt: new Date(Date.now() + 60_000).toISOString(),
+          }),
+          { status: 200 },
+        );
+      },
+    });
+    const oldP = sw.handleFetchPending(CONFIG);
+    await tick();
+    assert.equal((await sw.handlePair(CONFIG, { pairingCode: 'NEW-B' })).ok, true);
+    const freshB = await sw.handleFetchPending(CONFIG);
+    assert.equal(freshB.ok, true);
+    assert.equal(freshB.pendingIntent.intentId, '33333333-3333-4333-8333-333333333333');
+
+    releaseOld();
+    const lateA = await oldP;
+    assert.equal(lateA.ok, false);
+    assert.equal(lateA.error, 'PAIR_EPOCH_MISMATCH');
+    assert.equal(store.get('session:pending')?.intentId, '33333333-3333-4333-8333-333333333333',
+      'Un 200 null tardío de tok-A no debe borrar el pendingIntent de tok-B');
+  }
+});
+
+test('regresión #163: matriz extendida UNLINK_UNCONFIRMED y concurrencia PAIR+UNLINK+FETCH_PENDING sin bloqueos', async () => {
+  const failModes = [
+    async () => new Response(JSON.stringify({ code: 'demasiadas_solicitudes' }), { status: 429 }),
+    async () => new Response(JSON.stringify({ code: 'reclamo_rechazado' }), { status: 409 }),
+    async () => new Response(JSON.stringify({ code: 'error_interno' }), { status: 500 }),
+    async () => new Response(JSON.stringify({ code: 'no_disponible' }), { status: 503 }),
+    async () => {
+      const e = new Error('timeout');
+      e.name = 'TimeoutError';
+      throw e;
+    },
+    async () => {
+      throw new TypeError('Failed to fetch');
+    },
+  ];
+  for (const fetchImpl of failModes) {
+    const { sw, store, events } = await loadSw({
+      initialSession: { 'session:pairing': makePairing('tok-u', 3) },
+      fetchImpl,
+    });
+    const res = await resolveOrTimeout(sw.handleUnlink(CONFIG));
+    assert.equal(res?.__timedOut, undefined);
+    assert.equal(res.ok, false);
+    assert.equal(res.serverRevoked, false);
+    assert.equal(res.localCleared, true);
+    assert.equal(res.error, 'UNLINK_UNCONFIRMED');
+    assert.equal(events.requests.length, 1);
+    assert.equal(store.size, 0);
+  }
+
+  let releasePair;
+  let releasePending;
+  const pairGate = new Promise((r) => { releasePair = r; });
+  const pendingGate = new Promise((r) => { releasePending = r; });
+  const { sw } = await loadSw({
+    initialSession: { 'session:pairing': makePairing('tok-A', 1) },
+    fetchImpl: async (url) => {
+      if (url.endsWith('/pending')) {
+        await pendingGate;
+        return new Response(JSON.stringify({ code: 'no_autorizado' }), { status: 401 });
+      }
+      if (url.endsWith('/pair/complete')) {
+        await pairGate;
+        return new Response(
+          JSON.stringify({
+            token: 'tok-B',
+            pairEpoch: 2,
+            expiresAt: new Date(Date.now() + 60_000).toISOString(),
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(null, { status: 204 });
+    },
+  });
+  const pPending = sw.handleFetchPending(CONFIG);
+  const pPair = sw.handlePair(CONFIG, { pairingCode: 'CONC' });
+  const pUnlink = sw.handleUnlink(CONFIG);
+  releasePair();
+  releasePending();
+  const [r1, r2, r3] = await Promise.all([
+    resolveOrTimeout(pPending),
+    resolveOrTimeout(pPair),
+    resolveOrTimeout(pUnlink),
+  ]);
+  assert.equal(r1?.__timedOut, undefined);
+  assert.equal(r2?.__timedOut, undefined);
+  assert.equal(r3?.__timedOut, undefined);
+});

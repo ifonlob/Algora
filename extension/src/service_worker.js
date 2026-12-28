@@ -633,15 +633,28 @@ async function handleFetchPending(config) {
   }
 
   const summary = summarizePending(result.data);
-  await withKeyLock(PENDING_KEY, async () => {
-    if (summary) {
-      await chrome.storage.session.set({ [PENDING_KEY]: summary });
-    } else {
-      await chrome.storage.session.remove(PENDING_KEY);
+  const committed = await withKeyLock(PAIRING_KEY, async () => {
+    const current = await readPairingUnlocked();
+    if (!current || current.bridgeOrigin !== config.bridgeOrigin) {
+      return { ok: false, error: 'SESSION_CLEARED' };
     }
+    if (
+      current.bearerToken !== pairing.bearerToken ||
+      current.pairEpoch !== pairing.pairEpoch
+    ) {
+      return { ok: false, error: 'PAIR_EPOCH_MISMATCH' };
+    }
+    await withKeyLock(PENDING_KEY, async () => {
+      if (summary) {
+        await chrome.storage.session.set({ [PENDING_KEY]: summary });
+      } else {
+        await chrome.storage.session.remove(PENDING_KEY);
+      }
+    });
+    return { ok: true, pendingIntent: summary };
   });
 
-  return { ok: true, pendingIntent: summary };
+  return committed;
 }
 
 async function handleDeliverIntent(config, msg) {

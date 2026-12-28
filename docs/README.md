@@ -51,6 +51,10 @@ Esta memoria documenta la versión publicada **v1.0.0** de Algora y, cuando se i
 | Guía Judge Bridge (Chrome/Brave) | [`docs/guia-extension-juez-bridge.md`](guia-extension-juez-bridge.md) | Instalación, emparejamiento, uso diario, errores y vuelta a D+ |
 | Autorización y operación del juez | [`docs/juez-oficial-autorizacion-y-operacion.md`](juez-oficial-autorizacion-y-operacion.md) | G0 ratificada, contraste G1, bloqueos 403/429 y protocolo G2 |
 | Recuperación v1.2.0 | [`docs/recuperacion-g2.md`](recuperacion-g2.md) | Laboratorio, evidencias, S8 y emparejamiento |
+| Certificación final v1.2.0 (preparación) | [`docs/certificacion-v1.2.0.md`](certificacion-v1.2.0.md) | CI reproducible sobre candidato, laboratorio V23, Chrome/Brave/Chromium, empaquetado y evidencias |
+| Titularidad y autorización G1 | [`docs/titularidad-y-autorizacion-g1.md`](titularidad-y-autorizacion-g1.md) | Fuentes legítimas de `JudgeOwnership`, vías si no existe fuente y adenda G1 |
+| Actualización, backup y rollback v1.2.0 | [`docs/procedimientos-actualizacion-v1.2.0.md`](procedimientos-actualizacion-v1.2.0.md) | Procedimientos y verificación desde `v1.0.0`, `v1.1.0` y `v1.1.1` (nativo y portátil) |
+| Protocolo interactivo G2 (v1.2.0) | [`docs/protocolo-g2-interactivo-v1.2.0.md`](protocolo-g2-interactivo-v1.2.0.md) | Protocolo Java/C/C++ con envío humano y verificación de aprendizaje adaptativo |
 | Contraste Judge Bridge vs Sync v2.0 | [`docs/contraste-tecnico-juez-bridge-sync.md`](contraste-tecnico-juez-bridge-sync.md) | Contraste clean-room, matriz de compatibilidad y casos TDD S1–S10 |
 | Motor de aprendizaje | [`docs/learning-engine.md`](learning-engine.md) | Diseño del motor de aprendizaje adaptativo |
 | Flujo de contribución | [`docs/development-workflow.md`](development-workflow.md) | Ramas, PR, CI y desarrollo |

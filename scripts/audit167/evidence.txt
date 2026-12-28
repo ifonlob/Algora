@@ -1,0 +1,98 @@
+# Evidencia anonimizada — Auditoría diferencial final #167 (Algora v1.2.0-rc.2)
+# Fecha UTC: 2026-12-28
+# Candidato exacto: 6f6f2e88ec79b252a737bbe34ee7ebb2b0e8c1d3
+# Árbol Git exacto: 986fc08b68abfd422cfdfaa6ad4e83c83416cd85
+# Auditoría anterior: #163 (1c6a09669901b43e7c17c0751d318fa7c538e005), base #162 (1941f1dc7a8f43106989166f1fcdd32cde0123b7)
+# Sin acceso a aceptaelreto.com, sin fusiones, sin publicación, sin cambios en el producto ni en instancias personales/V22/V23.
+
+[1] IDENTIDAD GIT Y SUBÁRBOLES
+HEAD=6f6f2e88ec79b252a737bbe34ee7ebb2b0e8c1d3
+TREE=986fc08b68abfd422cfdfaa6ad4e83c83416cd85
+backend_tree=0282ffc1b7eeff5a6084d1798bab4c3dbf195df2 (idéntico a #166 2883f255bb1a2b3ca32fdf791445739e0081aafc)
+extension_tree=92482354a83d177cec4416c05a1241dda5c38a44 (idéntico a #166 2883f255bb1a2b3ca32fdf791445739e0081aafc)
+diff #162..#167: 11 files changed, 878 insertions(+), 22 deletions(-)
+
+[2] A2-01 + A2-03 (M7f) + NO-REGRESIÓN BACKEND (scripts/audit167/run_backend_audit.py)
+AUDIT167_A201_IOEX_THEN_429 hits=2 stopped=true http=429 gateFree=true PASS
+AUDIT167_A201_MID_SLEEP_STOP hits=1 PASS
+AUDIT167_A201_OPTIONAL_METADATA shortCircuit=true nonLimit404Ignored=true multipleRetryAfterIndefinite=true PASS
+AUDIT167_A201_LOOPBACK_GUARD PASS
+AUDIT167_M7F_LEGACY_NULL_API_IMMUTABLE reconcile409=true recordObservedRejected=true PASS
+AUDIT167_BACKUP_V6_PRIVACY_AND_NO_INTENT_IMPORT PASS
+AUDIT167_M7F_TEMPORAL_EXPIRATION frozenParamPassedPhase2=true pollerBlockedHttp=true requests=0 PASS
+AUDIT167_NONREG_NO_OWNERSHIP_PROVIDER_FAIL_CLOSED PASS
+AUDIT167_SUITE Independent167Test tests=8 failures=0 errors=0 skipped=0
+AUDIT167_SUITE ImporterSourceLimitTest tests=6 failures=0 errors=0 skipped=0
+AUDIT167_SUITE OfficialCloseConcurrencyTest tests=1 failures=0 errors=0 skipped=0
+AUDIT167_SUITE RestorationTest tests=57 failures=0 errors=0 skipped=0
+AUDIT167_SUITE HybridShadowTest tests=54 failures=0 errors=0 skipped=1
+AUDIT167_IMPORTER_BYTECODE sourceLimitHandlerBeforeIOException=True totalTests=126
+  EXC_TABLE: from    to  target type
+  EXC_TABLE: 420   561   581   Class es/retolab/Importer$SourceLimit
+  EXC_TABLE: 420   561   586   Class java/io/IOException
+  EXC_TABLE: 420   561   608   any
+
+[3] A2-02 EXTENSION SERVICE WORKER ADVERSARIAL (node scripts/audit167/sw_adversarial.mjs)
+AUDIT167_154_MATRIX unresolved=0/23 unlinkOkOn429=0
+AUDIT167_UNLINK_UNCONFIRMED passed=6/6
+AUDIT167_ORIG_LATE_200 leaked=false error=PAIR_EPOCH_MISMATCH pairEpoch=2 pendingId=null
+AUDIT167_SAME_EPOCH_NEW_TOKEN_BLOCKED PASS
+AUDIT167_UNLINK_429_LATE_200_ISOLATED PASS
+AUDIT167_ACCOUNT_CHANGE_LATE_INVALIDATION_ISOLATED PASS (4/4)
+AUDIT167_EXPIRED_PAIRING_INFLIGHT_FETCH_PENDING PASS
+AUDIT167_PAIR_401_PRESERVES_SESSION_A PASS
+AUDIT167_PAIR_403_REJECTS_LATE_PENDING PASS
+AUDIT167_DELIVER_RACE mode=401 deliverErr=SESSION_CLEARED wipedSessionBPending=false leakedStaleTab=false tabState=null tabPairEpoch=null
+AUDIT167_DELIVER_RACE mode=500 deliverErr=error_interno wipedSessionBPending=true leakedStaleTab=true tabState=CLAIM_LOST tabPairEpoch=1
+AUDIT167_DELIVER_RACE mode=200 deliverErr=DOCUMENT_CHANGED_AFTER_CLAIM wipedSessionBPending=true leakedStaleTab=true tabState=CLAIM_LOST tabPairEpoch=1
+AUDIT167_DELIVER_UNLINK_RESIDUAL storeSize=1 keys=["session:tab:10"]
+AUDIT167_DEADLOCK_STRESS resolved=70/70 timedOut=0 localStore=0 PASS
+
+[4] A2-03 MUTANTES OFICIALES (10/10) + SUBMUTANTES ORIGINALES M7a..M7g (6/7 + M7f REDUNDANTE)
+BASELINE PASS: JudgeAuditRegressionTest y pairing-lock.test.mjs
+DETECTED M1-budget-limit
+DETECTED M2-budget-window
+DETECTED M3-pairing-expiry
+DETECTED M4-scope-429-boundary
+DETECTED M5-retry-after-multiple
+DETECTED M6-catalog-scope-stop
+DETECTED M7-ownership-phase2
+DETECTED M9-importer-source-limit
+DETECTED M8-unlink-429-false-ok
+DETECTED M10-sw-late-fetch-pending
+SUMMARY: 10/10 mutantes detectados sobre 6f6f2e88ec79b252a737bbe34ee7ebb2b0e8c1d3
+SUBMUTANT_DETECTED M7a-second-ownership-find-only -> ['JudgeAuditRegressionTest#phase2IsolatesExternalProofRevocationWithoutDbChange', 'JudgePollerTest#queuedOwnershipIsRecheckedBeforeBudgetAndAfterReservation']
+SUBMUTANT_DETECTED M7b-phase2-lockedGen-only -> ['JudgeAuditRegressionTest#phase2IsolatesWorkspaceGenerationFlipDuringProofRead']
+SUBMUTANT_DETECTED M7c-phase2-lockedProfile-only -> ['JudgeAuditRegressionTest#phase2IsolatesProfileLookupDisableDuringProofRead']
+SUBMUTANT_DETECTED M7d-phase2-lockedScope-only -> ['JudgeAuditRegressionTest#phase2IsolatesScopeStopWithoutIntentMutationDuringProofRead']
+SUBMUTANT_DETECTED M7e-phase2-lockedIntent-only -> ['JudgeAuditRegressionTest#phase2IsolatesIntentCancellationViaPublicApiDuringProofRead']
+SUBMUTANT_SURVIVED M7f-phase2-pollExpiresAt-only (suite pasó intacta; redundancia auditada)
+SUBMUTANT_DETECTED M7g-poller-pre-transport-admitBeforeTransport -> ['JudgeAuditRegressionTest#pollerAdmitBeforeTransportBlocksHttpWhenProofRevokedAfterReservation', 'JudgePollerTest#mapsOlIrTlMlWithoutInventingMetrics', 'JudgePollerTest#failsClosedWhenExpectedAccountOrLanguageIsUnavailable']
+SUBMUTANT_SUMMARY detected=6/7 survived=['M7f-phase2-pollExpiresAt-only']
+
+[5] NO-REGRESIÓN MV3, S8, D+, CONTRATO REAL, CIERRE CONCURRENTE, SANDBOX Y FRONTEND
+node --test extension/tests/{manifest-security,protocol,popup-ux,pairing-lock}.test.mjs: 27/27 PASS
+popup-ui.spec.mjs: PASS (Playwright Chromium + Brave Browser)
+bridge-mv3.spec.mjs: PASS (Playwright Chromium + Brave Browser; S1-S9, S8 0ms/250ms UNCHANGED/CHANGED, REMOVED/INVALID, chrome.tabs.duplicate, replayEntry=true, replay90210=0)
+real-bridge-contract.spec.mjs (sobre algora.jar exacto de 52287934109): PASS (Playwright Chromium + Brave Browser; JAVA/C/CPP, CE no raspado, CHANGED, P2-3, P2-4, BORRAR, Backup v6, UNLINK 204->401, parada 403 persistente tras reinicio JVM)
+g2-interactive.py --self-test (sobre algora.jar exacto de 52287934109): PASS (G1 PENDIENTE bloqueado, pre/post atestación JAVA/C/CPP, Backup v6 limpio)
+close_probe.py (sobre algora.jar exacto de 52287934109): lookup=false assist=false manual=true; injected_failure_rollback 0|0|0|0; 1_CLOSED_11_REPLAY conflict_409 counts=1|1|1|0; BKT/Elo intactos; FSRS ratingCount=0
+runner unittest: 38/38 OK
+verify-sandbox.py (OpenJDK 17, GCC, G++, Bubblewrap, cgroups v2): Java, C, C++, diagnósticos, tiempo, salida y temporales OK; memory.max=402653184, pids.max=48; cancelación y limpieza tras SIGTERM/SIGKILL OK
+frontend: tsc --noEmit && vite build PASS; scripts/ci/publication.py OK; scripts/tests/task.sh OK
+
+[6] CONTRASTE GITHUB ACTIONS, ARTEFACTOS, CHECKSUMS Y CORPUS CONGELADO SOBRE SHA EXACTO
+Algora CI run 52287924578: headSha=6f6f2e88ec79b252a737bbe34ee7ebb2b0e8c1d3, 7/7 success (Backend CI: 661 tests, 0 failures, 0 errors, 1 skipped)
+Preparar distribución run 52287934109 (version=1.2.0-rc.2, frozen=true): headSha=6f6f2e88ec79b252a737bbe34ee7ebb2b0e8c1d3, 6/6 success
+Artifact algora-distribucion (ID 18046472060, 49740359 bytes, digest sha256:b9b7ece341ba6fc5a4cf61d07b6d2a266aab854ae5b2c705bcd83b6de0b5deb0):
+  SHA256SUMS externos (4/4 OK):
+    93551cc3096eb1fbc2d2a406a708ebf8d5546f43cd3eb45580195a90cf488eb1  algora-1.2.0-rc.2.tar.gz
+    f3015cb0be510e40f7f367b9841458f5afabe38964d69a83dae2c77cb69301a2  algora-1.2.0-rc.2-linux-x86_64.zip
+    3d2574b0efbb6d8de68ff6551b42b31533fa1f2625acd6f8c839452524363cbb  algora-judge-bridge-native-0.1.0.zip
+    523688ac216e28408155d5b64c822f8c164d46f908eeb32d409c6bd72213dd4a  algora-judge-bridge-portable-0.1.0.zip
+  Tarball interno: 42/42 SHA256SUMS OK; CHANGELOG.md="Revisión: 6f6f2e88ec79b252a737bbe34ee7ebb2b0e8c1d3."; docs/guia-extension-juez-bridge.md presente
+  Reconstrucción local MV3 (--ref 6f6f2e88ec79b252a737bbe34ee7ebb2b0e8c1d3): BIT A BIT IDÉNTICA (native 3d2574b0..., portable 523688ac...; 11 archivos, 0 tests/, permissions=['storage'])
+Artifact corpus-ubuntu-24.04 (ID 18048487193, 66022 bytes, digest sha256:03963c39984c6bdb1e3cbbe5165b67371ce0b3c293da017a428e4b6b98516e2a):
+  10 suites completas; pr94-correcciones 120/124 (normalized only: 4); corpus-refactor 78/78; corpus-judge 64/64; navigation 102/102
+  Resumen VM: Identical: 2074; normalized only: 4; rank gains: 0; compared: 2078
+  Invitado real: R-103 OK; v1.0.0/v1.1.0/v1.1.1 direct+import+rollback (V18/V18/V19) OK; fallo inducido tras V23 -> rollback V19 + reintento V23 OK; confirm-ac 2/2 OK

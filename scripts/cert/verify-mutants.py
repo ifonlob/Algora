@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Ejecuta la suite permanente de mutantes (M1-M31, M34-M38) sobre una copia limpia de git archive HEAD.
+"""Ejecuta la suite permanente de mutantes (M1-M42) sobre una copia limpia de git archive HEAD.
 
 No modifica el árbol de trabajo ni el repositorio. Comprueba primero que la línea base
 pasa sin fallos y después que cada mutante es detectado por su prueba objetivo.
@@ -146,39 +146,60 @@ BACKEND_MUTANTS = [
         "JudgeBridgeSessionIsolationTest#unlinkRevokeAndReplacementIsolatePreparedAndClaimedWhilePreservingHistoryAndDPlus",
     ),
     (
-        "M34-g2b-receipt-signature-required",
+        "M35-g2b-receipt-signature-required",
         "backend/src/main/java/es/retolab/JudgeReceiptVerifier.java",
         "        if (!verifyEd25519(keyEntry.publicKey(), signingInput, sigBytes)) {",
         "        if (false) {",
         "JudgeG2BReceiptAndPollingTest#rejectsTamperedAlgNoneUnknownKidRevokedKidExpiredTtlReplayAndClaimMismatches",
     ),
     (
-        "M35-g2b-receipt-expiry-enforced",
+        "M36-g2b-receipt-expiry-enforced",
         "backend/src/main/java/es/retolab/JudgeReceiptVerifier.java",
         "        if (!now.isBefore(expiresAt)) {",
         "        if (false) {",
         "JudgeG2BReceiptAndPollingTest#rejectsTamperedAlgNoneUnknownKidRevokedKidExpiredTtlReplayAndClaimMismatches",
     ),
     (
-        "M36-g2b-receipt-jti-replay-blocked",
+        "M37-g2b-receipt-jti-replay-blocked",
         "backend/src/main/java/es/retolab/JudgeReceiptOwnershipStore.java",
         "            if (existingExpiry != null && existingExpiry.isAfter(now)) {",
         "            if (false) {",
         "JudgeG2BReceiptAndPollingTest#rejectsTamperedAlgNoneUnknownKidRevokedKidExpiredTtlReplayAndClaimMismatches",
     ),
     (
-        "M37-g2b-receipt-kid-revocation-enforced",
+        "M38-g2b-receipt-kid-revocation-enforced",
         "backend/src/main/java/es/retolab/JudgeReceiptOwnershipStore.java",
         "        if (!now.isBefore(stored.expiresAt()) || !verifier.isKeyActive(stored.kid())) {",
         "        if (!now.isBefore(stored.expiresAt())) {",
         "JudgeG2BReceiptAndPollingTest#rejectsTamperedAlgNoneUnknownKidRevokedKidExpiredTtlReplayAndClaimMismatches",
     ),
     (
-        "M38-g2b-receipt-disabled-by-default",
+        "M39-g2b-receipt-disabled-by-default",
         "backend/src/main/java/es/retolab/JudgeSubmissions.java",
         "        if (receiptStore == null || !receiptStore.isActive()) {",
         "        if (false && receiptStore == null) {",
         "JudgeG2BReceiptAndPollingTest#disabledByDefaultRejectsReceiptsAndKeepsLookupFalse",
+    ),
+    (
+        "M40-g2b-receipt-crit-header-rejected",
+        "backend/src/main/java/es/retolab/JudgeReceiptVerifier.java",
+        "            if (!ALLOWED_HEADER_KEYS.contains(fieldName)) {",
+        "            if (false) {",
+        "JudgeG2BReceiptAndPollingTest#enforcesStrictJwsHeaderUtf8RedactionKeysetHardeningNonConsumingCanPollFalseAndJvmRestartFailClosed",
+    ),
+    (
+        "M41-g2b-keyset-symlink-rejected",
+        "backend/src/main/java/es/retolab/JudgeReceiptVerifier.java",
+        "                if (attrs.isSymbolicLink() || !attrs.isRegularFile()) {",
+        "                if (!attrs.isRegularFile()) {",
+        "JudgeG2BReceiptAndPollingTest#enforcesStrictJwsHeaderUtf8RedactionKeysetHardeningNonConsumingCanPollFalseAndJvmRestartFailClosed",
+    ),
+    (
+        "M42-g2b-receipt-scope-stop-blocks-before-jti",
+        "backend/src/main/java/es/retolab/JudgeSubmissions.java",
+        "            if (scopeStateReadOnly(now).stopped()) {",
+        "            if (false) {",
+        "JudgeG2BReceiptAndPollingTest#enforcesStrictJwsHeaderUtf8RedactionKeysetHardeningNonConsumingCanPollFalseAndJvmRestartFailClosed",
     ),
 ]
 
@@ -225,6 +246,27 @@ EXTENSION_MUTANTS = [
         """    if (false) {
       return { ok: false, error: 'PAIR_EPOCH_MISMATCH' };
     }""",
+        ["node", "--test", "extension/tests/pairing-lock.test.mjs"],
+    ),
+    (
+        "M32-sw-idle-expiry-enforced",
+        "extension/src/service_worker.js",
+        "  if (Number.isFinite(effectiveMs) && effectiveMs <= Date.now()) {",
+        "  if (false) {",
+        ["node", "--test", "extension/tests/pairing-lock.test.mjs"],
+    ),
+    (
+        "M33-sw-nav-clears-stale-form-ready",
+        "extension/src/service_worker.js",
+        "      if (!existing || existing.state === 'CLAIMING' || existing.state === 'DELIVERED') {",
+        "      if (true) {",
+        ["node", "--test", "extension/tests/pairing-lock.test.mjs"],
+    ),
+    (
+        "M34-sw-abandoned-delivered-cleared",
+        "extension/src/service_worker.js",
+        "    if (!alive) {",
+        "    if (false) {",
         ["node", "--test", "extension/tests/pairing-lock.test.mjs"],
     ),
 ]

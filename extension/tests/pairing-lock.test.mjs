@@ -29,7 +29,7 @@ async function loadSw({
       store.set(key, structuredClone(value));
     }
   }
-  const events = { clears: 0, sets: 0, removes: 0, requests: [] };
+  const events = { clears: 0, sets: 0, removes: 0, requests: [], onUpdatedListeners: [] };
 
   const area = {
     async setAccessLevel() {},
@@ -62,6 +62,11 @@ async function loadSw({
     storage: { local: area, session: area },
     tabs: {
       onRemoved: LISTENER,
+      onUpdated: {
+        addListener(fn) {
+          events.onUpdatedListeners.push(fn);
+        },
+      },
       async sendMessage(tabId, payload, opts) {
         return sendMessageImpl(tabId, payload, opts);
       },
@@ -837,4 +842,201 @@ test('A3-01: estrés multi-operación con DELIVER_INTENT, PAIR, UNLINK y FETCH_P
   const results = await Promise.all(ops.map((p) => resolveOrTimeout(p, 150)));
   const timedOut = results.filter((r) => r?.__timedOut).length;
   assert.equal(timedOut, 0, `Deadlock detectado: ${timedOut}/${results.length}`);
+});
+
+test('E-01: idleExpiresAt limita la sesión efectiva, expira localmente y se refresca tras petición autenticada', async () => {
+  const absExpires = new Date(Date.now() + 30 * 60_000).toISOString();
+  const shortIdle = new Date(Date.now() + 5_000).toISOString();
+  const { sw, store } = await loadSw({
+    fetchImpl: async (url) => {
+      if (url.endsWith('/pair/complete')) {
+        return new Response(
+          JSON.stringify({
+            token: 'tok-idle',
+            pairEpoch: 3,
+            expiresAt: absExpires,
+            idleExpiresAt: shortIdle,
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith('/pending')) {
+        return new Response('null', { status: 200 });
+      }
+      return new Response(null, { status: 204 });
+    },
+  });
+
+  const pairRes = await sw.handlePair(CONFIG, { pairingCode: 'CODE-IDLE' });
+  assert.equal(pairRes.ok, true);
+  assert.equal(pairRes.expiresAt, shortIdle);
+
+  const st1 = await sw.handleStatus(CONFIG, {});
+  assert.equal(st1.paired, true);
+  assert.equal(st1.expiresAt, shortIdle);
+
+  // Tras llamada autenticada exitosa, idleExpiresAt avanza (topeado por expiresAt absoluto).
+  const fetchRes = await sw.handleFetchPending(CONFIG);
+  assert.equal(fetchRes.ok, true);
+  const st2 = await sw.handleStatus(CONFIG, {});
+  assert.equal(st2.paired, true);
+  assert.ok(Date.parse(st2.idleExpiresAt) > Date.parse(shortIdle));
+  assert.ok(Date.parse(st2.idleExpiresAt) <= Date.parse(absExpires));
+
+  // Si idleExpiresAt ya venció aunque expiresAt absoluto siga vigente, la sesión se limpia localmente.
+  const current = store.get('session:pairing');
+  store.set('session:pairing', {
+    ...current,
+    idleExpiresAt: new Date(Date.now() - 1000).toISOString(),
+  });
+  const stExpired = await sw.handleStatus(CONFIG, {});
+  assert.equal(stExpired.paired, false);
+  assert.equal(store.has('session:pairing'), false);
+});
+
+test('E-02: readPending limpia localmente un intento cuyo expiresAt ya venció', async () => {
+  const { sw, store } = await loadSw({
+    initialSession: {
+      'session:pairing': makePairing('tok-p', 1, 60_000),
+      'session:pending': {
+        intentId: '11111111-1111-4111-8111-111111111111',
+        problemId: '116',
+        language: 'JAVA',
+        version: 1,
+        expiresAt: new Date(Date.now() - 5000).toISOString(),
+      },
+    },
+  });
+  const st = await sw.handleStatus(CONFIG, {});
+  assert.equal(st.paired, true);
+  assert.equal(st.pendingIntent, null);
+  assert.equal(store.has('session:pending'), false);
+});
+
+test('E-03 y E-04: SEND_PAGE_READY preserva DELIVERED/CLAIMING y tabs.onUpdated limpia solo estados obsoletos', async () => {
+  const { sw, store, events } = await loadSw({
+    initialSession: {
+      'session:pairing': makePairing('tok-nav', 1, 60_000),
+      'session:tab:7': {
+        tabId: 7,
+        documentId: 'doc-ready',
+        navigationEpoch: 1,
+        problemId: '116',
+        pageState: 'FORM_READY',
+        state: 'FORM_READY',
+      },
+      'session:tab:8': {
+        tabId: 8,
+        documentId: 'doc-deliv',
+        navigationEpoch: 1,
+        problemId: '116',
+        pageState: 'FORM_READY',
+        state: 'DELIVERED',
+        intentId: 'int-deliv',
+      },
+      'session:tab:9': {
+        tabId: 9,
+        documentId: 'doc-claim',
+        navigationEpoch: 1,
+        problemId: '116',
+        pageState: 'FORM_READY',
+        state: 'CLAIMING',
+        intentId: 'int-claim',
+      },
+    },
+  });
+  assert.equal(events.onUpdatedListeners.length, 1);
+
+  // SEND_PAGE_READY repetido sobre el mismo documento en DELIVERED o CLAIMING no lo sobrescribe.
+  await sw.handleSendPageReady(
+    { tabId: 8, documentId: 'doc-deliv', parsedUrl: { remoteId: '116' } },
+    { type: 'SEND_PAGE_READY', problemId: '116', pageState: 'FORM_READY', navigationEpoch: 1 },
+  );
+  await sw.handleSendPageReady(
+    { tabId: 9, documentId: 'doc-claim', parsedUrl: { remoteId: '116' } },
+    { type: 'SEND_PAGE_READY', problemId: '116', pageState: 'FORM_READY', navigationEpoch: 1 },
+  );
+  assert.equal(store.get('session:tab:8').state, 'DELIVERED');
+  assert.equal(store.get('session:tab:9').state, 'CLAIMING');
+
+  // Al iniciar navegación (status='loading'), FORM_READY se limpia pero DELIVERED y CLAIMING se preservan.
+  for (const tabId of [7, 8, 9]) {
+    events.onUpdatedListeners[0](tabId, { status: 'loading' });
+  }
+  for (let i = 0; i < 10; i += 1) {
+    await tick();
+  }
+  assert.equal(store.has('session:tab:7'), false, 'FORM_READY obsoleto debe limpiarse');
+  assert.equal(store.get('session:tab:8').state, 'DELIVERED', 'DELIVERED debe preservarse para S8');
+  assert.equal(store.get('session:tab:9').state, 'CLAIMING', 'CLAIMING debe preservarse');
+});
+
+test('STATUS limpia DELIVERED abandonado (sin submit) y preserva DELIVERED vivo o con submit reciente (S8)', async () => {
+  // (a) Documento muerto sin submitObservedAt -> limpia session:tab:20 y devuelve activeTab=null
+  const dead = await loadSw({
+    initialSession: {
+      'session:pairing': makePairing('tok-dead', 1, 60_000),
+      'session:tab:20': {
+        tabId: 20,
+        documentId: 'doc-dead',
+        navigationEpoch: 1,
+        problemId: '116',
+        pageState: 'FORM_READY',
+        state: 'DELIVERED',
+        intentId: 'int-dead',
+      },
+    },
+    sendMessageImpl: async () => {
+      throw new Error('No receiving end');
+    },
+  });
+  const stDead = await dead.sw.handleStatus(CONFIG, { tabId: 20 });
+  assert.equal(stDead.activeTab, null);
+  assert.equal(dead.store.has('session:tab:20'), false);
+
+  // (b) Documento vivo respondiendo PING_DOCUMENT -> preserva DELIVERED
+  const alive = await loadSw({
+    initialSession: {
+      'session:pairing': makePairing('tok-alive', 1, 60_000),
+      'session:tab:21': {
+        tabId: 21,
+        documentId: 'doc-alive',
+        navigationEpoch: 2,
+        problemId: '116',
+        pageState: 'FORM_READY',
+        state: 'DELIVERED',
+        intentId: 'int-alive',
+      },
+    },
+    sendMessageImpl: async (_tabId, payload) => {
+      assert.equal(payload.type, 'PING_DOCUMENT');
+      return { ok: true, alive: true, navigationEpoch: 2 };
+    },
+  });
+  const stAlive = await alive.sw.handleStatus(CONFIG, { tabId: 21 });
+  assert.equal(stAlive.activeTab?.state, 'DELIVERED');
+  assert.equal(alive.store.has('session:tab:21'), true);
+
+  // (c) Documento descargado tras submitObservedAt reciente (<15 s) -> preserva para S8
+  const inFlight = await loadSw({
+    initialSession: {
+      'session:pairing': makePairing('tok-s8', 1, 60_000),
+      'session:tab:22': {
+        tabId: 22,
+        documentId: 'doc-s8',
+        navigationEpoch: 1,
+        problemId: '116',
+        pageState: 'FORM_READY',
+        state: 'DELIVERED',
+        intentId: 'int-s8',
+        submitObservedAt: new Date().toISOString(),
+      },
+    },
+    sendMessageImpl: async () => {
+      throw new Error('Document unloaded during redirect');
+    },
+  });
+  const stS8 = await inFlight.sw.handleStatus(CONFIG, { tabId: 22 });
+  assert.equal(stS8.activeTab?.state, 'DELIVERED');
+  assert.equal(inFlight.store.has('session:tab:22'), true);
 });

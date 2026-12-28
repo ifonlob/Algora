@@ -455,6 +455,100 @@ async function runSuiteForBrowser(browserEntry, url) {
       await context.close();
     }
 
+    // 5e. Auto-fetch al cambiar de problema (#595 en caché -> pestaña #116 en FORM_READY)
+    {
+      const { context, page } = await openPopup(browser, url, {
+        status: {
+          ok: true,
+          bridgeOrigin: 'http://127.0.0.1:18741',
+          paired: true,
+          pairEpoch: 2,
+          expiresAt: new Date(Date.now() + 10 * 60_000).toISOString(),
+          pendingIntent: {
+            intentId: 'int-old-595',
+            problemId: '595',
+            language: 'JAVA',
+            version: 1,
+          },
+          activeTab: {
+            tabId: 42,
+            problemId: '116',
+            pageState: 'FORM_READY',
+            state: 'FORM_READY',
+          },
+        },
+        fetchPendingResponse: {
+          ok: true,
+          pendingIntent: {
+            intentId: 'int-new-116',
+            problemId: '116',
+            language: 'C',
+            version: 1,
+          },
+        },
+      });
+      await page.getByText('int-new-116').waitFor({ state: 'visible' });
+      const fetchCalls = await page.evaluate(
+        () => window.__popupTest.messages.filter((m) => m.type === 'FETCH_PENDING').length,
+      );
+      assert.equal(fetchCalls, 1, 'Debe refrescar el intento pendiente una vez al cambiar de reto');
+      await context.close();
+    }
+
+    // 5f. Estados DELIVERED y CLAIM_LOST bloquean reentrega duplicada y muestran aviso claro
+    {
+      const delivered = await openPopup(browser, url, {
+        status: {
+          ok: true,
+          bridgeOrigin: 'http://127.0.0.1:18741',
+          paired: true,
+          pairEpoch: 2,
+          expiresAt: new Date(Date.now() + 10 * 60_000).toISOString(),
+          pendingIntent: {
+            intentId: 'int-deliv-116',
+            problemId: '116',
+            language: 'JAVA',
+            version: 1,
+          },
+          activeTab: {
+            tabId: 42,
+            problemId: '116',
+            pageState: 'FORM_READY',
+            state: 'DELIVERED',
+          },
+        },
+      });
+      assert.match(await delivered.page.locator('#tab-state-text').textContent(), /Formulario preparado.*Enviar manualmente/i);
+      assert.equal(await delivered.page.locator('#deliver-btn').isDisabled(), true);
+      await delivered.context.close();
+
+      const lost = await openPopup(browser, url, {
+        status: {
+          ok: true,
+          bridgeOrigin: 'http://127.0.0.1:18741',
+          paired: true,
+          pairEpoch: 2,
+          expiresAt: new Date(Date.now() + 10 * 60_000).toISOString(),
+          pendingIntent: {
+            intentId: 'int-lost-116',
+            problemId: '116',
+            language: 'JAVA',
+            version: 1,
+          },
+          activeTab: {
+            tabId: 42,
+            problemId: '116',
+            pageState: 'FORM_READY',
+            state: 'CLAIM_LOST',
+          },
+        },
+      });
+      assert.match(await lost.page.locator('#tab-state-text').textContent(), /No se pudo completar la entrega/i);
+      assert.equal(await lost.page.locator('#reload-tab-callout').isVisible(), true);
+      assert.equal(await lost.page.locator('#deliver-btn').isDisabled(), true);
+      await lost.context.close();
+    }
+
     // 6. Sin desbordamiento horizontal a 360px en claro y oscuro
     for (const scheme of ['light', 'dark']) {
       const { context, page, consoleErrors, pageErrors } = await openPopup(

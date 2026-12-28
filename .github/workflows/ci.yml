@@ -102,7 +102,7 @@ jobs:
       - name: Revisar enlaces y detectar material privado versionado
         run: python3 scripts/ci/publication.py
       - name: Comprobar scripts de CI y distribución
-        run: shellcheck --severity=warning scripts/task scripts/ci/*.sh scripts/tests/*.sh scripts/*-release.sh scripts/package-extension.sh
+        run: shellcheck --severity=warning scripts/task scripts/ci/*.sh scripts/cert/*.sh scripts/tests/*.sh scripts/*-release.sh scripts/package-extension.sh
       - name: Verificar el flujo local con Git desechable y gh simulado
         env:
           GIT_CONFIG_GLOBAL: /dev/null

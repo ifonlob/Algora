@@ -27,12 +27,20 @@ Para aislar una regresión, por ejemplo, usa `(cd backend && bash mvnw -B -Dtest
 
 | Job de [Algora CI](../.github/workflows/ci.yml) | Qué comprueba |
 |---|---|
-| Backend CI | Compilación y suites Maven, incluidas las pruebas con PostgreSQL de Testcontainers. |
+| Backend CI | Compilación y suites Maven, incluidas las pruebas con PostgreSQL de Testcontainers (`JudgeAuditRegressionTest`, `OfficialCloseConcurrencyTest`, entre otras). |
 | Frontend CI | TypeScript, build Vite y auditoría npm de producción con umbral alto/crítico. |
-| Documentación y seguridad | Destinos relativos versionados y patrones de material privado con `python3 scripts/ci/publication.py` (lee el índice, no el árbol de trabajo; no valida fragmentos). ShellCheck y `GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 bash scripts/tests/task.sh`: Git real desechable y `gh` simulado, sin publicar. |
+| Extensión MV3 | Pruebas unitarias (`manifest-security`, `protocol`, `popup-ux`, `pairing-lock`), `popup-ui.spec.mjs`, `bridge-mv3.spec.mjs` (incluida duplicación nativa y replay S8) y empaquetado determinista `native`/`portable`. |
+| Documentación y seguridad | Destinos relativos versionados y patrones de material privado con `python3 scripts/ci/publication.py` (lee el índice, no el árbol de trabajo; no valida fragmentos). ShellCheck (`scripts/ci/*.sh`, `scripts/cert/*.sh`, etc.) y `GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 bash scripts/tests/task.sh`: Git real desechable y `gh` simulado, sin publicar. |
 | Runner Static CI | Sintaxis y sonda de capacidades de la VM; no ejecuta soluciones ni certifica aislamiento. |
 | PostgreSQL 17 y Playwright | Aplicación y navegador reales con datos sintéticos, red de solo loopback y dobles controlados donde corresponde. |
-| CI Gate | Exige éxito de los cinco jobs; una omisión o cancelación no es un aprobado. |
+| CI Gate | Exige éxito de los seis jobs; una omisión o cancelación no es un aprobado. |
+
+Para la estabilización y certificación de **Algora v1.2.0**, consulta también
+[certificacion-v1.2.0.md](certificacion-v1.2.0.md),
+[procedimientos-actualizacion-v1.2.0.md](procedimientos-actualizacion-v1.2.0.md),
+[protocolo-g2-interactivo-v1.2.0.md](protocolo-g2-interactivo-v1.2.0.md) y
+[titularidad-y-autorizacion-g1.md](titularidad-y-autorizacion-g1.md), además del
+arnés de mutantes `python3 scripts/cert/verify-mutants.py`.
 
 ## Integración aislada con PostgreSQL y Chromium
 

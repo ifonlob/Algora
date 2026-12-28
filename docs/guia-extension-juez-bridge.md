@@ -49,6 +49,8 @@ sha256sum -c SHA256SUMS
 6. Copia el **ID de 32 letras minúsculas (`a`–`p`)** que asigna el navegador debajo del nombre de la extensión.
 
 > **Sugerencia:** fija el icono de *Algora Judge Bridge* en la barra de herramientas para abrir el popup rápidamente desde `send.php`.
+>
+> **Nota Google Chrome 137+ / 151+:** las compilaciones comerciales de Google Chrome desactivan la bandera de línea de comandos `--load-extension`. Para pruebas autorizadas (`G2`), realiza siempre la carga descomprimida manualmente desde `chrome://extensions`. Las suites automatizadas MV3 verifican **Playwright Chromium** y **Brave Browser**.
 
 ### Notas específicas de Brave y Brave Shields
 
@@ -110,11 +112,11 @@ Al enviar un formulario HTML `<textarea>` con `application/x-www-form-urlencoded
 
 | Situación / Código | Qué significa | Acción recomendada |
 |---|---|---|
-| **`401` (no autorizado)** | Sesión MV3 caducada, desvinculada o reinicio del backend | Vuelve a generar un código de emparejamiento en **Ajustes → Juez oficial**. |
+| **`401` (no autorizado)** | En rutas de sesión: sesión MV3 caducada, desvinculada o reinicio del backend. En `/pair/complete`: el código no fue aceptado (inválido, ya consumido o caducado; el backend devuelve `401` genérico y no diagnostica «caducado» por sí solo). La extensión **conserva** la sesión previa si existía. | Vuelve a generar un código de emparejamiento en **Ajustes → Juez oficial**. |
 | **`403` (prohibido)** | En el puente: `Origin` o `X-RetoLab-Bridge` inválido, puente apagado o ID no permitido. En WS (`judge_poll_scope`): parada **permanente** por HTTP `403` del operador | Verifica el ID de 32 letras y flags. Si es un `403` de WS, **no** lo levantes sin autorización; usa **D+**. |
 | **`409 espacio_cambiado` / `perfil_cambiado` / `nonce_repetido`** | Cambió el espacio de trabajo o el perfil numérico, o se repitió un nonce | La extensión borra la sesión automáticamente. Empareja de nuevo desde Ajustes. |
 | **`409 reclamo_rechazado` / `integridad_codigo`** | El intento ya fue reclamado/no es reclamable o falló la comprobación del código | El emparejamiento **se conserva**. Prepara un intento nuevo o usa **D+**. |
-| **`429` (límite de frecuencia)** | Demasiadas peticiones locales o `Retry-After` remoto activo | Si tiene plazo, espera a `blockedUntil`. Si es indefinido, revisa logs y el procedimiento autorizado en [`juez-oficial-autorizacion-y-operacion.md`](juez-oficial-autorizacion-y-operacion.md). |
+| **`429` / `UNLINK_UNCONFIRMED`** | Demasiadas peticiones locales o `Retry-After` remoto activo; en **desvinculación**, si el servidor responde `429`, `409 reclamo_rechazado`, `5xx`, timeout o error de red, la extensión **borra igualmente la sesión local** en memoria, **no** reintenta automáticamente y muestra `UNLINK_UNCONFIRMED`. | Verifica y revoca manualmente la sesión en **Ajustes → Juez oficial**. Si es un `429` de WS con plazo, espera a `blockedUntil`; si es indefinido, revisa [`juez-oficial-autorizacion-y-operacion.md`](juez-oficial-autorizacion-y-operacion.md). |
 | **Aviso `CHANGED`** | El contenido del formulario cambió entre el autorrelleno y el evento `submit` | Comprueba manualmente qué código recibió Acepta el Reto antes de confirmar la revisión en Algora. |
 | **Error de compilación (`CE`)** | La extensión **no** raspa el mensaje privado de compilación | Pulsa el enlace **Ver envío oficial** (`submission.php?id=<n>`) para consultarlo directamente en Acepta el Reto. |
 | **Login, CAPTCHA o formulario desconocido** | La extensión no toca la página | Completa el envío manualmente usando **D+** (`Descargar` / `Copiar código`). |
@@ -124,7 +126,7 @@ Al enviar un formulario HTML `<textarea>` con `application/x-www-form-urlencoded
 
 ## 8. Desvincular la extensión y volver al flujo manual `D+`
 
-1. En **Ajustes → Juez oficial**, pulsa **Desvincular extensión** (o usa el botón de desvinculación en el popup). El token en memoria se invalida al instante (`204 No Content` → siguientes llamadas devuelven `401`).
+1. En **Ajustes → Juez oficial**, pulsa **Desvincular extensión** (o usa el botón de desvinculación en el popup). Solo una respuesta **`204 No Content`** confirma la revocación en el servidor (`serverRevoked: true`); si se obtiene `429`, error de red o fallo de servidor, el popup borra la sesión local (`localCleared: true`) pero muestra **`UNLINK_UNCONFIRMED`** para que verifiques y revoques en **Ajustes → Juez oficial** sin reintentos automáticos.
 2. Opcionalmente, desactiva o elimina la extensión en `chrome://extensions` o `brave://extensions`.
 3. Opcionalmente, pulsa **Eliminar perfil** en Ajustes.
 4. Todo tu historial confirmado (`official_result`, `judge_link`, sesiones y aprendizaje) permanece intacto y **D+** sigue disponible siempre.

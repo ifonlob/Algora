@@ -1,0 +1,217 @@
+#!/usr/bin/env python3
+"""Ejecuta la suite permanente de 8 mutantes sobre una copia limpia de git archive HEAD.
+
+No modifica el árbol de trabajo ni el repositorio. Comprueba primero que la línea base
+pasa sin fallos y después que cada mutante es detectado por su prueba objetivo.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import subprocess
+import sys
+import tempfile
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+BACKEND_MUTANTS = [
+    (
+        "M1-budget-limit",
+        "backend/src/main/java/es/retolab/JudgeRequestQuota.java",
+        "WHERE b.used < 8 AND b.expires_at > ?",
+        "WHERE b.used < 7 AND b.expires_at > ?",
+        "JudgeAuditRegressionTest#simultaneousBudgetAndBoundary",
+    ),
+    (
+        "M2-budget-window",
+        "backend/src/main/java/es/retolab/JudgeRequestQuota.java",
+        "at.plusMinutes(5)",
+        "at.plusMinutes(6)",
+        "JudgeAuditRegressionTest#simultaneousBudgetAndBoundary",
+    ),
+    (
+        "M3-pairing-expiry",
+        "backend/src/main/java/es/retolab/JudgeBridgeSecurity.java",
+        "now.isBefore(pendingPairing.expiresAt()) ?",
+        "now.isBefore(pendingPairing.expiresAt().plusSeconds(1)) ?",
+        "JudgeAuditRegressionTest#oldPairReplacementExpiryAndRevocation",
+    ),
+    (
+        "M4-scope-429-boundary",
+        "backend/src/main/java/es/retolab/JudgeRequestQuota.java",
+        "!effectiveNow.isBefore(row.blockedUntil())",
+        "!effectiveNow.isBefore(row.blockedUntil().minusSeconds(1))",
+        "JudgeAuditRegressionTest#scopeStopBlocksCatalogAndPrecedenceIsShared",
+    ),
+    (
+        "M5-retry-after-multiple",
+        "backend/src/main/java/es/retolab/JudgeWsClient.java",
+        "if (all.size() != 1) {",
+        "if (all.isEmpty()) {",
+        "JudgeAuditRegressionTest#retryAfterRequiresUnambiguousDeltaSeconds",
+    ),
+    (
+        "M6-catalog-scope-stop",
+        "backend/src/main/java/es/retolab/JudgeRequestQuota.java",
+        "WHERE s.judge = judge_request_gate.judge\n                        AND s.stopped",
+        "WHERE s.judge = judge_request_gate.judge\n                        AND false",
+        "JudgeAuditRegressionTest#scopeStopBlocksCatalogAndPrecedenceIsShared",
+    ),
+    (
+        "M7-ownership-phase2",
+        "backend/src/main/java/es/retolab/JudgeSubmissions.java",
+        "return expected.equals(second) ? Optional.of(expected.language()) : Optional.empty();",
+        "return Optional.of(expected.language());",
+        "JudgeAuditRegressionTest#accountReplacementDuringProofReadNeverAuthorizes",
+    ),
+]
+
+EXTENSION_MUTANTS = [
+    (
+        "M8-unlink-429-false-ok",
+        "extension/src/service_worker.js",
+        """    return {
+      ok: false,
+      paired: false,
+      serverRevoked: false,
+      localCleared: true,
+      status: result.status ?? 0,
+      error: 'UNLINK_UNCONFIRMED',""",
+        """    return {
+      ok: true,
+      paired: false,
+      serverRevoked: false,
+      localCleared: true,
+      status: result.status ?? 0,
+      error: 'UNLINK_UNCONFIRMED',""",
+        ["node", "--test", "extension/tests/pairing-lock.test.mjs"],
+    ),
+]
+
+
+def extract_archive(ref: str, dest: Path) -> None:
+    archive = subprocess.check_output(["git", "archive", ref, "backend", "extension"])
+    subprocess.run(["tar", "-x", "-C", str(dest)], input=archive, check=True)
+
+
+def run_maven_test(backend_dir: Path, target: str, env: dict[str, str]) -> list[str]:
+    cls, _, method = target.partition("#")
+    report = backend_dir / "target" / "surefire-reports" / f"TEST-es.retolab.{cls}.xml"
+    report.unlink(missing_ok=True)
+    proc = subprocess.run(
+        ["./mvnw", "-B", "-ntp", f"-Dtest={target}", "test"],
+        cwd=backend_dir,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    if not report.exists():
+        print(proc.stdout[-3000:], file=sys.stderr)
+        raise RuntimeError(f"No se generó informe Surefire para {target}")
+    root = ET.parse(report).getroot()
+    if root.get("errors") != "0" or root.get("skipped") != "0":
+        print(proc.stdout[-3000:], file=sys.stderr)
+        raise RuntimeError(
+            f"Errores o pruebas omitidas en {target}: errors={root.get('errors')} skipped={root.get('skipped')}"
+        )
+    failures = [
+        tc.get("name")
+        for tc in root.findall("testcase")
+        if tc.find("failure") is not None
+    ]
+    if bool(failures) != bool(proc.returncode):
+        print(proc.stdout[-2000:], file=sys.stderr)
+        raise RuntimeError(f"Estado inconsistente en {target}: rc={proc.returncode} failures={failures}")
+    if method and failures and failures != [method]:
+        raise RuntimeError(f"Fallo inesperado para {target}: {failures}")
+    return failures
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Verifica 8 mutantes sobre git archive HEAD.")
+    parser.add_argument("--ref", default="HEAD", help="Referencia Git a archivar (por defecto: HEAD)")
+    args = parser.parse_args()
+
+    repo_root = Path(
+        subprocess.check_output(["git", "rev-parse", "--show-toplevel"], text=True).strip()
+    )
+    sha = subprocess.check_output(["git", "rev-parse", args.ref], cwd=repo_root, text=True).strip()
+    env = {k: os.environ[k] for k in ("PATH", "HOME", "DOCKER_HOST", "TESTCONTAINERS_RYUK_DISABLED") if k in os.environ}
+
+    print(f"Extrayendo {args.ref} ({sha}) en directorio temporal...")
+    with tempfile.TemporaryDirectory(prefix="algora-mutants-") as tmp:
+        root = Path(tmp)
+        extract_archive(sha, root)
+        backend_dir = root / "backend"
+
+        # Línea base limpia (backend + extensión).
+        base_failures = run_maven_test(backend_dir, "JudgeAuditRegressionTest", env)
+        if base_failures:
+            print(f"ERROR: la línea base backend falló: {base_failures}", file=sys.stderr)
+            return 1
+        ext_base = subprocess.run(
+            ["node", "--test", "extension/tests/pairing-lock.test.mjs"],
+            cwd=root,
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
+        if ext_base.returncode != 0:
+            print(ext_base.stdout[-2000:], file=sys.stderr)
+            print("ERROR: la línea base de extensión falló.", file=sys.stderr)
+            return 1
+        print("BASELINE PASS: JudgeAuditRegressionTest y pairing-lock.test.mjs")
+
+        detected = 0
+        total = len(BACKEND_MUTANTS) + len(EXTENSION_MUTANTS)
+
+        for name, rel_path, old, new, target in BACKEND_MUTANTS:
+            path = root / rel_path
+            original = path.read_text(encoding="utf-8")
+            count = original.count(old)
+            if count != 1:
+                raise RuntimeError(f"Mutante {name}: coincidencia esperada=1, encontrada={count} en {rel_path}")
+            try:
+                path.write_text(original.replace(old, new, 1), encoding="utf-8")
+                failures = run_maven_test(backend_dir, target, env)
+                if not failures:
+                    print(f"SURVIVED {name}: {target} pasó con la mutación", file=sys.stderr)
+                    return 1
+                detected += 1
+                print(f"DETECTED {name} ({target} -> {failures})", flush=True)
+            finally:
+                path.write_text(original, encoding="utf-8")
+
+        for name, rel_path, old, new, cmd in EXTENSION_MUTANTS:
+            path = root / rel_path
+            original = path.read_text(encoding="utf-8")
+            count = original.count(old)
+            if count != 1:
+                raise RuntimeError(f"Mutante {name}: coincidencia esperada=1, encontrada={count} en {rel_path}")
+            try:
+                path.write_text(original.replace(old, new, 1), encoding="utf-8")
+                proc = subprocess.run(
+                    cmd,
+                    cwd=root,
+                    env=env,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                )
+                if proc.returncode == 0:
+                    print(f"SURVIVED {name}: {' '.join(cmd)} pasó con la mutación", file=sys.stderr)
+                    return 1
+                detected += 1
+                print(f"DETECTED {name} ({' '.join(cmd)} -> exit {proc.returncode})", flush=True)
+            finally:
+                path.write_text(original, encoding="utf-8")
+
+    print(f"SUMMARY: {detected}/{total} mutantes detectados sobre {sha}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

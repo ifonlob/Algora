@@ -173,13 +173,15 @@ El límite de ocho y las demás cuotas deberán ajustarse si el operador exige m
   - **No se exporta** en copias JSON v6.
   - **No se borra** con `POST /api/v1/personal-data/deletion` (`BORRAR`) ni al restaurar una copia JSON.
   - **No existe endpoint HTTP/UI** para saltarse o limpiar el bloqueo (`clearScopeStop()` carece de llamantes en producción).
-- **Reglas de dominancia concurrente (`FOR UPDATE`):**
+- **Reglas de dominancia concurrente (`FOR UPDATE`) y coordinación catálogo + WS (`JudgeRequestQuota`):**
   - `403` domina sobre `429` y fija `blocked_until = NULL` (parada **permanente**).
-  - `429` sin `Retry-After` válido o con espera superior a 24 h se detiene indefinidamente
-    para revisión. Nunca se reduce una espera larga a 24 h. La parada indefinida domina sobre `429` acotado.
+  - `Retry-After` se valida de forma estricta según RFC 9110 §10.2.3 (`JudgeWsClient.parseRetryAfter`): exige **una única cabecera**, dígitos ASCII `^[0-9]+$` en `1..86400` (sin signo `+`) o `IMF-fixdate` exacta sin división por coma en `(0, 24h]`. Ante cabecera ausente, múltiple, inválida o espera superior a 24 h, se detiene indefinidamente para revisión. Nunca se reduce una espera larga a 24 h. La parada indefinida domina sobre `429` acotado.
   - Entre dos `429` acotados prevalece `max(blocked_until)`.
   - Solo un `429` con `blocked_until` vencido se reabre de forma perezosa.
-  - Al registrar una parada, todos los intentos en `POLLING` pasan a `RECONCILE` y `claimNextDue`/`recordObserved`/`reconcile` bloquean nuevos sondeos.
+  - `JudgeRequestQuota.reserve(...)` consulta `judge_poll_scope` también para tráfico de **catálogo** (`Importer`), y `Importer` propaga cualquier `403`/`429` remoto (con `parseRetryAfter`) al mismo ámbito unificado (`activeScopeStop` / `recordScopeStop`).
+  - Al registrar una parada, todos los intentos en `POLLING` pasan a `RECONCILE` y `claimNextDue`/`recordObserved`/`reconcile`/`admitBeforeTransport` bloquean nuevos sondeos.
+- **Admisión de titularidad en dos fases (`verifyOwnershipLocked` + `admitBeforeTransport`):** lectura inicial sin bloqueo seguida de una transacción corta `FOR SHARE` sobre `workspace`, `judge_profile`, `judge_poll_scope` y `judge_intent` que reconfirma generación, época, cuenta, `lookupEnabled`, versión, estado `POLLING`, lease, ventana, parada de ámbito y segunda llamada a `ownership.find` antes de emitir HTTP fuera de toda transacción SQL. En producción `hasOwnershipSource()` sigue devolviendo `false` (sin proveedor real acreditado).
+- **Flags por defecto:** `lookup=false` y `assist=false` fuera de ensayos locales simulados en loopback expresamente autorizados (como la suite aislada `extension/tests/real-bridge-contract.spec.mjs`).
 - **Limitación residual F2 documentada (aceptada por Astra):** restaurar un `pg_dump` anterior a la parada o migrar el cuaderno a una base nueva mediante copia JSON reinicia `judge_poll_scope` porque es estado operativo de instalación, no histórico pedagógico. En el modelo monousuario local equivale a reinstalar la aplicación; nunca usar una restauración para evadir un `403`/`429` activo del operador.
 
 ### Procedimiento de levantamiento autorizado (solo para `403` permanente o `429` indefinido)

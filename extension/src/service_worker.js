@@ -178,13 +178,29 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   })();
 });
 
-async function clearSessionState() {
-  return withKeyLock(PAIRING_KEY, async () => {
-    await chrome.storage.session.clear();
-  });
+async function clearSessionStateUnlocked() {
+  await chrome.storage.session.clear();
 }
 
-async function readPairing() {
+async function clearSessionIfMatchingUnlocked(expectedToken) {
+  if (expectedToken === undefined) {
+    await clearSessionStateUnlocked();
+    return true;
+  }
+  const data = await chrome.storage.session.get(PAIRING_KEY);
+  const current = data[PAIRING_KEY];
+  if (!isPlainObject(current) || current.bearerToken !== expectedToken) {
+    return false;
+  }
+  await clearSessionStateUnlocked();
+  return true;
+}
+
+async function clearSessionState(expectedToken) {
+  return withKeyLock(PAIRING_KEY, () => clearSessionIfMatchingUnlocked(expectedToken));
+}
+
+async function readPairingUnlocked() {
   const data = await chrome.storage.session.get(PAIRING_KEY);
   const pairing = data[PAIRING_KEY];
   if (!isPlainObject(pairing)) return null;
@@ -198,23 +214,31 @@ async function readPairing() {
   if (typeof pairing.expiresAt === 'string') {
     const expMs = Date.parse(pairing.expiresAt);
     if (!Number.isFinite(expMs) || expMs <= Date.now()) {
-      await clearSessionState();
+      await clearSessionIfMatchingUnlocked(pairing.bearerToken);
       return null;
     }
   }
   return pairing;
 }
 
-async function readMatchingPairing(config) {
-  const pairing = await readPairing();
+async function readPairing() {
+  return withKeyLock(PAIRING_KEY, () => readPairingUnlocked());
+}
+
+async function readMatchingPairingUnlocked(config) {
+  const pairing = await readPairingUnlocked();
   if (!pairing) {
     return { ok: false, error: 'NOT_PAIRED', pairing: null };
   }
   if (pairing.bridgeOrigin !== config.bridgeOrigin) {
-    await clearSessionState();
+    await clearSessionIfMatchingUnlocked(pairing.bearerToken);
     return { ok: false, error: 'BRIDGE_ORIGIN_MISMATCH', pairing: null };
   }
   return { ok: true, pairing };
+}
+
+async function readMatchingPairing(config) {
+  return withKeyLock(PAIRING_KEY, () => readMatchingPairingUnlocked(config));
 }
 
 async function readPending() {
@@ -350,11 +374,20 @@ async function callBridge({
   }
 
   if (response.status === 401 || response.status === 403) {
-    await clearSessionState();
+    // 401 en /pair/complete significa código inválido o caducado; no revoca un token previo vigente.
+    if (path === '/api/v1/judge-bridge/pair/complete' && !bearerToken && response.status === 401) {
+      return {
+        ok: false,
+        status: 401,
+        error: 'INVALID_PAIRING_CODE',
+        sessionInvalidated: false,
+      };
+    }
     return {
       ok: false,
       status: response.status,
       error: 'SESSION_CLEARED',
+      sessionInvalidated: true,
     };
   }
 
@@ -372,8 +405,7 @@ async function callBridge({
     data = JSON.parse(bounded.text);
   } catch {
     if (response.status === 409) {
-      await clearSessionState();
-      return { ok: false, status: 409, error: 'SESSION_CLEARED' };
+      return { ok: false, status: 409, error: 'SESSION_CLEARED', sessionInvalidated: true };
     }
     return { ok: false, status: response.status, error: 'INVALID_BRIDGE_RESPONSE' };
   }
@@ -382,17 +414,18 @@ async function callBridge({
     const rawCode = typeof data?.code === 'string' ? data.code : data?.error;
     const sanitized = sanitizeErrorCode(rawCode);
     if (SESSION_INVALIDATING_409_CODES.has(rawCode) || rawCode === undefined) {
-      await clearSessionState();
       return {
         ok: false,
         status: 409,
         error: 'SESSION_CLEARED',
+        sessionInvalidated: true,
       };
     }
     return {
       ok: false,
       status: 409,
       error: sanitized,
+      sessionInvalidated: false,
     };
   }
 
@@ -402,6 +435,7 @@ async function callBridge({
       ok: false,
       status: response.status,
       error: sanitizeErrorCode(rawCode),
+      sessionInvalidated: false,
     };
   }
 
@@ -481,7 +515,10 @@ async function handlePair(config, msg) {
       body: { code: msg.pairingCode },
     });
     if (!result.ok) {
-      return result;
+      if (result.sessionInvalidated) {
+        await clearSessionStateUnlocked();
+      }
+      return { ok: false, status: result.status, error: result.error };
     }
 
     const { token, pairEpoch, expiresAt } = result.data || {};
@@ -493,12 +530,12 @@ async function handlePair(config, msg) {
       !Number.isFinite(Date.parse(expiresAt)) ||
       Date.parse(expiresAt) <= Date.now()
     ) {
-      await chrome.storage.session.clear();
+      await clearSessionStateUnlocked();
       return { ok: false, error: 'INVALID_PAIR_PAYLOAD' };
     }
 
     // Limpiar cualquier correlación previa (session:tab:*, session:pending, session:pairing) antes de guardar.
-    await chrome.storage.session.clear();
+    await clearSessionStateUnlocked();
 
     const pairing = {
       bearerToken: token,
@@ -521,7 +558,7 @@ async function handlePair(config, msg) {
 
 async function handleUnlink(config) {
   return withKeyLock(PAIRING_KEY, async () => {
-    const { pairing } = await readMatchingPairing(config);
+    const { pairing } = await readMatchingPairingUnlocked(config);
     if (pairing) {
       await callBridge({
         bridgeOrigin: config.bridgeOrigin,
@@ -530,7 +567,7 @@ async function handleUnlink(config) {
         bearerToken: pairing.bearerToken,
       });
     }
-    await chrome.storage.session.clear();
+    await clearSessionStateUnlocked();
     return { ok: true, paired: false, bridgeOrigin: config.bridgeOrigin };
   });
 }
@@ -549,7 +586,10 @@ async function handleFetchPending(config) {
     bearerToken: pairing.bearerToken,
   });
   if (!result.ok) {
-    return result;
+    if (result.sessionInvalidated) {
+      await clearSessionState(pairing.bearerToken);
+    }
+    return { ok: false, status: result.status, error: result.error };
   }
 
   const summary = summarizePending(result.data);
@@ -615,7 +655,9 @@ async function handleDeliverIntent(config, msg) {
     });
 
     if (!claimResult.ok) {
-      if (claimResult.error !== 'SESSION_CLEARED') {
+      if (claimResult.sessionInvalidated) {
+        await clearSessionState(pairing.bearerToken);
+      } else if (claimResult.error !== 'SESSION_CLEARED') {
         const isAmbiguous =
           claimResult.status === 0 ||
           claimResult.status >= 500 ||
@@ -633,7 +675,7 @@ async function handleDeliverIntent(config, msg) {
           });
         }
       }
-      return claimResult;
+      return { ok: false, status: claimResult.status, error: claimResult.error };
     }
 
     const claimed = claimResult.data;
@@ -917,7 +959,9 @@ async function handleSubmissionCandidate(config, senderInfo, msg) {
       },
       bearerToken: pairing.bearerToken,
     });
-    if (obsResult.ok && typeof obsResult.data?.version === 'number') {
+    if (obsResult.sessionInvalidated) {
+      await clearSessionState(pairing.bearerToken);
+    } else if (obsResult.ok && typeof obsResult.data?.version === 'number') {
       await withKeyLock(tabStorageKey(senderInfo.tabId), async () => {
         const current = await readTabState(senderInfo.tabId);
         if (current && current.intentId === rec.intentId && current.remoteId === msg.remoteId) {

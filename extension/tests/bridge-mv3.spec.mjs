@@ -1392,6 +1392,43 @@ async function runSuiteForBrowser({ name, executablePath }) {
         assert.deepEqual(remainingTabKeys, [], 'Re-pairing debe limpiar todas las claves session:tab:*');
       }
     }
+
+    // Regresión #154 P1 (#150): PAIR 401 y 429 no bloquean el SW, conservan sesión previa y permiten re-emparejar sin reiniciar.
+    bridge.state.pairEpoch += 1;
+    const basePair = await popupRehyd.evaluate(async () =>
+      chrome.runtime.sendMessage({ type: 'PAIR', pairingCode: 'LAB-1234' }),
+    );
+    assert.equal(basePair.ok, true);
+    const baseEpoch = basePair.pairEpoch;
+
+    bridge.state.nextStatusOverride = 429;
+    bridge.state.nextErrorBodyOverride = { code: 'demasiadas_solicitudes' };
+    const pair429 = await popupRehyd.evaluate(async () =>
+      chrome.runtime.sendMessage({ type: 'PAIR', pairingCode: 'LAB-1234' }),
+    );
+    assert.equal(pair429.ok, false);
+    assert.equal(pair429.error, 'demasiadas_solicitudes');
+    const after429 = await popupRehyd.evaluate(async () => chrome.runtime.sendMessage({ type: 'STATUS' }));
+    assert.equal(after429.paired, true, 'PAIR 429 debe conservar la sesión previa');
+    assert.equal(after429.pairEpoch, baseEpoch);
+
+    bridge.state.nextStatusOverride = 401;
+    bridge.state.nextErrorBodyOverride = { code: 'no_autorizado' };
+    const pair401 = await popupRehyd.evaluate(async () =>
+      chrome.runtime.sendMessage({ type: 'PAIR', pairingCode: 'CADUCADO-401' }),
+    );
+    assert.equal(pair401.ok, false);
+    assert.equal(pair401.error, 'INVALID_PAIRING_CODE');
+    const after401 = await popupRehyd.evaluate(async () => chrome.runtime.sendMessage({ type: 'STATUS' }));
+    assert.equal(after401.paired, true, 'PAIR 401 (código rechazado) debe conservar la sesión previa');
+    assert.equal(after401.pairEpoch, baseEpoch);
+
+    bridge.state.pairEpoch += 1;
+    const pairRecovered = await popupRehyd.evaluate(async () =>
+      chrome.runtime.sendMessage({ type: 'PAIR', pairingCode: 'LAB-1234' }),
+    );
+    assert.equal(pairRecovered.ok, true, 'Re-emparejar inmediatamente tras 429 y 401 debe funcionar sin reiniciar SW');
+    assert.equal(pairRecovered.pairEpoch, baseEpoch + 1);
     await popupRehyd.close();
 
     console.log(

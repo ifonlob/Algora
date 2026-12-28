@@ -22,8 +22,8 @@ expresan objetivos y criterios de decisión, no fechas de entrega.
 ### Estado v1.2.0 · Algora Judge Bridge (puertas G0–G4)
 
 - **G0 (Ratificada por el propietario el 26-12-2026):** `F-011`, `INV-04`, `INV-15`, `R-201` y [condiciones normativas](docs/juez-oficial-autorizacion-y-operacion.md). D+ independiente permanente; cualquier cambio de semántica del envío humano en S8 requiere nueva aprobación.
-- **G1 (Texto aportado, acreditación pendiente):** contrastar procedencia, vigencia y cuotas del [registro](docs/juez-oficial-autorizacion-y-operacion.md). `lookup-enabled` y `bridge-enabled` permanecen en `false`.
-- **G2 (Pendiente de sesión autenticada autorizada):** validación real pendiente en Chrome y Brave con Shields activo; pruebas simuladas locales y en CI no acreditan G2.
+- **G1 (Acreditada experimentalmente para G2-A el 28-12-2026; bloqueada para WS/G2-B, uso permanente y publicación):** respuesta oficial recibida vía `aceptaelreto.com/doc/contact.php` (90 días iniciales, cota conservadora `2027-03-28`, cuentas propias en Chrome/Chromium/Brave para Java/C/C++; ver [registro](docs/juez-oficial-autorizacion-y-operacion.md)). `lookup-enabled` y `bridge-enabled` permanecen en `false` por defecto; la consulta automática WS permanece bloqueada hasta acordar e implementar `JudgeOwnership`.
+- **G2 (G2-A lista tras integrar lanzador V23 y autorización del propietario; G2-B bloqueada por `JudgeOwnership`):** validación real pendiente en Chrome, Chromium y Brave con Shields activo; pruebas simuladas locales y en CI no acreditan G2.
 - **G3 (En curso):** contrato, seguridad, migraciones, regresiones, paquete y experiencia de Ajustes/Editor. [Recuperación y casos pendientes](docs/recuperacion-g2.md) sobre `e7e4f99`. La publicación exige G1, G2 y G3 acreditadas por separado y Judge Bridge funcional.
 - **G4 (Fuera de alcance):** envío directo automático al juez oficial excluido de `v1.2.0`.
 

@@ -205,3 +205,15 @@ Las PR [#154](https://github.com/ifonlob/Algora/pull/154), [#163](https://github
 ### 7.5 Estado de puertas
 
 Sin cambios: `G0` ratificada (sin ampliar) · **`G1` PENDIENTE** · `G2` real pendiente · `G3` pendiente. `main` sigue en `61b445c95564445b14bd0e29249772493bee60fa`; no hay publicación, no hay acceso al juez real y asistencia/lookup siguen desactivados. Siguen abiertas [#136](https://github.com/ifonlob/Algora/issues/136) (adaptador WS, pendiente de G1 y `JudgeOwnership`) y [#171](https://github.com/ifonlob/Algora/issues/171) (Spring Boot 4, v1.3+).
+
+---
+
+## 8. Acreditación G1 experimental para G2-A (28-12-2026) y mantenimiento del bloqueo G2-B
+
+> Anexo añadido el 28-12-2026 sobre la línea base `cd346608bdc46bb769db2825a61318357f9c8291`. Las secciones 1–7 permanecen intactas sin modificaciones retrospectivas.
+
+- **Evidencia recibida:** respuesta oficial del Equipo de ¡Acepta el reto! recibida el `28-12-2026` por `https://aceptaelreto.com/doc/contact.php` (evidencia original conservada de forma privada por contener dato personal del propietario; registro anonimizado en [juez-oficial-autorizacion-y-operacion.md](juez-oficial-autorizacion-y-operacion.md)).
+- **G1 para G2-A (`lookup=false`):** **SUPERADA (fase experimental, 90 días, cota conservadora `2027-03-28`)** para autorrelleno tras acción expresa (envío exclusivamente manual), captura pasiva de ID, almacenamiento local privado y CE solo por consulta directa, con cuentas propias en Chrome, Chromium y Brave para Java, C y C++.
+- **G1 para G2-B / WS (`lookup=true`):** **BLOQUEADA OPERATIVAMENTE** por exigencia expresa del operador de acordar previamente un mecanismo de acreditación de titularidad (`JudgeOwnership`) antes de habilitar `/ws/submission/{id}`. Las 5 cuotas experimentales quedan confirmadas (1 en vuelo, ≥10 s, ≤8/envío, 5 min, parada inmediata 403/429) y coinciden con `JudgeRequestQuota` (V23).
+- **Uso permanente y publicación (`v1.2.0`):** siguen en **`NO-GO`** hasta remitir informe anonimizado post-pruebas, resolver G2-B (o enmienda formal de G0) y completar G2 y G3.
+- **Trazabilidad:** issues [#173](https://github.com/ifonlob/Algora/issues/173) (gobernanza G1 y evaluación `JudgeOwnership`), [#174](https://github.com/ifonlob/Algora/issues/174) (modalidad segura `--assist` en `scripts/g2.py`) y [#136](https://github.com/ifonlob/Algora/issues/136) (mantenida abierta).

@@ -1,9 +1,12 @@
 # Judge Bridge — Autorización (G0/G1), operación de bloqueos 403/429 y protocolo G2
 
-> **Estado actual: `NO-GO` para activación externa y publicación de `v1.2.0`.**
-> Los flags `retolab.judge.bridge-enabled` y `retolab.judge.lookup-enabled` permanecen en **`false`** por defecto.
-> El flujo manual **`D+`** funciona siempre sin cuenta vinculada, sin extensión y sin red.
-> Para instalar, emparejar y operar la extensión en Chrome o Brave, consulta la [Guía de instalación y uso de Algora Judge Bridge](guia-extension-juez-bridge.md).
+> **Estado actual (28-12-2026):**
+> - **G0:** ratificada por el propietario (26-12-2026), sin ampliación.
+> - **G1 (fase experimental G2-A, `lookup=false`):** **ACREDITADA CON CONDICIONES** mediante respuesta oficial del operador recibida el 28-12-2026 vía `https://aceptaelreto.com/doc/contact.php` (vigencia inicial de 90 días; cota conservadora `2027-03-28`; pruebas con cuentas propias en Chrome, Chromium y Brave para Java, C y C++; asistencia de formulario y captura pasiva de ID).
+> - **G1 (consulta automatizada WS / G2-B, `lookup=true`):** **BLOQUEADA OPERATIVAMENTE** hasta acordar con el operador un mecanismo de acreditación previa de titularidad (`JudgeOwnership`).
+> - **Uso permanente y publicación pública de `v1.2.0`:** **`NO-GO`** (sujetos a informe anonimizado post-pruebas, resolución de G2-B o enmienda formal de G0, validación G2 real y auditoría G3).
+> - Los flags `retolab.judge.bridge-enabled` y `retolab.judge.lookup-enabled` permanecen en **`false`** por defecto. El flujo manual **`D+`** funciona siempre sin cuenta vinculada, sin extensión y sin red.
+> - Para instalar, emparejar y operar la extensión en Chrome o Brave, consulta la [Guía de instalación y uso de Algora Judge Bridge](guia-extension-juez-bridge.md).
 
 ---
 
@@ -59,29 +62,33 @@ Estas enmiendas formalizan el cambio de alcance respecto a v1.1.1 sin degradar l
 
 ---
 
-## 2. Dossier G1 — Autorizaciones necesarias y borrador para el operador
+## 2. Dossier G1 — Acreditación de la respuesta oficial del operador (28-12-2026)
 
-**G1 en contraste.** El 26-12-2026 el propietario aportó un texto de autorización. Esta fecha
-corresponde a su recepción en la sesión, no a la emisión por el operador. Se registra un resumen
-sin datos personales. Faltan procedencia fechada, vigencia y confirmación de las cuotas que el
-texto denomina «propuestas». Mantener el acceso real desactivado. El borrador inferior es una
-referencia histórica; no se ha enviado ninguna consulta desde la recuperación.
+**Acreditación G1 (28-12-2026).** El 28-12-2026 se recibió respuesta oficial del **Equipo de ¡Acepta el reto!** a través de `https://aceptaelreto.com/doc/contact.php` autorizando una **fase experimental de integración** sujeta a condiciones explícitas.
+La evidencia íntegra original contiene un saludo con nombre personal del propietario y se conserva de forma privada fuera del repositorio Git; este documento recoge el análisis normativo anonimizado sin datos personales.
 
-### Matriz de 7 alcances que requieren respuesta explícita
+### Matriz de clasificación de los 7 alcances
 
-| # | Alcance | Estado actual |
+| # | Alcance | Clasificación | Condiciones exactas, restricciones y evidencia |
+|---|---|---|---|
+| 1 | Autorrelleno del formulario (`send.php`) | **AUTORIZADO CON CONDICIONES** | Extensión de navegador para rellenar lenguaje y código fuente **siempre tras acción expresa del usuario**. El envío definitivo debe realizarlo **manualmente** el usuario desde la plataforma oficial. Fase experimental (90 días), cuentas propias, Java/C/C++, Chrome/Chromium/Brave. |
+| 2 | Captura pasiva del identificador del envío (`submission.php?id=...`) | **AUTORIZADO CON CONDICIONES** | Captura pasiva únicamente del identificador resultante de un envío realizado por el propio usuario (sin scraping HTML ni captura de cookies/credenciales). Fase experimental (90 días), cuentas propias. |
+| 3 | Consulta automatizada de resultados (`GET /ws/submission/{id}`) | **AUTORIZADO CON CONDICIONES** *(bloqueado operativamente)* | Autorizado **de manera condicionada** exclusivamente para envíos cuya titularidad haya sido acreditada previamente. Prohibida la enumeración de IDs y la consulta de envíos ajenos. **Cláusula de bloqueo expreso del operador:** *«Será necesario acordar un mecanismo de acreditación de titularidad antes de activar esta funcionalidad»* y *«hasta que dicho mecanismo quede acordado, únicamente podrá activarse el modo de asistencia al envío, manteniendo deshabilitada la consulta automática de resultados»*. |
+| 4 | Cuotas y límites de utilización | **AUTORIZADO CON CONDICIONES** | Límites obligatorios confirmados para la fase experimental: **1** petición simultánea, intervalo mínimo de **10 s** entre consultas, máximo **8** consultas por envío, ventana máxima de **5 min**, e interrupción inmediata ante HTTP **403** o **429** respetando las indicaciones del servidor (`Retry-After`). El operador se reserva modificarlos según el impacto observado. Coinciden con `JudgeRequestQuota` (V23). |
+| 5 | Almacenamiento y privacidad | **AUTORIZADO CON CONDICIONES** | Solo almacenamiento local y privado de los resultados de envíos propios del usuario. Prohibida expresamente la extracción de credenciales, cookies de sesión, información privada de terceros o recopilación masiva de datos. |
+| 6 | Información de errores de compilación (`CE`) | **AUTORIZADO CON CONDICIONES** | Solo mediante consulta directa del usuario en la plataforma oficial. Cualquier mecanismo adicional de recuperación automatizada queda **NO AUTORIZADO** sin permiso específico. |
+| 7 | Vigencia, contacto y revocación | **AUTORIZADO CON CONDICIONES** *(con aclaración pendiente sobre fecha exacta de inicio)* | Vigencia inicial de **90 días** desde su confirmación definitiva (cota conservadora fail-closed: **`2027-03-28`** contando 90 días naturales desde la recepción el `28-12-2026`). El operador se reserva suspender o revocar unilateralmente la autorización ante uso contrario o impacto negativo. Condición posterior: remitir un **informe anonimizado** de resultados e incidencias antes de valorar uso permanente. Canal registrado: `https://aceptaelreto.com/doc/contact.php` (pendiente confirmar si prefieren un contacto dedicado para revocación/incidencias y si el cómputo de 90 días empieza el `28-12-2026` o tras confirmación adicional). |
+
+### Determinación de autorización efectiva por ámbito
+
+| Ámbito | Autorización del operador (G1) | Aptitud técnica / frontera operativa |
 |---|---|---|
-| 1 | Autorrelleno de código y lenguaje tras acción expresa | Incluido; envío exclusivamente manual |
-| 2 | ID pasivo por URL de resultados | Incluido |
-| 3 | `GET /ws/submission/{id}` | Incluido para envíos propios, solo lectura, sin cookies |
-| 4 | Una petición simultánea, intervalo global ≥10 s, máximo ocho por envío y ventana de cinco minutos | Propuesta; confirmar obligatoriedad y coordinación con catálogo. Respetar 403/429 y `Retry-After` |
-| 5 | ID, veredicto, tiempo, memoria, ranking y fecha | Solo almacenamiento local privado |
-| 6 | CE privado | Solo consulta directa del usuario en la plataforma oficial |
-| 7 | Vigencia, contacto y revocación | No especificados |
-
-El texto incluye validación funcional con cuentas propias en Chrome y Brave para Java, C y C++,
-y distribución pública de Algora y su extensión como proyecto independiente y no oficial.
-La distribución sigue condicionada al cierre de G1, G2 y G3.
+| **G2-A** (asistencia al envío + captura pasiva de ID, `lookup=false`) | **SUPERADA (experimental, 90 días)** | Requiere integrar la modalidad segura `--assist` de `scripts/g2.py` y autorización expresa del propietario para ejecutar pruebas interactivas reales. |
+| **Pruebas interactivas con cuentas propias** (Chrome, Chromium, Brave; Java, C, C++; `lookup=false`) | **AUTORIZADAS (experimental, 90 días)** | Pendiente de integración de PR y autorización expresa del propietario (Fase 7). |
+| **G2-B** (seguimiento WS `/ws/submission/{id}`, `lookup=true`) | **BLOQUEADA POR CONDICIÓN PREVIA** | Bloqueada por ausencia de mecanismo acordado e implementado de `JudgeOwnership` (`hasOwnershipSource() == false`) e issue `#136` abierta. |
+| **Consulta automatizada de resultados (`lookup=true`)** | **NO AUTORIZADA** hasta acordar `JudgeOwnership` | `retolab.judge.lookup-enabled=false` obligatorio y fail-closed. |
+| **Uso personal permanente** | **NO AUTORIZADO TODAVÍA** | Requiere completar pruebas experimentales y remitir informe anonimizado al operador para valorar autorización permanente. |
+| **Distribución pública (`v1.2.0`)** | **NO AUTORIZADA** | Requiere autorización permanente del operador, G2 real, G3 independiente y resolución de G2-B (o enmienda formal de G0). |
 
 ### Presupuesto WS por envío (V23, verificación local)
 
@@ -153,15 +160,15 @@ El límite de ocho y las demás cuotas deberán ajustarse si el operador exige m
 
 | Campo | Valor |
 |---|---|
-| Fecha de envío | *Pendiente* |
-| Fecha de respuesta | *Pendiente* |
-| Canal / referencia | *Pendiente* |
-| Mecanismo de acreditación de cuenta e ID previo al GET | *Pendiente de confirmación por el operador* |
-| Alcances descritos | Ver matriz anterior; atribución pendiente de contraste |
-| Fuera de alcance | Envío automático, credenciales, cookies, evasión y extracción de CE privado |
-| Cuota acordada | Pendiente de confirmar; verificar presupuesto por envío aunque se repita su ID en varios intentos |
-| Vigencia y revisión | *Pendiente* |
-| Contacto de revocación | *Pendiente* |
+| Fecha de recepción | `2026-12-28` |
+| Canal / procedencia | `https://aceptaelreto.com/doc/contact.php` (Equipo de ¡Acepta el reto!) |
+| Evidencia original | Conservada de forma privada por el propietario (contiene saludo con nombre personal; excluida del repositorio público) |
+| Alcance acreditado hoy | **G2-A experimental (`lookup=false`)**: autorrelleno tras acción expresa (envío exclusivamente manual), captura pasiva de ID, almacenamiento local privado, CE solo por consulta directa; pruebas con cuentas propias en Chrome, Chromium y Brave para Java, C y C++ |
+| Mecanismo de acreditación de cuenta e ID previo al GET (`JudgeOwnership`) | **Pendiente de estudio y acuerdo conjunto con el operador** (el operador ha ofrecido estudiarlo conjuntamente y exige mantener desactivada la consulta automática WS hasta entonces) |
+| Fuera de alcance / prohibido | Envío automático, enumeración de IDs, consulta de envíos ajenos, credenciales, cookies de sesión, scraping de CE privado, recopilación masiva, uso permanente y distribución pública sin valoración posterior |
+| Cuota confirmada (fase experimental) | 1 petición simultánea, intervalo mínimo ≥10 s, máximo 8 consultas por envío, ventana máxima de 5 min, interrupción inmediata ante HTTP 403/429 respetando indicaciones del servidor (sujeta a ajuste por impacto) |
+| Vigencia y revisión | 90 días iniciales desde confirmación definitiva (cota conservadora fail-closed: `2027-03-28`); requiere informe anonimizado de pruebas e incidencias antes de valorar uso permanente |
+| Contacto y revocación | Revocación o suspensión unilateral del operador ante incumplimiento o impacto negativo; canal conocido `https://aceptaelreto.com/doc/contact.php` (aclarar si existe buzón específico y fecha exacta de inicio del cómputo) |
 
 ---
 

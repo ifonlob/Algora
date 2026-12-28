@@ -1,7 +1,7 @@
 # Fuentes legítimas de titularidad (`JudgeOwnership`) y autorización adicional requerida (G1)
 
-> **Estado actual:** **G0 ratificada** (26-12-2026) · **G1 PENDIENTE** · **Fuente de titularidad en producción: AUSENTE** · **NO-GO para WS real ni publicación de `v1.2.0`.**
-> Este documento no concede autorización ni solicita todavía permiso externo; prepara la decisión técnica y normativa antes de contactar con el operador de ¡Acepta el reto!.
+> **Estado actual (28-12-2026):** **G0 ratificada** (26-12-2026) · **G1 acreditada experimentalmente solo para G2-A (`lookup=false`, 90 días)** · **G1 para WS / G2-B: CONDICIONADA Y BLOQUEADA hasta acordar mecanismo de titularidad** · **Fuente de titularidad en producción (`JudgeOwnership`): AUSENTE (`hasOwnershipSource() == false`)** · **`NO-GO` para WS real ni publicación de `v1.2.0`.**
+> Este documento evalúa las alternativas legítimas compatibles con la respuesta oficial del operador del 28-12-2026 (`https://aceptaelreto.com/doc/contact.php`), sin presuponer capacidades no ofrecidas ni debilitar el comportamiento fail-closed.
 
 ---
 
@@ -35,14 +35,47 @@ Invariantes impuestos por el candidato:
 
 ---
 
-## 2. Evaluación de posibles fuentes legítimas de titularidad
+## 2. Evaluación exhaustiva de alternativas compatibles con la respuesta del 28-12-2026
 
-| Opción | Mecanismo | Cumple sin cookies / sin scraping / sin red previa | Requisitos del operador | Viabilidad práctica |
-|---|---|---|---|---|
-| **1. Recibo o aserción firmada por el operador** *(ideal)* | Al aceptar un envío en `send.php`, el juez entrega un recibo firmado de vida corta (p. ej. token JWS/Ed25519 en respuesta/cabecera/endpoint autorizado) ligado a `(submissionId, userId, problemId, language, exp)` verificable localmente con la clave pública del operador. | **Sí** (verificación criptográfica offline, sin cookies ni scraping ni red previa). | Cambios en servidor por parte de ¡Acepta el reto! y publicación de clave pública + política de rotación/revocación. | Baja salvo interés explícito del operador. |
-| **2. API autenticada acotada al propio usuario (OAuth2 / token de solo lectura)** | En lugar del WS anónimo `/ws/submission/{id}`, el operador ofrece un token personal de solo lectura o flujo OAuth2 cuya API solo devuelve envíos del titular autenticado (`403`/`404` para IDs ajenos). | **Sí** para el aislamiento de terceros (sin cookies de sesión web y con revocación nativa del token). Requeriría almacenar el token fuera de copias JSON con cifrado/alcance mínimo y adaptar `JudgeWsClient`. | Soporte de tokens/API autenticada por ¡Acepta el reto! y autorización expresa en G1. | Baja salvo existencia de API autenticada oficial. |
-| **3. Contraste de identidad en el DOM autenticado de `submission.php`** | La extensión MV3 leería en `submission.php` tanto el usuario autenticado mostrado en la interfaz como el autor del envío y los compararía antes de informar a Algora. | **No.** Vulnera la regla actual de G0/G1 («leer únicamente el parámetro `id` de la URL, sin leer HTML de `submission.php`»), depende de selectores DOM modificables por la página y no constituye evidencia independiente del origen web. | Prohibido bajo G0/G1 vigentes. Exigiría permiso expreso del operador para leer ese fragmento del DOM **y** enmienda formal de G0. | Desaconsejada (frágil y amplía superficie de lectura HTML). |
-| **4. Consulta previa al listado público del usuario (`/ws/user/{id}/...`)** | Consultar un listado público por `accountId` para comprobar si `remoteId` figura bajo esa cuenta antes de consultar `/ws/submission/{id}`. | **No.** Utiliza red previa (viola el contrato sin-red de `JudgeOwnership`), consume cuota adicional y el `accountId` sigue siendo autodeclarado, por lo que no prueba que el usuario local sea dueño de esa cuenta. | Exigiría permiso explícito G1 adicional para ese endpoint y su cuota, y aun así no cerraría la autodeclaración. | No satisface el requisito de titularidad independiente. |
+En su respuesta del **28-12-2026**, el operador de ¡Acepta el reto!:
+1. **Confirma** que `/ws/submission/{id}` solo puede consultarse para envíos cuya titularidad haya sido **acreditada previamente**.
+2. **Prohíbe** la enumeración de IDs, la consulta de envíos ajenos y la extracción de credenciales o cookies de sesión.
+3. **Bloquea explícitamente** la activación de la consulta automática hasta acordar dicho mecanismo (*«Hasta que dicho mecanismo quede acordado, únicamente podrá activarse el modo de asistencia al envío, manteniendo deshabilitada la consulta automática de resultados»*).
+4. **Ofrece** estudiar conjuntamente una solución que verifique la asociación `(usuario, submissionId)` sin comprometer las credenciales de acceso.
+
+> **Conclusión vinculante:** hoy **no existe ningún mecanismo desplegado ni especificado por el operador** que permita implementar un proveedor de producción de `JudgeOwnership`. Tampoco está autorizada la consulta exploratoria previa (Vía A histórica), pues contradice el mandato expreso del operador. Por tanto, **no se implementa ningún proveedor de producción de `JudgeOwnership` ni se activa `lookup`**, y **G2-A continúa de forma independiente con `lookup=false`**.
+
+### Matriz comparativa de alternativas legítimas (11 criterios)
+
+| Criterio | 1. Recibo firmado por el operador (JWS / Ed25519) | 2. API autenticada acotada por cuenta (OAuth2 / PAT solo lectura) | 3. Mecanismo oficial de correlación por reto/nonce firmado por el operador | 4. Capacidad verificable efímera (capability token por envío emitido por el operador) | 5. Enmienda formal de G0 + nuevo acuerdo escrito (Vía A histórica) |
+|---|---|---|---|---|---|
+| **Viabilidad real hoy** | **Media-alta si hay cooperación del operador** (requiere desarrollo en servidor de ¡Acepta el reto!; no existe aún). | **Media** (depende de que el operador implante emisión/gestión de tokens personales u OAuth2). | **Media** (exige aceptar un campo de correlación en `send.php` y devolver aserción firmada). | **Media-alta** (más ligera que OAuth2 completo: el servidor emite un token efímero de lectura solo para ese envío). | **Nula bajo la respuesta del 28-12-2026** (el operador exige acreditación previa antes de activar WS). |
+| **Garantías de titularidad** | **Fuerte (criptográfica):** vincula `(submissionId, userId, problemId, language, exp, jti)` con firma del operador verificable offline. | **Fuerte (en servidor):** el propio servidor impide leer envíos de otro usuario (`403`/`404`). | **Fuerte** si la respuesta está firmada por el operador con `(userId, submissionId, nonce)`. | **Fuerte** para ese envío concreto si liga `submissionId`, `userId` y caducidad corta. | **Débil previa al GET:** verifica solo tras emitir 1 GET (inadmisible sin nuevo permiso explícito). |
+| **Resistencia a suplantación** | **Alta:** imposible falsificar sin la clave privada del operador. | **Alta:** un usuario no puede consultar IDs ajenos aunque los conozca. | **Alta** si firma el servidor; **nula** si el nonce solo vive en el cliente/DOM. | **Alta:** opaca e intransferible si se vincula a la cuenta o a clave efímera local. | **Baja en el primer GET:** un `accountId` erróneo provoca 1 consulta de un ID ajeno. |
+| **Revocación** | Lista de claves (`kid`) revocables / TTL muy corto (≤ 5 min) + `judge_poll_scope` local. | **Nativa e inmediata** en el servidor del operador + borrado local del token. | TTL corto (≤ 5 min) + revocación de clave pública del operador. | Revocación por clave pública / lista corta o expiración en ≤ 5 min en servidor. | Solo revocación global de G1 (`403`/`judge_poll_scope`). |
+| **Expiración** | Explícita en `exp` (≤ 5 min, alineada con la ventana de seguimiento). | Configurable (p. ej. 90 días experimentales, renovable o revocable). | Obligatoria y corta (`exp` ≤ 5 min). | Obligatoria y muy corta (`exp` ≤ 5 min). | Ventana local de 5 min sin expiración criptográfica. |
+| **Protección frente a replay** | `jti` único consumido por `(intentId, generation)` + `judge_submission_budget` V23. | `judge_submission_budget` V23 (máx. 8 consultas/envío) + enlace único por intento. | `nonce` de un solo uso generado por Algora en `claim` y firmado por el operador. | Un solo uso / ligado al `intentId` + presupuesto V23 por huella de envío. | Solo presupuesto V23 (no evita replay de terceros fuera de Algora). |
+| **Cambio de cuenta** | **Aislado:** `proof.accountId` y `profileEpoch` verificados en dos fases (`M7a`–`M7g`). | **Aislado:** al cambiar/borrar `judge_profile` se borra/revoca el token y sube `epoch`. | **Aislado:** `userId` firmado contrastado contra `judge_profile` y `profileEpoch`. | **Aislado:** `userId` en capacidad contrastado y sesión ligada a `profileEpoch`. | **Aislado en Algora**, pero un error humano en el ID declarado aún dispara 1 GET. |
+| **Condiciones de carrera** | Compatible 100 % con `JudgeOwnership` sin red y admisión en dos fases `FOR SHARE`. | Requiere validar estado de token y `profileEpoch` antes del transporte (sin solapar cuentas). | Compatible con `JudgeOwnership` en dos fases si la verificación es local. | Compatible con `JudgeOwnership` en dos fases; evitar fugas de token en logs/copias. | Susceptible a carrera si cambia el perfil entre `send` y el primer GET (mitigable en fase 2). |
+| **Privacidad** | **Excelente:** sin cookies, sin contraseñas, sin almacenar secretos en Backup v6. | **Buena si el token no entra en backups** (almacenamiento cifrado/RAM y alcance solo lectura). | **Excelente:** el nonce es opaco y efímero; no expone credenciales ni datos personales. | **Muy buena:** token efímero en memoria/tabla operativa excluida de Backup v6. | **Aceptable** si descarta sin persistir en mismatch, pero consulta un ID ajeno en red. |
+| **Dependencias externas** | Endpoint/cabecera/campo firmado por ¡Acepta el reto! + distribución de clave pública (`JWKS`). | Infraestructura de tokens/OAuth2 + endpoint autenticado en ¡Acepta el reto!. | Aceptación de nonce en `send.php` + respuesta firmada por el operador. | Emisión de capacidad efímera por el operador + verificación en WS o firma local. | Nueva autorización escrita expresa del operador + enmienda formal de G0. |
+| **Complejidad de implementación** | **Baja en Algora** (verificador Ed25519 offline en `JudgeOwnership`); **media** en el juez. | **Media en Algora** (gestión segura de token + `JudgeWsClient`); **alta** en el juez. | **Media en Algora** (MV3 + `JudgeOwnership`); **media** en el juez. | **Baja-media en Algora**; **media** en el juez. | **Baja** técnicamente, pero **bloqueada normativamente**. |
+
+### Mecanismos descartados por incumplir G0 y la respuesta del operador
+
+- **Mera posesión de `submissionId` (URL o S8):** descartada expresamente por el contrato `JudgeOwnership` y por la respuesta del 28-12-2026.
+- **Scraping del DOM autenticado de `submission.php`:** prohibido (el operador solo autoriza captura pasiva del identificador y prohíbe leer información privada / CE automatizado).
+- **Uso de cookies de sesión o credenciales del usuario:** prohibido expresamente en el punto 5 de la respuesta del operador.
+- **Consulta exploratoria previa (`/ws/user/...` o primer `GET /ws/submission/{id}` sin prueba):** prohibida por el punto 3 de la respuesta del operador.
+
+### Qué falta exactamente para desbloquear `JudgeOwnership` y G2-B
+
+Para pasar del bloqueo actual a una implementación auditable de `JudgeOwnership` (y avanzar en `#136`) es necesario acordar por escrito con el Equipo de ¡Acepta el reto! **una de las dos opciones recomendadas** (por orden de simplicidad y mínima superficie):
+
+1. **Opción recomendada A (Recibo firmado efímero JWS/Ed25519):** especificar el formato de entrega del recibo tras el envío manual (p. ej. metadato/cabecera oficial o parámetro verificado), los campos firmados (`sub`/usuario, `submission_id`, `problem_id`, `language`, `iat`, `exp`, `jti`), la clave pública (`JWKS`) y la política de rotación. Encaja directamente en la interfaz existente `JudgeOwnership.find(intentId)` sin tráfico de red previo.
+2. **Opción recomendada B (Token personal de solo lectura / API autenticada por cuenta):** especificar endpoint autenticado, método de emisión/revocación del token de solo lectura por el usuario, caducidad y respuesta `403`/`404` ante envíos ajenos. Exigirá una PR dedicada sobre `JudgeWsClient` y almacenamiento operativo aislado (excluido de Backup v6).
+
+Mientras ese acuerdo no exista, **G2-A progresa de forma independiente con `lookup=false`**, `#136` permanece abierta y `hasOwnershipSource()` permanece en `false`.
 
 ---
 
@@ -77,25 +110,31 @@ Si el operador no ofrece fuente independiente **ni** autoriza la verificación p
 
 ---
 
-## 4. Adenda borrador para la consulta G1 (NO enviada)
+## 4. Propuesta técnica de seguimiento para el operador (estudio conjunto de `JudgeOwnership`, NO enviada)
 
-> **Estado:** Borrador listo para anexar a la consulta de `docs/juez-oficial-autorizacion-y-operacion.md` en `https://aceptaelreto.com/doc/contact.php`. **No se ha enviado ninguna comunicación ni realizado ninguna petición al juez.**
+> **Estado:** Borrador preparado para continuar la conversación con el Equipo de ¡Acepta el reto! tras su respuesta del 28-12-2026. **No se ha enviado ninguna comunicación ni realizado ninguna petición al juez.**
 
 ```text
-Punto adicional sobre verificación de titularidad antes de consultar /ws/submission/{num}:
+Seguimiento sobre el mecanismo de acreditación de titularidad y fecha de vigencia:
 
-Para evitar consultar por error envíos de terceros, Algora bloquea actualmente cualquier
-petición a /ws/submission/{num} si no existe una prueba previa de que el envío pertenece
-al propio usuario.
+Muchas gracias por vuestra respuesta y por autorizar la fase experimental de asistencia al envío.
+Confirmamos que mantendremos desactivada la consulta automática a /ws/submission/{id} hasta
+acordar conjuntamente el mecanismo de titularidad y que os remitiremos el informe anonimizado
+al completar las pruebas con cuentas propias en Chrome, Chromium y Brave (Java, C y C++).
 
-¿Nos podríais indicar cuál de estas opciones consideráis aceptable?
-a) Si existe algún mecanismo oficial (token personal de solo lectura, API autenticada por
-   cuenta o comprobante verificable) para acreditar la titularidad del envío antes de consultar.
-b) En caso de no existir, si autorizáis expresamente realizar como máximo una única consulta
-   GET /ws/submission/{num} sin cookies exclusivamente tras un envío manual preparado desde
-   la extensión en la misma pestaña (nunca para IDs tecleados a mano), descartando de inmediato
-   la respuesta sin guardarla ni reintentarla si user.id, problem.num o language no coinciden,
-   y manteniendo en todo caso vuestras cuotas, vigencia y capacidad de revocación.
-c) Si preferís que no se realicen consultas al WS y limitar el alcance exclusivamente a la
-   asistencia local en send.php (o únicamente al flujo manual sin extensión).
+1. Aclaración operativa menor sobre G1:
+   - ¿Confirmáis si los 90 días iniciales cuentan desde el 28/12/2026 (hasta el 28/03/2027) o
+     desde algún hito posterior, y si preferís este mismo canal de contacto para incidencias y
+     avisos de revocación?
+
+2. Opciones que proponemos estudiar conjuntamente para acreditar titularidad previa sin cookies
+   ni credenciales:
+   a) Recibo firmado efímero (JWS/Ed25519, TTL <= 5 min) asociado al envío aceptado que vincule
+      (submissionId, userId, problemId, language, exp, jti) verificable offline con vuestra clave
+      pública.
+   b) Token personal de solo lectura (o endpoint autenticado por cuenta) que solo devuelva envíos
+      del propio titular y devuelva 403/404 para cualquier otro envío, con revocación por el usuario.
+
+Quedamos a vuestra disposición para adaptar Algora a la alternativa que consideréis más sencilla y
+segura para vuestra infraestructura.
 ```

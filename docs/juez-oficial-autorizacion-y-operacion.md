@@ -128,14 +128,16 @@ Se comprueba al programar, antes de consumir cuota y antes de cada GET, incluido
 Una revocación después de reservar conserva el débito por precaución. También se contrasta
 la respuesta tras el GET. Un fallo de titularidad nunca genera una consulta exploratoria.
 
-**Bloqueo de producción:** falta acreditar G1 y acordar con el operador qué evidencia
+**Bloqueo de producción (WS / G2-B):** aunque G1 quedó acreditada experimentalmente el 28-12-2026 para el modo de asistencia al envío (`G2-A`, `lookup=false`), la activación de WS/G2-B permanece bloqueada hasta acordar con el operador qué evidencia
 independiente puede obtenerse sin consultar el ID ni acceder a credenciales. `JudgeOwnership`
 solo tiene implementaciones en pruebas. La distribución indica `lookup=false` incluso si
-se enciende accidentalmente el flag; la API rechaza activar la preferencia. Antes de G2 con WS
+se enciende accidentalmente el flag; la API rechaza activar la preferencia. Antes de G2-B con WS
 hay que implementar y auditar la fuente autorizada, su caducidad y revocación.
 El límite de ocho y las demás cuotas deberán ajustarse si el operador exige más restricciones.
 
-### Borrador listo para enviar en `https://aceptaelreto.com/doc/contact.php`
+### Borrador histórico de la consulta inicial (`https://aceptaelreto.com/doc/contact.php`)
+
+> *Referencia histórica anterior a la respuesta recibida el 28-12-2026. Para el seguimiento sobre `JudgeOwnership` y aclaración de fecha de vigencia, ver [`docs/titularidad-y-autorizacion-g1.md`](titularidad-y-autorizacion-g1.md) §4.*
 
 > **Asunto:** Consulta de autorización para asistente local de estudio (sin autoenvío ni redistribución)
 >

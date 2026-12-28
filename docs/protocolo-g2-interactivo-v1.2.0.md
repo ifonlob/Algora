@@ -132,4 +132,7 @@ Detener el ensayo inmediatamente, **preservar la base de datos y los registros**
 | Brave Browser (Shields activo) | `JAVA` | Confirmado (1 envío manual) | OK | +1 | +1 | +1 | v6 | PASS |
 | Brave Browser (Shields activo) | `C` | Confirmado (1 envío manual) | OK | +1 | +1 | +1 | v6 | PASS |
 | Brave Browser (Shields activo) | `CPP` | Confirmado (1 envío manual) | OK | +1 | +1 | +1 | v6 | PASS |
+| Playwright Chromium | `JAVA` | Confirmado (1 envío manual) | OK | +1 | +1 | +1 | v6 | PASS |
+| Playwright Chromium | `C` | Confirmado (1 envío manual) | OK | +1 | +1 | +1 | v6 | PASS |
+| Playwright Chromium | `CPP` | Confirmado (1 envío manual) | OK | +1 | +1 | +1 | v6 | PASS |
 ```

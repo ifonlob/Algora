@@ -61,6 +61,20 @@ function isMetricVerdict(verdict: string | null): boolean {
   return verdict === 'AC' || verdict === 'PE' || verdict === 'WA';
 }
 
+function isPageObservedPending(intent: JudgeIntent | null): boolean {
+  return !!intent
+    && intent.remoteEvidence === 'OBSERVED_ID'
+    && intent.observedPhase === 'PAGE_VERDICT_PENDING'
+    && intent.remoteVerdictRaw === 'IQ';
+}
+
+function isPageObservedVerdict(intent: JudgeIntent | null): boolean {
+  return !!intent
+    && intent.remoteEvidence === 'OBSERVED_ID'
+    && intent.observedPhase === 'PAGE_VERDICT_OBSERVED'
+    && !!intent.remoteVerdict;
+}
+
 function safeSendUrl(candidate: string | undefined, fallback: string): string {
   return candidate && candidate.startsWith(SEND_URL_PREFIX)
     && REMOTE_ID_RE.test(candidate.slice(SEND_URL_PREFIX.length))
@@ -179,6 +193,7 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
   const [busy, setBusy] = useState(false);
   const [bridgePaired, setBridgePaired] = useState(false);
   const suggestedVerdictRef = useRef<string | null>(null);
+  const userEditedVerdictRef = useRef(false);
   const dialog = useRef<HTMLDialogElement>(null);
   const pendingPrepareRef = useRef<{ key: string; clientOperationId: string } | null>(null);
   const confirmOpRef = useRef<{ key: string; clientOperationId: string } | null>(null);
@@ -201,10 +216,16 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
   const polledIntentState = last?.intent?.state ?? null;
   const scopeStopNotifiedRef = useRef<string | null>(null);
   const lastPolledVersionRef = useRef<string | null>(null);
+  const canPollVerdictObserve = Boolean(judgeStatus?.verdictObserve)
+    && last?.intent?.channel === 'BRIDGE'
+    && (polledIntentState === 'CANDIDATE'
+      || (polledIntentState === 'OBSERVED' && !isPageObservedVerdict(last?.intent ?? null)
+        && last?.intent?.remoteEvidence !== 'WS_CONTRASTED'));
   useEffect(() => {
     if (!polledIntentId || !polledIntentState) return;
-    if (polledIntentState !== 'PREPARED' && polledIntentState !== 'CLAIMED' && polledIntentState !== 'POLLING') return;
-    if (last?.intent?.channel !== 'BRIDGE' && polledIntentState !== 'POLLING') return;
+    const isBridgePreCandidate = (polledIntentState === 'PREPARED' || polledIntentState === 'CLAIMED')
+      && last?.intent?.channel === 'BRIDGE';
+    if (!isBridgePreCandidate && polledIntentState !== 'POLLING' && !canPollVerdictObserve) return;
     let active = true;
     const timer = window.setInterval(() => {
       void api<JudgeIntent>(`/judge-submissions/${encodeURIComponent(polledIntentId)}`)
@@ -229,10 +250,14 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
           if (fresh.observedRemoteId) {
             setRemoteInput(prev => prev || fresh.observedRemoteId || '');
           }
-          if (fresh.remoteEvidence === 'WS_CONTRASTED' && fresh.remoteVerdict
+          const hasSuggestedVerdict =
+            (fresh.remoteEvidence === 'WS_CONTRASTED' || isPageObservedVerdict(fresh))
+            && !!fresh.remoteVerdict;
+          if (hasSuggestedVerdict
+              && !userEditedVerdictRef.current
               && suggestedVerdictRef.current !== `${fresh.id}:${fresh.version}`) {
             suggestedVerdictRef.current = `${fresh.id}:${fresh.version}`;
-            setVerdict(fresh.remoteVerdict);
+            setVerdict(fresh.remoteVerdict!);
           }
           if ((fresh.remoteErrorCode === 'http_403' || fresh.remoteErrorCode === 'http_429')
               && scopeStopNotifiedRef.current !== `${fresh.id}:${fresh.version}`) {
@@ -243,7 +268,7 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
         .catch(() => { /* Ignorar errores transitorios de sondeo local. */ });
     }, 2500);
     return () => { active = false; window.clearInterval(timer); };
-  }, [polledIntentId, polledIntentState, last?.intent?.channel, onServicesChange]);
+  }, [polledIntentId, polledIntentState, last?.intent?.channel, canPollVerdictObserve, onServicesChange]);
 
   function persistOperation(submission: Submission): boolean {
     const okOp = writeStored(opPrefix + submission.clientOperationId, submission);
@@ -412,6 +437,7 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
   async function choose(submission: Submission | null) {
     setBusy(true); setError(''); setStatus('');
     setVerdict('AC');
+    userEditedVerdictRef.current = false;
     setDate(submission?.date ?? dateInput());
     setReference('Confirmación manual desde el editor');
     setRemoteError('');
@@ -450,7 +476,8 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
         return;
       }
       setRemoteInput(current?.intent?.observedRemoteId ?? '');
-      if (current?.intent?.remoteEvidence === 'WS_CONTRASTED' && current.intent.remoteVerdict) {
+      if ((current?.intent?.remoteEvidence === 'WS_CONTRASTED' || isPageObservedVerdict(current?.intent ?? null))
+          && current?.intent?.remoteVerdict) {
         suggestedVerdictRef.current = `${current.intent.id}:${current.intent.version}`;
         setVerdict(current.intent.remoteVerdict);
       }
@@ -697,10 +724,25 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
           {lastIntent?.state === 'POLLING' && (
             <> · {lastIntent.remoteVerdictRaw === 'IQ' ? 'En cola de evaluación (IQ)' : 'Consultando veredicto oficial'} ({lastIntent.pollCount}/8)</>
           )}
-          {lastIntent?.state === 'CANDIDATE' && lastIntent.observedRemoteId && (
+          {lastIntent?.state === 'CANDIDATE' && lastIntent.observedRemoteId && !isPageObservedPending(lastIntent) && (
             <> · Envío #{lastIntent.observedRemoteId} detectado (sin consulta WS)</>
           )}
+          {isPageObservedPending(lastIntent) && lastIntent?.observedRemoteId && (
+            <> · Envío #{lastIntent.observedRemoteId} · En cola en la página (IQ) · observación pasiva sin consulta WS</>
+          )}
         </p>
+        {isPageObservedVerdict(lastIntent) && lastIntent?.remoteVerdict && (
+          <div className="actions wrap" role="status" aria-live="polite">
+            <Chip tone={lastIntent.remoteVerdict === 'AC' ? 'ok' : 'blue'}>
+              <Hash size={13} aria-hidden="true"/> {lastRawVerdictLabel ?? lastIntent.remoteVerdict} · Veredicto observado en la página (sin verificación WS ni criptográfica)
+            </Chip>
+            {lastIntent.observedRemoteId && <span className="mono">Envío #{lastIntent.observedRemoteId}</span>}
+            {lastIntent.remoteVerdict === 'CE' && lastSubmissionUrl && (
+              <a className="inline-link" href={lastSubmissionUrl} target="_blank" rel="noopener noreferrer">
+                Ver error de compilación en Acepta el Reto <ExternalLink size={13} aria-hidden="true"/></a>
+            )}
+          </div>
+        )}
         {lastIntent?.remoteEvidence === 'WS_CONTRASTED' && lastIntent.remoteVerdict && (
           <div className="actions wrap" role="status" aria-live="polite">
             <Chip tone={lastIntent.remoteVerdict === 'AC' ? 'ok' : 'blue'}>
@@ -725,7 +767,9 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
         {lastIntent?.state === 'RECONCILE' && lastIntent.remoteErrorMessage && (
           <p>{lastIntent.remoteErrorMessage}</p>
         )}
-        {lastIntent?.state !== 'POLLING' && lastIntent?.remoteEvidence !== 'WS_CONTRASTED' && (
+        {lastIntent?.state !== 'POLLING'
+          && lastIntent?.remoteEvidence !== 'WS_CONTRASTED'
+          && !isPageObservedVerdict(lastIntent) && (
           <p className="muted">El juez no certifica qué código recibió; confirma manualmente cuando revises el veredicto.</p>
         )}
       </>}
@@ -805,6 +849,15 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
               {activeIntent.remoteVerdict === 'AC' && activeIntent.remoteRanking != null && (
                 <span>Puesto #{activeIntent.remoteRanking}</span>
               )}
+            </> : isPageObservedVerdict(activeIntent) ? <>
+              <Chip tone={activeIntent.remoteVerdict === 'AC' ? 'ok' : 'blue'}>
+                <Hash size={13} aria-hidden="true"/> Veredicto observado en la página · sin verificación WS ni criptográfica
+              </Chip>
+              <span className="mono">Envío #{activeIntent.observedRemoteId}</span>
+              {rawVerdictLabel && <span>Veredicto observado: <strong>{rawVerdictLabel}</strong></span>}
+            </> : isPageObservedPending(activeIntent) ? <>
+              <Chip tone="neutral"><Hash size={13} aria-hidden="true"/> En cola en la página (IQ) · observación pasiva sin consulta WS</Chip>
+              <span className="mono">Envío #{activeIntent.observedRemoteId}</span>
             </> : <>
               <Chip tone="neutral"><Hash size={13} aria-hidden="true"/> Envío #{activeIntent.observedRemoteId} observado · código sin confirmar</Chip>
             </>}
@@ -833,7 +886,10 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
         {activeIntent && (
           <div className="form-grid">
             <label>Veredicto
-              <select value={verdict} onChange={event => setVerdict(event.target.value as Verdict)}>
+              <select value={verdict} onChange={event => {
+                userEditedVerdictRef.current = true;
+                setVerdict(event.target.value as Verdict);
+              }}>
                 {VERDICTS.map(item => <option key={item} value={item}>{item}</option>)}
               </select>
             </label>

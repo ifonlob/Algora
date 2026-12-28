@@ -22,4 +22,8 @@ interface JudgeCapabilityContributor {
     }
 
     JudgeCapabilities contribute();
+
+    default boolean verdictObserveEnabled() {
+        return false;
+    }
 }

@@ -34,7 +34,105 @@ export const CONTENT_ACTIONS = Object.freeze([
   'SEND_PAGE_READY',
   'SEND_CHANGE_REPORT',
   'SUBMISSION_CANDIDATE',
+  'SUBMISSION_VERDICT',
 ]);
+
+export const VERDICT_RAW_CODES = Object.freeze([
+  'IQ',
+  'AC',
+  'PE',
+  'WA',
+  'CE',
+  'RTE',
+  'TL',
+  'ML',
+  'OL',
+  'RF',
+  'IR',
+]);
+
+export const VERDICT_LABELS = Object.freeze({
+  'iq': 'IQ',
+  'in queue': 'IQ',
+  'en cola': 'IQ',
+  'pendiente': 'IQ',
+  'pending': 'IQ',
+  'juzgando': 'IQ',
+  'evaluando': 'IQ',
+  'judging': 'IQ',
+  'compilando': 'IQ',
+  'compiling': 'IQ',
+  'ejecutando': 'IQ',
+  'running': 'IQ',
+  'ac': 'AC',
+  'accepted': 'AC',
+  'aceptado': 'AC',
+  'pe': 'PE',
+  'presentation error': 'PE',
+  'error de presentacion': 'PE',
+  'wa': 'WA',
+  'wrong answer': 'WA',
+  'respuesta incorrecta': 'WA',
+  'ce': 'CE',
+  'compilation error': 'CE',
+  'compile error': 'CE',
+  'error de compilacion': 'CE',
+  'rte': 'RTE',
+  'runtime error': 'RTE',
+  'run-time error': 'RTE',
+  'run time error': 'RTE',
+  'error en ejecucion': 'RTE',
+  'error de ejecucion': 'RTE',
+  'tl': 'TL',
+  'tle': 'TL',
+  'time limit': 'TL',
+  'time limit exceeded': 'TL',
+  'tiempo limite excedido': 'TL',
+  'limite de tiempo excedido': 'TL',
+  'ml': 'ML',
+  'mle': 'ML',
+  'memory limit': 'ML',
+  'memory limit exceeded': 'ML',
+  'memoria limite excedida': 'ML',
+  'limite de memoria excedido': 'ML',
+  'ol': 'OL',
+  'ole': 'OL',
+  'output limit': 'OL',
+  'output limit exceeded': 'OL',
+  'limite de salida excedido': 'OL',
+  'rf': 'RF',
+  'restricted function': 'RF',
+  'funcion restringida': 'RF',
+  'ir': 'IR',
+  'ie': 'IR',
+  'internal error': 'IR',
+  'error interno': 'IR',
+});
+
+function normalizeVerdictToken(text) {
+  return text
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function parseVisibleVerdictLabel(rawText) {
+  if (typeof rawText !== 'string') return null;
+  if (rawText.includes('\n') || rawText.includes('\r')) return null;
+  const trimmed = rawText.trim();
+  if (trimmed.length === 0 || trimmed.length > 80) return null;
+  const direct = VERDICT_LABELS[normalizeVerdictToken(trimmed)];
+  if (direct) return direct;
+  const pairMatch = /^([A-Za-z]{2,3})\s*\(([^()]{1,64})\)$/.exec(trimmed);
+  if (pairMatch) {
+    const codeA = VERDICT_LABELS[normalizeVerdictToken(pairMatch[1])];
+    const codeB = VERDICT_LABELS[normalizeVerdictToken(pairMatch[2])];
+    if (codeA && codeB && codeA === codeB) return codeA;
+  }
+  return null;
+}
 
 const CANONICAL_REMOTE_ID_RE = /^[1-9][0-9]{0,15}$/;
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
@@ -351,6 +449,24 @@ export function validateContentMessage(msg) {
       }
       return { ok: true, value: msg };
 
+    case 'SUBMISSION_VERDICT':
+      if (!hasExactAllowedKeys(msg, ['type', 'intentId', 'remoteId', 'navigationEpoch', 'verdictRaw'])) {
+        return { ok: false, reason: 'INVALID_KEYS' };
+      }
+      if (!isSafeId(msg.intentId)) {
+        return { ok: false, reason: 'INVALID_INTENT_ID' };
+      }
+      if (!isCanonicalRemoteId(msg.remoteId)) {
+        return { ok: false, reason: 'INVALID_REMOTE_ID' };
+      }
+      if (!isNonNegativeInt(msg.navigationEpoch)) {
+        return { ok: false, reason: 'INVALID_NAVIGATION_EPOCH' };
+      }
+      if (typeof msg.verdictRaw !== 'string' || !VERDICT_RAW_CODES.includes(msg.verdictRaw)) {
+        return { ok: false, reason: 'INVALID_VERDICT_RAW' };
+      }
+      return { ok: true, value: msg };
+
     default:
       return { ok: false, reason: 'UNKNOWN_CONTENT_ACTION' };
   }
@@ -439,7 +555,7 @@ export function validateSender({
       return { ok: false, reason: 'MISSING_DOCUMENT_ID' };
     }
     const parsedUrl =
-      messageType === 'SUBMISSION_CANDIDATE'
+      messageType === 'SUBMISSION_CANDIDATE' || messageType === 'SUBMISSION_VERDICT'
         ? parseJudgeSubmissionUrl(sender.url, allowedJudgeOrigin)
         : parseJudgeSendUrl(sender.url, allowedJudgeOrigin);
 

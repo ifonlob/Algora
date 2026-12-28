@@ -21,10 +21,17 @@ class WorkspaceApi {
     record RunnerStatus(boolean available, CodeRunner.Profile profile, Map<Language, CodeRunner.Profile> profiles, String message) {}
     record JudgeStatus(boolean manual, boolean lookup, boolean assist, boolean receipt,
                        boolean reviewRatingSupported, String reason,
-                       JudgeCapabilityContributor.PollScopeView pollScope) {
+                       JudgeCapabilityContributor.PollScopeView pollScope,
+                       boolean verdictObserve) {
+        JudgeStatus(boolean manual, boolean lookup, boolean assist, boolean receipt,
+                    boolean reviewRatingSupported, String reason,
+                    JudgeCapabilityContributor.PollScopeView pollScope) {
+            this(manual, lookup, assist, receipt, reviewRatingSupported, reason, pollScope, false);
+        }
+
         JudgeStatus(boolean manual, boolean lookup, boolean assist, boolean receipt,
                     boolean reviewRatingSupported, String reason) {
-            this(manual, lookup, assist, receipt, reviewRatingSupported, reason, null);
+            this(manual, lookup, assist, receipt, reviewRatingSupported, reason, null, false);
         }
     }
     record Services(RunnerStatus runner, AIProvider.Info ai, JudgeStatus judge) {
@@ -134,6 +141,7 @@ class WorkspaceApi {
         boolean lookup = false;
         boolean assist = false;
         boolean receipt = false;
+        boolean verdictObserve = false;
         String reason = null;
         JudgeCapabilityContributor.PollScopeView pollScope = null;
         for (JudgeCapabilityContributor contributor : judgeCapabilities) {
@@ -143,10 +151,12 @@ class WorkspaceApi {
             lookup |= cap.lookup();
             assist |= cap.assist();
             receipt |= cap.receipt();
+            verdictObserve |= contributor.verdictObserveEnabled();
             if (reason == null && cap.reason() != null) reason = cap.reason();
             if (pollScope == null && cap.pollScope() != null) pollScope = cap.pollScope();
         }
-        return new Services(status, tutor.info(), new JudgeStatus(true, lookup, assist, receipt, true, reason, pollScope));
+        return new Services(status, tutor.info(),
+                new JudgeStatus(true, lookup, assist, receipt, true, reason, pollScope, verdictObserve));
     }
 
     @GetMapping("/catalog")

@@ -70,6 +70,10 @@ final class JudgeVerdictMapper {
 
     private JudgeVerdictMapper() {}
 
+    static String mapTerminalVerdict(String verdictRaw) {
+        return verdictRaw == null ? null : VERDICT_MAP.get(verdictRaw);
+    }
+
     static ParsedSubmission parse(byte[] body, ObjectMapper json) {
         if (body == null || body.length == 0) {
             throw new SchemaException("empty_body", "La respuesta del juez está vacía.");

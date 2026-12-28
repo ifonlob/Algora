@@ -1052,6 +1052,18 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
     public ObservedOutcome recordObserved(UUID generation, long expectedEpoch, UUID pairId, UUID intentId,
                                           String eventId, long expectedVersion, String remoteId,
                                           String change, String phase) {
+        return recordObserved(generation, expectedEpoch, pairId, intentId, eventId, expectedVersion,
+                remoteId, change, phase, null);
+    }
+
+    @Override
+    public ObservedOutcome recordObserved(UUID generation, long expectedEpoch, UUID pairId, UUID intentId,
+                                          String eventId, long expectedVersion, String remoteId,
+                                          String change, String phase, String verdictRaw) {
+        if (verdictRaw != null) {
+            return recordObservedPageVerdict(generation, expectedEpoch, pairId, intentId, eventId,
+                    expectedVersion, remoteId, phase, verdictRaw);
+        }
         if (eventId == null || eventId.isBlank() || eventId.length() > 80) {
             throw Api.invalid("El identificador de evento no es válido.");
         }
@@ -1182,6 +1194,111 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
             }
             return new ObservedOutcome(true, false, updated.state(), updated.version(),
                     updated.observedRemoteId(), updated.observedChange(), updated.observedPhase());
+        });
+    }
+
+    private ObservedOutcome recordObservedPageVerdict(UUID generation, long expectedEpoch, UUID pairId,
+                                                      UUID intentId, String eventId, long expectedVersion,
+                                                      String remoteId, String phase, String verdictRaw) {
+        if (eventId == null || eventId.isBlank() || eventId.length() > 80) {
+            throw Api.invalid("El identificador de evento no es válido.");
+        }
+        String canonicalRemoteId = requireRemoteId(remoteId);
+        if (!VERDICTS_RAW.contains(verdictRaw)) {
+            throw Api.invalid("El veredicto observado no es válido.");
+        }
+        boolean pending = "IQ".equals(verdictRaw);
+        String expectedPhase = pending ? "PAGE_VERDICT_PENDING" : "PAGE_VERDICT_OBSERVED";
+        if (!expectedPhase.equals(phase)) {
+            throw Api.invalid("La fase observada no coincide con el estado del veredicto.");
+        }
+        String mappedVerdict = pending ? null : JudgeVerdictMapper.mapTerminalVerdict(verdictRaw);
+
+        return db.write(generation, () -> {
+            if (bridgeSessionGuard != null) {
+                if (pairId == null || !bridgeSessionGuard.isSessionActive(pairId, generation)) {
+                    throw new Api(401, "no_autorizado", "La sesión del puente ya no está activa.");
+                }
+                if (!bridgeSessionGuard.isIntentOwnedBySession(pairId, intentId)) {
+                    throw new Api(409, "reclamo_rechazado",
+                            "El intento pertenece a otra sesión del puente.");
+                }
+            }
+            lockAdmissionParents();
+            if (currentEpoch() != expectedEpoch) {
+                throw Api.conflict("La época del perfil de Acepta el Reto cambió.");
+            }
+            Intent intent = lockIntent(intentId).intent();
+            requireSameGeneration(intent);
+            if (!"BRIDGE".equals(intent.channel())) {
+                throw Api.conflict("Solo los intentos del canal BRIDGE aceptan observaciones del puente local.");
+            }
+            if (intent.observedRemoteId() == null || !intent.observedRemoteId().equals(canonicalRemoteId)) {
+                throw new Api(409, "discrepancia_envio",
+                        "El identificador del envío no coincide con el intento correlacionado.");
+            }
+
+            boolean alreadySeen = Boolean.TRUE.equals(db.sql.queryForObject("""
+                    SELECT EXISTS(SELECT 1 FROM judge_intent_event WHERE intent_id = ? AND event_id = ?)
+                    """, Boolean.class, intentId, eventId));
+            if (alreadySeen) {
+                return new ObservedOutcome(false, true, intent.state(), intent.version(),
+                        intent.observedRemoteId(), intent.observedChange(), intent.observedPhase(),
+                        intent.remoteVerdictRaw(), intent.remoteVerdict());
+            }
+
+            if (TERMINAL_STATES.contains(intent.state())
+                    || (!"CANDIDATE".equals(intent.state()) && !"OBSERVED".equals(intent.state()))
+                    || "WS_CONTRASTED".equals(intent.remoteEvidence())
+                    || intent.remoteVerdict() != null
+                    || intent.claimedAt() == null
+                    || db.snapshotTime().isAfter(intent.expiresAt().plusMinutes(5))
+                    || intent.version() != expectedVersion) {
+                return new ObservedOutcome(false, false, intent.state(), intent.version(),
+                        intent.observedRemoteId(), intent.observedChange(), intent.observedPhase(),
+                        intent.remoteVerdictRaw(), intent.remoteVerdict());
+            }
+            if (pending && "IQ".equals(intent.remoteVerdictRaw())) {
+                return new ObservedOutcome(false, true, intent.state(), intent.version(),
+                        intent.observedRemoteId(), intent.observedChange(), intent.observedPhase(),
+                        intent.remoteVerdictRaw(), intent.remoteVerdict());
+            }
+
+            String insertedEvent = db.one("""
+                    INSERT INTO judge_intent_event(intent_id, event_id, received_at)
+                    VALUES (?, ?, statement_timestamp())
+                    ON CONFLICT (intent_id, event_id) DO NOTHING
+                    RETURNING event_id
+                    """, (r, n) -> r.getString(1), intentId, eventId);
+            if (insertedEvent == null) {
+                return new ObservedOutcome(false, true, intent.state(), intent.version(),
+                        intent.observedRemoteId(), intent.observedChange(), intent.observedPhase(),
+                        intent.remoteVerdictRaw(), intent.remoteVerdict());
+            }
+
+            String nextState = pending ? intent.state() : "OBSERVED";
+            Intent updated = db.one("""
+                    UPDATE judge_intent
+                    SET state = ?,
+                        observed_phase = ?,
+                        remote_evidence = 'OBSERVED_ID',
+                        remote_verdict_raw = ?,
+                        remote_verdict = ?,
+                        remote_execution_ms = NULL,
+                        remote_memory_kib = NULL,
+                        remote_ranking = NULL,
+                        remote_submitted_at = NULL,
+                        version = version + 1,
+                        updated_at = statement_timestamp()
+                    WHERE id = ?
+                    RETURNING *
+                    """, this::intentRow, nextState, expectedPhase, verdictRaw, mappedVerdict, intentId);
+            if (bridgeSessionGuard != null && !bridgeSessionGuard.isSessionActive(pairId, generation)) {
+                throw new Api(401, "no_autorizado", "La sesión del puente ya no está activa.");
+            }
+            return new ObservedOutcome(true, false, updated.state(), updated.version(),
+                    updated.observedRemoteId(), updated.observedChange(), updated.observedPhase(),
+                    updated.remoteVerdictRaw(), updated.remoteVerdict());
         });
     }
 

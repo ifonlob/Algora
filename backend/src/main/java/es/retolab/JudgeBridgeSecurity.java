@@ -49,11 +49,18 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
     private static final int G1_MAX_EXPERIMENTAL_DAYS = 90;
     private static final String G1_OPERATOR = "aceptaelreto.com";
     private static final String G1_PROVENANCE = "https://aceptaelreto.com/doc/contact.php";
+    static final String G1_SCOPE_PASSIVE_VERDICT = "passive_submission_verdict";
     private static final Set<String> G1_REQUIRED_SCOPES_G2A = Set.of(
             "form_autofill",
             "passive_submission_id",
             "local_private_storage",
             "direct_ce_only");
+    private static final Set<String> G1_REQUIRED_SCOPES_G2A_PLUS = Set.of(
+            "form_autofill",
+            "passive_submission_id",
+            "local_private_storage",
+            "direct_ce_only",
+            G1_SCOPE_PASSIVE_VERDICT);
     private static final Set<String> G1_ALLOWED_BROWSERS = Set.of("chrome", "chromium", "brave");
     private static final Set<String> G1_ALLOWED_LANGUAGES = Set.of("JAVA", "C", "CPP");
     private static final Set<String> G1_FORBIDDEN_KEY_FRAGMENTS = Set.of(
@@ -92,16 +99,29 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
         }
     }
 
-    record SessionIssued(String token, long pairEpoch, OffsetDateTime expiresAt, OffsetDateTime idleExpiresAt) {
+    record SessionIssued(String token, long pairEpoch, OffsetDateTime expiresAt, OffsetDateTime idleExpiresAt,
+                         boolean verdictObserve) {
+        SessionIssued(String token, long pairEpoch, OffsetDateTime expiresAt, OffsetDateTime idleExpiresAt) {
+            this(token, pairEpoch, expiresAt, idleExpiresAt, false);
+        }
+
         @Override public String toString() {
             return "SessionIssued[pairEpoch=" + pairEpoch + ", expiresAt=" + expiresAt
-                    + ", idleExpiresAt=" + idleExpiresAt + ", token=redacted]";
+                    + ", idleExpiresAt=" + idleExpiresAt + ", verdictObserve=" + verdictObserve + ", token=redacted]";
         }
     }
 
     record BridgeStatus(boolean enabled, boolean paired, String extensionId,
                         OffsetDateTime expiresAt, OffsetDateTime idleExpiresAt,
-                        UUID instanceId, Set<String> allowedExtensionIds, UUID pendingChallengeId) {}
+                        UUID instanceId, Set<String> allowedExtensionIds, UUID pendingChallengeId,
+                        boolean verdictObserve) {
+        BridgeStatus(boolean enabled, boolean paired, String extensionId,
+                     OffsetDateTime expiresAt, OffsetDateTime idleExpiresAt,
+                     UUID instanceId, Set<String> allowedExtensionIds, UUID pendingChallengeId) {
+            this(enabled, paired, extensionId, expiresAt, idleExpiresAt, instanceId,
+                    allowedExtensionIds, pendingChallengeId, false);
+        }
+    }
 
     record BridgeSessionView(UUID pairId, UUID workspaceGeneration, String extensionId, long judgeEpoch,
                              Instant createdAt, Instant expiresAt, Instant idleExpiresAt) {}
@@ -195,6 +215,7 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
 
     private final Db db;
     private final boolean enabledFlag;
+    private final boolean verdictObserveFlag;
     private final Set<String> allowedExtensionIds;
     private final Clock clock;
     private final int instancePort;
@@ -218,19 +239,34 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
                         @Value("${retolab.judge.bridge-enabled:false}") boolean enabled,
                         @Value("${retolab.judge.bridge-extension-ids:}") String rawAllowedExtensionIds,
                         @Value("${server.port:8741}") int instancePort,
-                        @Value("${retolab.judge.bridge-g1-auth-file:}") String rawG1AuthFile) {
+                        @Value("${retolab.judge.bridge-g1-auth-file:}") String rawG1AuthFile,
+                        @Value("${retolab.judge.bridge-verdict-observe-enabled:false}") boolean verdictObserveEnabled) {
         this(db, enabled, parseExtensionIds(rawAllowedExtensionIds), Clock.systemUTC(), instancePort,
-                rawG1AuthFile == null || rawG1AuthFile.isBlank() ? null : Path.of(rawG1AuthFile.strip()));
+                rawG1AuthFile == null || rawG1AuthFile.isBlank() ? null : Path.of(rawG1AuthFile.strip()),
+                verdictObserveEnabled);
+    }
+
+    JudgeBridgeSecurity(Db db, boolean enabled, String rawAllowedExtensionIds, int instancePort,
+                        String rawG1AuthFile) {
+        this(db, enabled, parseExtensionIds(rawAllowedExtensionIds), Clock.systemUTC(), instancePort,
+                rawG1AuthFile == null || rawG1AuthFile.isBlank() ? null : Path.of(rawG1AuthFile.strip()),
+                false);
     }
 
     JudgeBridgeSecurity(Db db, boolean enabled, Set<String> allowedExtensionIds, Clock clock, int instancePort) {
-        this(db, enabled, allowedExtensionIds, clock, instancePort, null);
+        this(db, enabled, allowedExtensionIds, clock, instancePort, null, false);
     }
 
     JudgeBridgeSecurity(Db db, boolean enabled, Set<String> allowedExtensionIds, Clock clock, int instancePort,
                         Path g1AuthFile) {
+        this(db, enabled, allowedExtensionIds, clock, instancePort, g1AuthFile, false);
+    }
+
+    JudgeBridgeSecurity(Db db, boolean enabled, Set<String> allowedExtensionIds, Clock clock, int instancePort,
+                        Path g1AuthFile, boolean verdictObserveEnabled) {
         this.db = Objects.requireNonNull(db);
         this.enabledFlag = enabled;
+        this.verdictObserveFlag = verdictObserveEnabled;
         this.allowedExtensionIds = sanitizeExtensionIds(allowedExtensionIds);
         this.clock = Objects.requireNonNull(clock);
         this.instancePort = instancePort;
@@ -273,11 +309,23 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
         if (!isStaticallyConfigured()) {
             return false;
         }
-        if (!isG1AuthorizationValid()) {
+        if (readValidG1Scopes() == null) {
             revokeForG1Invalidation();
             return false;
         }
         return true;
+    }
+
+    boolean isVerdictObserveEnabled() {
+        if (!verdictObserveFlag || !isStaticallyConfigured()) {
+            return false;
+        }
+        Set<String> scopes = readValidG1Scopes();
+        if (scopes == null) {
+            revokeForG1Invalidation();
+            return false;
+        }
+        return scopes.contains(G1_SCOPE_PASSIVE_VERDICT);
     }
 
     private void revokeForG1Invalidation() {
@@ -288,73 +336,73 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
         }
     }
 
-    private boolean isG1AuthorizationValid() {
+    private Set<String> readValidG1Scopes() {
         if (g1AuthFile == null) {
-            return false;
+            return null;
         }
         try {
             BasicFileAttributes attrs = Files.readAttributes(
                     g1AuthFile, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
             if (attrs.isSymbolicLink() || !attrs.isRegularFile()
                     || attrs.size() <= 0 || attrs.size() > G1_MAX_FILE_BYTES) {
-                return false;
+                return null;
             }
             byte[] bytes;
             try (InputStream in = Files.newInputStream(g1AuthFile, LinkOption.NOFOLLOW_LINKS)) {
                 bytes = in.readNBytes(G1_MAX_FILE_BYTES + 1);
             }
             if (bytes.length == 0 || bytes.length > G1_MAX_FILE_BYTES) {
-                return false;
+                return null;
             }
             JsonNode root = g1Json.readTree(bytes);
             if (root == null || !root.isObject() || hasForbiddenPiiOrSecrets(root)) {
-                return false;
+                return null;
             }
             JsonNode schema = root.get("schemaVersion");
             if (schema == null || !schema.isInt() || schema.intValue() != 1) {
-                return false;
+                return null;
             }
             if (!"G1".equals(textOrNull(root, "gate"))) {
-                return false;
+                return null;
             }
             JsonNode revoked = root.get("revoked");
             JsonNode revokedAt = root.get("revokedAt");
             if (!"ACTIVE".equals(textOrNull(root, "status"))
                     || revoked == null || !revoked.isBoolean() || revoked.booleanValue()
                     || (revokedAt != null && !revokedAt.isNull())) {
-                return false;
+                return null;
             }
             if (!"G2_A_EXPERIMENTAL".equals(textOrNull(root, "mode"))
                     || !G1_OPERATOR.equals(textOrNull(root, "operator"))
                     || !G1_PROVENANCE.equals(textOrNull(root, "provenance"))) {
-                return false;
+                return null;
             }
             JsonNode manual = root.get("manualSubmitOnly");
             JsonNode lookupAllowed = root.get("lookupAllowed");
             if (manual == null || !manual.isBoolean() || !manual.booleanValue()
                     || lookupAllowed == null || !lookupAllowed.isBoolean() || lookupAllowed.booleanValue()) {
-                return false;
+                return null;
             }
             for (String key : Set.of("lookup", "lookupEnabled", "enableLookup")) {
                 JsonNode val = root.get(key);
                 if (val != null && !val.isNull() && !(val.isBoolean() && !val.booleanValue())) {
-                    return false;
+                    return null;
                 }
             }
             Instant now = clock.instant();
             LocalDate nowDate = now.atZone(ZoneOffset.UTC).toLocalDate();
             String receivedRaw = textOrNull(root, "receivedDate");
             if (receivedRaw == null || !G1_ISO_DATE_PATTERN.matcher(receivedRaw).matches()) {
-                return false;
+                return null;
             }
             LocalDate received = LocalDate.parse(receivedRaw);
             if (received.isAfter(nowDate)) {
-                return false;
+                return null;
             }
             Instant receivedStart = received.atStartOfDay().toInstant(ZoneOffset.UTC);
             String validUntilRaw = textOrNull(root, "validUntil");
             if (validUntilRaw == null || validUntilRaw.isBlank()) {
-                return false;
+                return null;
             }
             Instant validUntil;
             LocalDate validUntilDate;
@@ -368,48 +416,48 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
             }
             if (validUntil.isBefore(receivedStart)
                     || ChronoUnit.DAYS.between(received, validUntilDate) > G1_MAX_EXPERIMENTAL_DAYS) {
-                return false;
+                return null;
             }
             if (now.isAfter(validUntil)) {
-                return false;
+                return null;
             }
             JsonNode scopes = root.get("scopes");
             if (scopes == null || !scopes.isArray() || scopes.isEmpty()) {
-                return false;
+                return null;
             }
             Set<String> scopeSet = new HashSet<>();
             for (JsonNode item : scopes) {
                 if (!item.isTextual()) {
-                    return false;
+                    return null;
                 }
                 scopeSet.add(item.asText());
             }
-            if (!scopeSet.equals(G1_REQUIRED_SCOPES_G2A)) {
-                return false;
+            if (!scopeSet.equals(G1_REQUIRED_SCOPES_G2A) && !scopeSet.equals(G1_REQUIRED_SCOPES_G2A_PLUS)) {
+                return null;
             }
             if (!isAllowedNonEmptyStringSubset(root.get("browsers"), G1_ALLOWED_BROWSERS)
                     || !isAllowedNonEmptyStringSubset(root.get("languages"), G1_ALLOWED_LANGUAGES)) {
-                return false;
+                return null;
             }
             JsonNode allowedIdsNode = root.get("allowedExtensionIds");
             if (allowedIdsNode != null && !allowedIdsNode.isNull()) {
                 if (!allowedIdsNode.isArray() || allowedIdsNode.isEmpty()) {
-                    return false;
+                    return null;
                 }
                 Set<String> manifestIds = new HashSet<>();
                 for (JsonNode item : allowedIdsNode) {
                     if (!item.isTextual() || !EXTENSION_ID_PATTERN.matcher(item.asText()).matches()) {
-                        return false;
+                        return null;
                     }
                     manifestIds.add(item.asText());
                 }
                 if (!manifestIds.containsAll(allowedExtensionIds)) {
-                    return false;
+                    return null;
                 }
             }
-            return true;
+            return Collections.unmodifiableSet(scopeSet);
         } catch (IOException | RuntimeException e) {
-            return false;
+            return null;
         }
     }
 
@@ -478,6 +526,11 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
         boolean active = isEnabled();
         return new JudgeCapabilities(false, active, false,
                 active ? null : "El puente local de extensión está desactivado hasta autorización (G1).");
+    }
+
+    @Override
+    public boolean verdictObserveEnabled() {
+        return isVerdictObserveEnabled();
     }
 
     PairingIssued startPairing(UUID workspace, String extensionId) {
@@ -584,7 +637,8 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
 
         return new SessionIssued(rawToken, challenge.judgeEpoch(),
                 OffsetDateTime.ofInstant(expiresAt, ZoneOffset.UTC),
-                OffsetDateTime.ofInstant(created.idleExpiresAt(), ZoneOffset.UTC));
+                OffsetDateTime.ofInstant(created.idleExpiresAt(), ZoneOffset.UTC),
+                isVerdictObserveEnabled());
     }
 
     BridgeSessionView authenticate(String authorizationHeader, String originExtensionId, int port) {
@@ -710,7 +764,8 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
                     paired ? OffsetDateTime.ofInstant(activeSession.idleExpiresAt(), ZoneOffset.UTC) : null,
                     instanceId,
                     allowedExtensionIds,
-                    pendingPairing != null && now.isBefore(pendingPairing.expiresAt()) ? pendingPairing.id() : null);
+                    pendingPairing != null && now.isBefore(pendingPairing.expiresAt()) ? pendingPairing.id() : null,
+                    isVerdictObserveEnabled());
         }
     }
 

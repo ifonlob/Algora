@@ -346,6 +346,12 @@ function buildObservedEventId(intentId, remoteId, navigationEpoch) {
   return cleaned.slice(0, 80);
 }
 
+function buildVerdictEventId(intentId, remoteId, navigationEpoch, verdictRaw) {
+  const base = `${intentId}:${remoteId}:${navigationEpoch}:v:${verdictRaw}`;
+  const cleaned = base.replace(/[^A-Za-z0-9._:-]/g, '_');
+  return cleaned.slice(0, 80);
+}
+
 function sanitizeErrorCode(rawError) {
   if (typeof rawError !== 'string') return 'BRIDGE_ERROR';
   const trimmed = rawError.trim().slice(0, 64);
@@ -612,6 +618,7 @@ async function handleStatus(config, msg) {
     bridgeOrigin: config.bridgeOrigin,
     paired: Boolean(pairing),
     pairEpoch: pairing?.pairEpoch ?? null,
+    verdictObserve: Boolean(pairing?.verdictObserve),
     expiresAt: computeEffectiveExpiresAt(pairing),
     idleExpiresAt: pairing?.idleExpiresAt ?? null,
     pendingIntent: pending,
@@ -633,7 +640,7 @@ async function handlePair(config, msg) {
       return { ok: false, status: result.status, error: result.error };
     }
 
-    const { token, pairEpoch, expiresAt, idleExpiresAt } = result.data || {};
+    const { token, pairEpoch, expiresAt, idleExpiresAt, verdictObserve } = result.data || {};
     const absMs = typeof expiresAt === 'string' ? Date.parse(expiresAt) : NaN;
     const hasIdle = idleExpiresAt !== undefined && idleExpiresAt !== null;
     const idleMs = typeof idleExpiresAt === 'string' ? Date.parse(idleExpiresAt) : NaN;
@@ -659,6 +666,7 @@ async function handlePair(config, msg) {
       bearerToken: token,
       pairEpoch,
       bridgeOrigin: config.bridgeOrigin,
+      verdictObserve: verdictObserve === true,
       expiresAt,
       ...(normalizedIdle ? { idleExpiresAt: normalizedIdle } : {}),
       pairedAt: new Date().toISOString(),
@@ -670,6 +678,7 @@ async function handlePair(config, msg) {
       bridgeOrigin: config.bridgeOrigin,
       paired: true,
       pairEpoch,
+      verdictObserve: verdictObserve === true,
       expiresAt: computeEffectiveExpiresAt(pairing),
       idleExpiresAt: normalizedIdle ?? null,
     };
@@ -1178,6 +1187,8 @@ async function handleSubmissionCandidate(config, senderInfo, msg) {
   });
 
   // Solo reportar /observed cuando la pestaña tiene una correlación DELIVERED real con submit observado.
+  let observeVerdict = false;
+  let observedIntentId = null;
   if (pairing && candidateRecord.isCorrelated && candidateRecord.record.intentVersion) {
     const rec = candidateRecord.record;
     const obsResult = await callBridge({
@@ -1197,6 +1208,9 @@ async function handleSubmissionCandidate(config, senderInfo, msg) {
       await clearSessionState(pairing.bearerToken);
     } else if (obsResult.ok && typeof obsResult.data?.version === 'number') {
       await withKeyLock(PAIRING_KEY, () => touchPairingIdleUnlocked(pairing));
+      const canObserve =
+        pairing.verdictObserve === true &&
+        (obsResult.data.state === 'CANDIDATE' || obsResult.data.state === 'OBSERVED');
       await withKeyLock(tabStorageKey(senderInfo.tabId), async () => {
         const current = await readTabState(senderInfo.tabId);
         if (current && current.intentId === rec.intentId && current.remoteId === msg.remoteId) {
@@ -1204,9 +1218,16 @@ async function handleSubmissionCandidate(config, senderInfo, msg) {
             ...current,
             intentVersion: obsResult.data.version,
             observedError: null,
+            verdictObserveActive: canObserve,
+            lastObservedVerdictRaw: null,
+            verdictTerminal: false,
           });
         }
       });
+      if (canObserve) {
+        observeVerdict = true;
+        observedIntentId = rec.intentId;
+      }
     } else if (!obsResult.ok && obsResult.error !== 'SESSION_CLEARED') {
       await withKeyLock(tabStorageKey(senderInfo.tabId), async () => {
         const current = await readTabState(senderInfo.tabId);
@@ -1214,13 +1235,133 @@ async function handleSubmissionCandidate(config, senderInfo, msg) {
           await writeTabState(senderInfo.tabId, {
             ...current,
             observedError: sanitizeErrorCode(obsResult.error),
+            verdictObserveActive: false,
           });
         }
       });
     }
   }
 
-  return { ok: true, state: 'SUBMISSION_CANDIDATE', remoteId: msg.remoteId };
+  return {
+    ok: true,
+    state: 'SUBMISSION_CANDIDATE',
+    remoteId: msg.remoteId,
+    observeVerdict,
+    ...(observeVerdict && observedIntentId ? { intentId: observedIntentId } : {}),
+  };
+}
+
+async function handleSubmissionVerdict(config, senderInfo, msg) {
+  if (senderInfo.parsedUrl.remoteId !== msg.remoteId) {
+    return { ok: false, error: 'REMOTE_ID_URL_MISMATCH', stopObserving: true };
+  }
+
+  const pairCheck = await readMatchingPairing(config);
+  if (!pairCheck.ok || !pairCheck.pairing) {
+    return { ok: false, error: pairCheck.error || 'NOT_PAIRED', stopObserving: true };
+  }
+  const pairing = pairCheck.pairing;
+  if (pairing.verdictObserve !== true) {
+    return { ok: false, error: 'VERDICT_OBSERVE_DISABLED', stopObserving: true };
+  }
+
+  const isTerminal = msg.verdictRaw !== 'IQ';
+  const phase = isTerminal ? 'PAGE_VERDICT_OBSERVED' : 'PAGE_VERDICT_PENDING';
+  let touchIdle = false;
+  let clearToken = null;
+
+  const outcome = await withKeyLock(tabStorageKey(senderInfo.tabId), async () => {
+    const tabState = await readTabState(senderInfo.tabId);
+    if (
+      !tabState ||
+      tabState.state !== 'SUBMISSION_CANDIDATE' ||
+      tabState.verdictObserveActive !== true ||
+      tabState.pairEpoch !== pairing.pairEpoch ||
+      tabState.documentId !== senderInfo.documentId ||
+      tabState.navigationEpoch !== msg.navigationEpoch ||
+      tabState.intentId !== msg.intentId ||
+      tabState.remoteId !== msg.remoteId ||
+      typeof tabState.intentVersion !== 'number' ||
+      !CHANGE_REPORTS.includes(tabState.changeReport)
+    ) {
+      return { ok: false, error: 'SUBMISSION_CORRELATION_MISMATCH', stopObserving: true };
+    }
+    if (tabState.verdictTerminal === true) {
+      return { ok: true, duplicate: true, stopObserving: true };
+    }
+    if (tabState.lastObservedVerdictRaw === msg.verdictRaw) {
+      return { ok: true, duplicate: true, stopObserving: false };
+    }
+
+    const obsResult = await callBridge({
+      bridgeOrigin: config.bridgeOrigin,
+      path: `/api/v1/judge-bridge/intents/${encodeURIComponent(tabState.intentId)}/observed`,
+      body: {
+        nonce: generateNonce(),
+        eventId: buildVerdictEventId(tabState.intentId, msg.remoteId, msg.navigationEpoch, msg.verdictRaw),
+        version: tabState.intentVersion,
+        remoteId: msg.remoteId,
+        change: tabState.changeReport,
+        phase,
+        verdictRaw: msg.verdictRaw,
+      },
+      bearerToken: pairing.bearerToken,
+    });
+
+    if (obsResult.sessionInvalidated) {
+      clearToken = pairing.bearerToken;
+      await writeTabState(senderInfo.tabId, {
+        ...tabState,
+        verdictObserveActive: false,
+        observedError: sanitizeErrorCode(obsResult.error),
+      });
+      return { ok: false, error: 'SESSION_CLEARED', stopObserving: true };
+    }
+
+    if (obsResult.ok) {
+      touchIdle = true;
+      const applied = obsResult.data?.applied === true;
+      const duplicate = obsResult.data?.duplicateEvent === true;
+      const nextVersion = typeof obsResult.data?.version === 'number'
+        ? obsResult.data.version
+        : tabState.intentVersion;
+      const shouldStop = isTerminal || (!applied && !duplicate);
+      await writeTabState(senderInfo.tabId, {
+        ...tabState,
+        intentVersion: nextVersion,
+        lastObservedVerdictRaw: applied || duplicate ? msg.verdictRaw : tabState.lastObservedVerdictRaw,
+        verdictTerminal: applied && isTerminal ? true : tabState.verdictTerminal === true,
+        verdictObserveActive: !shouldStop,
+        observedError: null,
+      });
+      return { ok: true, applied, duplicate, stopObserving: shouldStop };
+    }
+
+    const fatal =
+      obsResult.status === 401 ||
+      obsResult.status === 403 ||
+      obsResult.status === 409;
+    await writeTabState(senderInfo.tabId, {
+      ...tabState,
+      verdictObserveActive: fatal ? false : tabState.verdictObserveActive,
+      observedError: sanitizeErrorCode(obsResult.error),
+    });
+    return {
+      ok: false,
+      status: obsResult.status,
+      error: sanitizeErrorCode(obsResult.error),
+      stopObserving: fatal,
+    };
+  });
+
+  // Nunca anidar PAIRING_KEY dentro de tabStorageKey (prevención de deadlocks).
+  if (clearToken !== null) {
+    await clearSessionState(clearToken);
+  } else if (touchIdle) {
+    await withKeyLock(PAIRING_KEY, () => touchPairingIdleUnlocked(pairing));
+  }
+
+  return outcome;
 }
 
 async function dispatchMessage(msg, sender) {
@@ -1278,6 +1419,8 @@ async function dispatchMessage(msg, sender) {
         return handleSendChangeReport(senderCheck, validated.value);
       case 'SUBMISSION_CANDIDATE':
         return handleSubmissionCandidate(config, senderCheck, validated.value);
+      case 'SUBMISSION_VERDICT':
+        return handleSubmissionVerdict(config, senderCheck, validated.value);
       default:
         return { ok: false, error: 'UNKNOWN_CONTENT_ACTION' };
     }

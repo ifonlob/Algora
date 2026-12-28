@@ -83,7 +83,7 @@ async function loadSw({
   };
 
   const body =
-    `${source}\nexport { handlePair, handleUnlink, handleFetchPending, handleStatus, handleDeliverIntent, handleSendPageReady, handleSubmissionCandidate };\n// instance-${serial++}`;
+    `${source}\nexport { handlePair, handleUnlink, handleFetchPending, handleStatus, handleDeliverIntent, handleSendPageReady, handleSubmissionCandidate, handleSubmissionVerdict };\n// instance-${serial++}`;
   const sw = await import(`data:text/javascript;base64,${Buffer.from(body).toString('base64')}`);
   return { sw, store, events };
 }
@@ -1039,4 +1039,202 @@ test('STATUS limpia DELIVERED abandonado (sin submit) y preserva DELIVERED vivo 
   const stS8 = await inFlight.sw.handleStatus(CONFIG, { tabId: 22 });
   assert.equal(stS8.activeTab?.state, 'DELIVERED');
   assert.equal(inFlight.store.has('session:tab:22'), true);
+});
+
+test('G2-A+: observeVerdict se activa solo si pairing.verdictObserve===true y correlacionado, deduplica y se detiene ante revocación', async () => {
+  const intentId = '22222222-2222-4222-8222-222222222222';
+
+  // (a) Sin verdictObserve en pairing -> observeVerdict=false y SUBMISSION_VERDICT rechazado
+  const disabled = await loadSw({
+    initialSession: {
+      'session:pairing': { ...makePairing('tok-a', 1, 60_000), verdictObserve: false },
+      'session:tab:30': {
+        pairEpoch: 1,
+        intentId,
+        intentVersion: 2,
+        tabId: 30,
+        documentId: 'doc-send-30',
+        navigationEpoch: 1,
+        problemId: '116',
+        state: 'DELIVERED',
+        changeReport: 'UNCHANGED',
+        submitObservedAt: new Date().toISOString(),
+      },
+    },
+    fetchImpl: async () => new Response(JSON.stringify({ state: 'CANDIDATE', version: 3 }), { status: 200 }),
+  });
+  const candOff = await disabled.sw.handleSubmissionCandidate(
+    CONFIG,
+    { tabId: 30, documentId: 'doc-sub-30', parsedUrl: { remoteId: '91001' } },
+    { type: 'SUBMISSION_CANDIDATE', remoteId: '91001', navigationEpoch: 1 },
+  );
+  assert.equal(candOff.observeVerdict, false);
+  const vOff = await disabled.sw.handleSubmissionVerdict(
+    CONFIG,
+    { tabId: 30, documentId: 'doc-sub-30', parsedUrl: { remoteId: '91001' } },
+    { type: 'SUBMISSION_VERDICT', intentId, remoteId: '91001', navigationEpoch: 1, verdictRaw: 'AC' },
+  );
+  assert.equal(vOff.ok, false);
+  assert.equal(vOff.error, 'VERDICT_OBSERVE_DISABLED');
+  assert.equal(vOff.stopObserving, true);
+
+  // (b) Con verdictObserve=true: IQ -> duplicado IQ -> AC -> regresión WA bloqueada
+  let backendVer = 3;
+  const active = await loadSw({
+    initialSession: {
+      'session:pairing': { ...makePairing('tok-b', 2, 60_000), verdictObserve: true },
+      'session:tab:31': {
+        pairEpoch: 2,
+        intentId,
+        intentVersion: 2,
+        tabId: 31,
+        documentId: 'doc-send-31',
+        navigationEpoch: 1,
+        problemId: '116',
+        state: 'DELIVERED',
+        changeReport: 'CHANGED',
+        submitObservedAt: new Date().toISOString(),
+      },
+    },
+    fetchImpl: async (url, init) => {
+      const payload = JSON.parse(init.body);
+      if (payload.verdictRaw) {
+        backendVer += 1;
+        return new Response(
+          JSON.stringify({
+            applied: true,
+            duplicateEvent: false,
+            state: payload.verdictRaw === 'IQ' ? 'CANDIDATE' : 'OBSERVED',
+            version: backendVer,
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({ state: 'CANDIDATE', version: 3 }), { status: 200 });
+    },
+  });
+  const candOn = await active.sw.handleSubmissionCandidate(
+    CONFIG,
+    { tabId: 31, documentId: 'doc-sub-31', parsedUrl: { remoteId: '91002' } },
+    { type: 'SUBMISSION_CANDIDATE', remoteId: '91002', navigationEpoch: 1 },
+  );
+  assert.equal(candOn.observeVerdict, true);
+  assert.equal(candOn.intentId, intentId);
+
+  const rMismatch = await active.sw.handleSubmissionVerdict(
+    CONFIG,
+    { tabId: 31, documentId: 'doc-sub-31', parsedUrl: { remoteId: '91002' } },
+    { type: 'SUBMISSION_VERDICT', intentId, remoteId: '99999', navigationEpoch: 1, verdictRaw: 'AC' },
+  );
+  assert.equal(rMismatch.ok, false);
+  assert.equal(rMismatch.error, 'REMOTE_ID_URL_MISMATCH');
+  assert.equal(rMismatch.stopObserving, true);
+
+  const rIq1 = await active.sw.handleSubmissionVerdict(
+    CONFIG,
+    { tabId: 31, documentId: 'doc-sub-31', parsedUrl: { remoteId: '91002' } },
+    { type: 'SUBMISSION_VERDICT', intentId, remoteId: '91002', navigationEpoch: 1, verdictRaw: 'IQ' },
+  );
+  assert.equal(rIq1.ok, true);
+  assert.equal(rIq1.stopObserving, false);
+
+  const reqsBeforeDup = active.events.requests.length;
+  const rIqDup = await active.sw.handleSubmissionVerdict(
+    CONFIG,
+    { tabId: 31, documentId: 'doc-sub-31', parsedUrl: { remoteId: '91002' } },
+    { type: 'SUBMISSION_VERDICT', intentId, remoteId: '91002', navigationEpoch: 1, verdictRaw: 'IQ' },
+  );
+  assert.equal(rIqDup.ok, true);
+  assert.equal(rIqDup.duplicate, true);
+  assert.equal(active.events.requests.length, reqsBeforeDup, 'IQ duplicado no debe reenviar al backend');
+
+  const rAc = await active.sw.handleSubmissionVerdict(
+    CONFIG,
+    { tabId: 31, documentId: 'doc-sub-31', parsedUrl: { remoteId: '91002' } },
+    { type: 'SUBMISSION_VERDICT', intentId, remoteId: '91002', navigationEpoch: 1, verdictRaw: 'AC' },
+  );
+  assert.equal(rAc.ok, true);
+  assert.equal(rAc.stopObserving, true);
+  const sentBody = JSON.parse(active.events.requests.at(-1).body);
+  assert.equal(sentBody.phase, 'PAGE_VERDICT_OBSERVED');
+  assert.equal(sentBody.verdictRaw, 'AC');
+  assert.equal(sentBody.change, 'CHANGED');
+
+  const rAfterTerminal = await active.sw.handleSubmissionVerdict(
+    CONFIG,
+    { tabId: 31, documentId: 'doc-sub-31', parsedUrl: { remoteId: '91002' } },
+    { type: 'SUBMISSION_VERDICT', intentId, remoteId: '91002', navigationEpoch: 1, verdictRaw: 'WA' },
+  );
+  assert.equal(rAfterTerminal.ok, false);
+  assert.equal(rAfterTerminal.stopObserving, true);
+
+  // (c) Reinicio de service worker durante IQ: conserva correlación en session storage y acepta AC posterior
+  let sw2Ver = 4;
+  const beforeRestart = await loadSw({
+    initialSession: {
+      'session:pairing': { ...makePairing('tok-r', 3, 60_000), verdictObserve: true },
+      'session:tab:32': {
+        pairEpoch: 3,
+        intentId,
+        intentVersion: 3,
+        tabId: 32,
+        documentId: 'doc-sub-32',
+        navigationEpoch: 1,
+        problemId: '116',
+        state: 'SUBMISSION_CANDIDATE',
+        changeReport: 'UNCHANGED',
+        remoteId: '91003',
+        verdictObserveActive: true,
+        lastObservedVerdictRaw: null,
+        verdictTerminal: false,
+      },
+    },
+    fetchImpl: async (_url, init) => {
+      const payload = JSON.parse(init.body);
+      sw2Ver += 1;
+      return new Response(
+        JSON.stringify({
+          applied: true,
+          duplicateEvent: false,
+          state: payload.verdictRaw === 'IQ' ? 'CANDIDATE' : 'OBSERVED',
+          version: sw2Ver,
+        }),
+        { status: 200 },
+      );
+    },
+  });
+  const rRestartIq = await beforeRestart.sw.handleSubmissionVerdict(
+    CONFIG,
+    { tabId: 32, documentId: 'doc-sub-32', parsedUrl: { remoteId: '91003' } },
+    { type: 'SUBMISSION_VERDICT', intentId, remoteId: '91003', navigationEpoch: 1, verdictRaw: 'IQ' },
+  );
+  assert.equal(rRestartIq.ok, true);
+  assert.equal(rRestartIq.stopObserving, false);
+
+  const snapshot = Object.fromEntries(beforeRestart.store.entries());
+  const restarted = await loadSw({
+    initialSession: snapshot,
+    fetchImpl: async (_url, init) => {
+      const payload = JSON.parse(init.body);
+      sw2Ver += 1;
+      return new Response(
+        JSON.stringify({
+          applied: true,
+          duplicateEvent: false,
+          state: payload.verdictRaw === 'IQ' ? 'CANDIDATE' : 'OBSERVED',
+          version: sw2Ver,
+        }),
+        { status: 200 },
+      );
+    },
+  });
+  const rRestartAc = await restarted.sw.handleSubmissionVerdict(
+    CONFIG,
+    { tabId: 32, documentId: 'doc-sub-32', parsedUrl: { remoteId: '91003' } },
+    { type: 'SUBMISSION_VERDICT', intentId, remoteId: '91003', navigationEpoch: 1, verdictRaw: 'AC' },
+  );
+  assert.equal(rRestartAc.ok, true);
+  assert.equal(rRestartAc.stopObserving, true);
+  assert.equal(restarted.events.requests.length, 1);
+  assert.equal(JSON.parse(restarted.events.requests[0].body).verdictRaw, 'AC');
 });

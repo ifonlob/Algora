@@ -1,0 +1,9 @@
+Fixture de prueba exclusivamente offline (excluido de paquetes MV3 por scripts/package-extension.sh).
+
+Biblioteca: CodeMirror 3.18.1 (CodeMirror.version = "3.18.1")
+Origen: https://github.com/codemirror/codemirror5/tree/17aa8e15cb1d
+Licencia: MIT (ver archivo LICENSE adjunto)
+
+Archivos y sumas SHA-256:
+41332950a6f6be83aad7c3c9696884fb72494dc78b243718d36081a258510fd1  codemirror.js
+a69e2c7c87699f7a00854b042cdd83f429e975b042b5a72cc481b3c873cc315c  codemirror.css

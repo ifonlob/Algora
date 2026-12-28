@@ -212,7 +212,7 @@
 
   function locateCodeMirrorEditor(form) {
     const backingCandidates = Array.from(form.querySelectorAll('textarea')).filter((ta) => {
-      if (ta.disabled || ta.form !== form || isVisible(ta)) return false;
+      if (ta.disabled || ta.readOnly || ta.form !== form || isVisible(ta)) return false;
       const tokens = fieldTokens(ta);
       return CODE_FIELD_RE.test(tokens) && !COMMENT_FIELD_RE.test(tokens);
     });
@@ -235,7 +235,7 @@
     }
     const cmContainer = cmContainers[0];
     const cmTextareas = Array.from(cmContainer.querySelectorAll('textarea')).filter(
-      (t) => !t.disabled && !t.name && !t.id,
+      (t) => !t.disabled && !t.name && !t.id && t.form === form,
     );
     if (cmTextareas.length !== 1) {
       return { status: 'INVALID', editor: null };
@@ -252,7 +252,12 @@
       return { ok: true, radio: null };
     }
     const matches = radios.filter(
-      (r) => !r.disabled && (r.id === 'inlineSentCode' || r.value === 'inlineSentCode'),
+      (r) =>
+        r.form === form &&
+        !r.disabled &&
+        (r.id === 'inlineSentCode' || r.value === 'inlineSentCode') &&
+        (!r.id || r.id === 'inlineSentCode') &&
+        (!r.value || r.value === 'inlineSentCode'),
     );
     return matches.length === 1 ? { ok: true, radio: matches[0] } : { ok: false, radio: null };
   }
@@ -279,7 +284,7 @@
 
       if (cmResult.status === 'FOUND') {
         const { editor } = cmResult;
-        const outsideTextareas = visibleTextareas.filter((t) => !editor.cmContainer.contains(t));
+        const outsideTextareas = visibleTextareas.filter((t) => t !== editor.cmTextarea);
         if (outsideTextareas.some((t) => !COMMENT_FIELD_RE.test(fieldTokens(t)))) continue;
 
         const radioResult = locateInlineCodeRadio(form);
@@ -355,6 +360,7 @@
   let navigationEpoch = 1;
   let filledSnapshot = null;
   let boundForm = null;
+  let fillInProgress = false;
 
   function reportPageReady() {
     const classified = classifyPage(problemId);
@@ -372,24 +378,63 @@
     return new Promise((resolve) => setTimeout(resolve, ms));
   }
 
-  async function fillCodeMirror3(cm, sourceCode) {
+  function isTargetStillValid(form, textarea, select, codeMirror, inlineRadio, expectedNavEpoch) {
+    if (navigationEpoch !== expectedNavEpoch) return false;
+    if (!document.contains(form) || !document.contains(textarea) || !document.contains(select)) {
+      return false;
+    }
+    if (textarea.form !== form || select.form !== form || hasAttachedFile(form)) {
+      return false;
+    }
+    if (codeMirror) {
+      if (
+        !document.contains(codeMirror.cmContainer) ||
+        !document.contains(codeMirror.cmTextarea) ||
+        codeMirror.cmTextarea.form !== form
+      ) {
+        return false;
+      }
+    }
+    if (inlineRadio) {
+      if (!document.contains(inlineRadio) || inlineRadio.form !== form || !inlineRadio.checked) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  async function fillCodeMirror3(cm, sourceCode, validateStillValid) {
     cm.cmTextarea.focus();
+    const isMac = /Mac/i.test(navigator.platform || '');
     cm.cmTextarea.dispatchEvent(
       new KeyboardEvent('keydown', {
         key: 'a',
         code: 'KeyA',
         keyCode: 65,
         which: 65,
-        ctrlKey: true,
+        ctrlKey: !isMac,
+        metaKey: isMac,
         bubbles: true,
         cancelable: true,
       }),
     );
     await delay(30);
+    if (!validateStillValid()) return { ok: false, reason: 'FILL_ABORTED' };
+    // CodeMirror 3.18.1 en WebKit/Blink añade '$' al final en paste y activa fakedLastChar,
+    // recortando el último carácter en readInput(). Compensamos solo si se observa ese '$'.
+    const beforePaste = cm.cmTextarea.value;
     cm.cmTextarea.dispatchEvent(new Event('paste', { bubbles: true }));
-    setNativeValue(cm.cmTextarea, sourceCode);
+    const fakedLastChar = cm.cmTextarea.value === `${beforePaste}$`;
+    const injected = fakedLastChar ? `${sourceCode}$` : sourceCode;
+    setNativeValue(cm.cmTextarea, injected);
+    cm.cmTextarea.selectionStart = injected.length;
+    cm.cmTextarea.selectionEnd = injected.length;
     await delay(150);
-    setNativeValue(cm.backingTextarea, sourceCode);
+    // Revalidar tras fastPoll de CodeMirror 3 antes de aceptar la entrega.
+    if (!validateStillValid()) {
+      return { ok: false, reason: 'FILL_ABORTED' };
+    }
+    return { ok: true };
   }
 
   function computeChangeReport(form, snapshot) {
@@ -398,21 +443,17 @@
       select,
       expectedCode,
       expectedLanguage,
-      isCodeMirror,
       inlineRadio,
     } = snapshot;
     if (
       hasAttachedFile(form) ||
-      (inlineRadio && (!document.contains(inlineRadio) || !inlineRadio.checked))
+      (inlineRadio && (!document.contains(inlineRadio) || inlineRadio.form !== form || !inlineRadio.checked))
     ) {
       return 'CHANGED';
     }
     if (textarea && select && document.contains(textarea) && document.contains(select)) {
       const currentLang = detectSelectedLanguage(select);
-      const codeMatches =
-        textarea.value === expectedCode ||
-        (isCodeMirror && expectedCode.endsWith('\n') && textarea.value === expectedCode.slice(0, -1));
-      return codeMatches && currentLang === expectedLanguage ? 'UNCHANGED' : 'CHANGED';
+      return textarea.value === expectedCode && currentLang === expectedLanguage ? 'UNCHANGED' : 'CHANGED';
     }
     return 'UNKNOWN';
   }
@@ -493,61 +534,74 @@
       if (!SHA256_RE.test(msg.sha256 || '')) {
         return { ok: false, reason: 'INVALID_SHA256' };
       }
-      const computed = await sha256Hex(msg.sourceCode);
-      if (computed !== msg.sha256) {
-        return { ok: false, reason: 'DIGEST_MISMATCH' };
+      if (fillInProgress) {
+        return { ok: false, reason: 'FILL_IN_PROGRESS' };
       }
+      fillInProgress = true;
+      try {
+        const expectedNavEpoch = msg.navigationEpoch;
+        const computed = await sha256Hex(msg.sourceCode);
+        if (computed !== msg.sha256) {
+          return { ok: false, reason: 'DIGEST_MISMATCH' };
+        }
 
-      const classified = classifyPage(problemId);
-      if (classified.pageState !== 'FORM_READY' || !classified.target) {
-        return { ok: false, reason: classified.pageState };
-      }
+        const classified = classifyPage(problemId);
+        if (classified.pageState !== 'FORM_READY' || !classified.target) {
+          return { ok: false, reason: classified.pageState };
+        }
 
-      const { form, textarea, select, codeMirror, inlineRadio } = classified.target;
-      if (hasAttachedFile(form)) {
-        return { ok: false, reason: 'FILE_INPUT_OCCUPIED' };
-      }
-      const langResult = findLanguageOption(select, msg.language);
-      if (!langResult.ok) {
-        return { ok: false, reason: langResult.reason };
-      }
+        const { form, textarea, select, codeMirror, inlineRadio } = classified.target;
+        if (hasAttachedFile(form)) {
+          return { ok: false, reason: 'FILE_INPUT_OCCUPIED' };
+        }
+        const langResult = findLanguageOption(select, msg.language);
+        if (!langResult.ok) {
+          return { ok: false, reason: langResult.reason };
+        }
 
-      // Rellenar exclusivamente el selector de código (y radio inlineSentCode si procede)
-      // y el select de lenguaje. Nunca tocar campos ocultos, CSRF, contraseñas ni comentarios;
-      // nunca autoenviar.
-      if (inlineRadio && !inlineRadio.checked) {
-        inlineRadio.checked = true;
-        inlineRadio.dispatchEvent(new Event('input', { bubbles: true }));
-        inlineRadio.dispatchEvent(new Event('change', { bubbles: true }));
-      }
-      setNativeValue(select, langResult.option.value);
-      if (codeMirror) {
-        await fillCodeMirror3(codeMirror, msg.sourceCode);
-      } else {
-        setNativeValue(textarea, msg.sourceCode);
-      }
-      if (!document.contains(form) || !document.contains(textarea) || !document.contains(select)) {
-        return { ok: false, reason: 'FILL_ERROR' };
-      }
+        // Rellenar exclusivamente el selector de código (y radio inlineSentCode si procede)
+        // y el select de lenguaje. Nunca tocar campos ocultos, CSRF, contraseñas ni comentarios;
+        // nunca autoenviar.
+        if (inlineRadio && !inlineRadio.checked) {
+          inlineRadio.checked = true;
+          inlineRadio.dispatchEvent(new Event('input', { bubbles: true }));
+          inlineRadio.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+        setNativeValue(select, langResult.option.value);
+        const validateStillValid = () =>
+          isTargetStillValid(form, textarea, select, codeMirror, inlineRadio, expectedNavEpoch);
+        if (codeMirror) {
+          const fillResult = await fillCodeMirror3(codeMirror, msg.sourceCode, validateStillValid);
+          if (!fillResult.ok) {
+            return fillResult;
+          }
+        } else {
+          setNativeValue(textarea, msg.sourceCode);
+          if (!validateStillValid()) {
+            return { ok: false, reason: 'FILL_ABORTED' };
+          }
+        }
 
-      const entryId = window.navigation?.currentEntry?.id;
-      const receipts = {
-        CHANGED: crypto.randomUUID(), UNCHANGED: crypto.randomUUID(), UNKNOWN: crypto.randomUUID(),
-      };
-      filledSnapshot = {
-        entryId,
-        receipts,
-        intentId: msg.intentId,
-        textarea,
-        select,
-        expectedCode: msg.sourceCode,
-        expectedLanguage: msg.language,
-        isCodeMirror: Boolean(codeMirror),
-        inlineRadio,
-      };
-      bindSubmitObserver(form);
+        const entryId = window.navigation?.currentEntry?.id;
+        const receipts = {
+          CHANGED: crypto.randomUUID(), UNCHANGED: crypto.randomUUID(), UNKNOWN: crypto.randomUUID(),
+        };
+        filledSnapshot = {
+          entryId,
+          receipts,
+          intentId: msg.intentId,
+          textarea,
+          select,
+          expectedCode: msg.sourceCode,
+          expectedLanguage: msg.language,
+          inlineRadio,
+        };
+        bindSubmitObserver(form);
 
-      return { ok: true, filled: true, problemId, language: msg.language, entryId, receipts };
+        return { ok: true, filled: true, problemId, language: msg.language, entryId, receipts };
+      } finally {
+        fillInProgress = false;
+      }
     })()
       .then((res) => sendResponse(res))
       .catch(() => sendResponse({ ok: false, reason: 'FILL_ERROR' }));

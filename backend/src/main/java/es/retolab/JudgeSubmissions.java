@@ -435,24 +435,107 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
         return serverLookupEnabled && ownership != null;
     }
 
-    private boolean owns(Intent intent, String remoteId) {
-        if (!hasOwnershipSource() || remoteId == null || intent.expectedAccount() == null) return false;
+    private Optional<Language> verifyOwnershipLocked(Intent intent, String remoteId,
+                                                     PollTask taskConstraint, Instant checkExpiryAt) {
+        if (!hasOwnershipSource() || intent == null || remoteId == null || intent.expectedAccount() == null) {
+            return Optional.empty();
+        }
         Profile current = profile();
         if (current == null || !current.lookupEnabled() || !current.judge().equals(intent.judge())
                 || !current.accountId().equals(intent.expectedAccount())
-                || !intent.generation().equals(currentGeneration())) return false;
+                || !intent.generation().equals(currentGeneration())) {
+            return Optional.empty();
+        }
+        if (checkExpiryAt != null && intent.pollExpiresAt() != null
+                && !checkExpiryAt.isBefore(intent.pollExpiresAt().toInstant())) {
+            return Optional.empty();
+        }
         var expected = new JudgeOwnership.Proof(intent.id(), intent.generation(), intent.judge(),
                 current.epoch(), current.accountId(), remoteId, intent.problemId(), intent.language());
+        final JudgeOwnership.Proof first;
         try {
-            return expected.equals(ownership.find(intent.id()));
+            first = ownership.find(intent.id());
         } catch (RuntimeException unavailable) {
             // Una fuente local no disponible no autoriza HTTP ni debe dejar un turno huérfano.
-            return false;
+            return Optional.empty();
         }
+        if (!expected.equals(first)) {
+            return Optional.empty();
+        }
+        return db.transaction(() -> {
+            // Serializar la admisión contra cambios de espacio, perfil, intento o parada 403/429.
+            UUID lockedGen = db.sql.queryForObject("SELECT generation FROM workspace FOR SHARE", UUID.class);
+            if (!expected.generation().equals(lockedGen)) return Optional.empty();
+            Profile lockedProfile = db.one("""
+                    SELECT judge, account_id, epoch, lookup_enabled, updated_at
+                    FROM judge_profile WHERE id = 1 FOR SHARE
+                    """, this::profileRow);
+            if (lockedProfile == null || !lockedProfile.lookupEnabled()
+                    || !lockedProfile.judge().equals(expected.judge())
+                    || lockedProfile.epoch() != expected.profileEpoch()
+                    || !lockedProfile.accountId().equals(expected.accountId())) {
+                return Optional.empty();
+            }
+            PollScopeState lockedScope = db.one("""
+                    SELECT stopped, http_status, blocked_until, reason
+                    FROM judge_poll_scope WHERE judge = ? FOR SHARE
+                    """, (rs, ignored) -> {
+                boolean stopped = rs.getBoolean("stopped");
+                Integer status = rs.getObject("http_status", Integer.class);
+                OffsetDateTime until = rs.getObject("blocked_until", OffsetDateTime.class);
+                return new PollScopeState(stopped, status, until == null ? null : until.toInstant(),
+                        rs.getString("reason"));
+            }, expected.judge());
+            Instant now = checkExpiryAt != null ? checkExpiryAt : Instant.now();
+            if (lockedScope != null && lockedScope.stopped()
+                    && (lockedScope.blockedUntil() == null || now.isBefore(lockedScope.blockedUntil()))) {
+                return Optional.empty();
+            }
+            Intent lockedIntent = taskConstraint == null
+                    ? db.one("SELECT * FROM judge_intent WHERE id = ? FOR SHARE",
+                            this::intentRow, expected.intentId())
+                    : db.one("""
+                            SELECT * FROM judge_intent
+                            WHERE id = ? AND generation = ? AND version = ? AND state = 'POLLING'
+                              AND observed_remote_id = ? AND expected_account = ? AND problem_id = ?
+                              AND lease_owner = ? AND lease_until > statement_timestamp()
+                            FOR SHARE
+                            """, this::intentRow, taskConstraint.intentId(), taskConstraint.generation(),
+                            taskConstraint.version(), taskConstraint.remoteId(), taskConstraint.expectedAccount(),
+                            taskConstraint.problemId(), taskConstraint.leaseOwner());
+            if (lockedIntent == null
+                    || !expected.generation().equals(lockedIntent.generation())
+                    || !expected.judge().equals(lockedIntent.judge())
+                    || !expected.accountId().equals(lockedIntent.expectedAccount())
+                    || expected.problemId() != lockedIntent.problemId()
+                    || expected.language() != lockedIntent.language()) {
+                return Optional.empty();
+            }
+            if (checkExpiryAt != null && lockedIntent.pollExpiresAt() != null
+                    && !checkExpiryAt.isBefore(lockedIntent.pollExpiresAt().toInstant())) {
+                return Optional.empty();
+            }
+            final JudgeOwnership.Proof second;
+            try {
+                second = ownership.find(expected.intentId());
+            } catch (RuntimeException unavailable) {
+                return Optional.empty();
+            }
+            return expected.equals(second) ? Optional.of(expected.language()) : Optional.empty();
+        });
+    }
+
+    private boolean owns(Intent intent, String remoteId) {
+        return verifyOwnershipLocked(intent, remoteId, null, null).isPresent();
     }
 
     @Override
     public Optional<Language> authorizedLanguage(PollTask task) {
+        return admitBeforeTransport(task, null);
+    }
+
+    @Override
+    public Optional<Language> admitBeforeTransport(PollTask task, Instant now) {
         Intent intent = db.one("""
                 SELECT * FROM judge_intent
                 WHERE id = ? AND generation = ? AND version = ? AND state = 'POLLING'
@@ -461,7 +544,10 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
                   AND NOT EXISTS (SELECT 1 FROM judge_poll_scope s WHERE s.judge = judge_intent.judge AND s.stopped)
                 """, this::intentRow, task.intentId(), task.generation(), task.version(), task.remoteId(),
                 task.expectedAccount(), task.problemId(), task.leaseOwner());
-        return intent != null && owns(intent, task.remoteId()) ? Optional.of(intent.language()) : Optional.empty();
+        if (intent == null) {
+            return Optional.empty();
+        }
+        return verifyOwnershipLocked(intent, task.remoteId(), task, now);
     }
 
     @Override

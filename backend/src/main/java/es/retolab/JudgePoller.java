@@ -128,7 +128,7 @@ class JudgePoller implements JudgeCapabilityContributor {
                 return false;
             }
             JudgePollStore.PollTask task = claimed.get();
-            Language expectedLanguage = store.authorizedLanguage(task).orElse(null);
+            Language expectedLanguage = store.admitBeforeTransport(task, clock.instant()).orElse(null);
 
             if (expectedLanguage == null || task.expectedAccount() == null) {
                 store.recordPollError(task.intentId(), task.version(), owner,

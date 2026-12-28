@@ -29,6 +29,11 @@ interface JudgePollStore {
     /** Revalidación local inmediatamente antes de HTTP. Sin autorización no hay lenguaje despachable. */
     default Optional<Language> authorizedLanguage(PollTask task) { return Optional.empty(); }
 
+    /** Admisión final serializada (sin mantener transacción abierta durante HTTP). */
+    default Optional<Language> admitBeforeTransport(PollTask task, Instant now) {
+        return authorizedLanguage(task);
+    }
+
     void finishDispatch(UUID ticket, Instant now, Duration interval);
 
     boolean recordPollResult(UUID intentId, long expectedVersion, String leaseOwner, PollResult result,

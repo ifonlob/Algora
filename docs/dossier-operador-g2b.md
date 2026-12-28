@@ -8,7 +8,7 @@
 ## 1. Qué falta exactamente para pasar de offline a integración real
 
 Hoy Algora ya dispone de todo el lado cliente/servidor probado de forma offline y simulada:
-- Verificador offline **Ed25519** (`JudgeReceiptVerifier`, JDK 21 puro, sin dependencias externas ni red).
+- Verificador offline **Ed25519** (`JudgeReceiptVerifier`, Java 21 con Ed25519 nativo y sin red, reutilizando Jackson del backend).
 - Almacén en memoria con anti-replay `jti`, caducidad `<= 5 min` y revocación reactiva de `kid` (`JudgeReceiptOwnershipStore`).
 - Cliente HTTP aislado de solo lectura (`JudgeWsClient`: sin cookies, sin redirecciones, tope `64 KiB`, verificación DNS pública, `Retry-After` estricto).
 - Cuota persistente compartida (`JudgeRequestQuota`, Flyway V23: `1` en vuelo, `>= 10 s` entre peticiones desde el cierre anterior, `<= 8` consultas/envío, ventana `<= 5 min`, parada global ante `403`/`429`).

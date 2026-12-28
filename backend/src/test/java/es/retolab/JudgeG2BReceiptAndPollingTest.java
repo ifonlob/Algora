@@ -525,20 +525,20 @@ class JudgeG2BReceiptAndPollingTest {
                 .isInstanceOf(Api.class)
                 .satisfies(e -> assertThat(((Api) e).code).isEqualTo("recibo_invalido"));
 
-        // 3) Base64URL no canónico (bits sobrantes en el último carácter) rechazado
+        // 3) Base64URL no canónico (flip incondicional de bit sobrante bajo en firma Ed25519 de 64 bytes)
         String validTok = validReceipt("12345", "93001", 116, "JAVA", "jti-canon-0001");
         String[] parts = validTok.split("\\.");
         byte[] sigRaw = Base64.getUrlDecoder().decode(parts[2]);
-        assertThat(sigRaw.length).isEqualTo(64); // 64 bytes -> 86 chars Base64URL; último char tiene 4 bits sobrantes
+        assertThat(sigRaw.length).isEqualTo(64);
+        String b64Alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
         char last = parts[2].charAt(parts[2].length() - 1);
-        char mutated = last == 'A' ? 'B' : 'A';
+        char mutated = b64Alphabet.charAt(b64Alphabet.indexOf(last) ^ 1);
         String nonCanonicalSig = parts[2].substring(0, parts[2].length() - 1) + mutated;
-        if (java.util.Arrays.equals(sigRaw, Base64.getUrlDecoder().decode(nonCanonicalSig))) {
-            String nonCanonicalTok = parts[0] + "." + parts[1] + "." + nonCanonicalSig;
-            assertThatThrownBy(() -> verifier.verify(nonCanonicalTok))
-                    .isInstanceOf(Api.class)
-                    .satisfies(e -> assertThat(((Api) e).code).isEqualTo("recibo_invalido"));
-        }
+        assertThat(Base64.getUrlDecoder().decode(nonCanonicalSig)).isEqualTo(sigRaw);
+        String nonCanonicalTok = parts[0] + "." + parts[1] + "." + nonCanonicalSig;
+        assertThatThrownBy(() -> verifier.verify(nonCanonicalTok))
+                .isInstanceOf(Api.class)
+                .satisfies(e -> assertThat(((Api) e).code).isEqualTo("recibo_invalido"));
 
         // 4) Redacción en toString() de todos los records sensibles
         String secretToken = "eyJhbGciOiJFZERTQSJ9.secretpayload.secretsig";
@@ -553,7 +553,7 @@ class JudgeG2BReceiptAndPollingTest {
                 .doesNotContain("12345").doesNotContain("93001").contains("REDACTED");
         var storedProof = new JudgeReceiptOwnershipStore.StoredProof(proof, "aer-test-1", "jti-canon-0001", clock.instant());
         assertThat(storedProof.toString())
-                .doesNotContain("jti-canon-0001").contains("REDACTED");
+                .doesNotContain("jti-canon-0001").doesNotContain("12345").doesNotContain("93001").contains("REDACTED");
 
         // 5) Keyset symlink rechazado, sustitución de igual tamaño/mtime detectada y revocación total apaga isConfigured
         Path linkPath = tempDir.resolve("symlink-keyset.json");

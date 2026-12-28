@@ -190,8 +190,32 @@ BACKEND_MUTANTS = [
     (
         "M41-g2b-keyset-symlink-rejected",
         "backend/src/main/java/es/retolab/JudgeReceiptVerifier.java",
-        "                if (attrs.isSymbolicLink() || !attrs.isRegularFile()) {",
-        "                if (!attrs.isRegularFile()) {",
+        """                BasicFileAttributes attrs = Files.readAttributes(
+                        keysetFile, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+                if (attrs.isSymbolicLink() || !attrs.isRegularFile()) {
+                    clearCacheLocked();
+                    return null;
+                }
+                long size = attrs.size();
+                if (size <= 0 || size > MAX_KEYSET_BYTES) {
+                    clearCacheLocked();
+                    return null;
+                }
+                byte[] raw;
+                try (InputStream in = Files.newInputStream(keysetFile, LinkOption.NOFOLLOW_LINKS)) {""",
+        """                BasicFileAttributes attrs = Files.readAttributes(
+                        keysetFile, BasicFileAttributes.class);
+                if (!attrs.isRegularFile()) {
+                    clearCacheLocked();
+                    return null;
+                }
+                long size = attrs.size();
+                if (size <= 0 || size > MAX_KEYSET_BYTES) {
+                    clearCacheLocked();
+                    return null;
+                }
+                byte[] raw;
+                try (InputStream in = Files.newInputStream(keysetFile)) {""",
         "JudgeG2BReceiptAndPollingTest#enforcesStrictJwsHeaderUtf8RedactionKeysetHardeningNonConsumingCanPollFalseAndJvmRestartFailClosed",
     ),
     (

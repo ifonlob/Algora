@@ -144,9 +144,10 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
     JudgeSubmissions(Db db, Practice practice, Learning learning, ObjectProvider<WorkspaceResetHook> resetHooks,
                      @Value("${retolab.judge.lookup-enabled:false}") boolean serverLookupEnabled,
                      ObjectProvider<JudgeOwnership> ownership,
-                     ObjectProvider<JudgeBridgeSessionGuard> bridgeSessionGuard) {
+                     JudgeBridgeSessionGuard bridgeSessionGuard) {
         this(db, practice, learning, resetHooks == null ? List.of() : resetHooks.orderedStream().toList(),
-                serverLookupEnabled, ownership.getIfAvailable(), bridgeSessionGuard.getIfAvailable());
+                serverLookupEnabled, ownership.getIfAvailable(),
+                Objects.requireNonNull(bridgeSessionGuard, "bridgeSessionGuard"));
     }
 
     Profile profile() {
@@ -855,8 +856,7 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
 
     // ---- JudgeBridgeIntentPort ----
 
-    @Override
-    public List<PendingIntent> findPending(UUID generation, long expectedEpoch) {
+    private List<PendingIntent> findPendingRows(UUID generation, long expectedEpoch) {
         if (!Objects.equals(generation, currentGeneration()) || currentEpoch() != expectedEpoch) {
             return List.of();
         }
@@ -870,21 +870,34 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
                 """, this::pendingRow, generation);
     }
 
+    private void requireNoProductionSessionGuard() {
+        if (bridgeSessionGuard != null) {
+            throw new IllegalStateException("Operación del puente sin ámbito de sesión no permitida en producción.");
+        }
+    }
+
+    @Override
+    public List<PendingIntent> findPending(UUID generation, long expectedEpoch) {
+        requireNoProductionSessionGuard();
+        return findPendingRows(generation, expectedEpoch);
+    }
+
     @Override
     public List<PendingIntent> findPending(UUID generation, long expectedEpoch, Set<UUID> allowedIntentIds) {
         if (bridgeSessionGuard != null) {
             if (allowedIntentIds == null || allowedIntentIds.isEmpty()) {
                 return List.of();
             }
-            return findPending(generation, expectedEpoch).stream()
+            return findPendingRows(generation, expectedEpoch).stream()
                     .filter(item -> allowedIntentIds.contains(item.id()))
                     .toList();
         }
-        return findPending(generation, expectedEpoch);
+        return findPendingRows(generation, expectedEpoch);
     }
 
     @Override
     public Optional<PendingIntent> claimOne(UUID generation, long expectedEpoch, UUID intentId, long expectedVersion) {
+        requireNoProductionSessionGuard();
         return claimOne(generation, expectedEpoch, null, intentId, expectedVersion);
     }
 
@@ -921,6 +934,7 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
     @Override
     public ObservedOutcome recordObserved(UUID generation, long expectedEpoch, UUID intentId, String eventId,
                                           long expectedVersion, String remoteId, String change, String phase) {
+        requireNoProductionSessionGuard();
         return recordObserved(generation, expectedEpoch, null, intentId, eventId, expectedVersion,
                 remoteId, change, phase);
     }

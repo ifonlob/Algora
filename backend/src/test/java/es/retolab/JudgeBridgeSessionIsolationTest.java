@@ -12,12 +12,14 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
+import java.lang.reflect.Constructor;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
@@ -31,6 +33,8 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.http.MediaType;
 import org.springframework.http.ProblemDetail;
 import org.springframework.http.converter.json.ProblemDetailJacksonMixin;
@@ -554,5 +558,498 @@ class JudgeBridgeSessionIsolationTest {
         } finally {
             pool.shutdownNow();
         }
+    }
+
+    @Test
+    void dbFailureDuringRevokeAndCompletePairingNeverRecoversStaleAuthOrTransfersIntents() throws Exception {
+        fixture(116);
+        UUID gen = generation();
+
+        jdbc.execute("""
+                CREATE OR REPLACE FUNCTION retolab_fail_intent_update()
+                RETURNS trigger AS $$
+                BEGIN
+                    RAISE EXCEPTION 'injected_db_failure';
+                END;
+                $$ LANGUAGE plpgsql
+                """);
+
+        // Caso A: fallo de BD durante revoke/unlink mantiene la revocación fail-closed en RAM.
+        String t1 = pair(EXT_A, ORIGIN_A);
+        var prep1 = prepareBridge(116, "class FailRevokePrep {}");
+        var claim1 = prepareBridge(116, "class FailRevokeClaim {}");
+        assertThat(bridgePost("/api/v1/judge-bridge/intents/" + claim1.id() + "/claim",
+                ORIGIN_A, t1, "{\"nonce\":\"n_fr_clm1\",\"version\":1}").getResponse().getStatus()).isEqualTo(200);
+
+        try {
+            jdbc.execute("""
+                    CREATE TRIGGER trg_fail_intent_update
+                    BEFORE UPDATE ON judge_intent
+                    FOR EACH ROW EXECUTE FUNCTION retolab_fail_intent_update()
+                    """);
+            assertThatThrownBy(() -> security.revoke(gen))
+                    .isInstanceOf(RuntimeException.class)
+                    .hasMessageContaining("injected_db_failure");
+        } finally {
+            jdbc.execute("DROP TRIGGER IF EXISTS trg_fail_intent_update ON judge_intent");
+        }
+
+        // S1 queda revocada inmediatamente en RAM y prepare(BRIDGE) exige nuevo emparejamiento.
+        assertThat(bridgePost("/api/v1/judge-bridge/pending", ORIGIN_A, t1, "{\"nonce\":\"n_fr_p1\"}")
+                .getResponse().getStatus()).isEqualTo(401);
+        assertThat(bridgePost("/api/v1/judge-bridge/intents/" + prep1.id() + "/claim",
+                ORIGIN_A, t1, "{\"nonce\":\"n_fr_c2\",\"version\":1}").getResponse().getStatus()).isEqualTo(401);
+        assertThat(bridgePost("/api/v1/judge-bridge/intents/" + claim1.id() + "/observed",
+                ORIGIN_A, t1, "{\"nonce\":\"n_fr_o1\",\"eventId\":\"ev-fr1\",\"version\":2,\"remoteId\":\"7001\",\"change\":\"UNCHANGED\",\"phase\":\"SUBMISSION_PAGE\"}")
+                .getResponse().getStatus()).isEqualTo(401);
+        assertThatThrownBy(() -> prepareBridge(116, "class NoPairAfterDbFail {}"))
+                .isInstanceOf(Api.class)
+                .satisfies(e -> assertThat(((Api) e).code).isEqualTo("puente_no_emparejado"));
+
+        // Al emparejar S2 tras recuperarse la BD, los intentos previos quedan aislados y no se transfieren.
+        String t2 = pair(EXT_B, ORIGIN_B);
+        assertThat(judge.get(prep1.id()).state()).isEqualTo("CANCELED");
+        assertThat(judge.get(claim1.id()).state()).isEqualTo("RECONCILE");
+        assertThat(bridgePost("/api/v1/judge-bridge/pending", ORIGIN_B, t2, "{\"nonce\":\"n_fr_s2p\"}")
+                .getResponse().getContentAsString()).isEqualTo("null");
+        assertThat(bridgePost("/api/v1/judge-bridge/intents/" + prep1.id() + "/claim",
+                ORIGIN_B, t2, "{\"nonce\":\"n_fr_s2c\",\"version\":" + judge.get(prep1.id()).version() + "}")
+                .getResponse().getStatus()).isEqualTo(409);
+        assertThat(bridgePost("/api/v1/judge-bridge/intents/" + claim1.id() + "/observed",
+                ORIGIN_B, t2, "{\"nonce\":\"n_fr_s2o\",\"eventId\":\"ev-fr2\",\"version\":" + judge.get(claim1.id()).version()
+                        + ",\"remoteId\":\"7002\",\"change\":\"UNCHANGED\",\"phase\":\"SUBMISSION_PAGE\"}")
+                .getResponse().getStatus()).isEqualTo(409);
+
+        // Caso B: fallo de BD durante completePairing consume el código y no activa S3 ni transfiere intentos.
+        var prep2 = prepareBridge(116, "class FailPairPrep {}");
+        var claim2 = prepareBridge(116, "class FailPairClaim {}");
+        assertThat(bridgePost("/api/v1/judge-bridge/intents/" + claim2.id() + "/claim",
+                ORIGIN_B, t2, "{\"nonce\":\"n_fp_clm1\",\"version\":1}").getResponse().getStatus()).isEqualTo(200);
+
+        MvcResult issued = mvc.perform(post("/api/v1/judge/bridge/pair")
+                        .with(req -> { req.setLocalPort(API_PORT); return req; })
+                        .header("Host", HOST)
+                        .header("Origin", "http://127.0.0.1:" + WEB_PORT)
+                        .header("Sec-Fetch-Site", "same-origin")
+                        .header("X-RetoLab", "1")
+                        .header(Api.WORKSPACE, gen.toString())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"extensionId\":\"" + EXT_A + "\"}"))
+                .andExpect(status().isCreated())
+                .andReturn();
+        String code = json.readTree(issued.getResponse().getContentAsString()).path("code").asText();
+        String body = "{\"code\":\"" + code + "\"}";
+
+        try {
+            jdbc.execute("""
+                    CREATE TRIGGER trg_fail_intent_update
+                    BEFORE UPDATE ON judge_intent
+                    FOR EACH ROW EXECUTE FUNCTION retolab_fail_intent_update()
+                    """);
+            assertThatThrownBy(() -> security.completePairing(code, EXT_A, API_PORT))
+                    .isInstanceOf(RuntimeException.class)
+                    .hasMessageContaining("injected_db_failure");
+        } finally {
+            jdbc.execute("DROP TRIGGER IF EXISTS trg_fail_intent_update ON judge_intent");
+            jdbc.execute("DROP FUNCTION IF EXISTS retolab_fail_intent_update()");
+        }
+
+        // El mismo código ya quedó consumido y no puede reutilizarse.
+        MvcResult retry = mvc.perform(post("/api/v1/judge-bridge/pair/complete")
+                        .with(req -> { req.setLocalPort(API_PORT); return req; })
+                        .header("Host", HOST)
+                        .header("Origin", ORIGIN_A)
+                        .header("Sec-Fetch-Site", "none")
+                        .header("Sec-Fetch-Mode", "cors")
+                        .header("Sec-Fetch-Dest", "empty")
+                        .header("X-RetoLab-Bridge", "1")
+                        .header("Content-Length", String.valueOf(body.getBytes(StandardCharsets.UTF_8).length))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body))
+                .andReturn();
+        assertThat(retry.getResponse().getStatus()).isEqualTo(401);
+
+        // Un nuevo emparejamiento válido tras recuperarse la BD aísla completamente prep2/claim2.
+        String t3 = pair(EXT_A, ORIGIN_A);
+        assertThat(judge.get(prep2.id()).state()).isEqualTo("CANCELED");
+        assertThat(judge.get(claim2.id()).state()).isEqualTo("RECONCILE");
+        assertThat(bridgePost("/api/v1/judge-bridge/pending", ORIGIN_A, t3, "{\"nonce\":\"n_fp_s3p\"}")
+                .getResponse().getContentAsString()).isEqualTo("null");
+        assertThat(bridgePost("/api/v1/judge-bridge/intents/" + prep2.id() + "/claim",
+                ORIGIN_A, t3, "{\"nonce\":\"n_fp_s3c\",\"version\":" + judge.get(prep2.id()).version() + "}")
+                .getResponse().getStatus()).isEqualTo(409);
+        assertThat(bridgePost("/api/v1/judge-bridge/intents/" + claim2.id() + "/observed",
+                ORIGIN_A, t3, "{\"nonce\":\"n_fp_s3o\",\"eventId\":\"ev-fp1\",\"version\":" + judge.get(claim2.id()).version()
+                        + ",\"remoteId\":\"7003\",\"change\":\"UNCHANGED\",\"phase\":\"SUBMISSION_PAGE\"}")
+                .getResponse().getStatus()).isEqualTo(409);
+    }
+
+    @Test
+    void unexpectedJvmRestartIsolatesResidualPreparedAndClaimedIntents() throws Exception {
+        fixture(116);
+        UUID gen = generation();
+
+        var dPlus = judge.prepare(116, gen, new JudgeSubmissions.PrepareRequest(
+                UUID.randomUUID(), null, "class RestartDPlus {}", Language.JAVA, null, "D_PLUS")).intent();
+        String t1 = pair(EXT_A, ORIGIN_A);
+        var prep = prepareBridge(116, "class RestartPrep {}");
+        var claim = prepareBridge(116, "class RestartClaim {}");
+        var cand = prepareBridge(116, "class RestartCand {}");
+        assertThat(bridgePost("/api/v1/judge-bridge/intents/" + claim.id() + "/claim",
+                ORIGIN_A, t1, "{\"nonce\":\"n_rs_clm1\",\"version\":1}").getResponse().getStatus()).isEqualTo(200);
+        assertThat(bridgePost("/api/v1/judge-bridge/intents/" + cand.id() + "/claim",
+                ORIGIN_A, t1, "{\"nonce\":\"n_rs_cnd1\",\"version\":1}").getResponse().getStatus()).isEqualTo(200);
+        assertThat(bridgePost("/api/v1/judge-bridge/intents/" + cand.id() + "/observed",
+                ORIGIN_A, t1, "{\"nonce\":\"n_rs_obs1\",\"eventId\":\"ev-rs1\",\"version\":2,\"remoteId\":\"8001\",\"change\":\"UNCHANGED\",\"phase\":\"SUBMISSION_PAGE\"}")
+                .getResponse().getStatus()).isEqualTo(200);
+
+        // Simular reinicio inesperado de JVM: instancias completamente nuevas con RAM vacía sobre la misma BD.
+        Path g1FixtureFile = JudgeBridgeSecurityTest.writeSyntheticG1Fixture(
+                g1FixtureDir, clock, Set.of(EXT_A, EXT_B));
+        var restartedSecurity = new JudgeBridgeSecurity(db, true, Set.of(EXT_A, EXT_B), clock, API_PORT, g1FixtureFile);
+        var restartedJudge = new JudgeSubmissions(db, practice, learning, List.of(restartedSecurity),
+                false, null, restartedSecurity);
+        var restartedMvc = MockMvcBuilders.standaloneSetup(
+                        new JudgeApi(restartedJudge),
+                        new JudgeBridgeApi(restartedSecurity, restartedJudge, practice, json))
+                .setControllerAdvice(new ApiErrors())
+                .addFilters(new JudgeBridgeFilter(restartedSecurity, json), new LocalApiFilter(json, API_PORT, WEB_PORT))
+                .build();
+
+        // El token previo al reinicio no sirve y prepare(BRIDGE) exige reemparejar.
+        MvcResult oldPending = restartedMvc.perform(post("/api/v1/judge-bridge/pending")
+                        .with(req -> { req.setLocalPort(API_PORT); return req; })
+                        .header("Host", HOST)
+                        .header("Origin", ORIGIN_A)
+                        .header("Sec-Fetch-Site", "none")
+                        .header("Sec-Fetch-Mode", "cors")
+                        .header("Sec-Fetch-Dest", "empty")
+                        .header("X-RetoLab-Bridge", "1")
+                        .header("Authorization", "Bearer " + t1)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"nonce\":\"n_rs_oldp\"}"))
+                .andReturn();
+        assertThat(oldPending.getResponse().getStatus()).isEqualTo(401);
+        assertThatThrownBy(() -> restartedJudge.prepare(116, gen, new JudgeSubmissions.PrepareRequest(
+                UUID.randomUUID(), null, "class AfterRestartNoPair {}", Language.JAVA, null, "BRIDGE")))
+                .isInstanceOf(Api.class)
+                .satisfies(e -> assertThat(((Api) e).code).isEqualTo("puente_no_emparejado"));
+        assertThat(restartedJudge.get(dPlus.id()).state()).isEqualTo("PREPARED");
+        assertThat(restartedJudge.get(cand.id()).state()).isEqualTo("CANDIDATE");
+
+        // Al emparejar S2 tras el reinicio, los residuales PREPARED/CLAIMED quedan aislados.
+        MvcResult issued = restartedMvc.perform(post("/api/v1/judge/bridge/pair")
+                        .with(req -> { req.setLocalPort(API_PORT); return req; })
+                        .header("Host", HOST)
+                        .header("Origin", "http://127.0.0.1:" + WEB_PORT)
+                        .header("Sec-Fetch-Site", "same-origin")
+                        .header("X-RetoLab", "1")
+                        .header(Api.WORKSPACE, gen.toString())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"extensionId\":\"" + EXT_B + "\"}"))
+                .andExpect(status().isCreated())
+                .andReturn();
+        String code = json.readTree(issued.getResponse().getContentAsString()).path("code").asText();
+        String body = "{\"code\":\"" + code + "\"}";
+        MvcResult completed = restartedMvc.perform(post("/api/v1/judge-bridge/pair/complete")
+                        .with(req -> { req.setLocalPort(API_PORT); return req; })
+                        .header("Host", HOST)
+                        .header("Origin", ORIGIN_B)
+                        .header("Sec-Fetch-Site", "none")
+                        .header("Sec-Fetch-Mode", "cors")
+                        .header("Sec-Fetch-Dest", "empty")
+                        .header("X-RetoLab-Bridge", "1")
+                        .header("Content-Length", String.valueOf(body.getBytes(StandardCharsets.UTF_8).length))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body))
+                .andExpect(status().isOk())
+                .andReturn();
+        String t2 = json.readTree(completed.getResponse().getContentAsString()).path("token").asText();
+
+        assertThat(restartedJudge.get(prep.id()).state()).isEqualTo("CANCELED");
+        assertThat(restartedJudge.get(prep.id()).closeReason()).isEqualTo("bridge_session_ended");
+        assertThat(restartedJudge.get(claim.id()).state()).isEqualTo("RECONCILE");
+        assertThat(restartedJudge.get(claim.id()).remoteErrorCode()).isEqualTo("bridge_session_ended");
+        assertThat(restartedJudge.get(dPlus.id()).state()).isEqualTo("PREPARED");
+        assertThat(restartedJudge.get(cand.id()).state()).isEqualTo("CANDIDATE");
+
+        MvcResult s2Pending = restartedMvc.perform(post("/api/v1/judge-bridge/pending")
+                        .with(req -> { req.setLocalPort(API_PORT); return req; })
+                        .header("Host", HOST)
+                        .header("Origin", ORIGIN_B)
+                        .header("Sec-Fetch-Site", "none")
+                        .header("Sec-Fetch-Mode", "cors")
+                        .header("Sec-Fetch-Dest", "empty")
+                        .header("X-RetoLab-Bridge", "1")
+                        .header("Authorization", "Bearer " + t2)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"nonce\":\"n_rs_s2p1\"}"))
+                .andReturn();
+        assertThat(s2Pending.getResponse().getStatus()).isEqualTo(200);
+        assertThat(s2Pending.getResponse().getContentAsString()).isEqualTo("null");
+
+        long prepVer = restartedJudge.get(prep.id()).version();
+        MvcResult s2Claim = restartedMvc.perform(post("/api/v1/judge-bridge/intents/" + prep.id() + "/claim")
+                        .with(req -> { req.setLocalPort(API_PORT); return req; })
+                        .header("Host", HOST)
+                        .header("Origin", ORIGIN_B)
+                        .header("Sec-Fetch-Site", "none")
+                        .header("Sec-Fetch-Mode", "cors")
+                        .header("Sec-Fetch-Dest", "empty")
+                        .header("X-RetoLab-Bridge", "1")
+                        .header("Authorization", "Bearer " + t2)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"nonce\":\"n_rs_s2c1\",\"version\":" + prepVer + "}"))
+                .andReturn();
+        assertThat(s2Claim.getResponse().getStatus()).isEqualTo(409);
+        assertThat(s2Claim.getResponse().getContentAsString()).contains("reclamo_rechazado");
+
+        long claimVer = restartedJudge.get(claim.id()).version();
+        MvcResult s2Obs = restartedMvc.perform(post("/api/v1/judge-bridge/intents/" + claim.id() + "/observed")
+                        .with(req -> { req.setLocalPort(API_PORT); return req; })
+                        .header("Host", HOST)
+                        .header("Origin", ORIGIN_B)
+                        .header("Sec-Fetch-Site", "none")
+                        .header("Sec-Fetch-Mode", "cors")
+                        .header("Sec-Fetch-Dest", "empty")
+                        .header("X-RetoLab-Bridge", "1")
+                        .header("Authorization", "Bearer " + t2)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"nonce\":\"n_rs_s2o1\",\"eventId\":\"ev-rs-x\",\"version\":" + claimVer
+                                + ",\"remoteId\":\"8002\",\"change\":\"UNCHANGED\",\"phase\":\"SUBMISSION_PAGE\"}"))
+                .andReturn();
+        assertThat(s2Obs.getResponse().getStatus()).isEqualTo(409);
+        assertThat(s2Obs.getResponse().getContentAsString()).contains("reclamo_rechazado");
+    }
+
+    @Test
+    void productionWiringRequiresSessionGuardAndRejectsUnfilteredPortCalls() {
+        fixture(116);
+        UUID gen = generation();
+
+        Constructor<?> autowired = Arrays.stream(JudgeSubmissions.class.getDeclaredConstructors())
+                .filter(c -> c.isAnnotationPresent(Autowired.class))
+                .findFirst()
+                .orElseThrow();
+        Class<?>[] params = autowired.getParameterTypes();
+        assertThat(params).contains(JudgeBridgeSessionGuard.class);
+        assertThat(params[params.length - 1]).isEqualTo(JudgeBridgeSessionGuard.class);
+        assertThat(params[params.length - 1]).isNotEqualTo(ObjectProvider.class);
+
+        autowired.setAccessible(true);
+        assertThatThrownBy(() -> autowired.newInstance(db, practice, learning, null, false, null, null))
+                .hasCauseInstanceOf(NullPointerException.class);
+
+        UUID randomIntent = UUID.randomUUID();
+        assertThatThrownBy(() -> judge.findPending(gen, 0L))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("sin ámbito de sesión");
+        assertThatThrownBy(() -> judge.claimOne(gen, 0L, randomIntent, 1L))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("sin ámbito de sesión");
+        assertThatThrownBy(() -> judge.recordObserved(gen, 0L, randomIntent, "ev-unfiltered", 1L,
+                "123", "UNCHANGED", "SUBMISSION_PAGE"))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("sin ámbito de sesión");
+    }
+
+    @Test
+    void concurrentObservedRaceAgainstRevokeAndReplacementNeverLeaksOrDeadlocks() throws Exception {
+        fixture(116);
+        UUID gen = generation();
+        var pool = Executors.newFixedThreadPool(4);
+        try {
+            // (a) observed concurrente contra revoke
+            for (int i = 0; i < 10; i++) {
+                String t1 = pair(EXT_A, ORIGIN_A);
+                var intent = prepareBridge(116, "class ObsRevRace" + i + " {}");
+                assertThat(bridgePost("/api/v1/judge-bridge/intents/" + intent.id() + "/claim",
+                        ORIGIN_A, t1, "{\"nonce\":\"n_or_cl_" + i + "\",\"version\":1}")
+                        .getResponse().getStatus()).isEqualTo(200);
+                var start = new CountDownLatch(1);
+                var done = new CountDownLatch(2);
+                AtomicInteger unexpected = new AtomicInteger();
+                final int idx = i;
+
+                Future<Integer> obsFuture = pool.submit(() -> {
+                    try {
+                        start.await();
+                        return bridgePost("/api/v1/judge-bridge/intents/" + intent.id() + "/observed",
+                                ORIGIN_A, t1, "{\"nonce\":\"n_or_ob_" + idx + "\",\"eventId\":\"ev-or-" + idx
+                                        + "\",\"version\":2,\"remoteId\":\"" + (9100 + idx)
+                                        + "\",\"change\":\"UNCHANGED\",\"phase\":\"SUBMISSION_PAGE\"}")
+                                .getResponse().getStatus();
+                    } catch (Exception e) {
+                        unexpected.incrementAndGet();
+                        return -1;
+                    } finally {
+                        done.countDown();
+                    }
+                });
+                Future<?> revFuture = pool.submit(() -> {
+                    try {
+                        start.await();
+                        security.revoke(gen);
+                    } catch (Exception e) {
+                        unexpected.incrementAndGet();
+                    } finally {
+                        done.countDown();
+                    }
+                });
+                start.countDown();
+                assertThat(done.await(15, TimeUnit.SECONDS)).isTrue();
+                int obsStatus = obsFuture.get();
+                revFuture.get();
+                assertThat(unexpected.get()).isZero();
+                assertThat(obsStatus).isIn(200, 401, 409);
+
+                var after = judge.get(intent.id());
+                if (obsStatus == 200) {
+                    assertThat(after.state()).isEqualTo("CANDIDATE");
+                    assertThat(after.observedRemoteId()).isEqualTo(String.valueOf(9100 + idx));
+                } else {
+                    assertThat(after.state()).isEqualTo("RECONCILE");
+                    assertThat(after.observedRemoteId()).isNull();
+                    int events = jdbc.queryForObject(
+                            "SELECT count(*) FROM judge_intent_event WHERE intent_id = ?", Integer.class, intent.id());
+                    assertThat(events).isZero();
+                }
+            }
+
+            // (b) observed concurrente contra sustitución de sesión (pair S2)
+            for (int i = 0; i < 10; i++) {
+                String t1 = pair(EXT_A, ORIGIN_A);
+                var intent = prepareBridge(116, "class ObsRepRace" + i + " {}");
+                assertThat(bridgePost("/api/v1/judge-bridge/intents/" + intent.id() + "/claim",
+                        ORIGIN_A, t1, "{\"nonce\":\"n_op_cl_" + i + "\",\"version\":1}")
+                        .getResponse().getStatus()).isEqualTo(200);
+                var start = new CountDownLatch(1);
+                var done = new CountDownLatch(2);
+                AtomicInteger unexpected = new AtomicInteger();
+                final int idx = i;
+
+                Future<Integer> obsFuture = pool.submit(() -> {
+                    try {
+                        start.await();
+                        return bridgePost("/api/v1/judge-bridge/intents/" + intent.id() + "/observed",
+                                ORIGIN_A, t1, "{\"nonce\":\"n_op_ob_" + idx + "\",\"eventId\":\"ev-op-" + idx
+                                        + "\",\"version\":2,\"remoteId\":\"" + (9200 + idx)
+                                        + "\",\"change\":\"UNCHANGED\",\"phase\":\"SUBMISSION_PAGE\"}")
+                                .getResponse().getStatus();
+                    } catch (Exception e) {
+                        unexpected.incrementAndGet();
+                        return -1;
+                    } finally {
+                        done.countDown();
+                    }
+                });
+                Future<String> repFuture = pool.submit(() -> {
+                    try {
+                        start.await();
+                        return pair(EXT_B, ORIGIN_B);
+                    } catch (Exception e) {
+                        unexpected.incrementAndGet();
+                        return null;
+                    } finally {
+                        done.countDown();
+                    }
+                });
+                start.countDown();
+                assertThat(done.await(15, TimeUnit.SECONDS)).isTrue();
+                int obsStatus = obsFuture.get();
+                String t2 = repFuture.get();
+                assertThat(unexpected.get()).isZero();
+                assertThat(t2).isNotNull();
+                assertThat(obsStatus).isIn(200, 401, 409);
+
+                var after = judge.get(intent.id());
+                if (obsStatus == 200) {
+                    assertThat(after.state()).isEqualTo("CANDIDATE");
+                    assertThat(after.observedRemoteId()).isEqualTo(String.valueOf(9200 + idx));
+                } else {
+                    assertThat(after.state()).isEqualTo("RECONCILE");
+                    assertThat(after.observedRemoteId()).isNull();
+                    int events = jdbc.queryForObject(
+                            "SELECT count(*) FROM judge_intent_event WHERE intent_id = ?", Integer.class, intent.id());
+                    assertThat(events).isZero();
+                }
+
+                // S2 nunca puede observar el intento de S1 tras la carrera.
+                MvcResult s2Obs = bridgePost("/api/v1/judge-bridge/intents/" + intent.id() + "/observed",
+                        ORIGIN_B, t2, "{\"nonce\":\"n_op_s2_" + idx + "\",\"eventId\":\"ev-op-s2-" + idx
+                                + "\",\"version\":" + after.version()
+                                + ",\"remoteId\":\"9999\",\"change\":\"UNCHANGED\",\"phase\":\"SUBMISSION_PAGE\"}");
+                assertThat(s2Obs.getResponse().getStatus()).isEqualTo(409);
+                assertThat(s2Obs.getResponse().getContentAsString()).contains("reclamo_rechazado");
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
+    void expiryWithControlledClockBlocksOldSessionAndIsolatesOnRepair() throws Exception {
+        fixture(116);
+        // 1) Expiración por inactividad (>10 min)
+        String tIdle = pair(EXT_A, ORIGIN_A);
+        var idlePrep = prepareBridge(116, "class IdlePrep {}");
+        var idleClaim = prepareBridge(116, "class IdleClaim {}");
+        assertThat(bridgePost("/api/v1/judge-bridge/intents/" + idleClaim.id() + "/claim",
+                ORIGIN_A, tIdle, "{\"nonce\":\"n_id_clm1\",\"version\":1}").getResponse().getStatus()).isEqualTo(200);
+
+        clock.advance(Duration.ofMinutes(11));
+        assertThat(bridgePost("/api/v1/judge-bridge/pending", ORIGIN_A, tIdle, "{\"nonce\":\"n_id_p1\"}")
+                .getResponse().getStatus()).isEqualTo(401);
+        assertThat(bridgePost("/api/v1/judge-bridge/intents/" + idlePrep.id() + "/claim",
+                ORIGIN_A, tIdle, "{\"nonce\":\"n_id_c2\",\"version\":1}").getResponse().getStatus()).isEqualTo(401);
+        assertThat(bridgePost("/api/v1/judge-bridge/intents/" + idleClaim.id() + "/observed",
+                ORIGIN_A, tIdle, "{\"nonce\":\"n_id_o1\",\"eventId\":\"ev-id1\",\"version\":2,\"remoteId\":\"8501\",\"change\":\"UNCHANGED\",\"phase\":\"SUBMISSION_PAGE\"}")
+                .getResponse().getStatus()).isEqualTo(401);
+        assertThatThrownBy(() -> prepareBridge(116, "class IdleNoPair {}"))
+                .isInstanceOf(Api.class)
+                .satisfies(e -> assertThat(((Api) e).code).isEqualTo("puente_no_emparejado"));
+
+        String tAfterIdle = pair(EXT_B, ORIGIN_B);
+        assertThat(judge.get(idlePrep.id()).state()).isEqualTo("CANCELED");
+        assertThat(judge.get(idleClaim.id()).state()).isEqualTo("RECONCILE");
+        assertThat(bridgePost("/api/v1/judge-bridge/pending", ORIGIN_B, tAfterIdle, "{\"nonce\":\"n_id_s2p\"}")
+                .getResponse().getContentAsString()).isEqualTo("null");
+        assertThat(bridgePost("/api/v1/judge-bridge/intents/" + idlePrep.id() + "/claim",
+                ORIGIN_B, tAfterIdle, "{\"nonce\":\"n_id_s2c\",\"version\":" + judge.get(idlePrep.id()).version() + "}")
+                .getResponse().getStatus()).isEqualTo(409);
+        assertThat(bridgePost("/api/v1/judge-bridge/intents/" + idleClaim.id() + "/observed",
+                ORIGIN_B, tAfterIdle, "{\"nonce\":\"n_id_s2o\",\"eventId\":\"ev-id2\",\"version\":" + judge.get(idleClaim.id()).version()
+                        + ",\"remoteId\":\"8502\",\"change\":\"UNCHANGED\",\"phase\":\"SUBMISSION_PAGE\"}")
+                .getResponse().getStatus()).isEqualTo(409);
+
+        // 2) Expiración absoluta (>30 min), manteniendo actividad periódica antes de vencer
+        var absPrep = prepareBridge(116, "class AbsPrep {}");
+        var absClaim = prepareBridge(116, "class AbsClaim {}");
+        assertThat(bridgePost("/api/v1/judge-bridge/intents/" + absClaim.id() + "/claim",
+                ORIGIN_B, tAfterIdle, "{\"nonce\":\"n_ab_clm1\",\"version\":1}").getResponse().getStatus()).isEqualTo(200);
+        for (int step = 0; step < 4; step++) {
+            clock.advance(Duration.ofMinutes(7));
+            assertThat(bridgePost("/api/v1/judge-bridge/pending", ORIGIN_B, tAfterIdle, "{\"nonce\":\"n_ab_hb_" + step + "\"}")
+                    .getResponse().getStatus()).isEqualTo(200);
+        }
+        clock.advance(Duration.ofMinutes(3));
+        assertThat(bridgePost("/api/v1/judge-bridge/pending", ORIGIN_B, tAfterIdle, "{\"nonce\":\"n_ab_exp\"}")
+                .getResponse().getStatus()).isEqualTo(401);
+        assertThatThrownBy(() -> prepareBridge(116, "class AbsNoPair {}"))
+                .isInstanceOf(Api.class)
+                .satisfies(e -> assertThat(((Api) e).code).isEqualTo("puente_no_emparejado"));
+
+        String tAfterAbs = pair(EXT_A, ORIGIN_A);
+        assertThat(judge.get(absPrep.id()).state()).isEqualTo("CANCELED");
+        assertThat(judge.get(absClaim.id()).state()).isEqualTo("RECONCILE");
+        assertThat(bridgePost("/api/v1/judge-bridge/pending", ORIGIN_A, tAfterAbs, "{\"nonce\":\"n_ab_s3p\"}")
+                .getResponse().getContentAsString()).isEqualTo("null");
+        assertThat(bridgePost("/api/v1/judge-bridge/intents/" + absPrep.id() + "/claim",
+                ORIGIN_A, tAfterAbs, "{\"nonce\":\"n_ab_s3c\",\"version\":" + judge.get(absPrep.id()).version() + "}")
+                .getResponse().getStatus()).isEqualTo(409);
+        assertThat(bridgePost("/api/v1/judge-bridge/intents/" + absClaim.id() + "/observed",
+                ORIGIN_A, tAfterAbs, "{\"nonce\":\"n_ab_s3o\",\"eventId\":\"ev-ab2\",\"version\":" + judge.get(absClaim.id()).version()
+                        + ",\"remoteId\":\"8503\",\"change\":\"UNCHANGED\",\"phase\":\"SUBMISSION_PAGE\"}")
+                .getResponse().getStatus()).isEqualTo(409);
     }
 }

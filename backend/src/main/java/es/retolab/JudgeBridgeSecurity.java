@@ -715,32 +715,50 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
     }
 
     void revoke(UUID workspaceGeneration) {
-        db.replace(workspaceGeneration, () -> {
-            synchronized (stateLock) {
-                revocationEpoch++;
-                pendingPairing = null;
-                revokeSessionLocked();
-            }
-            isolateSessionBridgeIntentsInTx(workspaceGeneration);
-            return null;
-        });
-    }
-
-    void revokeIfCurrentAndIsolate(UUID pairId, UUID workspaceGeneration) {
-        db.replace(workspaceGeneration, () -> {
-            boolean revoked;
-            synchronized (stateLock) {
-                revoked = activeSession != null && activeSession.pairId.equals(pairId);
-                if (revoked) {
+        try {
+            db.replace(workspaceGeneration, () -> {
+                synchronized (stateLock) {
                     revocationEpoch++;
+                    pendingPairing = null;
+                    revokeSessionLocked();
+                }
+                isolateSessionBridgeIntentsInTx(workspaceGeneration);
+                return null;
+            });
+        } catch (RuntimeException ex) {
+            if (!(ex instanceof Api)) {
+                synchronized (stateLock) {
+                    revocationEpoch++;
+                    pendingPairing = null;
                     revokeSessionLocked();
                 }
             }
-            if (revoked) {
-                isolateSessionBridgeIntentsInTx(workspaceGeneration);
+            throw ex;
+        }
+    }
+
+    void revokeIfCurrentAndIsolate(UUID pairId, UUID workspaceGeneration) {
+        try {
+            db.replace(workspaceGeneration, () -> {
+                boolean revoked;
+                synchronized (stateLock) {
+                    revoked = activeSession != null && activeSession.pairId.equals(pairId);
+                    if (revoked) {
+                        revocationEpoch++;
+                        revokeSessionLocked();
+                    }
+                }
+                if (revoked) {
+                    isolateSessionBridgeIntentsInTx(workspaceGeneration);
+                }
+                return null;
+            });
+        } catch (RuntimeException ex) {
+            if (!(ex instanceof Api)) {
+                revokeIfCurrent(pairId);
             }
-            return null;
-        });
+            throw ex;
+        }
     }
 
     void revokeIfCurrent(UUID pairId) {

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Ejecuta la suite permanente de mutantes (M1-M30) sobre una copia limpia de git archive HEAD.
+"""Ejecuta la suite permanente de mutantes (M1-M31) sobre una copia limpia de git archive HEAD.
 
 No modifica el árbol de trabajo ni el repositorio. Comprueba primero que la línea base
 pasa sin fallos y después que cada mutante es detectado por su prueba objetivo.
@@ -137,6 +137,13 @@ BACKEND_MUTANTS = [
         """                if (false && !bridgeSessionGuard.isIntentOwnedBySession(pairId, intentId)) {
                     throw new Api(409, "reclamo_rechazado",""",
         "JudgeBridgeSessionIsolationTest#newSessionCannotSeeClaimOrObservePreviousSessionIntents",
+    ),
+    (
+        "M31-bridge-session-end-reconciles-claimed",
+        "backend/src/main/java/es/retolab/JudgeBridgeSecurity.java",
+        "                WHERE generation = ? AND channel = 'BRIDGE' AND state = 'CLAIMED'",
+        "                WHERE generation = ? AND channel = 'BRIDGE' AND state = 'NEVER_MATCH_M31'",
+        "JudgeBridgeSessionIsolationTest#unlinkRevokeAndReplacementIsolatePreparedAndClaimedWhilePreservingHistoryAndDPlus",
     ),
 ]
 

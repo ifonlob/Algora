@@ -49,15 +49,15 @@ Estas enmiendas formalizan el cambio de alcance respecto a v1.1.1 sin degradar l
 | Referencia S8 (UUID aleatorio) | Script aislado al observar el envío | `sessionStorage` del origen, clave `algora:s8:` + ID de entrada de navegación | Visible y modificable por la página. Se retira al detectar el candidato; si este no llega puede permanecer durante la sesión de pestaña. Sin código, token, ID de intento, ID remoto ni diagnóstico legible. La tabla que la interpreta se limita a la entrega en `chrome.storage.session`. |
 | `remoteId`, `change` (`UNCHANGED`/`CHANGED`/`UNKNOWN`) | Extensión MV3 (`submission.php?id=...`) | `POST /api/v1/judge-bridge/intents/{id}/observed` | En `judge_intent` (operativa, no exportada en copia JSON) |
 | ID numérico de cuenta de ¡Acepta el reto! | Declarado opcionalmente en Ajustes (**solo G2-B / `lookup=true`**) | `judge_profile` | Opcional en G2-A (`0` filas, `epoch=0`, `account_id=NULL`, sin titularidad atribuida); excluido de backups JSON v6; cambiarlo/borrarlo invalida intentos y sesión MV3 |
+| Token bearer y código de emparejamiento | Servidor local (RAM) | `chrome.storage.session` (`TRUSTED_CONTEXTS`) | Solo memoria de sesión (10 min inactivo / 30 min absoluto); nunca en disco ni backups |
+| Consulta WS `GET /ws/submission/{id}` | Backend aislado sin cookies | `judge_intent` (`remote_*`) | Solo si `G1` y perfil activos; `0` peticiones por defecto; sin CE privado ni avatar/nick |
+| Vínculo histórico confirmado | Acción humana `attested: true` | `judge_link` (`binding='DECLARADO'`) | Exportado en Backup v6; al restaurar se marca `imported_history=true` |
 
 ### Separación entre G2-A, G2-B, identidad autodeclarada y titularidad acreditada
 
 - **G2-A (`assist=true`, `lookup=false`):** funciona sin `judge_profile` (`epoch=0`, `expected_account=NULL`, `judge_link.account_id=NULL`). No acredita la identidad de la cuenta del juez y no realiza consultas WS. El aislamiento entre sesiones se garantiza mediante `JudgeBridgeSessionGuard`: `POST /problems/{id}/judge-submissions` (`channel=BRIDGE`) exige sesión activa (`409 puente_no_emparejado`), vincula cada intento al `pairId` exacto que lo preparó y `/pending`, `/claim` y `/observed` rechazan intentos de cualquier otra sesión. Al ejecutar `unlink`, `DELETE /judge/bridge/pair` o sustituir sesión en `completePairing`, se adquiere `workspace FOR UPDATE` y se aíslan los intentos `BRIDGE` de la sesión saliente (`PREPARED` → `CANCELED`, `CLAIMED` → `RECONCILE`, `bridge_session_ended`), preservando `D+` y todo el histórico (`CANDIDATE`, `OBSERVED`, `DECLARED`, `judge_link`, `official_result`).
 - **Identidad autodeclarada (`judge_profile`):** dato opcional introducido manualmente por el usuario; por sí solo **no** prueba titularidad en el servidor del juez.
 - **G2-B (`lookup=true`) y titularidad acreditada (`JudgeOwnership`):** bloqueados (*fail-closed*) hasta acordar e implementar un mecanismo criptográfico u oficial con el operador del juez. Un `accountId` autodeclarado jamás habilita `GET /ws/submission/{id}`.
-| Token bearer y código de emparejamiento | Servidor local (RAM) | `chrome.storage.session` (`TRUSTED_CONTEXTS`) | Solo memoria de sesión (10 min inactivo / 30 min absoluto); nunca en disco ni backups |
-| Consulta WS `GET /ws/submission/{id}` | Backend aislado sin cookies | `judge_intent` (`remote_*`) | Solo si `G1` y perfil activos; `0` peticiones por defecto; sin CE privado ni avatar/nick |
-| Vínculo histórico confirmado | Acción humana `attested: true` | `judge_link` (`binding='DECLARADO'`) | Exportado en Backup v6; al restaurar se marca `imported_history=true` |
 
 ### Plan de retirada / apagado seguro (Rollback a `D+`)
 

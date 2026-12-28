@@ -1,0 +1,81 @@
+# Extractos anonimizados de la segunda auditoría independiente (#162)
+# Objeto: refs/pull/162/head = 1941f1dc7a8f43106989166f1fcdd32cde0123b7
+# Árbol:  d48f97814f2f39a96706111ec34cbc392dd12563
+# Sin datos personales, sin rutas personales, sin cookies/tokens ni acceso a aceptaelreto.com.
+
+## 1. Equivalencia mecánica 7a64560..1941f1d (entradas de empaquetado/compilación)
+PACKAGED_INPUTS_DIFF: ''
+ALL_DIFF_7a64560_TO_1941f1d:
+  M backend/src/test/java/es/retolab/JudgeAuditRegressionTest.java
+  M docs/README.md
+  M docs/certificacion-v1.2.0.md
+  A docs/dossier-auditoria-2-v1.2.0.md
+  M docs/verificacion.md
+  M scripts/cert/launch-g2-browser.sh
+  M scripts/cert/run-candidate-ci.sh
+  M scripts/cert/verify-mutants.py
+
+## 2. Artefactos descargados de release.yml run 52278593308 (7a64560) vs 1941f1d
+SHA256SUMS (52278593308/algora-distribucion):
+  a704035e835b4e60af07c480b157b2c641759572175f8e3e9abce7952db00600  algora-1.2.0-rc.1.tar.gz (OK, 51 miembros, incluye docs/guia-extension-juez-bridge.md)
+  22c1fdf9ba947d2252829ddc985b3b5630a8430dff1baa40c1bba8ee6cc53f8e  algora-1.2.0-rc.1-linux-x86_64.zip (OK)
+  e508cf92b7717a8c27e799306ca9dd252351e636fa43f37450c4dcd7aa60776f  algora-judge-bridge-native-0.1.0.zip (OK, 11 archivos, tests=False, perms=['storage'], hosts=['http://127.0.0.1:8741/*'])
+  c8d2217f8bc543c826ca714c915188220629f3c66273a96d2cb9135c0c2fce6a  algora-judge-bridge-portable-0.1.0.zip (OK, 11 archivos, tests=False, perms=['storage'], hosts=['http://127.0.0.1:18741/*'])
+package-extension.sh --ref 1941f1dc7a8f43106989166f1fcdd32cde0123b7:
+  e508cf92b7717a8c27e799306ca9dd252351e636fa43f37450c4dcd7aa60776f  algora-judge-bridge-native-0.1.0.zip (BIT A BIT IDÉNTICO)
+  c8d2217f8bc543c826ca714c915188220629f3c66273a96d2cb9135c0c2fce6a  algora-judge-bridge-portable-0.1.0.zip (BIT A BIT IDÉNTICO)
+prepare-release.sh 1.2.0-audit.162 sobre 1941f1d:
+  a5f14d51e903aa7f7820836bac676f362fb254b8385fffc12bb8a533d362e241  algora-1.2.0-audit.162.tar.gz (OK)
+corpus-ubuntu-24.04 (52278593308, artifact ID 18041924982, 65879 bytes):
+  10 suites presentes (corpus-judge, corpus-refactor, navigation, pr89-holdout, pr89-principal, pr90-firmas, pr91-hover, pr92-diagnosticos, pr94-correcciones, pr95-auditoria)
+  corpus-refactor: 78/78 identical to #105; normalized only: 0
+  corpus-judge: 64/64 identical to #105; normalized only: 0
+
+## 3. Sonda Service Worker (node scripts/audit162/pair_and_sw.mjs)
+AUDIT_154_MATRIX unresolved=0/23 unlinkOkOn429=0
+AUDIT_UNLINK_UNCONFIRMED_MATRIX passed=6/6
+AUDIT_CONCURRENT_SW_OPS ok=true { pending: 'SESSION_CLEARED', pair: true, unlink: true }
+AUDIT_LATE_200_FETCH_PENDING leakedToSessionB=true pairEpoch=2 pendingId=11111111-1111-4111-8111-111111111111
+
+## 4. Sonda Backend + Forense Importer (python3 -Bu scripts/audit162/run_backend_audit.py)
+AUDIT162 staleHttp200DuringAccountChange=DISCARDED state=CANCELED verdict=null
+AUDIT162 staleAuthorization=false
+AUDIT162 retryAfterAdversarial=PASS cases=35
+AUDIT162 scope=403 catalogReservation=false
+AUDIT162 fourThreadDeadlockStress=PASS iterations=16 deadlocks=0
+AUDIT162 externalRevocationBetweenFinds=BLOCKED calls=2
+AUDIT162_BACKEND tests=8 failures=0 errors=0 skipped=0 failed=[]
+AUDIT162_IMPORTER_FORENSIC sourceLimitExtendsIOException=True swallowedByCatchIOException=True
+  BYTECODE: 491: invokevirtual JudgeRequestQuota.recordScopeStop:(ILjava/time/Instant;Ljava/lang/String;)Les/retolab/JudgePollStore$PollScopeState;
+  BYTECODE: 495: new class es/retolab/Importer$SourceLimit
+  BYTECODE: 501: invokespecial Importer$SourceLimit."<init>":(I)V
+  BYTECODE: Exception table: from=364 to=505 target=525 type=Class java/io/IOException
+
+## 5. Mutantes oficiales (8/8) + Sub-mutantes finos M7a..M7g (2/7) (python3 -Bu scripts/audit162/mutants_audit.py)
+BASELINE PASS: JudgeAuditRegressionTest y pairing-lock.test.mjs
+DETECTED M1-budget-limit
+DETECTED M2-budget-window
+DETECTED M3-pairing-expiry
+DETECTED M4-scope-429-boundary
+DETECTED M5-retry-after-multiple
+DETECTED M6-catalog-scope-stop
+DETECTED M7-ownership-phase2
+DETECTED M8-unlink-429-false-ok
+SUMMARY: 8/8 mutantes detectados sobre 1941f1dc7a8f43106989166f1fcdd32cde0123b7
+SUBMUTANT_DETECTED M7a-second-ownership-find-only -> ['JudgePollerTest#queuedOwnershipIsRecheckedBeforeBudgetAndAfterReservation']
+SUBMUTANT_SURVIVED M7b-phase2-lockedGen-only
+SUBMUTANT_SURVIVED M7c-phase2-lockedProfile-only
+SUBMUTANT_SURVIVED M7d-phase2-lockedScope-only
+SUBMUTANT_SURVIVED M7e-phase2-lockedIntent-only
+SUBMUTANT_SURVIVED M7f-phase2-pollExpiresAt-only
+SUBMUTANT_DETECTED M7g-poller-pre-transport-admitBeforeTransport -> ['JudgePollerTest#mapsOlIrTlMlWithoutInventingMetrics', 'JudgePollerTest#failsClosedWhenExpectedAccountOrLanguageIsUnavailable']
+SUBMUTANT_SUMMARY detected=2/7 survived=['M7b-phase2-lockedGen-only', 'M7c-phase2-lockedProfile-only', 'M7d-phase2-lockedScope-only', 'M7e-phase2-lockedIntent-only', 'M7f-phase2-pollExpiresAt-only']
+
+## 6. Cierre HTTP concurrente + E2E loopback sin assist (close_probe.py + browser_no_assist.py)
+AUDIT162_CLOSE injected_failure_rollback 0|0|0|0
+AUDIT162_CLOSE 1_CLOSED_11_REPLAY conflict_409 counts=1|1|1|0 PASS
+browser_no_assist.py (1941f1d): lookup=false, assist=false; persistence OK; Playwright 66 + 22 passed; cronología 12/12 OK; R-104/R-110 OK.
+
+## 7. GitHub Actions en 1941f1dc7a8f43106989166f1fcdd32cde0123b7
+Algora CI run 52281355185: 7/7 success (Backend CI, Frontend CI, Extensión MV3, Runner Static CI, PostgreSQL 17 y Playwright, Documentación y seguridad, CI Gate).
+Preparar distribución run 52278593308 (7a64560, entradas de producto 100% equivalentes): 6/6 success (paquete, Lanzador y web, rollback 1.0.0/1.1.0/1.1.1, Invitado real ubuntu-24.04).

@@ -970,3 +970,73 @@ test('E-03 y E-04: SEND_PAGE_READY preserva DELIVERED/CLAIMING y tabs.onUpdated 
   assert.equal(store.get('session:tab:8').state, 'DELIVERED', 'DELIVERED debe preservarse para S8');
   assert.equal(store.get('session:tab:9').state, 'CLAIMING', 'CLAIMING debe preservarse');
 });
+
+test('STATUS limpia DELIVERED abandonado (sin submit) y preserva DELIVERED vivo o con submit reciente (S8)', async () => {
+  // (a) Documento muerto sin submitObservedAt -> limpia session:tab:20 y devuelve activeTab=null
+  const dead = await loadSw({
+    initialSession: {
+      'session:pairing': makePairing('tok-dead', 1, 60_000),
+      'session:tab:20': {
+        tabId: 20,
+        documentId: 'doc-dead',
+        navigationEpoch: 1,
+        problemId: '116',
+        pageState: 'FORM_READY',
+        state: 'DELIVERED',
+        intentId: 'int-dead',
+      },
+    },
+    sendMessageImpl: async () => {
+      throw new Error('No receiving end');
+    },
+  });
+  const stDead = await dead.sw.handleStatus(CONFIG, { tabId: 20 });
+  assert.equal(stDead.activeTab, null);
+  assert.equal(dead.store.has('session:tab:20'), false);
+
+  // (b) Documento vivo respondiendo PING_DOCUMENT -> preserva DELIVERED
+  const alive = await loadSw({
+    initialSession: {
+      'session:pairing': makePairing('tok-alive', 1, 60_000),
+      'session:tab:21': {
+        tabId: 21,
+        documentId: 'doc-alive',
+        navigationEpoch: 2,
+        problemId: '116',
+        pageState: 'FORM_READY',
+        state: 'DELIVERED',
+        intentId: 'int-alive',
+      },
+    },
+    sendMessageImpl: async (_tabId, payload) => {
+      assert.equal(payload.type, 'PING_DOCUMENT');
+      return { ok: true, alive: true, navigationEpoch: 2 };
+    },
+  });
+  const stAlive = await alive.sw.handleStatus(CONFIG, { tabId: 21 });
+  assert.equal(stAlive.activeTab?.state, 'DELIVERED');
+  assert.equal(alive.store.has('session:tab:21'), true);
+
+  // (c) Documento descargado tras submitObservedAt reciente (<15 s) -> preserva para S8
+  const inFlight = await loadSw({
+    initialSession: {
+      'session:pairing': makePairing('tok-s8', 1, 60_000),
+      'session:tab:22': {
+        tabId: 22,
+        documentId: 'doc-s8',
+        navigationEpoch: 1,
+        problemId: '116',
+        pageState: 'FORM_READY',
+        state: 'DELIVERED',
+        intentId: 'int-s8',
+        submitObservedAt: new Date().toISOString(),
+      },
+    },
+    sendMessageImpl: async () => {
+      throw new Error('Document unloaded during redirect');
+    },
+  });
+  const stS8 = await inFlight.sw.handleStatus(CONFIG, { tabId: 22 });
+  assert.equal(stS8.activeTab?.state, 'DELIVERED');
+  assert.equal(inFlight.store.has('session:tab:22'), true);
+});

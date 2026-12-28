@@ -543,7 +543,19 @@
     if (!sender || sender.id !== chrome.runtime.id || sender.tab !== undefined) {
       return false;
     }
-    if (!msg || typeof msg !== 'object' || msg.type !== 'FILL_INTENT') {
+    if (!msg || typeof msg !== 'object') {
+      return false;
+    }
+    if (msg.type === 'PING_DOCUMENT') {
+      const keys = Object.keys(msg);
+      if (keys.length === 1 && keys[0] === 'type') {
+        sendResponse({ ok: true, alive: true, navigationEpoch });
+        return false;
+      }
+      sendResponse({ ok: false, reason: 'INVALID_PING_KEYS' });
+      return false;
+    }
+    if (msg.type !== 'FILL_INTENT') {
       return false;
     }
 

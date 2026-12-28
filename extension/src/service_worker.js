@@ -27,6 +27,7 @@ const TAB_KEY_PREFIX = 'session:tab:';
 const BRIDGE_HEADER_NAME = 'X-RetoLab-Bridge';
 const BRIDGE_HEADER_VALUE = '1';
 const SESSION_IDLE_TTL_MS = 10 * 60 * 1000;
+const DELIVERED_SUBMIT_GRACE_MS = 15_000;
 
 const MAX_CLAIM_RESPONSE_BYTES = 512 * 1024;
 const MAX_DEFAULT_RESPONSE_BYTES = 16 * 1024;
@@ -239,10 +240,10 @@ async function readPairingUnlocked() {
   if (typeof pairing.bridgeOrigin !== 'string' || !isValidLoopbackOrigin(pairing.bridgeOrigin)) {
     return null;
   }
-  const hasAbs = typeof pairing.expiresAt === 'string';
-  const hasIdle = typeof pairing.idleExpiresAt === 'string';
-  const absMs = hasAbs ? Date.parse(pairing.expiresAt) : NaN;
-  const idleMs = hasIdle ? Date.parse(pairing.idleExpiresAt) : NaN;
+  const hasAbs = pairing.expiresAt !== undefined && pairing.expiresAt !== null;
+  const hasIdle = pairing.idleExpiresAt !== undefined && pairing.idleExpiresAt !== null;
+  const absMs = typeof pairing.expiresAt === 'string' ? Date.parse(pairing.expiresAt) : NaN;
+  const idleMs = typeof pairing.idleExpiresAt === 'string' ? Date.parse(pairing.idleExpiresAt) : NaN;
   if ((hasAbs && !Number.isFinite(absMs)) || (hasIdle && !Number.isFinite(idleMs))) {
     await clearSessionIfMatchingUnlocked(pairing.bearerToken);
     return null;
@@ -262,7 +263,7 @@ async function touchPairingIdleUnlocked(expectedPairing) {
     current.bearerToken !== expectedPairing.bearerToken ||
     current.pairEpoch !== expectedPairing.pairEpoch
   ) {
-    return;
+    return false;
   }
   const nowMs = Date.now();
   const absMs = typeof current.expiresAt === 'string' ? Date.parse(current.expiresAt) : NaN;
@@ -272,6 +273,7 @@ async function touchPairingIdleUnlocked(expectedPairing) {
   await chrome.storage.session.set({
     [PAIRING_KEY]: { ...current, idleExpiresAt: new Date(nextIdleMs).toISOString() },
   });
+  return true;
 }
 
 async function readPairing() {
@@ -551,11 +553,59 @@ function buildPublicTabSummary(tabState) {
   };
 }
 
+function isPastDeliveredSubmitGrace(tabState) {
+  if (!tabState?.submitObservedAt) return true;
+  const submittedMs = Date.parse(tabState.submitObservedAt);
+  if (!Number.isFinite(submittedMs)) return true;
+  return Date.now() - submittedMs > DELIVERED_SUBMIT_GRACE_MS;
+}
+
 async function handleStatus(config, msg) {
   const pairCheck = await readMatchingPairing(config);
   const pairing = pairCheck.ok ? pairCheck.pairing : null;
-  const pending = pairing ? await readPending() : null;
-  const tabState = msg.tabId !== undefined ? await readTabState(msg.tabId) : null;
+  const pending = pairing ? await withKeyLock(PENDING_KEY, () => readPending()) : null;
+  let tabState = msg.tabId !== undefined ? await readTabState(msg.tabId) : null;
+
+  // Sin permiso "tabs", detectar abandono de una pestaña DELIVERED sondeando el documento exacto,
+  // respetando una ventana de gracia de 15 s tras submitObservedAt para no comprometer S8.
+  if (
+    msg.tabId !== undefined &&
+    tabState?.state === 'DELIVERED' &&
+    typeof tabState.documentId === 'string' &&
+    tabState.documentId.length > 0 &&
+    isPastDeliveredSubmitGrace(tabState)
+  ) {
+    let alive = false;
+    try {
+      const ping = await chrome.tabs.sendMessage(
+        msg.tabId,
+        { type: 'PING_DOCUMENT' },
+        { frameId: 0, documentId: tabState.documentId },
+      );
+      alive =
+        ping?.ok === true &&
+        ping?.alive === true &&
+        ping?.navigationEpoch === tabState.navigationEpoch;
+    } catch {
+      alive = false;
+    }
+    if (!alive) {
+      const staleDocId = tabState.documentId;
+      tabState = await withKeyLock(tabStorageKey(msg.tabId), async () => {
+        const latest = await readTabState(msg.tabId);
+        if (
+          latest &&
+          latest.documentId === staleDocId &&
+          latest.state === 'DELIVERED' &&
+          isPastDeliveredSubmitGrace(latest)
+        ) {
+          await chrome.storage.session.remove(tabStorageKey(msg.tabId));
+          return null;
+        }
+        return latest;
+      });
+    }
+  }
 
   return {
     ok: true,
@@ -861,7 +911,9 @@ async function handleDeliverIntent(config, msg) {
 
     // A3-01: revalidar PAIRING_KEY antes de cualquier mutación de session:tab:* o PENDING_KEY.
     const commitStage = await withActivePairingLock(config, pairing, async () => {
-      await touchPairingIdleUnlocked(pairing);
+      if (!(await touchPairingIdleUnlocked(pairing))) {
+        return { ok: false, error: 'SESSION_CLEARED' };
+      }
       if (!payloadStructurallyValid) {
         await writeTabState(msg.tabId, {
           ...tabState,
@@ -1013,12 +1065,12 @@ async function handleSendPageReady(senderInfo, msg) {
 
   return withKeyLock(tabStorageKey(senderInfo.tabId), async () => {
     const existing = await readTabState(senderInfo.tabId);
-    // E-03: preservar idempotentemente una entrega activa en el mismo documento.
+    // E-03: preservar idempotentemente una entrega activa o fallida en el mismo documento.
     if (
       existing &&
       existing.documentId === senderInfo.documentId &&
       existing.navigationEpoch === msg.navigationEpoch &&
-      (existing.state === 'CLAIMING' || existing.state === 'DELIVERED')
+      (existing.state === 'CLAIMING' || existing.state === 'DELIVERED' || existing.state === 'CLAIM_LOST')
     ) {
       return { ok: true, pageState: existing.pageState };
     }

@@ -765,6 +765,25 @@ async function runSuiteForBrowser({ name, executablePath }) {
     );
     await cm8Page.close();
     console.log(`[${name}] CM8 OK: montaje tardío de CodeMirror 3.18.1 detectado`);
+
+    // CM9: abandonar una pestaña DELIVERED sin enviar debe limpiar el estado visual al consultar STATUS.
+    const cm9 = await openAndDeliver(724, 'JAVA', 'class Abandoned {}', 'cm9-abandoned');
+    assert.equal(cm9.res.ok, true);
+    const cm9Entry = await findTabEntryByProblem(serviceWorker, '724');
+    assert.equal(cm9Entry?.state, 'DELIVERED');
+    await cm9.page.route(`${judge.origin}/other`, async (route) => {
+      await route.fulfill({ status: 200, contentType: 'text/html; charset=utf-8', body: '<!doctype html><p>Otra página</p>' });
+    });
+    await cm9.page.goto(`${judge.origin}/other`, { waitUntil: 'domcontentloaded' });
+    const popupCheck = await attachPopupDriver(context, cm9.page, serviceWorker, extensionId);
+    const statusAbandoned = await popupCheck.evaluate(
+      (tabId) => chrome.runtime.sendMessage({ type: 'STATUS', tabId }),
+      cm9Entry.tabId,
+    );
+    assert.equal(statusAbandoned.activeTab, null);
+    await popupCheck.close();
+    await cm9.page.close();
+    console.log(`[${name}] CM9 OK: DELIVERED abandonado limpiado al consultar STATUS`);
   } finally {
     await context?.close().catch(() => {});
     await bridge.close();

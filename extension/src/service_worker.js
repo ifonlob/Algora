@@ -559,16 +559,56 @@ async function handlePair(config, msg) {
 async function handleUnlink(config) {
   return withKeyLock(PAIRING_KEY, async () => {
     const { pairing } = await readMatchingPairingUnlocked(config);
-    if (pairing) {
-      await callBridge({
+    if (!pairing) {
+      await clearSessionStateUnlocked();
+      return {
+        ok: true,
+        paired: false,
+        serverRevoked: false,
+        localCleared: true,
         bridgeOrigin: config.bridgeOrigin,
-        path: '/api/v1/judge-bridge/unlink',
-        body: { nonce: generateNonce() },
-        bearerToken: pairing.bearerToken,
-      });
+      };
     }
+
+    const result = await callBridge({
+      bridgeOrigin: config.bridgeOrigin,
+      path: '/api/v1/judge-bridge/unlink',
+      body: { nonce: generateNonce() },
+      bearerToken: pairing.bearerToken,
+    });
     await clearSessionStateUnlocked();
-    return { ok: true, paired: false, bridgeOrigin: config.bridgeOrigin };
+
+    if (result.ok && result.status === 204) {
+      return {
+        ok: true,
+        paired: false,
+        serverRevoked: true,
+        localCleared: true,
+        status: 204,
+        bridgeOrigin: config.bridgeOrigin,
+      };
+    }
+    if (result.sessionInvalidated) {
+      return {
+        ok: false,
+        paired: false,
+        serverRevoked: false,
+        localCleared: true,
+        status: result.status,
+        error: 'SESSION_CLEARED',
+        bridgeOrigin: config.bridgeOrigin,
+      };
+    }
+    return {
+      ok: false,
+      paired: false,
+      serverRevoked: false,
+      localCleared: true,
+      status: result.status ?? 0,
+      error: 'UNLINK_UNCONFIRMED',
+      remoteError: result.error,
+      bridgeOrigin: config.bridgeOrigin,
+    };
   });
 }
 

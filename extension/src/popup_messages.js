@@ -59,6 +59,8 @@ const ERROR_MESSAGES = Object.freeze({
     'El código de emparejamiento no es válido, caducó (90 s) o ya se utilizó. Genera uno nuevo en Ajustes.',
   INVALID_PAIR_PAYLOAD:
     'La respuesta de emparejamiento llegó incompleta. Genera un código nuevo en Ajustes y vuelve a intentarlo.',
+  UNLINK_UNCONFIRMED:
+    'Se eliminó la sesión local en este navegador, pero Algora no confirmó la revocación. No se reintentará automáticamente; compruébalo y revócalo manualmente en Ajustes → Juez oficial.',
   PAIR_EPOCH_MISMATCH:
     'La sesión cambió durante la operación. Entrega cancelada para evitar mezclar intentos; vuelve a vincular si hace falta.',
   INVALID_CLAIMED_INTENT:

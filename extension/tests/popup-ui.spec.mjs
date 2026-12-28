@@ -95,6 +95,7 @@ async function openPopup(browser, url, config, colorScheme = 'light') {
       status: initial.status,
       fetchPendingResponse: initial.fetchPendingResponse ?? { ok: true, pendingIntent: null },
       pairResponse: initial.pairResponse ?? { ok: true },
+      unlinkResponse: initial.unlinkResponse ?? null,
       reloadThrows: Boolean(initial.reloadThrows),
       messages: [],
       reloadedTabIds: [],
@@ -132,6 +133,21 @@ async function openPopup(browser, url, config, colorScheme = 'light') {
             return state.fetchPendingResponse;
           }
           if (msg?.type === 'PAIR') return state.pairResponse;
+          if (msg?.type === 'UNLINK') {
+            if (state.unlinkResponse) {
+              if (state.unlinkResponse.localCleared) {
+                state.status = {
+                  ...state.status,
+                  paired: false,
+                  pairEpoch: null,
+                  expiresAt: null,
+                  pendingIntent: null,
+                };
+              }
+              return state.unlinkResponse;
+            }
+            return { ok: true, paired: false, serverRevoked: true, localCleared: true };
+          }
           return { ok: true };
         },
       },
@@ -405,6 +421,37 @@ async function runSuiteForBrowser(browserEntry, url) {
       const banner = await page.getByRole('status').textContent();
       assert.match(banner, /archivo/i);
       assert.equal(banner.includes('FILE_INPUT_OCCUPIED'), false);
+      await context.close();
+    }
+
+    // 5d. UNLINK con 429 / UNLINK_UNCONFIRMED limpia vista local sin anunciar revocación confirmada
+    {
+      const { context, page } = await openPopup(browser, url, {
+        status: {
+          ok: true,
+          bridgeOrigin: 'http://127.0.0.1:18741',
+          paired: true,
+          pairEpoch: 2,
+          expiresAt: new Date(Date.now() + 30 * 60_000).toISOString(),
+          pendingIntent: null,
+          activeTab: null,
+        },
+        unlinkResponse: {
+          ok: false,
+          paired: false,
+          serverRevoked: false,
+          localCleared: true,
+          status: 429,
+          error: 'UNLINK_UNCONFIRMED',
+        },
+      });
+      await page.getByRole('button', { name: 'Desvincular' }).click();
+      await page.getByText(/Sin vincular/i).first().waitFor({ state: 'visible' });
+      const banner = await page.getByRole('status').textContent();
+      assert.match(banner, /no confirmó|no se pudo confirmar/i);
+      assert.match(banner, /Ajustes/i);
+      assert.equal(banner.includes('UNLINK_UNCONFIRMED'), false);
+      assert.equal(await page.getByRole('textbox').isVisible(), true);
       await context.close();
     }
 

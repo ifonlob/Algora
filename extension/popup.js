@@ -326,12 +326,23 @@ unlinkBtn.addEventListener('click', async () => {
   unlinkBtn.disabled = true;
   try {
     const res = await chrome.runtime.sendMessage({ type: 'UNLINK' });
+    autoFetchedOnOpen = false;
     if (!res?.ok) {
-      setBanner(describeError(res?.error), 'error');
+      if (res?.localCleared) {
+        await refreshStatus(describeError(res?.error || 'UNLINK_UNCONFIRMED'), 'error');
+      } else {
+        setBanner(describeError(res?.error), 'error');
+      }
       return;
     }
-    autoFetchedOnOpen = false;
-    await refreshStatus('Extensión desvinculada y sesión local eliminada.', 'neutral');
+    if (res.serverRevoked) {
+      await refreshStatus('Extensión desvinculada: revocación confirmada por Algora y sesión local eliminada.', 'neutral');
+    } else {
+      await refreshStatus(
+        'Sesión local eliminada. No había sesión activa en este navegador; comprueba el estado en Ajustes → Juez oficial.',
+        'neutral',
+      );
+    }
   } finally {
     unlinkBtn.disabled = false;
   }

@@ -150,12 +150,55 @@ test('matriz de 23 casos: cero auto-deadlocks en PAIR, UNLINK y FETCH_PENDING', 
       }
       if (op === 'unlink' && status === 204) {
         assert.equal(res.ok, true);
+        assert.equal(res.serverRevoked, true);
+        assert.equal(res.localCleared, true);
         assert.equal(store.has('session:pairing'), false);
-      }
-      if (op === 'unlink' && status === 0) {
+      } else if (op === 'unlink' && status === 0) {
+        assert.equal(res.ok, true);
+        assert.equal(res.serverRevoked, false);
+        assert.equal(res.localCleared, true);
+        assert.equal(store.has('session:pairing'), false);
+      } else if (op === 'unlink' && (status === 401 || status === 403 || (status === 409 && code !== 'reclamo_rechazado'))) {
+        assert.equal(res.ok, false);
+        assert.equal(res.error, 'SESSION_CLEARED');
+        assert.equal(res.serverRevoked, false);
+        assert.equal(res.localCleared, true);
+        assert.equal(store.has('session:pairing'), false);
+      } else if (op === 'unlink' && (status === 429 || code === 'reclamo_rechazado')) {
+        assert.equal(res.ok, false, `UNLINK no debe anunciar OK ante ${status} ${code}`);
+        assert.equal(res.error, 'UNLINK_UNCONFIRMED');
+        assert.equal(res.serverRevoked, false);
+        assert.equal(res.localCleared, true);
         assert.equal(store.has('session:pairing'), false);
       }
     }
+  }
+});
+
+test('UNLINK ante 500 o error de red no confirma revocación ni reintenta', async () => {
+  for (const mode of ['500', 'timeout', 'network']) {
+    const { sw, store, events } = await loadSw({
+      initialSession: { 'session:pairing': makePairing('tok-live', 1) },
+      fetchImpl: async () => {
+        if (mode === '500') {
+          return new Response(JSON.stringify({ code: 'error_interno' }), { status: 500 });
+        }
+        if (mode === 'timeout') {
+          const err = new Error('timeout');
+          err.name = 'TimeoutError';
+          throw err;
+        }
+        throw new TypeError('network down');
+      },
+    });
+    const res = await resolveOrTimeout(sw.handleUnlink(CONFIG));
+    assert.equal(res?.__timedOut, undefined);
+    assert.equal(events.requests.length, 1, `UNLINK ${mode} no debe reintentar`);
+    assert.equal(res.ok, false);
+    assert.equal(res.error, 'UNLINK_UNCONFIRMED');
+    assert.equal(res.serverRevoked, false);
+    assert.equal(res.localCleared, true);
+    assert.equal(store.has('session:pairing'), false);
   }
 });
 

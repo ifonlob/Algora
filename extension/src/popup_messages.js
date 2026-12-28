@@ -91,6 +91,10 @@ const ERROR_MESSAGES = Object.freeze({
     'No se encontró la opción correspondiente a este lenguaje en el formulario del juez. Selecciónala manualmente o usa D+.',
   FILL_REJECTED:
     'La página del juez rechazó la preparación automática del formulario. Usa copiar y pegar o el flujo manual D+.',
+  FILL_ABORTED:
+    'El formulario cambió o se invalidó durante la preparación asistida. Se abortó por seguridad; prepara un nuevo intento o usa el flujo manual D+.',
+  FILL_IN_PROGRESS:
+    'Ya hay una preparación asistida en curso en esta pestaña. Espera un instante antes de intentarlo de nuevo.',
   FILL_ERROR:
     'Ocurrió un fallo inesperado al rellenar el formulario. No se envió nada; recarga la página o usa el flujo manual D+.',
   INVALID_FILL_KEYS:

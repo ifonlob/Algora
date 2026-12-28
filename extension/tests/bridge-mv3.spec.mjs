@@ -9,6 +9,9 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const EXTENSION_DIR = path.resolve(__dirname, '..');
+const CM_FIXTURE_DIR = path.join(__dirname, 'fixtures', 'codemirror-3.18.1');
+const CM_JS = fs.readFileSync(path.join(CM_FIXTURE_DIR, 'codemirror.js'));
+const CM_CSS = fs.readFileSync(path.join(CM_FIXTURE_DIR, 'codemirror.css'));
 
 function resolvePlaywrightPath() {
   const candidates = [
@@ -218,6 +221,17 @@ function startMockJudge() {
   const s8 = { delay: 0 };
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://127.0.0.1');
+
+    if (url.pathname === '/vendor/codemirror-3.18.1/codemirror.js') {
+      res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8' });
+      res.end(CM_JS);
+      return;
+    }
+    if (url.pathname === '/vendor/codemirror-3.18.1/codemirror.css') {
+      res.writeHead(200, { 'Content-Type': 'text/css; charset=utf-8' });
+      res.end(CM_CSS);
+      return;
+    }
 
     if (req.method === 'POST' && url.pathname === '/bin/submitproblem.php') {
       const body = await readRequestBody(req);
@@ -433,16 +447,15 @@ function startMockJudge() {
             </form>
           </body></html>`;
       } else if (id === '616' || id === '617' || id === '618' || id === '619' || id === '620' || id === '621') {
-        // Fixture anonimizado fiel del DOM real de send.php (3 formularios + radios sentCode + CodeMirror 3.18.1).
-        const initialDoc = id === '616' ? '// previo\\n' : '';
+        // Fixture anonimizado del DOM real de send.php con biblioteca CodeMirror 3.18.1 auténtica.
+        const initialDoc = id === '616' ? '// previo\n' : '';
         const remoteId = `9007199254741${id}`;
         const extraTextarea =
           id === '620' ? '<textarea id="extra" name="extra_field"></textarea>' : '';
-        const cmBlock =
-          id === '621'
-            ? '<div class="CodeMirror cm-s-default" style="display: block;"><div><textarea style="display: block;"></textarea><textarea style="display: block;"></textarea></div></div>'
-            : '<div class="CodeMirror cm-s-default" style="display: block;"><div><textarea style="display: block;"></textarea></div></div>';
-        html = `<!doctype html><html lang="es"><head><meta charset="utf-8"><title>Enviar ${id}</title></head>
+        html = `<!doctype html><html lang="es"><head><meta charset="utf-8"><title>Enviar ${id}</title>
+            <link rel="stylesheet" href="/vendor/codemirror-3.18.1/codemirror.css">
+            <script src="/vendor/codemirror-3.18.1/codemirror.js"></script>
+          </head>
           <body>
             <form method="get" action="/bin/search.php">
               <input type="text" name="search_query" id="search_query" style="display: block;">
@@ -469,8 +482,7 @@ function startMockJudge() {
                 <textarea name="comment" id="comment" style="display: inline-block;" placeholder="Comentario de este envío para diferenciarlo de otros (opcional).">comentario previo</textarea>
               </div>
               <div class="col-lg-10">
-                <textarea name="immediateCode" id="immediateCode" class="completeWidth" style="display: none;"></textarea>
-                ${cmBlock}
+                <textarea name="immediateCode" id="immediateCode" class="completeWidth">${initialDoc}</textarea>
               </div>
               ${extraTextarea}
               <button id="submit-btn" type="submit">Enviar</button>
@@ -478,61 +490,25 @@ function startMockJudge() {
             <script>
               (() => {
                 const backing = document.getElementById('immediateCode');
-                const cmDiv = document.querySelector('.CodeMirror');
-                const cmTa = cmDiv?.querySelector('textarea');
                 const fileRadio = document.getElementById('sentCodeFile');
                 const inlineRadio = document.getElementById('inlineSentCode');
-                const form = document.getElementById('real-send-form');
-                let doc = '${initialDoc}';
-                let readOnly = !inlineRadio.checked;
-                let selectedAll = false;
-                let pendingPoll = null;
-                function syncReadOnly() {
-                  readOnly = !inlineRadio.checked;
+                const cm = CodeMirror.fromTextArea(backing, {
+                  lineNumbers: true,
+                  readOnly: !inlineRadio.checked,
+                  smartIndent: true,
+                  electricChars: true,
+                });
+                fileRadio.addEventListener('change', () => cm.setOption('readOnly', !inlineRadio.checked));
+                inlineRadio.addEventListener('change', () => cm.setOption('readOnly', !inlineRadio.checked));
+                if (${JSON.stringify(id === '621')}) {
+                  const extra = document.createElement('textarea');
+                  extra.style.display = 'block';
+                  cm.getWrapperElement().appendChild(extra);
                 }
-                fileRadio.addEventListener('change', syncReadOnly);
-                inlineRadio.addEventListener('change', syncReadOnly);
-                function ingestFromTextarea() {
-                  if (readOnly || !cmTa) return;
-                  let v = cmTa.value;
-                  // Simulación fiel de CodeMirror 3.18.1: recorta 1 salto de línea final al pegar.
-                  if (v.endsWith('\\n')) v = v.slice(0, -1);
-                  if (selectedAll || doc.length === 0) {
-                    doc = v;
-                  } else {
-                    doc = doc + v;
-                  }
-                  selectedAll = false;
-                }
-                if (cmTa) {
-                  cmTa.addEventListener('keydown', (e) => {
-                    if (e.ctrlKey && (e.key === 'a' || e.key === 'A')) {
-                      setTimeout(() => {
-                        cmTa.value = doc;
-                        cmTa.selectionStart = 0;
-                        cmTa.selectionEnd = doc.length;
-                        selectedAll = true;
-                      }, 10);
-                    }
-                  });
-                  cmTa.addEventListener('paste', () => {
-                    // CM 3.18.1 ignora ClipboardEvent.clipboardData sintético; espera fastPoll sobre cmTa.value.
-                    clearTimeout(pendingPoll);
-                    pendingPoll = setTimeout(ingestFromTextarea, 40);
-                  });
-                  cmTa.addEventListener('input', () => {
-                    clearTimeout(pendingPoll);
-                    pendingPoll = setTimeout(ingestFromTextarea, 40);
-                  });
-                }
-                // Listener bubble de submit que vuelca el documento al textarea oculto antes de formdata.
-                form.addEventListener('submit', () => {
-                  backing.value = doc;
-                }, false);
                 window.__cmMock = {
-                  getDoc: () => doc,
-                  setDoc: (v) => { doc = v; },
-                  isReadOnly: () => readOnly,
+                  getDoc: () => cm.getValue(),
+                  setDoc: (v) => cm.setValue(v),
+                  isReadOnly: () => Boolean(cm.getOption('readOnly')),
                 };
               })();
             </script>
@@ -1581,7 +1557,7 @@ async function runSuiteForBrowser({ name, executablePath }) {
     assert.equal(await tab616.locator('#language').inputValue(), 'JAVA');
     assert.equal(await tab616.locator('#comment').inputValue(), 'comentario previo', 'Nunca tocar #comment');
     assert.equal(await tab616.evaluate(() => window.__cmMock.isReadOnly()), false, 'CM3 debe quedar editable');
-    assert.equal(await tab616.evaluate(() => window.__cmMock.getDoc()), code616.slice(0, -1), 'CM3 debe contener código exacto (sin 1 \\n final)');
+    assert.equal(await tab616.evaluate(() => window.__cmMock.getDoc()), code616, 'CM3 3.18.1 debe conservar el código exacto byte a byte');
     const beforeSub616 = judge.submissions.length;
     const beforeCand616 = bridge.state.candidates.length;
     await tab616.getByRole('button', { name: 'Enviar' }).click();
@@ -1592,9 +1568,9 @@ async function runSuiteForBrowser({ name, executablePath }) {
     assert.equal(sub616.sentCode, 'inlineSentCode');
     assert.equal(sub616.language, 'JAVA');
     // HTML5 application/x-www-form-urlencoded serializa los saltos de línea de <textarea> como CRLF.
-    assert.equal(sub616.code.replace(/\r\n/g, '\n'), code616.slice(0, -1));
+    assert.equal(sub616.code.replace(/\r\n/g, '\n'), code616);
     assert.equal(sub616.comment, 'comentario previo');
-    assert.equal(bridge.state.candidates.at(-1).change, 'UNCHANGED', 'Recorte de 1 \\n final de CM3 debe ser UNCHANGED');
+    assert.equal(bridge.state.candidates.at(-1).change, 'UNCHANGED', 'Código idéntico byte a byte en CM3 debe ser UNCHANGED');
     await tab616.close();
 
     // 617: edición manual en CodeMirror 3 antes de enviar -> CHANGED

@@ -1,0 +1,782 @@
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const EXTENSION_DIR = path.resolve(__dirname, '..');
+const CM_FIXTURE_DIR = path.join(__dirname, 'fixtures', 'codemirror-3.18.1');
+const CM_JS = fs.readFileSync(path.join(CM_FIXTURE_DIR, 'codemirror.js'));
+const CM_CSS = fs.readFileSync(path.join(CM_FIXTURE_DIR, 'codemirror.css'));
+
+function resolvePlaywrightPath() {
+  const candidates = [
+    process.env.ALGORA_PLAYWRIGHT_PATH,
+    path.resolve(EXTENSION_DIR, '../frontend/node_modules/playwright'),
+    'playwright',
+  ].filter(Boolean);
+  for (const candidate of candidates) {
+    try {
+      return require.resolve(candidate);
+    } catch {
+      // Probar siguiente candidato portable.
+    }
+  }
+  throw new Error(
+    'No se encontró Playwright. Instala frontend (npm ci) o define ALGORA_PLAYWRIGHT_PATH.',
+  );
+}
+
+const require = createRequire(import.meta.url);
+const { chromium } = require(resolvePlaywrightPath());
+
+function sha256(text) {
+  return crypto.createHash('sha256').update(text, 'utf8').digest('hex');
+}
+
+function readRequestBody(req) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    req.on('data', (chunk) => chunks.push(chunk));
+    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+    req.on('error', reject);
+  });
+}
+
+function sendJson(res, status, payload) {
+  const body = JSON.stringify(payload);
+  res.writeHead(status, {
+    'Content-Type': 'application/json',
+    'Content-Length': Buffer.byteLength(body, 'utf8'),
+    'Cache-Control': 'no-store',
+  });
+  res.end(body);
+}
+
+function startMockBridge() {
+  const state = {
+    pairEpoch: 1,
+    bearerToken: 'cm3-lab-bearer-token',
+    pairingCode: 'CM3-1234',
+    pendingIntent: null,
+    intents: new Map(),
+    claimedIds: new Set(),
+    candidates: [],
+    observedEvents: new Set(),
+  };
+
+  const server = http.createServer(async (req, res) => {
+    const rawBody = await readRequestBody(req);
+    const url = new URL(req.url, 'http://127.0.0.1');
+    const body = rawBody ? JSON.parse(rawBody) : null;
+
+    if (req.method !== 'POST') return sendJson(res, 405, { error: 'METHOD_NOT_ALLOWED' });
+    if (req.headers['x-retolab-bridge'] !== '1') return sendJson(res, 403, { error: 'MISSING_BRIDGE_HEADER' });
+
+    if (url.pathname === '/api/v1/judge-bridge/pair/complete') {
+      if (body?.code !== state.pairingCode) return sendJson(res, 403, { error: 'INVALID_PAIRING_CODE' });
+      return sendJson(res, 200, {
+        token: state.bearerToken,
+        pairEpoch: state.pairEpoch,
+        expiresAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+        idleExpiresAt: new Date(Date.now() + 10 * 60 * 1000).toISOString(),
+      });
+    }
+
+    if (req.headers.authorization !== `Bearer ${state.bearerToken}`) {
+      return sendJson(res, 401, { error: 'UNAUTHORIZED' });
+    }
+    if (url.pathname === '/api/v1/judge-bridge/pending') {
+      return sendJson(res, 200, state.pendingIntent);
+    }
+
+    const claimMatch = /^\/api\/v1\/judge-bridge\/intents\/([^/]+)\/claim$/.exec(url.pathname);
+    if (claimMatch) {
+      const id = decodeURIComponent(claimMatch[1]);
+      if (state.claimedIds.has(id)) return sendJson(res, 409, { error: 'ALREADY_CLAIMED' });
+      const intent = state.intents.get(id);
+      if (!intent) return sendJson(res, 404, { error: 'NOT_FOUND' });
+      if (body?.version !== intent.version) return sendJson(res, 409, { error: 'VERSION_MISMATCH' });
+      state.claimedIds.add(id);
+      intent.version += 1;
+      if (state.pendingIntent?.id === id) state.pendingIntent = null;
+      return sendJson(res, 200, {
+        id: intent.id,
+        problemId: Number(intent.problemId),
+        revisionId: 'rev-cm3',
+        language: intent.language,
+        code: intent.sourceCode,
+        codeBytes: Buffer.byteLength(intent.sourceCode, 'utf8'),
+        codeSha256: sha256(intent.sourceCode),
+        pairEpoch: state.pairEpoch,
+        version: intent.version,
+      });
+    }
+
+    const obsMatch = /^\/api\/v1\/judge-bridge\/intents\/([^/]+)\/observed$/.exec(url.pathname);
+    if (obsMatch) {
+      const id = decodeURIComponent(obsMatch[1]);
+      const intent = state.intents.get(id);
+      const eventKey = `${id}:${body?.eventId || ''}`;
+      if (state.observedEvents.has(eventKey)) {
+        return sendJson(res, 200, {
+          applied: false,
+          duplicateEvent: true,
+          state: body?.change === 'CHANGED' ? 'OBSERVED' : 'CANDIDATE',
+          version: intent ? intent.version : body?.version,
+          observedRemoteId: body?.remoteId ?? null,
+          observedChange: body?.change ?? 'UNKNOWN',
+          observedPhase: body?.phase ?? null,
+        });
+      }
+      if (intent && body?.version !== intent.version) {
+        return sendJson(res, 409, { code: 'reclamo_rechazado', error: 'VERSION_MISMATCH' });
+      }
+      state.observedEvents.add(eventKey);
+      if (intent) intent.version += 1;
+      state.candidates.push({ ...body, intentId: id });
+      return sendJson(res, 200, {
+        applied: true,
+        duplicateEvent: false,
+        state: body?.change === 'CHANGED' ? 'OBSERVED' : 'CANDIDATE',
+        version: intent ? intent.version : (body?.version || 2) + 1,
+        observedRemoteId: body?.remoteId ?? null,
+        observedChange: body?.change ?? 'UNKNOWN',
+        observedPhase: body?.phase ?? null,
+      });
+    }
+
+    return sendJson(res, 404, { error: 'NOT_FOUND' });
+  });
+
+  return new Promise((resolve) => {
+    server.listen(0, '127.0.0.1', () => {
+      const { port } = server.address();
+      resolve({
+        origin: `http://127.0.0.1:${port}`,
+        state,
+        close: () => new Promise((done) => server.close(done)),
+      });
+    });
+  });
+}
+
+function escapeHtml(text) {
+  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+function renderRealSendPage({
+  id,
+  initialCode = '',
+  extraOutsideTextarea = false,
+  extraInsideCmTextarea = false,
+  doubleInnerCmTextarea = false,
+  doubleCmContainer = false,
+  doubleBackingTextarea = false,
+  backingReadOnly = false,
+  inlineRadioDisabled = false,
+  inlineRadioValue = 'inlineSentCode',
+  corruptSaveValue = null,
+  invalidateMode = null,
+}) {
+  const remoteId = `9007199254742${String(id).padStart(3, '0')}`;
+  const readonlyAttr = backingReadOnly ? ' readonly' : '';
+  const inlineDisabledAttr = inlineRadioDisabled ? ' disabled' : '';
+  const secondBacking = doubleBackingTextarea
+    ? '<textarea name="source_code" id="source_code" style="display: none;"></textarea>'
+    : '';
+  const outsideExtra = extraOutsideTextarea
+    ? '<textarea name="extra_field" id="extra_field"></textarea>'
+    : '';
+
+  return `<!doctype html><html lang="es"><head><meta charset="utf-8"><title>Enviar ${id}</title>
+    <link rel="stylesheet" href="/vendor/codemirror-3.18.1/codemirror.css">
+    <script src="/vendor/codemirror-3.18.1/codemirror.js"></script>
+  </head><body>
+    <form method="get" action="/bin/search.php">
+      <input type="text" name="search_query" id="search_query" style="display: block;">
+      <input type="hidden" name="search_currentPage" value="/problem/send.php?id=${id}">
+    </form>
+    <form method="post" action="/bin/logout.php">
+      <input type="hidden" name="logout_currentPage" value="/problem/send.php?id=${id}">
+      <input type="submit" name="commit" value="Salir">
+    </form>
+    <form method="post" action="../bin/submitproblem.php" class="form-horizontal" id="real-send-form">
+      <input type="hidden" name="currentPage" value="/problem/send.php?id=${id}">
+      <input type="hidden" name="cat" value="1">
+      <input type="hidden" name="id" id="id" value="${id}">
+      <input type="hidden" name="expectedRemoteId" value="${remoteId}">
+      <select name="language" id="language" style="display: block;">
+        <option value="C">C</option>
+        <option value="CPP">C++</option>
+        <option value="JAVA">Java</option>
+      </select>
+      <input type="radio" name="sentCode" id="sentCodeFile" value="sentCodeFile" checked>
+      <input type="file" name="inputFile" id="fileSent" style="display: block;">
+      <input type="radio" name="sentCode" id="inlineSentCode" value="${escapeHtml(inlineRadioValue)}"${inlineDisabledAttr}>
+      <div class="col-lg-10">
+        <textarea name="comment" id="comment" style="display: inline-block;" placeholder="Comentario de este envío para diferenciarlo de otros (opcional).">comentario previo</textarea>
+      </div>
+      <div class="col-lg-10" id="code-wrapper">
+        <textarea name="immediateCode" id="immediateCode" class="completeWidth"${readonlyAttr}>${escapeHtml(initialCode)}</textarea>
+        ${secondBacking}
+      </div>
+      ${outsideExtra}
+      <button id="submit-btn" type="submit">Enviar</button>
+    </form>
+    <script>
+      (() => {
+        const backing = document.getElementById('immediateCode');
+        const form = document.getElementById('real-send-form');
+        const fileRadio = document.getElementById('sentCodeFile');
+        const inlineRadio = document.getElementById('inlineSentCode');
+        const cm = CodeMirror.fromTextArea(backing, {
+          lineNumbers: true,
+          readOnly: !inlineRadio.checked,
+          smartIndent: true,
+          electricChars: true,
+        });
+        fileRadio.addEventListener('change', () => cm.setOption('readOnly', !inlineRadio.checked));
+        inlineRadio.addEventListener('change', () => cm.setOption('readOnly', !inlineRadio.checked));
+        if (${JSON.stringify(corruptSaveValue)} !== null) {
+          form.addEventListener('submit', () => {
+            backing.value = ${JSON.stringify(corruptSaveValue)};
+          }, false);
+        }
+        const cmWrapper = cm.getWrapperElement();
+        if (${JSON.stringify(extraInsideCmTextarea)}) {
+          const injected = document.createElement('textarea');
+          injected.name = 'injected';
+          injected.id = 'injected';
+          injected.style.display = 'block';
+          cmWrapper.appendChild(injected);
+        }
+        if (${JSON.stringify(doubleInnerCmTextarea)}) {
+          const extra = document.createElement('textarea');
+          extra.style.display = 'block';
+          cmWrapper.appendChild(extra);
+        }
+        if (${JSON.stringify(doubleCmContainer)}) {
+          const dup = document.createElement('div');
+          dup.className = 'CodeMirror cm-s-default';
+          dup.style.display = 'block';
+          dup.appendChild(document.createElement('textarea'));
+          backing.parentElement.appendChild(dup);
+        }
+        const invalidateMode = ${JSON.stringify(invalidateMode)};
+        if (invalidateMode) {
+          const cmTa = cmWrapper.querySelector('textarea');
+          cmTa.addEventListener('paste', () => {
+            // Disparar invalidación durante la ventana de espera de 150 ms (tras los primeros 30 ms).
+            setTimeout(() => {
+              if (invalidateMode === 'uncheck-radio') {
+                fileRadio.checked = true;
+                inlineRadio.checked = false;
+                cm.setOption('readOnly', true);
+              } else if (invalidateMode === 'detach-form') {
+                form.remove();
+              }
+            }, 80);
+          });
+        }
+        window.__cm = cm;
+      })();
+    </script>
+  </body></html>`;
+}
+
+function startMockJudge() {
+  const submissions = [];
+  const server = http.createServer(async (req, res) => {
+    const url = new URL(req.url, 'http://127.0.0.1');
+
+    if (url.pathname === '/vendor/codemirror-3.18.1/codemirror.js') {
+      res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8' });
+      return res.end(CM_JS);
+    }
+    if (url.pathname === '/vendor/codemirror-3.18.1/codemirror.css') {
+      res.writeHead(200, { 'Content-Type': 'text/css; charset=utf-8' });
+      return res.end(CM_CSS);
+    }
+
+    if (req.method === 'POST' && url.pathname === '/bin/submitproblem.php') {
+      const params = new URLSearchParams(await readRequestBody(req));
+      const remoteId = params.get('expectedRemoteId') || '9007199254742001';
+      submissions.push({
+        endpoint: '/bin/submitproblem.php',
+        problemId: params.get('id'),
+        language: params.get('language'),
+        code: params.get('immediateCode'),
+        comment: params.get('comment'),
+        sentCode: params.get('sentCode'),
+        remoteId,
+      });
+      res.writeHead(303, { Location: `/problem/submission.php?id=${remoteId}` });
+      return res.end();
+    }
+
+    if (url.pathname === '/problem/send.php') {
+      const id = url.searchParams.get('id');
+      const configs = {
+        '701': { id, initialCode: '// previo 1\n// previo 2\n' },
+        '702': { id, initialCode: '' },
+        '703': { id, initialCode: '' },
+        '704': { id, initialCode: '' },
+        '705': { id, initialCode: '' },
+        '706': { id, initialCode: '', corruptSaveValue: '/* DESYNC_BY_SAVE */' },
+        '707': { id, initialCode: '' },
+        '708': { id, initialCode: '' },
+        '709': { id, initialCode: '' },
+        '710': { id, initialCode: '' },
+        '711': { id, extraOutsideTextarea: true },
+        '712': { id, extraInsideCmTextarea: true },
+        '713': { id, doubleInnerCmTextarea: true },
+        '714': { id, doubleCmContainer: true },
+        '715': { id, doubleBackingTextarea: true },
+        '716': { id, backingReadOnly: true },
+        '717': { id, inlineRadioDisabled: true },
+        '718': { id, inlineRadioValue: 'otro' },
+        '719': { id, invalidateMode: 'uncheck-radio' },
+        '720': { id, invalidateMode: 'detach-form' },
+        '721': { id, initialCode: '' },
+        '722': { id, initialCode: '// previo s8\n' },
+      };
+      const cfg = configs[id] || { id };
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      return res.end(renderRealSendPage(cfg));
+    }
+
+    if (url.pathname === '/problem/submission.php') {
+      const id = url.searchParams.get('id');
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      return res.end(`<!doctype html><html lang="es"><head><meta charset="utf-8"><title>Envío ${id}</title></head>
+        <body><h1>Envío ${id}</h1></body></html>`);
+    }
+
+    res.writeHead(404);
+    res.end('not found');
+  });
+
+  return new Promise((resolve) => {
+    server.listen(0, '127.0.0.1', () => {
+      const { port } = server.address();
+      resolve({
+        origin: `http://127.0.0.1:${port}`,
+        submissions,
+        close: () => new Promise((done) => server.close(done)),
+      });
+    });
+  });
+}
+
+function createLabExtensionCopy(bridgeOrigin, judgeOrigin) {
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'algora-cm3-ext-'));
+  fs.cpSync(EXTENSION_DIR, tempRoot, {
+    recursive: true,
+    filter: (src) => !src.includes(`${path.sep}tests`),
+  });
+  const manifestPath = path.join(tempRoot, 'manifest.json');
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+  manifest.host_permissions = [`${bridgeOrigin}/*`];
+  manifest.content_security_policy = {
+    extension_pages:
+      `default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; ` +
+      `connect-src ${bridgeOrigin}; base-uri 'none'; form-action 'none'; ` +
+      `frame-ancestors 'none'; object-src 'none'`,
+  };
+  manifest.content_scripts = [
+    {
+      matches: [`${judgeOrigin}/problem/send.php*`],
+      js: ['src/content_send.js'],
+      world: 'ISOLATED',
+      run_at: 'document_idle',
+      all_frames: false,
+    },
+    {
+      matches: [`${judgeOrigin}/problem/submission.php*`],
+      js: ['src/content_submission.js'],
+      world: 'ISOLATED',
+      run_at: 'document_idle',
+      all_frames: false,
+    },
+  ];
+  fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2));
+  return tempRoot;
+}
+
+async function waitFor(predicate, { timeoutMs = 8000, intervalMs = 80, label = 'condition' } = {}) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (await predicate()) return;
+    await new Promise((r) => setTimeout(r, intervalMs));
+  }
+  throw new Error(`Timeout esperando ${label}`);
+}
+
+async function findTabEntryByProblem(serviceWorker, problemId) {
+  return serviceWorker.evaluate(async (pid) => {
+    const all = await chrome.storage.session.get(null);
+    for (const [key, value] of Object.entries(all)) {
+      if (key.startsWith('session:tab:') && value && value.problemId === pid) {
+        return value;
+      }
+    }
+    return null;
+  }, problemId);
+}
+
+async function attachPopupDriver(context, anchorPage, serviceWorker, extensionId) {
+  await anchorPage.bringToFront();
+  await serviceWorker.evaluate(async () => {
+    await chrome.action.openPopup();
+  });
+  const popupUrl = `chrome-extension://${extensionId}/popup.html`;
+  const cdp = await context.newCDPSession(anchorPage);
+  let targetId = null;
+  await waitFor(async () => {
+    const { targetInfos } = await cdp.send('Target.getTargets');
+    const found = targetInfos.find((t) => t.type === 'page' && t.url === popupUrl);
+    if (found) {
+      targetId = found.targetId;
+      return true;
+    }
+    return false;
+  }, { label: 'target popup MV3' });
+
+  const { sessionId } = await cdp.send('Target.attachToTarget', { targetId, flatten: false });
+  let nextId = 1;
+  const pending = new Map();
+  const onMessage = (event) => {
+    if (event.sessionId !== sessionId) return;
+    let payload;
+    try {
+      payload = JSON.parse(event.message);
+    } catch {
+      return;
+    }
+    if (payload.id && pending.has(payload.id)) {
+      const { resolve, reject } = pending.get(payload.id);
+      pending.delete(payload.id);
+      if (payload.error) reject(new Error(payload.error.message || JSON.stringify(payload.error)));
+      else resolve(payload.result);
+    }
+  };
+  cdp.on('Target.receivedMessageFromTarget', onMessage);
+
+  async function evaluate(fn, arg) {
+    const expression = arg === undefined ? `(${fn.toString()})()` : `(${fn.toString()})(${JSON.stringify(arg)})`;
+    const id = nextId++;
+    const p = new Promise((resolve, reject) => pending.set(id, { resolve, reject }));
+    await cdp.send('Target.sendMessageToTarget', {
+      sessionId,
+      message: JSON.stringify({ id, method: 'Runtime.evaluate', params: { expression, awaitPromise: true, returnByValue: true } }),
+    });
+    const res = await p;
+    if (res.exceptionDetails) throw new Error(res.exceptionDetails.text || 'Error evaluando popup');
+    return res.result?.value;
+  }
+
+  async function close() {
+    cdp.off('Target.receivedMessageFromTarget', onMessage);
+    await cdp.send('Target.closeTarget', { targetId }).catch(() => {});
+    await cdp.detach().catch(() => {});
+  }
+
+  await waitFor(async () => evaluate(() => document.body?.dataset?.popupReady === 'true'), { label: 'popup listo' });
+  return { evaluate, close };
+}
+
+async function runSuiteForBrowser({ name, executablePath }) {
+  console.log(`\n=== Suite contractual CodeMirror 3.18.1 auténtico en ${name} ===`);
+  const bridge = await startMockBridge();
+  const judge = await startMockJudge();
+  const extDir = createLabExtensionCopy(bridge.origin, judge.origin);
+  const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'algora-cm3-profile-'));
+  let context;
+
+  async function openAndDeliver(problemId, language, sourceCode, intentId) {
+    bridge.state.intents.set(intentId, {
+      id: intentId, problemId: String(problemId), language, version: 1, sourceCode,
+    });
+    bridge.state.pendingIntent = {
+      id: intentId, problemId: Number(problemId), language, state: 'PREPARED', version: 1,
+    };
+    const page = await context.newPage();
+    await page.goto(`${judge.origin}/problem/send.php?id=${problemId}`, { waitUntil: 'load' });
+    assert.equal(await page.evaluate(() => window.CodeMirror?.version), '3.18.1');
+    await waitFor(async () => (await findTabEntryByProblem(serviceWorker, String(problemId)))?.pageState === 'FORM_READY', {
+      label: `${problemId} FORM_READY`,
+    });
+    const entry = await findTabEntryByProblem(serviceWorker, String(problemId));
+    const popup = await attachPopupDriver(context, page, serviceWorker, extensionId);
+    await popup.evaluate(async () => chrome.runtime.sendMessage({ type: 'FETCH_PENDING' }));
+    const res = await popup.evaluate(async ({ id, tabId }) => chrome.runtime.sendMessage({
+      type: 'DELIVER_INTENT', intentId: id, tabId, acknowledgeDisclosure: true,
+    }), { id: intentId, tabId: entry.tabId });
+    await popup.close();
+    return { page, entry, res };
+  }
+
+  let serviceWorker;
+  let extensionId;
+  try {
+    context = await chromium.launchPersistentContext(userDataDir, {
+      executablePath,
+      headless: false,
+      args: [
+        '--headless=new',
+        '--no-first-run',
+        '--no-default-browser-check',
+        '--disable-gpu',
+        `--disable-extensions-except=${extDir}`,
+        `--load-extension=${extDir}`,
+      ],
+    });
+    [serviceWorker] = context.serviceWorkers();
+    if (!serviceWorker) serviceWorker = await context.waitForEvent('serviceworker', { timeout: 10000 });
+    extensionId = new URL(serviceWorker.url()).host;
+
+    // Emparejar una vez con popup real.
+    const anchor = await context.newPage();
+    await anchor.goto(`${judge.origin}/problem/send.php?id=701`, { waitUntil: 'load' });
+    const pairPopup = await attachPopupDriver(context, anchor, serviceWorker, extensionId);
+    const pairRes = await pairPopup.evaluate(async () => chrome.runtime.sendMessage({ type: 'PAIR', pairingCode: 'CM3-1234' }));
+    assert.equal(pairRes.ok, true);
+    await pairPopup.close();
+    await anchor.close();
+
+    // CM1: código SIN \n final reemplazando contenido previo multilínea + sin pre-escritura en backing textarea.
+    const code701 = 'class Main {\n    public static void main(String[] args) {\n        System.out.println("Hola");\n    }\n}';
+    const cm1 = await openAndDeliver(701, 'JAVA', code701, 'cm1-701');
+    assert.equal(cm1.res.ok, true, `CM1 fallo: ${JSON.stringify(cm1.res)}`);
+    assert.equal(await cm1.page.locator('#inlineSentCode').isChecked(), true);
+    assert.equal(await cm1.page.locator('#sentCodeFile').isChecked(), false);
+    assert.equal(await cm1.page.locator('#language').inputValue(), 'JAVA');
+    assert.equal(await cm1.page.locator('#comment').inputValue(), 'comentario previo');
+    assert.equal(await cm1.page.locator('input[name="id"]').inputValue(), '701');
+    assert.equal(await cm1.page.evaluate(() => window.__cm.getValue()), code701, 'CM1 no debe perder la llave final');
+    assert.equal(await cm1.page.locator('#immediateCode').inputValue(), '// previo 1\n// previo 2\n', 'No debe pre-escribir backingTextarea');
+    const cm1BeforeSub = judge.submissions.length;
+    const cm1BeforeCand = bridge.state.candidates.length;
+    await cm1.page.getByRole('button', { name: 'Enviar' }).click();
+    await waitFor(async () => bridge.state.candidates.length > cm1BeforeCand, { label: 'CM1 candidato' });
+    assert.equal(judge.submissions.length, cm1BeforeSub + 1);
+    const sub701 = judge.submissions.at(-1);
+    assert.equal(sub701.sentCode, 'inlineSentCode');
+    assert.equal(sub701.language, 'JAVA');
+    assert.equal(sub701.code.replace(/\r\n/g, '\n'), code701);
+    assert.equal(sub701.comment, 'comentario previo');
+    assert.equal(bridge.state.candidates.at(-1).change, 'UNCHANGED');
+    await cm1.page.close();
+    console.log(`[${name}] CM1 OK: fidelidad byte a byte sin \\n final y sin pre-escritura en backingTextarea`);
+
+    // CM2: 1 \n final, 2 \n\n finales y terminado en '$'.
+    for (const tc of [
+      { id: 702, lang: 'JAVA', code: 'class Main { public static void main(String[] a) {} }\n', intent: 'cm2-one-nl' },
+      { id: 703, lang: 'C', code: 'int main(void) { return 0; }\n\n', intent: 'cm2-two-nl' },
+      { id: 704, lang: 'CPP', code: 'int main() { return 0; } // $', intent: 'cm2-dollar' },
+    ]) {
+      const r = await openAndDeliver(tc.id, tc.lang, tc.code, tc.intent);
+      assert.equal(r.res.ok, true, `CM2 ${tc.id} fallo: ${JSON.stringify(r.res)}`);
+      assert.equal(await r.page.evaluate(() => window.__cm.getValue()), tc.code, `CM2 ${tc.id} debe preservar bytes exactos`);
+      const before = bridge.state.candidates.length;
+      await r.page.getByRole('button', { name: 'Enviar' }).click();
+      await waitFor(async () => bridge.state.candidates.length > before, { label: `CM2 ${tc.id} candidato` });
+      assert.equal(judge.submissions.at(-1).code.replace(/\r\n/g, '\n'), tc.code);
+      assert.equal(bridge.state.candidates.at(-1).change, 'UNCHANGED');
+      await r.page.close();
+    }
+    console.log(`[${name}] CM2 OK: 1 \\n, 2 \\n\\n y '$' final preservados byte a byte`);
+
+    // CM3: quitar 1 \n final manualmente DEBE reportar CHANGED (sin tolerancia oculta).
+    const code705 = 'int main() { return 0; }\n';
+    const cm3 = await openAndDeliver(705, 'C', code705, 'cm3-trim-nl');
+    assert.equal(cm3.res.ok, true);
+    assert.equal(await cm3.page.evaluate(() => window.__cm.getValue()), code705);
+    await cm3.page.evaluate((trimmed) => window.__cm.setValue(trimmed), code705.slice(0, -1));
+    const cm3Before = bridge.state.candidates.length;
+    await cm3.page.getByRole('button', { name: 'Enviar' }).click();
+    await waitFor(async () => bridge.state.candidates.length > cm3Before, { label: 'CM3 candidato' });
+    assert.equal(bridge.state.candidates.at(-1).change, 'CHANGED', 'Eliminar 1 \\n final DEBE reportar CHANGED');
+    await cm3.page.close();
+    console.log(`[${name}] CM3 OK: eliminar 1 \\n final reporta CHANGED (integridad estricta)`);
+
+    // CM4: desincronización en cm.save() (editor vs campo oculto al enviar) -> CHANGED.
+    const code706 = 'int main() { return 0; }';
+    const cm4 = await openAndDeliver(706, 'CPP', code706, 'cm4-desync');
+    assert.equal(cm4.res.ok, true);
+    const cm4Before = bridge.state.candidates.length;
+    await cm4.page.getByRole('button', { name: 'Enviar' }).click();
+    await waitFor(async () => bridge.state.candidates.length > cm4Before, { label: 'CM4 candidato' });
+    assert.equal(bridge.state.candidates.at(-1).change, 'CHANGED', 'Desincronización en submit DEBE reportar CHANGED');
+    await cm4.page.close();
+    console.log(`[${name}] CM4 OK: desincronización en cm.save() detectada como CHANGED`);
+
+    // CM5: archivo previo, cambio de radio, retirada de radio y cambio de idioma.
+    const cm5File = await context.newPage();
+    await cm5File.goto(`${judge.origin}/problem/send.php?id=707`, { waitUntil: 'load' });
+    await waitFor(async () => (await findTabEntryByProblem(serviceWorker, '707'))?.pageState === 'FORM_READY', { label: '707 ready' });
+    await cm5File.locator('#fileSent').setInputFiles({ name: 'a.cpp', mimeType: 'text/plain', buffer: Buffer.from('x') });
+    bridge.state.intents.set('cm5-file', { id: 'cm5-file', problemId: '707', language: 'CPP', version: 1, sourceCode: 'int main(){}' });
+    bridge.state.pendingIntent = { id: 'cm5-file', problemId: 707, language: 'CPP', state: 'PREPARED', version: 1 };
+    const entry707 = await findTabEntryByProblem(serviceWorker, '707');
+    const pop707 = await attachPopupDriver(context, cm5File, serviceWorker, extensionId);
+    await pop707.evaluate(async () => chrome.runtime.sendMessage({ type: 'FETCH_PENDING' }));
+    const res707 = await pop707.evaluate(async ({ id, tabId }) => chrome.runtime.sendMessage({
+      type: 'DELIVER_INTENT', intentId: id, tabId, acknowledgeDisclosure: true,
+    }), { id: 'cm5-file', tabId: entry707.tabId });
+    await pop707.close();
+    assert.equal(res707.ok, false);
+    assert.equal(res707.error, 'FILE_INPUT_OCCUPIED');
+    assert.equal(await cm5File.locator('#sentCodeFile').isChecked(), true);
+    await cm5File.close();
+
+    const cm5Radio = await openAndDeliver(708, 'JAVA', 'class A {}', 'cm5-radio');
+    assert.equal(cm5Radio.res.ok, true);
+    await cm5Radio.page.locator('#sentCodeFile').check();
+    const cm5RadioBefore = bridge.state.candidates.length;
+    await cm5Radio.page.getByRole('button', { name: 'Enviar' }).click();
+    await waitFor(async () => bridge.state.candidates.length > cm5RadioBefore, { label: 'CM5 radio candidato' });
+    assert.equal(judge.submissions.at(-1).sentCode, 'sentCodeFile');
+    assert.equal(bridge.state.candidates.at(-1).change, 'CHANGED');
+    await cm5Radio.page.close();
+
+    const cm5DetachRadio = await openAndDeliver(709, 'JAVA', 'class B {}', 'cm5-detach-radio');
+    assert.equal(cm5DetachRadio.res.ok, true);
+    await cm5DetachRadio.page.evaluate(() => document.getElementById('inlineSentCode').remove());
+    const cm5DetachBefore = bridge.state.candidates.length;
+    await cm5DetachRadio.page.getByRole('button', { name: 'Enviar' }).click();
+    await waitFor(async () => bridge.state.candidates.length > cm5DetachBefore, { label: 'CM5 detach radio candidato' });
+    assert.equal(bridge.state.candidates.at(-1).change, 'CHANGED');
+    await cm5DetachRadio.page.close();
+
+    const cm5Lang = await openAndDeliver(710, 'JAVA', 'class C {}', 'cm5-lang');
+    assert.equal(cm5Lang.res.ok, true);
+    await cm5Lang.page.locator('#language').selectOption('CPP');
+    const cm5LangBefore = bridge.state.candidates.length;
+    await cm5Lang.page.getByRole('button', { name: 'Enviar' }).click();
+    await waitFor(async () => bridge.state.candidates.length > cm5LangBefore, { label: 'CM5 lang candidato' });
+    assert.equal(bridge.state.candidates.at(-1).change, 'CHANGED');
+    await cm5Lang.page.close();
+    console.log(`[${name}] CM5 OK: archivo previo, cambio/retirada de radio y cambio de idioma`);
+
+    // CM6: formularios ambiguos y endurecimiento P3-1/P3-2 -> UNKNOWN_FORM.
+    for (const id of [711, 712, 713, 714, 715, 716, 717, 718]) {
+      const p = await context.newPage();
+      await p.goto(`${judge.origin}/problem/send.php?id=${id}`, { waitUntil: 'load' });
+      await waitFor(async () => (await findTabEntryByProblem(serviceWorker, String(id)))?.pageState === 'UNKNOWN_FORM', {
+        label: `CM6 ${id} UNKNOWN_FORM`,
+      });
+      await p.close();
+    }
+    console.log(`[${name}] CM6 OK: 8 casos ambiguos/P3 (711–718) rechazados como UNKNOWN_FORM`);
+
+    // CM7a: invalidación durante los 150 ms de autorrelleno -> FILL_ABORTED y 0 /observed.
+    for (const [id, intentId] of [[719, 'cm7-uncheck'], [720, 'cm7-detach']]) {
+      const before = bridge.state.candidates.length;
+      const r = await openAndDeliver(id, 'JAVA', 'class D {}', intentId);
+      assert.equal(r.res.ok, false, `CM7 ${id} debe abortarse`);
+      assert.equal(r.res.error, 'FILL_ABORTED', `CM7 ${id} debe devolver FILL_ABORTED`);
+      const afterEntry = await findTabEntryByProblem(serviceWorker, String(id));
+      assert.equal(afterEntry?.state, 'CLAIM_LOST');
+      if (id === 719) {
+        await r.page.getByRole('button', { name: 'Enviar' }).click();
+        await r.page.waitForURL(`**/submission.php?id=9007199254742${id}`);
+        await r.page.waitForTimeout(300);
+      }
+      assert.equal(bridge.state.candidates.length, before, `CM7 ${id} no debe emitir /observed`);
+      await r.page.close();
+    }
+
+    // CM7b: submit cancelado con preventDefault() no envía ni guarda algora:s8:*.
+    const cm7Cancel = await openAndDeliver(721, 'JAVA', 'class E {}', 'cm7-cancel');
+    assert.equal(cm7Cancel.res.ok, true);
+    const beforeCancelSub = judge.submissions.length;
+    const beforeCancelCand = bridge.state.candidates.length;
+    await cm7Cancel.page.evaluate(() => {
+      document.getElementById('real-send-form').addEventListener('submit', (e) => {
+        e.preventDefault();
+        document.body.dataset.cancelled = 'yes';
+      }, { once: true });
+    });
+    await cm7Cancel.page.getByRole('button', { name: 'Enviar' }).click();
+    assert.equal(await cm7Cancel.page.evaluate(() => document.body.dataset.cancelled), 'yes');
+    assert.equal(judge.submissions.length, beforeCancelSub);
+    assert.equal(bridge.state.candidates.length, beforeCancelCand);
+    assert.equal(await cm7Cancel.page.evaluate(() => Object.keys(sessionStorage).some((k) => k.startsWith('algora:s8:'))), false);
+    await cm7Cancel.page.close();
+
+    // CM7c: S8 real (parada del SW vía CDP) con CodeMirror 3.18.1 auténtico.
+    const code722 = 'class S8Cm3 {\n    public static void main(String[] args) {}\n}';
+    const cm7S8 = await openAndDeliver(722, 'JAVA', code722, 'cm7-s8');
+    assert.equal(cm7S8.res.ok, true);
+    const cdpS8 = await context.newCDPSession(cm7S8.page);
+    await cdpS8.send('ServiceWorker.enable');
+    const statuses = [];
+    const onSw = (ev) => {
+      for (const v of ev.versions || []) {
+        if (v.scriptURL && v.scriptURL.includes(extensionId)) statuses.push(v.runningStatus);
+      }
+    };
+    cdpS8.on('ServiceWorker.workerVersionUpdated', onSw);
+    const { targetInfos } = await cdpS8.send('Target.getTargets');
+    const swTarget = targetInfos.find((t) => t.type === 'service_worker' && t.url.includes(extensionId));
+    assert.ok(swTarget);
+    await cdpS8.send('Target.closeTarget', { targetId: swTarget.targetId });
+    await waitFor(async () => statuses.includes('stopped'), { label: 'CM7 S8 SW detenido' });
+    const beforeS8Sub = judge.submissions.length;
+    const beforeS8Cand = bridge.state.candidates.length;
+    await cm7S8.page.getByRole('button', { name: 'Enviar' }).click();
+    await cm7S8.page.waitForURL('**/submission.php?id=9007199254742722');
+    await waitFor(async () => bridge.state.candidates.length > beforeS8Cand, { label: 'CM7 S8 candidato' });
+    assert.equal(judge.submissions.length, beforeS8Sub + 1);
+    assert.equal(judge.submissions.at(-1).code.replace(/\r\n/g, '\n'), code722);
+    assert.equal(bridge.state.candidates.at(-1).change, 'UNCHANGED');
+    assert.equal(bridge.state.candidates.at(-1).intentId, 'cm7-s8');
+    cdpS8.off('ServiceWorker.workerVersionUpdated', onSw);
+    await cdpS8.detach().catch(() => {});
+    await cm7S8.page.close();
+    console.log(`[${name}] CM7 OK: invalidación en vuelo (FILL_ABORTED), cancelación y S8 real con CM 3.18.1`);
+  } finally {
+    await context?.close().catch(() => {});
+    await bridge.close();
+    await judge.close();
+    fs.rmSync(extDir, { recursive: true, force: true });
+    fs.rmSync(userDataDir, { recursive: true, force: true });
+  }
+}
+
+async function main() {
+  const chromiumOnly = process.argv.includes('--chromium-only');
+  const requireBrave = process.env.ALGORA_REQUIRE_BRAVE === '1';
+  const braveCandidates = [
+    process.env.ALGORA_BRAVE_PATH,
+    '/usr/bin/brave-browser',
+    '/usr/bin/brave',
+  ].filter(Boolean);
+  const bravePath = braveCandidates.find((p) => fs.existsSync(p));
+  const executed = [];
+
+  await runSuiteForBrowser({ name: 'Playwright Chromium', executablePath: undefined });
+  executed.push('Playwright Chromium');
+
+  if (!chromiumOnly) {
+    if (bravePath) {
+      await runSuiteForBrowser({ name: 'Brave Browser', executablePath: bravePath });
+      executed.push(`Brave Browser (${bravePath})`);
+    } else if (requireBrave) {
+      throw new Error('ALGORA_REQUIRE_BRAVE=1 y no se encontró Brave Browser.');
+    }
+  }
+
+  console.log(`[CM3 SUMMARY] executed=${executed.join(', ')}`);
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

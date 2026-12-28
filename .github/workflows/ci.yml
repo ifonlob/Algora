@@ -71,6 +71,7 @@ jobs:
         run: |
           node --test extension/tests/manifest-security.test.mjs extension/tests/protocol.test.mjs extension/tests/popup-ux.test.mjs extension/tests/pairing-lock.test.mjs
           node extension/tests/popup-ui.spec.mjs
+          node extension/tests/codemirror3-contract.spec.mjs
           node extension/tests/bridge-mv3.spec.mjs
       - name: Verificar empaquetado determinista de la extensión (nativo y portátil)
         run: |

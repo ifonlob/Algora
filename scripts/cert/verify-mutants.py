@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Ejecuta la suite permanente de mutantes (M1-M20) sobre una copia limpia de git archive HEAD.
+"""Ejecuta la suite permanente de mutantes (M1-M26) sobre una copia limpia de git archive HEAD.
 
 No modifica el árbol de trabajo ni el repositorio. Comprueba primero que la línea base
 pasa sin fallos y después que cada mutante es detectado por su prueba objetivo.
@@ -149,6 +149,69 @@ EXTENSION_MUTANTS = [
     ),
 ]
 
+CODEMIRROR_MUTANTS = [
+    (
+        "M21-cm3-wrong-field-selection",
+        "extension/src/content_send.js",
+        "(code|codigo|source|fuente|solution|solucion|program|programa|immediatecode)",
+        "(code|codigo|source|fuente|solution|solucion|program|programa)",
+        ["node", "extension/tests/codemirror3-contract.spec.mjs", "--chromium-only"],
+    ),
+    (
+        "M22-cm3-content-loss-faked-last-char",
+        "extension/src/content_send.js",
+        "const injected = fakedLastChar ? `${sourceCode}$` : sourceCode;",
+        "const injected = sourceCode;",
+        ["node", "extension/tests/codemirror3-contract.spec.mjs", "--chromium-only"],
+    ),
+    (
+        "M23-cm3-editor-backing-desync",
+        "extension/src/content_send.js",
+        """        const snapshot = filledSnapshot;
+        // El navegador construye el formulario tras submit (y CodeMirror 3 vuelca el código en
+        // bubble submit antes de formdata). No leer ni cambiar event.formData.
+        const observe = (dataEvent) => {
+          if (event.defaultPrevented || !dataEvent.isTrusted || event.eventPhase !== Event.NONE ||
+              snapshot !== filledSnapshot) return;
+          const report = computeChangeReport(form, snapshot);""",
+        """        const snapshot = filledSnapshot;
+        const report = computeChangeReport(form, snapshot);
+        // El navegador construye el formulario tras submit (y CodeMirror 3 vuelca el código en
+        // bubble submit antes de formdata). No leer ni cambiar event.formData.
+        const observe = (dataEvent) => {
+          if (event.defaultPrevented || !dataEvent.isTrusted || event.eventPhase !== Event.NONE ||
+              snapshot !== filledSnapshot) return;""",
+        ["node", "extension/tests/codemirror3-contract.spec.mjs", "--chromium-only"],
+    ),
+    (
+        "M24-cm3-submit-mode-switch",
+        "extension/src/content_send.js",
+        "(inlineRadio && (!document.contains(inlineRadio) || inlineRadio.form !== form || !inlineRadio.checked))",
+        "false",
+        ["node", "extension/tests/codemirror3-contract.spec.mjs", "--chromium-only"],
+    ),
+    (
+        "M25-cm3-ambiguous-form",
+        "extension/src/content_send.js",
+        "if (outsideTextareas.some((t) => !COMMENT_FIELD_RE.test(fieldTokens(t)))) continue;",
+        "if (false) continue;",
+        ["node", "extension/tests/codemirror3-contract.spec.mjs", "--chromium-only"],
+    ),
+    (
+        "M26-cm3-invalidation-during-fill",
+        "extension/src/content_send.js",
+        """    // Revalidar tras fastPoll de CodeMirror 3 antes de aceptar la entrega.
+    if (!validateStillValid()) {
+      return { ok: false, reason: 'FILL_ABORTED' };
+    }""",
+        """    // Revalidar tras fastPoll de CodeMirror 3 antes de aceptar la entrega.
+    if (false) {
+      return { ok: false, reason: 'FILL_ABORTED' };
+    }""",
+        ["node", "extension/tests/codemirror3-contract.spec.mjs", "--chromium-only"],
+    ),
+]
+
 G2_MUTANTS = [
     (
         "M12-g2-expired-g1",
@@ -236,7 +299,15 @@ def main() -> int:
         subprocess.check_output(["git", "rev-parse", "--show-toplevel"], text=True).strip()
     )
     sha = subprocess.check_output(["git", "rev-parse", args.ref], cwd=repo_root, text=True).strip()
-    env = {k: os.environ[k] for k in ("PATH", "HOME", "DOCKER_HOST", "TESTCONTAINERS_RYUK_DISABLED") if k in os.environ}
+    env = {
+        k: os.environ[k]
+        for k in ("PATH", "HOME", "DOCKER_HOST", "TESTCONTAINERS_RYUK_DISABLED", "ALGORA_PLAYWRIGHT_PATH")
+        if k in os.environ
+    }
+    if "ALGORA_PLAYWRIGHT_PATH" not in env:
+        default_pw = repo_root / "frontend" / "node_modules" / "playwright"
+        if default_pw.exists():
+            env["ALGORA_PLAYWRIGHT_PATH"] = str(default_pw)
 
     print(f"Extrayendo {args.ref} ({sha}) en directorio temporal...")
     with tempfile.TemporaryDirectory(prefix="algora-mutants-") as tmp:
@@ -274,10 +345,22 @@ def main() -> int:
             print(g2_base.stdout[-2000:], file=sys.stderr)
             print("ERROR: la línea base de scripts/g2.py falló.", file=sys.stderr)
             return 1
-        print("BASELINE PASS: JudgeAuditRegressionTest, JudgeBridgeSecurityTest, JudgeBridgeApiTest, pairing-lock.test.mjs y test_g2.py")
+        cm3_base = subprocess.run(
+            ["node", "extension/tests/codemirror3-contract.spec.mjs", "--chromium-only"],
+            cwd=root,
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
+        if cm3_base.returncode != 0:
+            print(cm3_base.stdout[-2000:], file=sys.stderr)
+            print("ERROR: la línea base de CodeMirror 3.18.1 falló.", file=sys.stderr)
+            return 1
+        print("BASELINE PASS: JudgeAuditRegressionTest, JudgeBridgeSecurityTest, JudgeBridgeApiTest, pairing-lock.test.mjs, test_g2.py y codemirror3-contract.spec.mjs")
 
         detected = 0
-        total = len(BACKEND_MUTANTS) + len(EXTENSION_MUTANTS) + len(G2_MUTANTS)
+        total = len(BACKEND_MUTANTS) + len(EXTENSION_MUTANTS) + len(CODEMIRROR_MUTANTS) + len(G2_MUTANTS)
 
         for name, rel_path, old, new, target in BACKEND_MUTANTS:
             path = root / rel_path
@@ -296,7 +379,7 @@ def main() -> int:
             finally:
                 path.write_text(original, encoding="utf-8")
 
-        for name, rel_path, old, new, cmd in EXTENSION_MUTANTS + G2_MUTANTS:
+        for name, rel_path, old, new, cmd in EXTENSION_MUTANTS + CODEMIRROR_MUTANTS + G2_MUTANTS:
             path = root / rel_path
             original = path.read_text(encoding="utf-8")
             count = original.count(old)

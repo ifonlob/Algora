@@ -39,7 +39,8 @@ Para la estabilización y certificación de **Algora v1.2.0**, consulta también
 [certificacion-v1.2.0.md](certificacion-v1.2.0.md),
 [procedimientos-actualizacion-v1.2.0.md](procedimientos-actualizacion-v1.2.0.md),
 [protocolo-g2-interactivo-v1.2.0.md](protocolo-g2-interactivo-v1.2.0.md) y
-[titularidad-y-autorizacion-g1.md](titularidad-y-autorizacion-g1.md), además del
+[titularidad-y-autorizacion-g1.md](titularidad-y-autorizacion-g1.md) y
+[dossier-auditoria-2-v1.2.0.md](dossier-auditoria-2-v1.2.0.md), además del
 arnés de mutantes `python3 scripts/cert/verify-mutants.py`.
 
 ## Integración aislada con PostgreSQL y Chromium

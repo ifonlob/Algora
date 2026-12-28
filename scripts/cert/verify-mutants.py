@@ -61,8 +61,8 @@ BACKEND_MUTANTS = [
     (
         "M7-ownership-phase2",
         "backend/src/main/java/es/retolab/JudgeSubmissions.java",
-        "return expected.equals(second) ? Optional.of(expected.language()) : Optional.empty();",
-        "return Optional.of(expected.language());",
+        "        if (!expected.equals(first)) {\n            return Optional.empty();\n        }\n        return db.transaction(() -> {",
+        "        if (!expected.equals(first)) {\n            return Optional.empty();\n        }\n        if (true) {\n            return Optional.of(expected.language());\n        }\n        return db.transaction(() -> {",
         "JudgeAuditRegressionTest#accountReplacementDuringProofReadNeverAuthorizes",
     ),
 ]

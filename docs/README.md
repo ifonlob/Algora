@@ -55,6 +55,7 @@ Esta memoria documenta la versión publicada **v1.0.0** de Algora y, cuando se i
 | Actualización y rollback v1.2.0 | [`docs/procedimientos-actualizacion-v1.2.0.md`](procedimientos-actualizacion-v1.2.0.md) | Backup v5/v6, migración V18/V19→V23 y rollback |
 | Protocolo G2 interactivo | [`docs/protocolo-g2-interactivo-v1.2.0.md`](protocolo-g2-interactivo-v1.2.0.md) | Ensayo humano Java/C/C++ y verificación BKT/Elo/FSRS |
 | Titularidad y autorización G1 | [`docs/titularidad-y-autorizacion-g1.md`](titularidad-y-autorizacion-g1.md) | Análisis `JudgeOwnership` y adenda G1 |
+| Dossier 2.ª auditoría v1.2.0 | [`docs/dossier-auditoria-2-v1.2.0.md`](dossier-auditoria-2-v1.2.0.md) | Matriz de cierre P0–P3, pila PR `#156`–`#162`, evidencias y plataformas |
 | Contraste Judge Bridge vs Sync v2.0 | [`docs/contraste-tecnico-juez-bridge-sync.md`](contraste-tecnico-juez-bridge-sync.md) | Contraste clean-room, matriz de compatibilidad y casos TDD S1–S10 |
 | Motor de aprendizaje | [`docs/learning-engine.md`](learning-engine.md) | Diseño del motor de aprendizaje adaptativo |
 | Flujo de contribución | [`docs/development-workflow.md`](development-workflow.md) | Ramas, PR, CI y desarrollo |

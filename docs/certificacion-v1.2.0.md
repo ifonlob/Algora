@@ -128,7 +128,7 @@ Script interactivo: [`scripts/cert/g2-interactive.py`](../scripts/cert/g2-intera
 1. **G1 pendiente:** falta permiso auténtico del operador de ¡Acepta el reto! (procedencia, alcances, cuotas, vigencia y revocación).
 2. **Fuente de titularidad pendiente:** `JudgeOwnership` no tiene proveedor de producción en `23dc7fd`; requiere acuerdo con el operador o decisión formal Vía A / Vía B.
 3. **G2 real y G3 independiente pendientes:** solo ejecutables tras cerrar los puntos 1 y 2.
-4. **Actualización del arnés de distribución (resuelta en PR `#161`, trazada desde `#154` y `#155`):**
+4. **Actualización del arnés de distribución (resuelta en PR `#161`, trazada desde `#154` y `#155`, y verificada en `release.yml` [run 52278593308](https://github.com/ifonlob/Algora/actions/runs/52278593308) con `frozen=true`, **6/6 `success`**):**
    - `scripts/ci/candidate.py`: deriva dinámicamente la versión Flyway candidata (`V23`) y parametriza `failed_upgrade`.
    - `scripts/tests/portable_rollback.py` y `.github/workflows/release.yml`: incorporan `1.0.0` (V18), `1.1.0` (V18) y `1.1.1` (V19) en la matriz `rollback` con versiones parametrizadas.
    - `.github/workflows/release.yml` y `scripts/prepare-release.sh`: incorporan los dos ZIP deterministas de la extensión MV3 (`native` `:8741` y `portable` `:18741`) y `docs/guia-extension-juez-bridge.md`.

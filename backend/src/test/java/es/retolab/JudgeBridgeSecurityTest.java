@@ -154,6 +154,7 @@ class JudgeBridgeSecurityTest {
     @Test
     void failClosedWhenEnabledWithoutG1AuthFile() {
         var noFile = new JudgeBridgeSecurity(db, true, Set.of(EXT_A), clock, PORT);
+        assertThat(noFile.isStaticallyConfigured()).isFalse();
         assertThat(noFile.isEnabled()).isFalse();
         assertThat(noFile.contribute().assist()).isFalse();
         assertThat(noFile.contribute().lookup()).isFalse();
@@ -164,6 +165,7 @@ class JudgeBridgeSecurityTest {
                 .hasFieldOrPropertyWithValue("code", "puente_desactivado");
 
         var emptyProp = new JudgeBridgeSecurity(db, true, EXT_A, PORT, "");
+        assertThat(emptyProp.isStaticallyConfigured()).isFalse();
         assertThat(emptyProp.isEnabled()).isFalse();
         assertThatThrownBy(() -> emptyProp.startPairing(generation(), EXT_A))
                 .isInstanceOf(Api.class)
@@ -171,6 +173,7 @@ class JudgeBridgeSecurityTest {
                 .hasFieldOrPropertyWithValue("code", "puente_desactivado");
 
         var blankProp = new JudgeBridgeSecurity(db, true, EXT_A, PORT, "   ");
+        assertThat(blankProp.isStaticallyConfigured()).isFalse();
         assertThat(blankProp.isEnabled()).isFalse();
         assertThatThrownBy(() -> blankProp.startPairing(generation(), EXT_A))
                 .isInstanceOf(Api.class)

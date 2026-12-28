@@ -89,8 +89,8 @@ BACKEND_MUTANTS = [
     (
         "M19-bridge-g1-file-required",
         "backend/src/main/java/es/retolab/JudgeBridgeSecurity.java",
-        "        if (g1AuthFile == null) {\n            return false;\n        }",
-        "        if (g1AuthFile == null) {\n            return true;\n        }",
+        "return enabledFlag && !allowedExtensionIds.isEmpty() && g1AuthFile != null;",
+        "return enabledFlag && !allowedExtensionIds.isEmpty();",
         "JudgeBridgeSecurityTest#failClosedWhenEnabledWithoutG1AuthFile",
     ),
     (

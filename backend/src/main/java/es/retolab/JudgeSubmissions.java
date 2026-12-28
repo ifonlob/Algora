@@ -73,6 +73,13 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
 
     record ReconcileRequest(@NotNull @Min(1) Long version, @NotBlank @Size(max = 16) String remoteId) {}
 
+    record SubmitReceiptRequest(@NotNull @Min(1) Long version, @NotBlank @Size(max = 4096) String receipt) {
+        @Override
+        public String toString() {
+            return "SubmitReceiptRequest[version=" + version + ", receipt=<REDACTED>]";
+        }
+    }
+
     record ConfirmRequest(@NotNull @Min(1) Long version, @NotNull UUID clientOperationId,
                           @NotNull Boolean attested, @Size(max = 16) String remoteId,
                           @NotNull Practice.Verdict verdict, @NotNull @PastOrPresent LocalDate date,
@@ -109,6 +116,7 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
     private final boolean serverLookupEnabled;
     private final JudgeOwnership ownership;
     private final JudgeBridgeSessionGuard bridgeSessionGuard;
+    private final JudgeReceiptOwnershipStore receiptStore;
 
     JudgeSubmissions(Db db, Practice practice, Learning learning) {
         this(db, practice, learning, List.of(), false, null, null);
@@ -131,6 +139,13 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
     JudgeSubmissions(Db db, Practice practice, Learning learning, List<WorkspaceResetHook> resetHooks,
                      boolean serverLookupEnabled, JudgeOwnership ownership,
                      JudgeBridgeSessionGuard bridgeSessionGuard) {
+        this(db, practice, learning, resetHooks, serverLookupEnabled, ownership, bridgeSessionGuard, null);
+    }
+
+    JudgeSubmissions(Db db, Practice practice, Learning learning, List<WorkspaceResetHook> resetHooks,
+                     boolean serverLookupEnabled, JudgeOwnership ownership,
+                     JudgeBridgeSessionGuard bridgeSessionGuard,
+                     JudgeReceiptOwnershipStore receiptStore) {
         this.db = db;
         this.practice = practice;
         this.learning = learning;
@@ -138,16 +153,19 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
         this.serverLookupEnabled = serverLookupEnabled;
         this.ownership = ownership;
         this.bridgeSessionGuard = bridgeSessionGuard;
+        this.receiptStore = receiptStore;
     }
 
     @Autowired
     JudgeSubmissions(Db db, Practice practice, Learning learning, ObjectProvider<WorkspaceResetHook> resetHooks,
                      @Value("${retolab.judge.lookup-enabled:false}") boolean serverLookupEnabled,
                      ObjectProvider<JudgeOwnership> ownership,
+                     ObjectProvider<JudgeReceiptOwnershipStore> receiptStore,
                      JudgeBridgeSessionGuard bridgeSessionGuard) {
         this(db, practice, learning, resetHooks == null ? List.of() : resetHooks.orderedStream().toList(),
                 serverLookupEnabled, ownership.getIfAvailable(),
-                Objects.requireNonNull(bridgeSessionGuard, "bridgeSessionGuard"));
+                Objects.requireNonNull(bridgeSessionGuard, "bridgeSessionGuard"),
+                receiptStore == null ? null : receiptStore.getIfAvailable());
     }
 
     Profile profile() {
@@ -425,6 +443,87 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
         });
     }
 
+    Intent submitOwnershipReceipt(UUID intentId, UUID generation, SubmitReceiptRequest request) {
+        if (receiptStore == null || !receiptStore.isActive()) {
+            throw new Api(403, "recibos_desactivados",
+                    "La verificación de recibos firmados está desactivada hasta acuerdo del operador (G1).");
+        }
+        if (request == null || request.version() == null || request.version() < 1
+                || request.receipt() == null || request.receipt().isBlank()) {
+            throw Api.invalid("Indica la versión actual del intento y el recibo firmado.");
+        }
+        return db.write(generation, () -> {
+            lockAdmissionParents();
+            StoredIntent locked = lockIntent(intentId);
+            Intent intent = locked.intent();
+            requireSameGeneration(intent);
+            if (intent.version() != request.version()) {
+                throw Api.conflict("El intento cambió en otra pestaña o proceso. Recarga antes de acreditar titularidad.");
+            }
+            if (!Set.of("CANDIDATE", "RECONCILE").contains(intent.state())) {
+                throw Api.conflict("El intento no admite recibo de titularidad en estado " + intent.state() + ".");
+            }
+            if (intent.observedRemoteId() == null) {
+                throw new Api(409, "envio_sin_id",
+                        "El intento todavía no tiene un identificador remoto observado.");
+            }
+            Profile currentProfile = profile();
+            Instant now = db.snapshotTime().toInstant();
+            if (currentProfile == null || !currentProfile.lookupEnabled()) {
+                throw new Api(403, "consulta_desactivada",
+                        "Activa la consulta automática en el perfil antes de acreditar el recibo.");
+            }
+            if (!hasOwnershipSource()) {
+                throw new Api(403, "consulta_desactivada",
+                        "La consulta automática está desactivada en el servidor (G1).");
+            }
+            if (scopeStateReadOnly(now).stopped()) {
+                throw new Api(409, "ambito_detenido",
+                        "Las consultas automáticas están detenidas por HTTP 403/429. El recibo no se ha consumido.");
+            }
+            if (intent.pollCount() >= MAX_POLLS
+                    || (intent.pollExpiresAt() != null && !now.isBefore(intent.pollExpiresAt().toInstant()))) {
+                throw new Api(409, "quota_exhausted",
+                        "Se agotó el presupuesto o la ventana de consulta de este envío. El recibo no se ha consumido.");
+            }
+            JudgeReceiptOwnershipStore.StoredProof stored =
+                    receiptStore.registerVerifiedReceipt(intent, currentProfile, request.receipt().trim());
+            if (TransactionSynchronizationManager.isSynchronizationActive()) {
+                TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                    @Override
+                    public void afterCompletion(int status) {
+                        if (status != STATUS_COMMITTED) {
+                            receiptStore.revokeIntent(intentId, stored);
+                        }
+                    }
+                });
+            }
+
+            Instant cappedExpiry = stored.expiresAt();
+            Instant defaultWindow = now.plus(Duration.ofMinutes(5));
+            if (defaultWindow.isBefore(cappedExpiry)) {
+                cappedExpiry = defaultWindow;
+            }
+            if (intent.pollExpiresAt() != null && intent.pollExpiresAt().toInstant().isBefore(cappedExpiry)) {
+                cappedExpiry = intent.pollExpiresAt().toInstant();
+            }
+            OffsetDateTime effectiveExpiry = OffsetDateTime.ofInstant(cappedExpiry, ZoneOffset.UTC);
+            return db.one("""
+                    UPDATE judge_intent
+                    SET state = 'POLLING',
+                        next_poll_at = statement_timestamp(),
+                        poll_started_at = COALESCE(poll_started_at, statement_timestamp()),
+                        poll_expires_at = ?,
+                        remote_error_code = NULL,
+                        remote_error_message = NULL,
+                        version = version + 1,
+                        updated_at = statement_timestamp()
+                    WHERE id = ? AND version = ?
+                    RETURNING *
+                    """, this::intentRow, effectiveExpiry, intentId, request.version());
+        });
+    }
+
     Intent cancel(UUID intentId, UUID generation) {
         return db.write(generation, () -> {
             Intent intent = lockIntent(intentId).intent();
@@ -432,7 +531,7 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
             if (TERMINAL_STATES.contains(intent.state())) {
                 throw Api.conflict("El intento ya está en estado terminal (" + intent.state() + ").");
             }
-            return db.one("""
+            Intent canceled = db.one("""
                     UPDATE judge_intent
                     SET state = 'CANCELED', version = version + 1,
                         lease_owner = NULL, lease_until = NULL, next_poll_at = NULL,
@@ -440,6 +539,10 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
                     WHERE id = ?
                     RETURNING *
                     """, this::intentRow, intentId);
+            if (receiptStore != null) {
+                receiptStore.revokeIntent(intentId);
+            }
+            return canceled;
         });
     }
 
@@ -454,7 +557,13 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
 
     @Override
     public boolean hasOwnershipSource() {
-        return serverLookupEnabled && ownership != null;
+        if (!serverLookupEnabled || ownership == null) {
+            return false;
+        }
+        if (ownership instanceof JudgeReceiptOwnershipStore store) {
+            return store.isActive();
+        }
+        return true;
     }
 
     private Optional<Language> verifyOwnershipLocked(Intent intent, String remoteId,

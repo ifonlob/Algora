@@ -837,7 +837,7 @@ class JudgeBridgeSessionIsolationTest {
         assertThat(params[params.length - 1]).isNotEqualTo(ObjectProvider.class);
 
         autowired.setAccessible(true);
-        assertThatThrownBy(() -> autowired.newInstance(db, practice, learning, null, false, null, null))
+        assertThatThrownBy(() -> autowired.newInstance(db, practice, learning, null, false, null, null, null))
                 .hasCauseInstanceOf(NullPointerException.class);
 
         UUID randomIntent = UUID.randomUUID();

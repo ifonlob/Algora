@@ -70,6 +70,13 @@ class JudgeApi {
         return submissions.reconcile(id, workspace, request);
     }
 
+    @PostMapping("/judge-submissions/{id}/ownership-receipt")
+    JudgeSubmissions.Intent submitOwnershipReceipt(@PathVariable UUID id,
+                                                   @RequestHeader(Api.WORKSPACE) UUID workspace,
+                                                   @Valid @RequestBody JudgeSubmissions.SubmitReceiptRequest request) {
+        return submissions.submitOwnershipReceipt(id, workspace, request);
+    }
+
     @PostMapping("/judge-submissions/{id}/confirm")
     JudgeSubmissions.ConfirmResult confirm(@PathVariable UUID id,
                                            @RequestHeader(Api.WORKSPACE) UUID workspace,

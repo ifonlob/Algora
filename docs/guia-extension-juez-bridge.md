@@ -138,3 +138,4 @@ Al enviar un formulario HTML `<textarea>` con `application/x-www-form-urlencoded
 
 - Para el contraste técnico *clean-room* frente a *AceptaElReto Sync v2.0*, la matriz de compatibilidad y los casos S1–S10, consulta [`contraste-tecnico-juez-bridge-sync.md`](contraste-tecnico-juez-bridge-sync.md).
 - Antes del ensayo acredita G1 y sigue el [protocolo G2](juez-oficial-autorizacion-y-operacion.md). La activación general requiere además G2 y G3 acreditadas.
+- La propuesta técnica offline de recibos criptográficos Ed25519 para habilitar la lectura automática G2-B (`lookup=false` y `receipt=false` por defecto) está documentada en [contrato-recibos-g2b-judge-ownership.md](contrato-recibos-g2b-judge-ownership.md).

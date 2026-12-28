@@ -9,7 +9,13 @@ import java.util.UUID;
  */
 interface JudgeOwnership {
     record Proof(UUID intentId, UUID generation, String judge, long profileEpoch, String accountId,
-                 String remoteId, int problemId, Language language) {}
+                 String remoteId, int problemId, Language language) {
+        @Override
+        public String toString() {
+            return "Proof[intentId=" + intentId + ", judge=" + judge + ", problemId=" + problemId
+                    + ", language=" + language + ", accountId=<REDACTED>, remoteId=<REDACTED>]";
+        }
+    }
 
     Proof find(UUID intentId);
 }

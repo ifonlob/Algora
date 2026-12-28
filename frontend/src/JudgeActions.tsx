@@ -135,9 +135,10 @@ function removeIfMatches(key: string, opId: string) {
   }
 }
 
-export function JudgeActions({ id, generation, language, code, sessionId, review, disabled, judgeStatus, onOfficial }: {
+export function JudgeActions({ id, generation, language, code, sessionId, review, disabled, judgeStatus, onOfficial, onServicesChange }: {
   id: number; generation: string; language: Language; code: string; sessionId: string | null;
   review: boolean; disabled: boolean; judgeStatus?: JudgeStatus; onOfficial: () => void;
+  onServicesChange?: () => void;
 }) {
   const base = `/problems/${id}`;
   const scope = review ? sessionId ?? 'review' : 'practice';
@@ -198,6 +199,8 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
 
   const polledIntentId = last?.intent?.id ?? null;
   const polledIntentState = last?.intent?.state ?? null;
+  const scopeStopNotifiedRef = useRef<string | null>(null);
+  const lastPolledVersionRef = useRef<string | null>(null);
   useEffect(() => {
     if (!polledIntentId || !polledIntentState) return;
     if (polledIntentState !== 'PREPARED' && polledIntentState !== 'CLAIMED' && polledIntentState !== 'POLLING') return;
@@ -207,6 +210,11 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
       void api<JudgeIntent>(`/judge-submissions/${encodeURIComponent(polledIntentId)}`)
         .then(fresh => {
           if (!active) return;
+          const versionKey = `${fresh.id}:${fresh.version}`;
+          if (lastPolledVersionRef.current !== versionKey && fresh.state !== 'PREPARED') {
+            lastPolledVersionRef.current = versionKey;
+            setStatus('');
+          }
           setLast(prev => {
             if (!prev || prev.intent?.id !== fresh.id || prev.intent?.version === fresh.version) return prev;
             const nextSub: Submission = { ...prev, intent: fresh };
@@ -226,11 +234,16 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
             suggestedVerdictRef.current = `${fresh.id}:${fresh.version}`;
             setVerdict(fresh.remoteVerdict);
           }
+          if ((fresh.remoteErrorCode === 'http_403' || fresh.remoteErrorCode === 'http_429')
+              && scopeStopNotifiedRef.current !== `${fresh.id}:${fresh.version}`) {
+            scopeStopNotifiedRef.current = `${fresh.id}:${fresh.version}`;
+            onServicesChange?.();
+          }
         })
         .catch(() => { /* Ignorar errores transitorios de sondeo local. */ });
     }, 2500);
     return () => { active = false; window.clearInterval(timer); };
-  }, [polledIntentId, polledIntentState, last?.intent?.channel]);
+  }, [polledIntentId, polledIntentState, last?.intent?.channel, onServicesChange]);
 
   function persistOperation(submission: Submission): boolean {
     const okOp = writeStored(opPrefix + submission.clientOperationId, submission);
@@ -375,6 +388,7 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
         }
       }
       pendingPrepareRef.current = null;
+      lastPolledVersionRef.current = submission.intent ? `${submission.intent.id}:${submission.intent.version}` : null;
       setLast(submission);
       setLastCode(source);
       if (!persistOperation(submission)) {
@@ -436,6 +450,10 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
         return;
       }
       setRemoteInput(current?.intent?.observedRemoteId ?? '');
+      if (current?.intent?.remoteEvidence === 'WS_CONTRASTED' && current.intent.remoteVerdict) {
+        suggestedVerdictRef.current = `${current.intent.id}:${current.intent.version}`;
+        setVerdict(current.intent.remoteVerdict);
+      }
       setSelected({ submission: current, code: revision?.code ?? code });
       if (!dialog.current?.open) dialog.current?.showModal();
     } catch (issue) {
@@ -650,7 +668,15 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
     && verdict === 'AC';
   const lastTargetUrl = safeSendUrl(last?.sendUrl, defaultUrl);
   const lastFile = languages[last?.intent?.language ?? last?.language ?? language].file;
+  const lastIntent = last?.intent ?? null;
+  const lastRawVerdictLabel = lastIntent ? formatVerdictRaw(lastIntent.remoteVerdictRaw) : null;
+  const lastSubmissionUrl = lastIntent?.observedRemoteId && REMOTE_ID_RE.test(lastIntent.observedRemoteId)
+    ? `${SUBMISSION_URL_PREFIX}${lastIntent.observedRemoteId}`
+    : null;
   const rawVerdictLabel = activeIntent ? formatVerdictRaw(activeIntent.remoteVerdictRaw) : null;
+  const activeSubmissionUrl = activeIntent?.observedRemoteId && REMOTE_ID_RE.test(activeIntent.observedRemoteId)
+    ? `${SUBMISSION_URL_PREFIX}${activeIntent.observedRemoteId}`
+    : null;
   const confirmDisabled = busy || (!!activeIntent && (!attested || intentTerminal));
 
   return <>
@@ -662,12 +688,47 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
     )}
     <button className="button" disabled={busy || disabled || (!last && !code.trim())}
       title="Registrar manualmente la aceptación del juez" onClick={() => void choose(last)}>Confirmar AC</button>
-    {(status || last) && <Notice>
-      {status ? <p>{status}</p> : last && <p>
-        Revisión <span className="mono">{last.revisionId.slice(0, 8)}</span>
-        {last.codeSha256 ? <> · <span className="mono">SHA-256 {last.codeSha256.slice(0, 12)}</span></> : null}
-        {' '}preparada. Completa el envío manualmente en Acepta el Reto. El juez no certifica qué código recibió.
-      </p>}
+    {(status || last) && <Notice error={lastIntent?.state === 'RECONCILE' && !!lastIntent.remoteErrorMessage && !status}>
+      {status ? <p>{status}</p> : last && <>
+        <p>
+          Revisión <span className="mono">{last.revisionId.slice(0, 8)}</span>
+          {last.codeSha256 ? <> · <span className="mono">SHA-256 {last.codeSha256.slice(0, 12)}</span></> : null}
+          {lastIntent && <> · <strong>{INTENT_STATE_LABEL[lastIntent.state]}</strong></>}
+          {lastIntent?.state === 'POLLING' && (
+            <> · {lastIntent.remoteVerdictRaw === 'IQ' ? 'En cola de evaluación (IQ)' : 'Consultando veredicto oficial'} ({lastIntent.pollCount}/8)</>
+          )}
+          {lastIntent?.state === 'CANDIDATE' && lastIntent.observedRemoteId && (
+            <> · Envío #{lastIntent.observedRemoteId} detectado (sin consulta WS)</>
+          )}
+        </p>
+        {lastIntent?.remoteEvidence === 'WS_CONTRASTED' && lastIntent.remoteVerdict && (
+          <div className="actions wrap" role="status" aria-live="polite">
+            <Chip tone={lastIntent.remoteVerdict === 'AC' ? 'ok' : 'blue'}>
+              <SearchCheck size={13} aria-hidden="true"/> {lastRawVerdictLabel ?? lastIntent.remoteVerdict} · Resultado consultado (código sin confirmar)
+            </Chip>
+            {lastIntent.observedRemoteId && <span className="mono">Envío #{lastIntent.observedRemoteId}</span>}
+            {isMetricVerdict(lastIntent.remoteVerdict) && lastIntent.remoteExecutionMs != null && (
+              <span>{lastIntent.remoteExecutionMs} ms</span>
+            )}
+            {isMetricVerdict(lastIntent.remoteVerdict) && lastIntent.remoteMemoryKib != null && (
+              <span>{lastIntent.remoteMemoryKib} KiB</span>
+            )}
+            {lastIntent.remoteVerdict === 'AC' && lastIntent.remoteRanking != null && (
+              <span>Puesto #{lastIntent.remoteRanking}</span>
+            )}
+            {lastIntent.remoteVerdict === 'CE' && lastSubmissionUrl && (
+              <a className="inline-link" href={lastSubmissionUrl} target="_blank" rel="noopener noreferrer">
+                Ver error de compilación en Acepta el Reto <ExternalLink size={13} aria-hidden="true"/></a>
+            )}
+          </div>
+        )}
+        {lastIntent?.state === 'RECONCILE' && lastIntent.remoteErrorMessage && (
+          <p>{lastIntent.remoteErrorMessage}</p>
+        )}
+        {lastIntent?.state !== 'POLLING' && lastIntent?.remoteEvidence !== 'WS_CONTRASTED' && (
+          <p className="muted">El juez no certifica qué código recibió; confirma manualmente cuando revises el veredicto.</p>
+        )}
+      </>}
       <div className="actions wrap">
         {last && <>
           <button className="button compact" type="button" disabled={busy} onClick={() => void handleDownloadSnapshot()}>
@@ -675,8 +736,8 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
           <button className="button compact" type="button" disabled={busy} onClick={() => void handleCopySnapshot()}>
             <Copy size={14} aria-hidden="true"/> Copiar código</button>
         </>}
-        <a className="inline-link" href={lastTargetUrl} target="_blank" rel="noopener noreferrer">
-          Abrir juez <ExternalLink size={14} aria-hidden="true"/></a>
+        <a className="inline-link" href={lastSubmissionUrl ?? lastTargetUrl} target="_blank" rel="noopener noreferrer">
+          {lastSubmissionUrl ? 'Ver envío oficial' : 'Abrir juez'} <ExternalLink size={14} aria-hidden="true"/></a>
       </div>
     </Notice>}
     {error && !dialog.current?.open && <Notice error>{error}</Notice>}
@@ -716,6 +777,19 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
             Comprueba qué código recibiste realmente en Acepta el Reto antes de confirmar esta revisión.
           </Notice>
         )}
+        {activeIntent?.state === 'POLLING' && (
+          <Notice>
+            <SearchCheck size={15} aria-hidden="true"/>{' '}
+            <strong>{activeIntent.remoteVerdictRaw === 'IQ' ? 'En cola de evaluación (IQ)' : 'Consultando veredicto oficial'}</strong>{' '}
+            ({activeIntent.pollCount}/8 consultas). Esta ventana se actualiza automáticamente sin recargar la página.
+          </Notice>
+        )}
+        {activeIntent?.remoteErrorMessage && (
+          <Notice error>
+            <ShieldAlert size={15} aria-hidden="true"/>{' '}
+            <strong>Aviso de consulta al juez:</strong> {activeIntent.remoteErrorMessage}
+          </Notice>
+        )}
         {activeIntent?.observedRemoteId && (
           <div className="actions wrap">
             {activeIntent.remoteEvidence === 'WS_CONTRASTED' ? <>
@@ -734,10 +808,10 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
             </> : <>
               <Chip tone="neutral"><Hash size={13} aria-hidden="true"/> Envío #{activeIntent.observedRemoteId} observado · código sin confirmar</Chip>
             </>}
-            {REMOTE_ID_RE.test(activeIntent.observedRemoteId) && (
-              <a className="inline-link" href={`${SUBMISSION_URL_PREFIX}${activeIntent.observedRemoteId}`}
+            {activeSubmissionUrl && (
+              <a className="inline-link" href={activeSubmissionUrl}
                 target="_blank" rel="noopener noreferrer">
-                Ver envío oficial <ExternalLink size={13} aria-hidden="true"/></a>
+                {activeIntent.remoteVerdict === 'CE' ? 'Ver error de compilación en Acepta el Reto' : 'Ver envío oficial'} <ExternalLink size={13} aria-hidden="true"/></a>
             )}
           </div>
         )}

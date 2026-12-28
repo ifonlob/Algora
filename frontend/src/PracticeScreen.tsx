@@ -317,7 +317,8 @@ function WorkbenchInner({ detail, refresh, importJob, pollImport, id, workspace,
           <JudgeActions key={`${id}:${language}:${reviewSessionId ?? review}`} id={id} generation={workspace.generation}
             language={language} code={draft.code} sessionId={linkedSession} judgeStatus={services?.judge}
             review={review} disabled={dashboard.loading || !!dashboard.error || restoring || applying || (review && !reviewSessionId)}
-            onOfficial={() => { recentOfficial.reload(); dashboard.reload(); }}/>
+            onOfficial={() => { recentOfficial.reload(); dashboard.reload(); }}
+            onServicesChange={reloadServices}/>
         </div>
       </div>
     </header>

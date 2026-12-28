@@ -27,7 +27,7 @@ Para aislar una regresión, por ejemplo, usa `(cd backend && bash mvnw -B -Dtest
 
 | Job de [Algora CI](../.github/workflows/ci.yml) | Qué comprueba |
 |---|---|
-| Backend CI | Compilación y suites Maven, incluidas las pruebas con PostgreSQL de Testcontainers (`JudgeAuditRegressionTest`, `OfficialCloseConcurrencyTest`, entre otras). |
+| Backend CI | Compilación y suites Maven, incluidas las pruebas con PostgreSQL de Testcontainers (`JudgeAuditRegressionTest`, `ImporterSourceLimitTest`, `OfficialCloseConcurrencyTest`, entre otras). |
 | Frontend CI | TypeScript, build Vite y auditoría npm de producción con umbral alto/crítico. |
 | Extensión MV3 | Pruebas unitarias (`manifest-security`, `protocol`, `popup-ux`, `pairing-lock`), `popup-ui.spec.mjs`, `bridge-mv3.spec.mjs` (incluida duplicación nativa y replay S8) y empaquetado determinista `native`/`portable`. |
 | Documentación y seguridad | Destinos relativos versionados y patrones de material privado con `python3 scripts/ci/publication.py` (lee el índice, no el árbol de trabajo; no valida fragmentos). ShellCheck (`scripts/ci/*.sh`, `scripts/cert/*.sh`, etc.) y `GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 bash scripts/tests/task.sh`: Git real desechable y `gh` simulado, sin publicar. |

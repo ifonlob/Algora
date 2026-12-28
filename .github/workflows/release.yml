@@ -70,7 +70,7 @@ jobs:
           package-manager-cache: false
       - name: Compilar y verificar
         env:
-          VERSION: ${{ inputs.version || (github.head_ref == 'release/v1.1.0' && format('1.1.0-rc.{0}', github.run_number)) || (github.event_name == 'pull_request' && format('0.0.0-ci.{0}', github.run_number)) || github.ref_name }}
+          VERSION: ${{ inputs.version || (github.event_name == 'pull_request' && format('0.0.0-ci.{0}', github.run_number)) || github.ref_name }}
         run: |
           python3 scripts/tests/portable.py
           shellcheck --severity=warning scripts/portable/*.sh scripts/portable/Algora.command scripts/package-extension.sh

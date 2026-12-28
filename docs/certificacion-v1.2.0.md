@@ -12,7 +12,7 @@
 
 ## 1. Ejecución reproducible de CI completa sobre el candidato acumulado (sin fusionar PRs)
 
-El script [`scripts/cert/run-candidate-ci.sh`](../scripts/cert/run-candidate-ci.sh) valida la rama remota (y opcionalmente el SHA exacto con `--expected-sha`) y dispara mediante `workflow_dispatch` los flujos oficiales de GitHub Actions **sin fusionar ni alterar ninguna PR**. Por defecto apunta a `chore/v120-docs-cert-and-dossier`; para reproducir las ejecuciones históricas sobre `#153` (`23dc7fd3027b626b41e803b19959740accad7d86`, base de `#154` y `#155`), indica explícitamente `--ref` y `--expected-sha`:
+El script [`scripts/cert/run-candidate-ci.sh`](../scripts/cert/run-candidate-ci.sh) valida la rama remota (y opcionalmente el SHA exacto con `--expected-sha`) y dispara mediante `workflow_dispatch` los flujos oficiales de GitHub Actions **sin fusionar ni alterar ninguna PR**. Por defecto apunta a `docs/v120-audit2-closure-and-dossier`; para reproducir las ejecuciones históricas sobre `#153` (`23dc7fd3027b626b41e803b19959740accad7d86`, base de `#154` y `#155`), indica explícitamente `--ref` y `--expected-sha`:
 
 ```bash
 bash scripts/cert/run-candidate-ci.sh \

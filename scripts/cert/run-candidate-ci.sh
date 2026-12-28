@@ -4,7 +4,7 @@ set -euo pipefail
 # Dispara y observa la CI completa (ci.yml y opcionalmente release.yml)
 # sobre un candidato acumulado sin fusionar PRs ni modificar la rama remota.
 
-DEFAULT_REF="chore/v120-docs-cert-and-dossier"
+DEFAULT_REF="docs/v120-audit2-closure-and-dossier"
 DEFAULT_SHA=""
 
 REF="$DEFAULT_REF"

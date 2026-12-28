@@ -182,10 +182,10 @@ class G1ValidationAdversarialTest(unittest.TestCase):
                 p = write_manifest(Path(tmp), make_g1_manifest(scopes=scopes), f"miss_{missing}.json")
                 with self.assertRaises(g2.G2ConfigError, msg=f"Falta alcance {missing}"):
                     g2.validate_g1_authorization(p, now=NOW_OK)
-            for forbidden in ("ws_lookup", "auto_submit", "ce_scraping", "public_distribution"):
+            for forbidden in ("ws_lookup", "auto_submit", "ce_scraping", "public_distribution", "unknown_extra_scope"):
                 scopes = make_g1_manifest()["scopes"] + [forbidden]
                 p = write_manifest(Path(tmp), make_g1_manifest(scopes=scopes), f"forb_{forbidden}.json")
-                with self.assertRaises(g2.G2ConfigError, msg=f"Alcance prohibido {forbidden}"):
+                with self.assertRaises(g2.G2ConfigError, msg=f"Alcance no permitido {forbidden}"):
                     g2.validate_g1_authorization(p, now=NOW_OK)
 
     def test_lookup_allowed_true_or_manual_submit_false_is_rejected(self):
@@ -212,9 +212,15 @@ class G1ValidationAdversarialTest(unittest.TestCase):
             p1 = write_manifest(Path(tmp), make_g1_manifest(cookie="JSESSIONID=123"), "pii1.json")
             p2 = write_manifest(Path(tmp), make_g1_manifest(recipientName="Nombre Real"), "pii2.json")
             p3 = write_manifest(Path(tmp), make_g1_manifest(notes="/home/user/privado"), "pii3.json")
-            for p in (p1, p2, p3):
+            p4 = write_manifest(Path(tmp), make_g1_manifest(notes="contacto persona@ejemplo.org"), "pii4.json")
+            for p in (p1, p2, p3, p4):
                 with self.assertRaises(g2.G2ConfigError):
                     g2.validate_g1_authorization(p, now=NOW_OK)
+            real = write_manifest(Path(tmp), make_g1_manifest(), "real.json")
+            link = Path(tmp) / "link.json"
+            link.symlink_to(real)
+            with self.assertRaises(g2.G2ConfigError):
+                g2.validate_g1_authorization(link, now=NOW_OK)
 
 
 class V23IsolationAndLifecycleTest(unittest.TestCase):
@@ -226,6 +232,22 @@ class V23IsolationAndLifecycleTest(unittest.TestCase):
             with self.assertRaises(g2.G2ConfigError):
                 g2.validate_v23_environment(
                     v22_root, lab=v22_lab, assist=True, active_compose_dirs=set()
+                )
+
+            # Con V23 falsa (mata M16: max(versions)==23 pero falta V23__judge_request_budget.sql)
+            fake_v23_root, fake_v23_lab = make_fake_v23_root(base / "case_fake_v23", with_v23=False, with_mv3=True)
+            (fake_v23_root / "backend/src/main/resources/db/migration/V23__otra_migracion.sql").write_text("-- fake\n")
+            with self.assertRaises(g2.G2ConfigError):
+                g2.validate_v23_environment(
+                    fake_v23_root, lab=fake_v23_lab, assist=True, active_compose_dirs=set()
+                )
+
+            # Con migración superior V24
+            v24_root, v24_lab = make_fake_v23_root(base / "case_v24", with_v23=True, with_mv3=True)
+            (v24_root / "backend/src/main/resources/db/migration/V24__futura.sql").write_text("-- v24\n")
+            with self.assertRaises(g2.G2ConfigError):
+                g2.validate_v23_environment(
+                    v24_root, lab=v24_lab, assist=True, active_compose_dirs=set()
                 )
 
             # Sin paquetes MV3 preparados
@@ -429,13 +451,15 @@ class V23IsolationAndLifecycleTest(unittest.TestCase):
                             "judge": {"manual": True, "lookup": lookup_val, "assist": assist_val},
                             "runner": {"profiles": ["C", "CPP", "JAVA"]},
                         }).encode()
-                    if url.endswith("/judge-bridge/status"):
+                    if url.endswith(g2.BRIDGE_STATUS_PATH):
                         return json.dumps({
                             "enabled": assist_val,
                             "allowedExtensionIds": list(ext_ids),
                         }).encode()
                     return b"{}"
                 return _fetch
+
+            state["g1_digest"] = g2.validate_g1_authorization(manifest, now=NOW_OK)["digest_sha256"]
 
             with mock.patch.object(g2.sp, "call", return_value=0):
                 # Estado correcto G2-A
@@ -452,11 +476,93 @@ class V23IsolationAndLifecycleTest(unittest.TestCase):
                     with self.assertRaises(RuntimeError):
                         g2.inspect(state, now=NOW_OK)
 
+                # Si el manifiesto se altera tras el arranque (digest distinto aunque siga ACTIVE) -> fallo inmediato
+                manifest.write_text(json.dumps(make_g1_manifest(validUntil="2027-02-01")))
+                with mock.patch.object(g2, "fetch", side_effect=make_fetch()):
+                    with self.assertRaises(g2.G2ConfigError):
+                        g2.inspect(state, now=NOW_OK)
+
                 # Si el manifiesto se revocó después de arrancar -> fallo inmediato
                 manifest.write_text(json.dumps(make_g1_manifest(status="REVOKED", revoked=True)))
                 with mock.patch.object(g2, "fetch", side_effect=make_fetch()):
                     with self.assertRaises(g2.G2ConfigError):
                         g2.inspect(state, now=NOW_OK)
+
+    def test_bridge_status_endpoint_matches_backend_judge_bridge_api_contract(self):
+        api_file = SCRIPTS_DIR.parent / "backend/src/main/java/es/retolab/JudgeBridgeApi.java"
+        src = api_file.read_text(encoding="utf-8")
+        self.assertEqual(g2.BRIDGE_STATUS_PATH, "/judge/bridge/pair")
+        self.assertIn(f'@GetMapping("{g2.BRIDGE_STATUS_PATH}")', src)
+
+    def test_revoke_still_stops_active_lab_even_if_manifest_missing_or_corrupt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            lab = Path(tmp)
+            corrupt = lab / "corrupt.json"
+            corrupt.write_text("{corrupt", encoding="utf-8")
+            state_file = lab / "state.json"
+            audit_log = lab / "audit.jsonl"
+            name = "algora-g2-" + "d4" * 12
+            state_file.write_text(json.dumps({
+                "name": name, "api": 8741, "web": 5173, "runner": 45000,
+                "assist": True, "g1_auth": str(corrupt), "extension_ids": [VALID_EXT_1],
+            }))
+
+            with (
+                mock.patch.object(g2, "local_docker"),
+                mock.patch.object(g2, "output", return_value=""),
+                mock.patch.object(g2, "run"),
+                mock.patch.object(g2.sp, "call", return_value=3),
+            ):
+                with self.assertRaises(g2.G2ConfigError):
+                    g2.revoke(g1_auth=corrupt, reason="incidente", state_file=state_file, now=NOW_OK, audit_log=audit_log)
+            # Crítico: el laboratorio activo SÍ se detuvo pese al error del manifiesto
+            self.assertFalse(state_file.exists())
+
+    def test_stop_succeeds_when_auto_removed_container_vanishes_before_docker_rm(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            lab = Path(tmp)
+            state_file = lab / "state.json"
+            audit_log = lab / "audit.jsonl"
+            name = "algora-g2-" + "e5" * 12
+            state_file.write_text(json.dumps({"name": name, "api": 8741, "web": 5173, "runner": 45000}))
+
+            calls = {"ps": 0}
+
+            def fake_output(*args):
+                if args[:3] == ("systemctl", "--user", "show"):
+                    return "not-found"
+                if args[:3] == ("docker", "ps", "-aq"):
+                    calls["ps"] += 1
+                    return "gone123" if calls["ps"] == 1 else ""
+                return ""
+
+            def fake_run(*args, **kwargs):
+                if args[:2] == ("docker", "rm"):
+                    raise subprocess.CalledProcessError(1, args)
+
+            with (
+                mock.patch.object(g2, "local_docker"),
+                mock.patch.object(g2, "output", side_effect=fake_output),
+                mock.patch.object(g2, "run", side_effect=fake_run),
+                mock.patch.object(g2.sp, "call", return_value=3),
+            ):
+                g2.stop(state_file=state_file, audit_log=audit_log)
+            self.assertFalse(state_file.exists())
+
+    def test_start_rejects_existing_state_file_with_g2_config_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, lab = make_fake_v23_root(Path(tmp), with_v23=True, with_mv3=True)
+            state_file = lab / "state.json"
+            state_file.write_text('{"name":"algora-g2-000000000000000000000000"}')
+            audit_log = lab / "audit.jsonl"
+            with (
+                mock.patch.object(g2, "ROOT", root),
+                mock.patch.object(g2, "LAB", lab),
+                mock.patch.object(g2, "local_docker"),
+            ):
+                with self.assertRaises(g2.G2ConfigError):
+                    g2.start(state_file=state_file, audit_log=audit_log)
+            self.assertIn('"action": "start_rejected"', audit_log.read_text(encoding="utf-8"))
 
     def test_adversarial_manifest_edge_cases_and_types(self):
         with tempfile.TemporaryDirectory() as tmp:

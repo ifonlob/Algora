@@ -79,9 +79,11 @@ FORBIDDEN_KEY_FRAGMENTS = (
 FORBIDDEN_VALUE_RE = re.compile(
     r"(?:(?:/home|/Users)/[^\s'\"\\,;]+|[A-Za-z]:\\Users\\[^\s'\"/;]+|BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY"
     r"|\bgh[pousr]_[A-Za-z0-9]{20,}\b|\bgithub_pat_[A-Za-z0-9_]{20,}\b"
-    r"|\bsk-[A-Za-z0-9_-]{20,}\b|\b(?:AKIA|ASIA)[A-Z0-9]{16}\b|JSESSIONID)",
+    r"|\bsk-[A-Za-z0-9_-]{20,}\b|\b(?:AKIA|ASIA)[A-Z0-9]{16}\b|JSESSIONID"
+    r"|\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b)",
     re.IGNORECASE,
 )
+BRIDGE_STATUS_PATH = "/judge/bridge/pair"
 
 
 class G2ConfigError(ValueError):
@@ -170,9 +172,14 @@ def validate_g1_authorization(
     extension_ids: tuple[str, ...] | list[str] | None = None,
 ) -> dict:
     auth_path = Path(path)
+    if auth_path.is_symlink():
+        raise G2ConfigError("Manifiesto G1 no puede ser un enlace simbólico.")
     if not auth_path.is_file():
         raise G2ConfigError("Manifiesto de autorización G1 inexistente o no accesible.")
-    raw_bytes = auth_path.read_bytes()
+    if auth_path.stat().st_size > G1_MAX_FILE_BYTES:
+        raise G2ConfigError("Manifiesto G1 vacío o excede el tamaño máximo permitido.")
+    with auth_path.open("rb") as fh:
+        raw_bytes = fh.read(G1_MAX_FILE_BYTES + 1)
     if len(raw_bytes) == 0 or len(raw_bytes) > G1_MAX_FILE_BYTES:
         raise G2ConfigError("Manifiesto G1 vacío o excede el tamaño máximo permitido.")
     try:
@@ -234,6 +241,9 @@ def validate_g1_authorization(
     forbidden_present = sorted(G1_FORBIDDEN_SCOPES & scope_set)
     if forbidden_present:
         raise G2ConfigError(f"Manifiesto G1: alcances prohibidos presentes ({forbidden_present}).")
+    unknown_scopes = sorted(scope_set - G1_REQUIRED_SCOPES_G2A)
+    if unknown_scopes:
+        raise G2ConfigError(f"Manifiesto G1: alcances no admitidos en allowlist G2-A ({unknown_scopes}).")
 
     browsers = data.get("browsers")
     if (not isinstance(browsers, list) or not browsers
@@ -286,8 +296,8 @@ def _verify_sha256sums_file(sums_file: Path) -> None:
         if "/" in rel_name or "\\" in rel_name or rel_name in (".", ".."):
             raise G2ConfigError("Entrada de ruta inválida en SHA256SUMS.")
         target = sums_file.parent / rel_name
-        if not target.is_file():
-            raise G2ConfigError(f"Falta paquete MV3 listado en SHA256SUMS: {rel_name}.")
+        if target.is_symlink() or not target.is_file():
+            raise G2ConfigError(f"Falta paquete MV3 regular listado en SHA256SUMS: {rel_name}.")
         actual_hash = hashlib.sha256(target.read_bytes()).hexdigest()
         if actual_hash != expected_hash:
             raise G2ConfigError(f"Checksum MV3 no coincide para {rel_name}.")
@@ -295,7 +305,7 @@ def _verify_sha256sums_file(sums_file: Path) -> None:
 
 def active_personal_compose_dirs() -> set[str]:
     dirs: set[str] = set()
-    ids_raw = output("docker", "ps", "-q")
+    ids_raw = output("docker", "ps", "-aq")
     if not ids_raw:
         return dirs
     for cid in ids_raw.splitlines():
@@ -392,9 +402,11 @@ def record_audit_event(
 ) -> None:
     log_path = audit_log if audit_log is not None else (LAB / "audit.jsonl")
     log_path.parent.mkdir(parents=True, exist_ok=True)
-    safe_reason = None
-    if reason is not None:
-        safe_reason = FORBIDDEN_VALUE_RE.sub("<redacted>", str(reason))
+    def _redact(value) -> str | None:
+        if value is None:
+            return None
+        return FORBIDDEN_VALUE_RE.sub("<redacted>", str(value))
+
     entry = {
         "timestamp_utc": _utc_now(now).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "action": action,
@@ -402,12 +414,12 @@ def record_audit_event(
         "assist": mode == "g2a_assist",
         "lookup": False,
         "result": result,
-        "reason": safe_reason,
+        "reason": _redact(reason),
         "lab_name": lab_name,
         "api_port": api_port,
         "extension_ids": list(extension_ids),
-        "g1_provenance": g1_summary.get("provenance") if g1_summary else None,
-        "g1_valid_until": g1_summary.get("valid_until") if g1_summary else None,
+        "g1_provenance": _redact(g1_summary.get("provenance")) if g1_summary else None,
+        "g1_valid_until": _redact(g1_summary.get("valid_until")) if g1_summary else None,
         "g1_digest_sha256": g1_summary.get("digest_sha256") if g1_summary else None,
     }
     line = json.dumps(entry, ensure_ascii=False) + "\n"
@@ -501,7 +513,11 @@ def inspect(state, *, now: datetime | None = None):
         g1_auth = state.get("g1_auth")
         if not g1_auth:
             raise G2ConfigError("Estado --assist incompleto: falta referencia a manifiesto G1.")
-        validate_g1_authorization(Path(g1_auth), now=now, extension_ids=expected_ext_ids)
+        validated_ext_ids = validate_extension_ids(expected_ext_ids)
+        summary = validate_g1_authorization(Path(g1_auth), now=now, extension_ids=validated_ext_ids)
+        recorded_digest = state.get("g1_digest")
+        if recorded_digest and summary["digest_sha256"] != recorded_digest:
+            raise G2ConfigError("Manifiesto G1 modificado después del arranque; detén y reinicia el laboratorio.")
 
     api = f"http://{HOST}:{state['api']}/api/v1"
     web = f"http://{HOST}:{state['web']}"
@@ -514,7 +530,7 @@ def inspect(state, *, now: datetime | None = None):
         raise RuntimeError("Capacidades inesperadas")
 
     if expected_assist:
-        bridge = json.loads(fetch(api + "/judge-bridge/status"))
+        bridge = json.loads(fetch(api + BRIDGE_STATUS_PATH))
         allowed = set(bridge.get("allowedExtensionIds", []))
         if not bridge.get("enabled") or allowed != set(expected_ext_ids):
             raise RuntimeError("Estado del puente MV3 no coincide con los IDs autorizados")
@@ -550,13 +566,17 @@ def stop(state_file: Path = STATE, *, audit_log: Path | None = None):
             errors.append(f"unit:{role}:{exc.returncode}")
         sp.call(["systemctl", "--user", "reset-failed", unit], env=ENV, stdout=sp.DEVNULL, stderr=sp.DEVNULL)
 
+    docker_rm_failed = False
     try:
         ids = output("docker", "ps", "-aq", "--no-trunc", "--filter", f"label=algora.g2={name}")
         if ids:
             for cid in ids.splitlines():
                 cid = cid.strip()
                 if cid:
-                    run("docker", "rm", "-f", cid)
+                    try:
+                        run("docker", "rm", "-f", cid)
+                    except sp.CalledProcessError:
+                        docker_rm_failed = True
     except sp.CalledProcessError as exc:
         errors.append(f"docker:{exc.returncode}")
 
@@ -569,6 +589,8 @@ def stop(state_file: Path = STATE, *, audit_log: Path | None = None):
         if sp.call(["systemctl", "--user", "is-active", "--quiet", f"{name}-{role}"], env=ENV) == 0
     ]
     remaining_containers = output("docker", "ps", "-aq", "--no-trunc", "--filter", f"label=algora.g2={name}")
+    if docker_rm_failed and remaining_containers:
+        errors.append("docker:rm_failed")
     mode = "g2a_assist" if state.get("assist") else "offline"
     if errors or remaining_units or remaining_containers:
         record_audit_event(
@@ -613,49 +635,67 @@ def revoke(
     if auth_path_raw is None and state_data is None:
         raise G2ConfigError("No hay manifiesto G1 indicado ni laboratorio activo que revocar.")
 
-    g1_summary = None
-    if auth_path_raw is not None:
-        auth_path = Path(auth_path_raw)
-        if not auth_path.is_file():
-            raise G2ConfigError("Manifiesto G1 a revocar inexistente.")
-        data = json.loads(auth_path.read_text(encoding="utf-8"))
-        if not isinstance(data, dict):
-            raise G2ConfigError("Manifiesto G1 inválido al revocar.")
-        now_iso = _utc_now(now).strftime("%Y-%m-%dT%H:%M:%SZ")
-        data["status"] = "REVOKED"
-        data["revoked"] = True
-        data["revokedAt"] = now_iso
-        data["revocationReason"] = reason.strip()
-        encoded = (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
-        tmp_path = auth_path.with_suffix(auth_path.suffix + f".tmp.{secrets.token_hex(6)}")
-        fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        try:
-            os.write(fd, encoded)
-        finally:
-            os.close(fd)
-        os.replace(tmp_path, auth_path)
-        g1_summary = {
-            "provenance": data.get("provenance"),
-            "valid_until": data.get("validUntil"),
-            "digest_sha256": hashlib.sha256(encoded).hexdigest(),
-        }
-
     lab_name = state_data.get("name") if state_data else None
     api_port = state_data.get("api") if state_data else None
-    if state_file.is_file():
-        stop(state_file=state_file, audit_log=audit_log)
+    g1_summary = None
+    manifest_error: Exception | None = None
+    try:
+        if auth_path_raw is not None:
+            auth_path = Path(auth_path_raw)
+            if auth_path.is_symlink():
+                raise G2ConfigError("Manifiesto G1 a revocar no puede ser un enlace simbólico.")
+            if not auth_path.is_file():
+                raise G2ConfigError("Manifiesto G1 a revocar inexistente.")
+            if auth_path.stat().st_size > G1_MAX_FILE_BYTES:
+                raise G2ConfigError("Manifiesto G1 a revocar excede el tamaño máximo permitido.")
+            try:
+                data = json.loads(auth_path.read_text(encoding="utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                raise G2ConfigError("Manifiesto G1 inválido al revocar.") from exc
+            if not isinstance(data, dict):
+                raise G2ConfigError("Manifiesto G1 inválido al revocar.")
+            _check_no_pii_or_secrets(data)
+            now_iso = _utc_now(now).strftime("%Y-%m-%dT%H:%M:%SZ")
+            data["status"] = "REVOKED"
+            data["revoked"] = True
+            data["revokedAt"] = now_iso
+            data["revocationReason"] = reason.strip()
+            encoded = (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+            tmp_path = auth_path.with_suffix(auth_path.suffix + f".tmp.{secrets.token_hex(6)}")
+            fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            try:
+                with os.fdopen(fd, "wb") as fh:
+                    fh.write(encoded)
+                    fh.flush()
+                    os.fsync(fh.fileno())
+                os.replace(tmp_path, auth_path)
+            except BaseException:
+                tmp_path.unlink(missing_ok=True)
+                raise
+            g1_summary = {
+                "provenance": data.get("provenance"),
+                "valid_until": data.get("validUntil"),
+                "digest_sha256": hashlib.sha256(encoded).hexdigest(),
+            }
+    except Exception as exc:
+        manifest_error = exc
+    finally:
+        if state_file.is_file():
+            stop(state_file=state_file, audit_log=audit_log)
 
     record_audit_event(
         "revoke",
         mode="g2a_assist",
-        result="ok",
-        reason=reason.strip(),
+        result="ok" if manifest_error is None else "stopped_with_manifest_error",
+        reason=reason.strip() if manifest_error is None else str(manifest_error),
         g1_summary=g1_summary,
         lab_name=lab_name,
         api_port=api_port,
         now=now,
         audit_log=audit_log,
     )
+    if manifest_error is not None:
+        raise manifest_error
 
 
 def start(
@@ -678,12 +718,17 @@ def start(
     g1_summary: dict | None = None
     g1_auth_resolved: Path | None = None
     try:
+        if state_file.exists():
+            raise G2ConfigError("El laboratorio ya está activo (existe state.json); ejecuta stop primero.")
         validate_v23_environment(ROOT, lab=LAB, assist=assist, database=database)
         if assist:
             if g1_auth is None:
                 raise G2ConfigError("Se requiere --g1-auth <manifiesto.json> para activar --assist.")
             validated_ext_ids = validate_extension_ids(extension_ids)
-            g1_auth_resolved = Path(g1_auth).resolve()
+            auth_candidate = Path(g1_auth)
+            if auth_candidate.is_symlink():
+                raise G2ConfigError("Manifiesto G1 no puede ser un enlace simbólico.")
+            g1_auth_resolved = auth_candidate.resolve()
             g1_summary = validate_g1_authorization(g1_auth_resolved, now=now, extension_ids=validated_ext_ids)
     except G2ConfigError as exc:
         record_audit_event(
@@ -744,7 +789,12 @@ def start(
             # Los secretos no se pasan por argv; el lanzador filtra el entorno.
             env = ENV | extra
             file = state_file.parent / (role + ".env")
-            file.write_text("".join(f"{k}={v}\n" for k, v in extra.items()), encoding="utf-8")
+            file.unlink(missing_ok=True)
+            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+            fd = os.open(file, flags, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write("".join(f"{k}={v}\n" for k, v in extra.items()))
+                fh.flush()
             run("systemd-run", "--user", "--collect", "--quiet", f"--unit={name}-{role}",
                 "--setenv=PATH", f"--working-directory={ROOT / 'frontend' if role == 'web' else ROOT}",
                 "-p", f"EnvironmentFile={file}",

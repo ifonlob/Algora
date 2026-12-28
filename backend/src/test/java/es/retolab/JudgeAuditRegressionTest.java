@@ -319,6 +319,40 @@ class JudgeAuditRegressionTest {
         assertTrue(mismatches.isEmpty(), "Espera inválida o ambigua debe detener hasta revisión: " + mismatches);
     }
 
+    @Test
+    void scopeStopBlocksCatalogAndPrecedenceIsShared() {
+        var store = new JudgeSubmissions(db, practice, learning, List.of(), false);
+        var quota = new JudgeRequestQuota(db);
+
+        // Parada 429 acotada: bloquea catálogo hasta blockedUntil y abre exactamente en el borde.
+        store.recordScopeStop(429, now.plusSeconds(90), "a");
+        store.recordScopeStop(429, now.plusSeconds(15), "b");
+        assertTrue(store.scopeState(now.plusSeconds(89)).stopped());
+        assertFalse(quota.reserve(UUID.randomUUID(), now.plusSeconds(89), true),
+                "El catálogo debe respetar parada 429 vigente");
+        UUID okTicket = UUID.randomUUID();
+        assertTrue(quota.reserve(okTicket, now.plusSeconds(90), true),
+                "Al vencer 429 acotado debe reabrirse el turno del catálogo");
+        quota.cancelBeforeSend(okTicket);
+
+        // Parada 403 (indefinida): prevalece sobre 429 acotado y bloquea catálogo incluso +24h.
+        store.recordScopeStop(403, null, "d");
+        store.recordScopeStop(429, now.plusSeconds(30), "e");
+        assertEquals(403, store.scopeState(now.plusSeconds(86400)).httpStatus());
+        assertFalse(quota.reserve(UUID.randomUUID(), now.plusSeconds(86400), true),
+                "El catálogo debe detenerse ante 403 persistente");
+
+        // Propagación inversa: parada registrada vía cuota (catálogo) detiene también al WS.
+        sql.update("DELETE FROM judge_poll_scope");
+        var ambiguous = java.net.http.HttpHeaders.of(java.util.Map.of("Retry-After", List.of("+60")), (k, v) -> true);
+        assertNull(JudgeWsClient.parseRetryAfter(ambiguous));
+        quota.recordScopeStop(429, null, "El catálogo recibió HTTP 429 del origen oficial.");
+        var wsScope = store.scopeState(now.plusSeconds(86400));
+        assertTrue(wsScope.stopped());
+        assertEquals(429, wsScope.httpStatus());
+        assertNull(wsScope.blockedUntil());
+    }
+
     private void resetDbState() {
         sql.update("DELETE FROM judge_submission_budget");
         sql.update("UPDATE judge_request_gate SET ticket=null,reserved_at=null,next_catalog_at='-infinity',next_ws_at='-infinity'");

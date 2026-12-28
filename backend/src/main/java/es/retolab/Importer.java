@@ -578,9 +578,17 @@ class Importer {
             Thread.sleep(attempt == 0 ? 300 : 900);
             java.net.http.HttpResponse<byte[]> response;
             var quota = new JudgeRequestQuota(db);
+            JudgePollStore.PollScopeState stopped = quota.activeScopeStop(Instant.now());
+            if (stopped.stopped()) {
+                throw new SourceLimit(stopped.httpStatus() != null ? stopped.httpStatus() : 429);
+            }
             UUID ticket = UUID.randomUUID();
             int waits = 0;
             while (!quota.reserve(ticket, Instant.now(), true)) {
+                JudgePollStore.PollScopeState currentStop = quota.activeScopeStop(Instant.now());
+                if (currentStop.stopped()) {
+                    throw new SourceLimit(currentStop.httpStatus() != null ? currentStop.httpStatus() : 429);
+                }
                 if (++waits > 100) throw new IOException("El acceso al juez está ocupado. Revisa la cuota local.");
                 Thread.sleep(250);
             }
@@ -592,7 +600,14 @@ class Importer {
                 quota.finish(ticket, Instant.now(), JudgePoller.DEFAULT_MIN_INTERVAL, shareWsInterval);
             }
             int code = response.statusCode();
-            if (code == 429 || code == 403) throw new SourceLimit(code);
+            if (code == 429 || code == 403) {
+                java.time.Duration retryAfter = code == 429 ? JudgeWsClient.parseRetryAfter(response.headers()) : null;
+                Instant until = (code == 429 && retryAfter != null && !retryAfter.isNegative() && !retryAfter.isZero())
+                        ? Instant.now().plus(retryAfter)
+                        : null;
+                quota.recordScopeStop(code, until, "El catálogo recibió HTTP " + code + " del origen oficial.");
+                throw new SourceLimit(code);
+            }
             if (code >= 500) continue;
             if (code != 200 && (code != 304 || previous == null)) throw new IOException("La fuente respondió HTTP " + code + ".");
             byte[] body = code == 304 ? previous.body() : response.body();

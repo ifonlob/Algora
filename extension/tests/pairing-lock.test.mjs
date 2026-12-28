@@ -13,6 +13,11 @@ let serial = 0;
 async function loadSw({
   initialSession = null,
   fetchImpl = async () => new Response(null, { status: 204 }),
+  sendMessageImpl = async () => ({
+    ok: true,
+    entryId: 'entry-1',
+    receipts: { UNCHANGED: 'r-u', CHANGED: 'r-c', UNKNOWN: 'r-k' },
+  }),
 } = {}) {
   const source = (await readFile(SW_URL, 'utf8')).replace(
     "'./protocol.js'",
@@ -55,7 +60,12 @@ async function loadSw({
 
   globalThis.chrome = {
     storage: { local: area, session: area },
-    tabs: { onRemoved: LISTENER },
+    tabs: {
+      onRemoved: LISTENER,
+      async sendMessage(tabId, payload, opts) {
+        return sendMessageImpl(tabId, payload, opts);
+      },
+    },
     runtime: {
       onInstalled: LISTENER,
       onStartup: LISTENER,
@@ -68,7 +78,7 @@ async function loadSw({
   };
 
   const body =
-    `${source}\nexport { handlePair, handleUnlink, handleFetchPending, handleStatus };\n// instance-${serial++}`;
+    `${source}\nexport { handlePair, handleUnlink, handleFetchPending, handleStatus, handleDeliverIntent, handleSendPageReady, handleSubmissionCandidate };\n// instance-${serial++}`;
   const sw = await import(`data:text/javascript;base64,${Buffer.from(body).toString('base64')}`);
   return { sw, store, events };
 }
@@ -485,4 +495,346 @@ test('regresión #163: matriz extendida UNLINK_UNCONFIRMED y concurrencia PAIR+U
   assert.equal(r1?.__timedOut, undefined);
   assert.equal(r2?.__timedOut, undefined);
   assert.equal(r3?.__timedOut, undefined);
+});
+
+async function resolveWithinMs(promise, ms = 500) {
+  let timer;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise((resolve) => {
+        timer = setTimeout(() => resolve({ __timedOut: true }), ms);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function sha256HexLocal(text) {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+test('A3-01: respuesta tardía de /claim tras PAIR no borra PENDING_KEY ni contamina session:tab de sesión B', async () => {
+  const intentA = '11111111-1111-4111-8111-111111111111';
+  const intentB = '22222222-2222-4222-8222-222222222222';
+  const code = 'class Main {}';
+  const sha = await sha256HexLocal(code);
+
+  const modes = [
+    {
+      name: '500',
+      makeResp: async () => new Response(JSON.stringify({ code: 'error_interno' }), { status: 500 }),
+    },
+    {
+      name: 'timeout',
+      makeResp: async () => {
+        const e = new Error('timeout');
+        e.name = 'TimeoutError';
+        throw e;
+      },
+    },
+    {
+      name: '200-valid',
+      makeResp: async () =>
+        new Response(
+          JSON.stringify({
+            id: intentA,
+            problemId: 116,
+            language: 'JAVA',
+            version: 2,
+            pairEpoch: 1,
+            code,
+            codeBytes: code.length,
+            codeSha256: sha,
+          }),
+          { status: 200 },
+        ),
+    },
+    {
+      name: '200-invalid-payload',
+      makeResp: async () => new Response(JSON.stringify({ id: intentA, pairEpoch: 1 }), { status: 200 }),
+    },
+    {
+      name: '200-bad-digest',
+      makeResp: async () =>
+        new Response(
+          JSON.stringify({
+            id: intentA,
+            problemId: 116,
+            language: 'JAVA',
+            version: 2,
+            pairEpoch: 1,
+            code,
+            codeBytes: code.length,
+            codeSha256: 'f'.repeat(64),
+          }),
+          { status: 200 },
+        ),
+    },
+  ];
+
+  for (const mode of modes) {
+    let releaseClaim;
+    const claimGate = new Promise((r) => { releaseClaim = r; });
+    let sendCalls = 0;
+    const { sw, store } = await loadSw({
+      initialSession: {
+        'session:pairing': makePairing('tok-A', 1),
+        'session:pending': { intentId: intentA, problemId: '116', language: 'JAVA', version: 1 },
+        'session:tab:10': {
+          pairEpoch: 1,
+          intentId: null,
+          tabId: 10,
+          documentId: 'doc-10',
+          navigationEpoch: 1,
+          problemId: '116',
+          pageState: 'FORM_READY',
+          state: 'FORM_READY',
+        },
+      },
+      fetchImpl: async (url, init) => {
+        if (url.includes('/claim')) {
+          await claimGate;
+          return mode.makeResp();
+        }
+        if (url.endsWith('/pair/complete')) {
+          return new Response(
+            JSON.stringify({
+              token: 'tok-B',
+              pairEpoch: 2,
+              expiresAt: new Date(Date.now() + 60_000).toISOString(),
+            }),
+            { status: 200 },
+          );
+        }
+        if (url.endsWith('/pending') && init?.headers?.Authorization === 'Bearer tok-B') {
+          return new Response(
+            JSON.stringify({
+              id: intentB,
+              problemId: 217,
+              language: 'CPP',
+              codeSha256: 'b'.repeat(64),
+              codeBytes: 20,
+              state: 'PREPARED',
+              version: 1,
+              expiresAt: new Date(Date.now() + 60_000).toISOString(),
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(null, { status: 204 });
+      },
+      sendMessageImpl: async () => {
+        sendCalls += 1;
+        return { ok: true, entryId: 'e-late', receipts: { UNCHANGED: 'u', CHANGED: 'c', UNKNOWN: 'k' } };
+      },
+    });
+
+    const deliverP = sw.handleDeliverIntent(CONFIG, { tabId: 10, intentId: intentA });
+    await tick();
+    assert.equal((await sw.handlePair(CONFIG, { pairingCode: 'PAIR-B' })).ok, true);
+    assert.equal((await sw.handleFetchPending(CONFIG)).ok, true);
+    assert.equal(store.get('session:pending')?.intentId, intentB);
+
+    releaseClaim();
+    const res = await resolveWithinMs(deliverP);
+    assert.equal(res?.__timedOut, undefined, `mode=${mode.name} no debe bloquearse`);
+    assert.equal(res.ok, false, `mode=${mode.name} debe fallar sin entregar`);
+    assert.equal(res.error, 'PAIR_EPOCH_MISMATCH', `mode=${mode.name} debe devolver PAIR_EPOCH_MISMATCH`);
+    assert.equal(sendCalls, 0, `mode=${mode.name} nunca debe invocar sendMessage tras cambio de sesión`);
+    assert.equal(
+      store.get('session:pending')?.intentId,
+      intentB,
+      `mode=${mode.name} no debe borrar PENDING_KEY de sesión B`,
+    );
+    assert.equal(
+      store.get('session:tab:10'),
+      undefined,
+      `mode=${mode.name} no debe contaminar session:tab:10 con CLAIM_LOST de sesión A`,
+    );
+  }
+});
+
+test('A3-01: respuesta tardía de /claim o sendMessage tras UNLINK (204/429) no deja claves residuales', async () => {
+  const intentA = '11111111-1111-4111-8111-111111111111';
+  const code = 'class Main {}';
+  const sha = await sha256HexLocal(code);
+
+  // 1. /claim tardío (500 o 200) tras UNLINK 204 y UNLINK 429
+  for (const [unlinkStatus, claimStatus] of [[204, 500], [429, 200]]) {
+    let releaseClaim;
+    const claimGate = new Promise((r) => { releaseClaim = r; });
+    const { sw, store } = await loadSw({
+      initialSession: {
+        'session:pairing': makePairing('tok-A', 1),
+        'session:pending': { intentId: intentA, problemId: '116', language: 'JAVA', version: 1 },
+        'session:tab:10': {
+          pairEpoch: 1,
+          intentId: null,
+          tabId: 10,
+          documentId: 'doc-10',
+          navigationEpoch: 1,
+          problemId: '116',
+          pageState: 'FORM_READY',
+          state: 'FORM_READY',
+        },
+      },
+      fetchImpl: async (url) => {
+        if (url.includes('/claim')) {
+          await claimGate;
+          if (claimStatus === 500) {
+            return new Response(JSON.stringify({ code: 'error_interno' }), { status: 500 });
+          }
+          return new Response(
+            JSON.stringify({
+              id: intentA,
+              problemId: 116,
+              language: 'JAVA',
+              version: 2,
+              pairEpoch: 1,
+              code,
+              codeBytes: code.length,
+              codeSha256: sha,
+            }),
+            { status: 200 },
+          );
+        }
+        return unlinkStatus === 204
+          ? new Response(null, { status: 204 })
+          : new Response(JSON.stringify({ code: 'demasiadas_solicitudes' }), { status: 429 });
+      },
+    });
+    const deliverP = sw.handleDeliverIntent(CONFIG, { tabId: 10, intentId: intentA });
+    await tick();
+    await sw.handleUnlink(CONFIG);
+    assert.equal(store.size, 0);
+    releaseClaim();
+    const res = await resolveWithinMs(deliverP);
+    assert.equal(res?.__timedOut, undefined);
+    assert.equal(res.ok, false);
+    assert.equal(res.error, 'SESSION_CLEARED');
+    assert.equal(store.size, 0, `UNLINK ${unlinkStatus} + claim ${claimStatus} no debe dejar claves residuales`);
+  }
+
+  // 2. UNLINK durante chrome.tabs.sendMessage en vuelo: no debe reescribir session:tab:10 al resolverse sendMessage
+  {
+    let releaseSend;
+    const sendGate = new Promise((r) => { releaseSend = r; });
+    const { sw, store } = await loadSw({
+      initialSession: {
+        'session:pairing': makePairing('tok-A', 1),
+        'session:pending': { intentId: intentA, problemId: '116', language: 'JAVA', version: 1 },
+        'session:tab:10': {
+          pairEpoch: 1,
+          intentId: null,
+          tabId: 10,
+          documentId: 'doc-10',
+          navigationEpoch: 1,
+          problemId: '116',
+          pageState: 'FORM_READY',
+          state: 'FORM_READY',
+        },
+      },
+      fetchImpl: async (url) => {
+        if (url.includes('/claim')) {
+          return new Response(
+            JSON.stringify({
+              id: intentA,
+              problemId: 116,
+              language: 'JAVA',
+              version: 2,
+              pairEpoch: 1,
+              code,
+              codeBytes: code.length,
+              codeSha256: sha,
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(null, { status: 204 });
+      },
+      sendMessageImpl: async () => {
+        await sendGate;
+        return { ok: true, entryId: 'entry-1', receipts: { UNCHANGED: 'u', CHANGED: 'c', UNKNOWN: 'k' } };
+      },
+    });
+    const deliverP = sw.handleDeliverIntent(CONFIG, { tabId: 10, intentId: intentA });
+    await tick();
+    await tick();
+    await sw.handleUnlink(CONFIG);
+    assert.equal(store.size, 0);
+    releaseSend();
+    const res = await resolveWithinMs(deliverP);
+    assert.equal(res?.__timedOut, undefined);
+    assert.equal(res.ok, false);
+    assert.equal(res.error, 'SESSION_CLEARED');
+    assert.equal(store.size, 0, 'sendMessage tardío tras UNLINK no debe reescribir session:tab:10');
+  }
+});
+
+test('A3-01: estrés multi-operación con DELIVER_INTENT, PAIR, UNLINK y FETCH_PENDING sin deadlocks', async () => {
+  let epoch = 1;
+  const { sw } = await loadSw({
+    initialSession: { 'session:pairing': makePairing('tok-1', 1) },
+    fetchImpl: async (url) => {
+      await tick();
+      if (url.endsWith('/pair/complete')) {
+        epoch += 1;
+        return new Response(
+          JSON.stringify({
+            token: `tok-${epoch}`,
+            pairEpoch: epoch,
+            expiresAt: new Date(Date.now() + 60_000).toISOString(),
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith('/unlink')) {
+        return new Response(null, { status: epoch % 2 === 0 ? 204 : 429 });
+      }
+      if (url.endsWith('/pending')) {
+        return new Response(
+          JSON.stringify({
+            id: '99999999-9999-4999-8999-999999999999',
+            problemId: 116,
+            language: 'JAVA',
+            codeSha256: 'a'.repeat(64),
+            codeBytes: 12,
+            state: 'PREPARED',
+            version: 1,
+            expiresAt: new Date(Date.now() + 60_000).toISOString(),
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes('/claim')) {
+        return new Response(JSON.stringify({ code: 'error_interno' }), { status: 500 });
+      }
+      return new Response(JSON.stringify({ version: 2 }), { status: 200 });
+    },
+  });
+  const ops = [];
+  for (let i = 0; i < 8; i += 1) {
+    const tabId = (i % 3) + 1;
+    ops.push(
+      sw.handleSendPageReady(
+        { tabId, documentId: `doc-${i}`, parsedUrl: { remoteId: '116' } },
+        { type: 'SEND_PAGE_READY', problemId: '116', pageState: 'FORM_READY', navigationEpoch: 1 },
+      ),
+      sw.handleFetchPending(CONFIG),
+      sw.handleDeliverIntent(CONFIG, { tabId, intentId: '99999999-9999-4999-8999-999999999999' }),
+      sw.handlePair(CONFIG, { pairingCode: `C-${i}` }),
+      sw.handleUnlink(CONFIG),
+      sw.handleSubmissionCandidate(
+        CONFIG,
+        { tabId, documentId: `sub-${i}`, parsedUrl: { remoteId: '70001' } },
+        { type: 'SUBMISSION_CANDIDATE', remoteId: '70001', navigationEpoch: 1 },
+      ),
+    );
+  }
+  const results = await Promise.all(ops.map((p) => resolveOrTimeout(p, 150)));
+  const timedOut = results.filter((r) => r?.__timedOut).length;
+  assert.equal(timedOut, 0, `Deadlock detectado: ${timedOut}/${results.length}`);
 });

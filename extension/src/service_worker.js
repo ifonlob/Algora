@@ -657,6 +657,28 @@ async function handleFetchPending(config) {
   return committed;
 }
 
+async function withActivePairingLock(config, pairing, task) {
+  return withKeyLock(PAIRING_KEY, async () => {
+    const current = await readPairingUnlocked();
+    if (!current || current.bridgeOrigin !== config.bridgeOrigin) {
+      return { ok: false, error: 'SESSION_CLEARED' };
+    }
+    if (current.bearerToken !== pairing.bearerToken || current.pairEpoch !== pairing.pairEpoch) {
+      return { ok: false, error: 'PAIR_EPOCH_MISMATCH' };
+    }
+    return task();
+  });
+}
+
+async function removePendingIfMatching(intentId) {
+  await withKeyLock(PENDING_KEY, async () => {
+    const currentPending = await readPending();
+    if (currentPending?.intentId === intentId) {
+      await chrome.storage.session.remove(PENDING_KEY);
+    }
+  });
+}
+
 async function handleDeliverIntent(config, msg) {
   const pairCheck = await readMatchingPairing(config);
   if (!pairCheck.ok) {
@@ -680,29 +702,35 @@ async function handleDeliverIntent(config, msg) {
     const expectedNavEpoch = tabState.navigationEpoch;
     const expectedProblemId = tabState.problemId;
 
-    // H-02: validar el intento pendiente antes de reclamarlo.
-    const pending = await readPending();
-    if (
-      !pending ||
-      pending.intentId !== msg.intentId ||
-      pending.problemId !== expectedProblemId
-    ) {
-      return { ok: false, error: 'PENDING_INTENT_MISMATCH' };
-    }
+    // Validar sesión vigente e intento pendiente bajo orden global tabStorageKey -> PAIRING_KEY -> PENDING_KEY.
+    const preClaim = await withActivePairingLock(config, pairing, async () => {
+      const pending = await withKeyLock(PENDING_KEY, () => readPending());
+      if (
+        !pending ||
+        pending.intentId !== msg.intentId ||
+        pending.problemId !== expectedProblemId
+      ) {
+        return { ok: false, error: 'PENDING_INTENT_MISMATCH' };
+      }
 
-    // Registrar bloqueo antes del único claim para impedir reintentos duplicados.
-    await writeTabState(msg.tabId, {
-      ...tabState,
-      pairEpoch: pairing.pairEpoch,
-      intentId: msg.intentId,
-      state: 'CLAIMING',
-      updatedAt: new Date().toISOString(),
+      // Registrar bloqueo antes del único claim para impedir reintentos duplicados.
+      await writeTabState(msg.tabId, {
+        ...tabState,
+        pairEpoch: pairing.pairEpoch,
+        intentId: msg.intentId,
+        state: 'CLAIMING',
+        updatedAt: new Date().toISOString(),
+      });
+      return { ok: true, pendingVersion: pending.version };
     });
+    if (!preClaim.ok) {
+      return preClaim;
+    }
 
     const claimResult = await callBridge({
       bridgeOrigin: config.bridgeOrigin,
       path: `/api/v1/judge-bridge/intents/${encodeURIComponent(msg.intentId)}/claim`,
-      body: { nonce: generateNonce(), version: pending.version },
+      body: { nonce: generateNonce(), version: preClaim.pendingVersion },
       bearerToken: pairing.bearerToken,
       maxResponseBytes: MAX_CLAIM_RESPONSE_BYTES,
     });
@@ -710,25 +738,29 @@ async function handleDeliverIntent(config, msg) {
     if (!claimResult.ok) {
       if (claimResult.sessionInvalidated) {
         await clearSessionState(pairing.bearerToken);
-      } else if (claimResult.error !== 'SESSION_CLEARED') {
-        const isAmbiguous =
-          claimResult.status === 0 ||
-          claimResult.status >= 500 ||
-          claimResult.error === 'INVALID_BRIDGE_RESPONSE' ||
-          claimResult.error === 'RESPONSE_TOO_LARGE';
+        return { ok: false, status: claimResult.status, error: claimResult.error };
+      }
+      if (claimResult.error === 'SESSION_CLEARED') {
+        return { ok: false, status: claimResult.status, error: claimResult.error };
+      }
+      const isAmbiguous =
+        claimResult.status === 0 ||
+        claimResult.status >= 500 ||
+        claimResult.error === 'INVALID_BRIDGE_RESPONSE' ||
+        claimResult.error === 'RESPONSE_TOO_LARGE';
+      return withActivePairingLock(config, pairing, async () => {
         await writeTabState(msg.tabId, {
           ...tabState,
+          pairEpoch: pairing.pairEpoch,
           intentId: isAmbiguous ? msg.intentId : null,
           state: isAmbiguous ? 'CLAIM_LOST' : 'CLAIM_FAILED',
           updatedAt: new Date().toISOString(),
         });
         if (isAmbiguous) {
-          await withKeyLock(PENDING_KEY, async () => {
-            await chrome.storage.session.remove(PENDING_KEY);
-          });
+          await removePendingIfMatching(msg.intentId);
         }
-      }
-      return { ok: false, status: claimResult.status, error: claimResult.error };
+        return { ok: false, status: claimResult.status, error: claimResult.error };
+      });
     }
 
     const claimed = claimResult.data;
@@ -743,107 +775,114 @@ async function handleDeliverIntent(config, msg) {
       typeof claimed?.code === 'string' &&
       isNonNegativeInt(claimed.codeBytes) &&
       utf8ByteLength(claimed.code) === claimed.codeBytes;
-    if (
-      !isPlainObject(claimed) ||
-      !hasValidClaimedEpoch ||
-      !hasValidClaimedVersion ||
-      claimed.id !== msg.intentId ||
-      !claimedProblemId ||
-      claimedProblemId !== expectedProblemId ||
-      !isValidLanguage(claimed.language) ||
-      !isValidSourceCode(claimed.code) ||
-      !hasValidCodeBytes ||
-      !isValidSha256Hex(claimed.codeSha256)
-    ) {
-      await writeTabState(msg.tabId, {
-        ...tabState,
-        intentId: msg.intentId,
-        state: 'CLAIM_LOST',
+    const payloadStructurallyValid =
+      isPlainObject(claimed) &&
+      hasValidClaimedEpoch &&
+      hasValidClaimedVersion &&
+      claimed.id === msg.intentId &&
+      Boolean(claimedProblemId) &&
+      claimedProblemId === expectedProblemId &&
+      isValidLanguage(claimed.language) &&
+      isValidSourceCode(claimed.code) &&
+      hasValidCodeBytes &&
+      isValidSha256Hex(claimed.codeSha256);
+    const computedDigest = payloadStructurallyValid ? await sha256Hex(claimed.code) : null;
+
+    // A3-01: revalidar PAIRING_KEY antes de cualquier mutación de session:tab:* o PENDING_KEY.
+    const commitStage = await withActivePairingLock(config, pairing, async () => {
+      if (!payloadStructurallyValid) {
+        await writeTabState(msg.tabId, {
+          ...tabState,
+          pairEpoch: pairing.pairEpoch,
+          intentId: msg.intentId,
+          state: 'CLAIM_LOST',
+          updatedAt: new Date().toISOString(),
+        });
+        await removePendingIfMatching(msg.intentId);
+        return {
+          ok: false,
+          error: hasValidClaimedEpoch ? 'INVALID_CLAIMED_INTENT' : 'PAIR_EPOCH_MISMATCH',
+        };
+      }
+
+      if (computedDigest !== claimed.codeSha256) {
+        await writeTabState(msg.tabId, {
+          ...tabState,
+          pairEpoch: pairing.pairEpoch,
+          intentId: msg.intentId,
+          state: 'CLAIM_LOST',
+          updatedAt: new Date().toISOString(),
+        });
+        await removePendingIfMatching(msg.intentId);
+        return { ok: false, error: 'DIGEST_MISMATCH' };
+      }
+
+      // Revalidar que la pestaña/documento siguen activos tras el claim; no reintentar nunca.
+      const latestTabState = await readTabState(msg.tabId);
+      if (
+        !latestTabState ||
+        latestTabState.documentId !== expectedDocumentId ||
+        latestTabState.navigationEpoch !== expectedNavEpoch ||
+        latestTabState.pageState !== 'FORM_READY'
+      ) {
+        await writeTabState(msg.tabId, {
+          ...(latestTabState || tabState),
+          pairEpoch: pairing.pairEpoch,
+          intentId: msg.intentId,
+          state: 'CLAIM_LOST',
+          updatedAt: new Date().toISOString(),
+        });
+        await removePendingIfMatching(msg.intentId);
+        return { ok: false, error: 'DOCUMENT_CHANGED_AFTER_CLAIM' };
+      }
+
+      const deliveredCorrelation = {
+        pairEpoch: pairing.pairEpoch,
+        intentId: claimed.id,
+        intentVersion: claimed.version,
+        tabId: msg.tabId,
+        documentId: expectedDocumentId,
+        navigationEpoch: expectedNavEpoch,
+        problemId: claimedProblemId,
+        expectedLanguage: claimed.language,
+        pageState: 'FORM_READY',
+        state: 'DELIVERED',
+        detectedLanguage: tabState.detectedLanguage ?? null,
+        changeReport: null,
+        submitObservedAt: null,
+        observedError: null,
+        remoteId: null,
         updatedAt: new Date().toISOString(),
-      });
-      await withKeyLock(PENDING_KEY, async () => {
-        await chrome.storage.session.remove(PENDING_KEY);
-      });
-      return {
-        ok: false,
-        error: hasValidClaimedEpoch ? 'INVALID_CLAIMED_INTENT' : 'PAIR_EPOCH_MISMATCH',
       };
-    }
 
-    const computedDigest = await sha256Hex(claimed.code);
-    if (computedDigest !== claimed.codeSha256) {
-      await writeTabState(msg.tabId, {
-        ...tabState,
-        intentId: msg.intentId,
-        state: 'CLAIM_LOST',
-        updatedAt: new Date().toISOString(),
-      });
-      await withKeyLock(PENDING_KEY, async () => {
-        await chrome.storage.session.remove(PENDING_KEY);
-      });
-      return { ok: false, error: 'DIGEST_MISMATCH' };
-    }
+      const fillPayload = {
+        type: 'FILL_INTENT',
+        intentId: claimed.id,
+        problemId: claimedProblemId,
+        language: claimed.language,
+        sourceCode: claimed.code,
+        sha256: claimed.codeSha256,
+        pairEpoch: pairing.pairEpoch,
+        navigationEpoch: expectedNavEpoch,
+      };
+      const payloadCheck = validateSwToContentMessage(fillPayload);
+      if (!payloadCheck.ok) {
+        await writeTabState(msg.tabId, { ...deliveredCorrelation, state: 'CLAIM_LOST' });
+        await removePendingIfMatching(msg.intentId);
+        return { ok: false, error: payloadCheck.reason };
+      }
 
-    // Revalidar que la pestaña/documento siguen activos tras el claim; no reintentar nunca.
-    const latestTabState = await readTabState(msg.tabId);
-    if (
-      !latestTabState ||
-      latestTabState.documentId !== expectedDocumentId ||
-      latestTabState.navigationEpoch !== expectedNavEpoch ||
-      latestTabState.pageState !== 'FORM_READY'
-    ) {
-      await writeTabState(msg.tabId, {
-        ...(latestTabState || tabState),
-        intentId: msg.intentId,
-        state: 'CLAIM_LOST',
-        updatedAt: new Date().toISOString(),
-      });
-      await withKeyLock(PENDING_KEY, async () => {
-        await chrome.storage.session.remove(PENDING_KEY);
-      });
-      return { ok: false, error: 'DOCUMENT_CHANGED_AFTER_CLAIM' };
-    }
-
-    const deliveredCorrelation = {
-      pairEpoch: pairing.pairEpoch,
-      intentId: claimed.id,
-      intentVersion: claimed.version,
-      tabId: msg.tabId,
-      documentId: expectedDocumentId,
-      navigationEpoch: expectedNavEpoch,
-      problemId: claimedProblemId,
-      expectedLanguage: claimed.language,
-      pageState: 'FORM_READY',
-      state: 'DELIVERED',
-      detectedLanguage: tabState.detectedLanguage ?? null,
-      changeReport: null,
-      submitObservedAt: null,
-      observedError: null,
-      remoteId: null,
-      updatedAt: new Date().toISOString(),
-    };
-
-    // Persistir correlación ANTES de entregar código al content script.
-    await writeTabState(msg.tabId, deliveredCorrelation);
-    await withKeyLock(PENDING_KEY, async () => {
-      await chrome.storage.session.remove(PENDING_KEY);
+      // Persistir correlación ANTES de entregar código al content script.
+      await writeTabState(msg.tabId, deliveredCorrelation);
+      await removePendingIfMatching(msg.intentId);
+      return { ok: true, deliveredCorrelation, fillPayload };
     });
 
-    const fillPayload = {
-      type: 'FILL_INTENT',
-      intentId: claimed.id,
-      problemId: claimedProblemId,
-      language: claimed.language,
-      sourceCode: claimed.code,
-      sha256: claimed.codeSha256,
-      pairEpoch: pairing.pairEpoch,
-      navigationEpoch: expectedNavEpoch,
-    };
-    const payloadCheck = validateSwToContentMessage(fillPayload);
-    if (!payloadCheck.ok) {
-      await writeTabState(msg.tabId, { ...deliveredCorrelation, state: 'CLAIM_LOST' });
-      return { ok: false, error: payloadCheck.reason };
+    if (!commitStage.ok) {
+      return commitStage;
     }
+
+    const { deliveredCorrelation, fillPayload } = commitStage;
 
     let tabResponse;
     try {
@@ -852,38 +891,46 @@ async function handleDeliverIntent(config, msg) {
         documentId: expectedDocumentId,
       });
     } catch {
-      await writeTabState(msg.tabId, {
-        ...deliveredCorrelation,
-        state: 'CLAIM_LOST',
-        updatedAt: new Date().toISOString(),
+      return withActivePairingLock(config, pairing, async () => {
+        await writeTabState(msg.tabId, {
+          ...deliveredCorrelation,
+          state: 'CLAIM_LOST',
+          updatedAt: new Date().toISOString(),
+        });
+        return { ok: false, error: 'DELIVERY_FAILED_CLAIM_NOT_RETRIED' };
       });
-      return { ok: false, error: 'DELIVERY_FAILED_CLAIM_NOT_RETRIED' };
     }
 
     if (!tabResponse?.ok) {
-      await writeTabState(msg.tabId, {
-        ...deliveredCorrelation,
-        state: 'CLAIM_LOST',
-        updatedAt: new Date().toISOString(),
+      return withActivePairingLock(config, pairing, async () => {
+        await writeTabState(msg.tabId, {
+          ...deliveredCorrelation,
+          state: 'CLAIM_LOST',
+          updatedAt: new Date().toISOString(),
+        });
+        return {
+          ok: false,
+          error: typeof tabResponse?.reason === 'string' ? tabResponse.reason : 'FILL_REJECTED',
+        };
       });
-      return {
-        ok: false,
-        error: typeof tabResponse?.reason === 'string' ? tabResponse.reason : 'FILL_REJECTED',
-      };
     }
 
-    // El bloqueo por pestaña serializa esta escritura frente a submit y candidato.
-    await writeTabState(msg.tabId, {
-      ...deliveredCorrelation, entryId: tabResponse.entryId, receipts: tabResponse.receipts,
+    // Revalidar sesión antes de persistir entryId/receipts de S8 (el bloqueo por pestaña serializa frente a submit).
+    return withActivePairingLock(config, pairing, async () => {
+      await writeTabState(msg.tabId, {
+        ...deliveredCorrelation,
+        entryId: tabResponse.entryId,
+        receipts: tabResponse.receipts,
+      });
+      return {
+        ok: true,
+        delivered: true,
+        intentId: claimed.id,
+        problemId: claimedProblemId,
+        language: claimed.language,
+        tabId: msg.tabId,
+      };
     });
-    return {
-      ok: true,
-      delivered: true,
-      intentId: claimed.id,
-      problemId: claimedProblemId,
-      language: claimed.language,
-      tabId: msg.tabId,
-    };
   });
 }
 

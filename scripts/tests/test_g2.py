@@ -88,6 +88,7 @@ class G2DefaultsAndCliTest(unittest.TestCase):
         self.assertIn("--retolab.judge.bridge-enabled=false", cmd)
         self.assertFalse(any("bridge-enabled=true" in part for part in cmd))
         self.assertFalse(any("lookup-enabled=true" in part for part in cmd))
+        self.assertFalse(any("bridge-g1-auth-file" in part for part in cmd))
 
     def test_assist_command_enables_only_bridge_with_validated_ids_and_lookup_false(self):
         args = g2.parse_cli([
@@ -101,14 +102,23 @@ class G2DefaultsAndCliTest(unittest.TestCase):
             VALID_EXT_2,
         ])
         self.assertTrue(args.assist)
+        g1_path = Path("/tmp/g1.json")
         cmd = g2.build_api_command(
             Path("backend/target/retolab-1.1.0.jar"),
             assist=True,
             extension_ids=(VALID_EXT_1, VALID_EXT_2),
+            g1_auth=g1_path,
         )
         self.assertIn("--retolab.judge.bridge-enabled=true", cmd)
         self.assertIn(f"--retolab.judge.bridge-extension-ids={VALID_EXT_1},{VALID_EXT_2}", cmd)
+        self.assertIn(f"--retolab.judge.bridge-g1-auth-file={g1_path.resolve()}", cmd)
         self.assertIn("--retolab.judge.lookup-enabled=false", cmd)
+        with self.assertRaises(g2.G2ConfigError):
+            g2.build_api_command(
+                Path("backend/target/retolab-1.1.0.jar"),
+                assist=True,
+                extension_ids=(VALID_EXT_1,),
+            )
 
     def test_accidental_lookup_flag_is_rejected_everywhere(self):
         with self.assertRaises(g2.G2ConfigError):

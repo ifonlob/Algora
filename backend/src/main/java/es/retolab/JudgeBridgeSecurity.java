@@ -1,16 +1,25 @@
 package es.retolab;
 
 import com.fasterxml.jackson.annotation.JsonProperty;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.validation.constraints.NotBlank;
+import java.io.IOException;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayDeque;
 import java.util.Base64;
 import java.util.Collections;
@@ -34,6 +43,16 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
     static final int MAX_NONCES_PER_PAIR = 2048;
 
     private static final int SECRET_BYTES = 32;
+    private static final int G1_MAX_FILE_BYTES = 16384;
+    private static final int G1_MAX_EXPERIMENTAL_DAYS = 90;
+    private static final String G1_OPERATOR = "aceptaelreto.com";
+    private static final String G1_PROVENANCE = "https://aceptaelreto.com/doc/contact.php";
+    private static final Set<String> G1_REQUIRED_SCOPES_G2A = Set.of(
+            "form_autofill",
+            "passive_submission_id",
+            "local_private_storage",
+            "direct_ce_only");
+    private static final Pattern G1_ISO_DATE_PATTERN = Pattern.compile("^\\d{4}-\\d{2}-\\d{2}$");
     private static final int UNAUTH_LIMIT_PER_MIN = 10;
     private static final int PAIRING_LIMIT_PER_MIN = 10;
     private static final int PAIR_LIMIT_PER_MIN = 60;
@@ -163,6 +182,8 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
     private final Set<String> allowedExtensionIds;
     private final Clock clock;
     private final int instancePort;
+    private final Path g1AuthFile;
+    private final ObjectMapper g1Json = new ObjectMapper();
     private final UUID instanceId;
     private final RateBucket unauthBucket;
     private final RateBucket pairingBucket;
@@ -178,16 +199,24 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
     JudgeBridgeSecurity(Db db,
                         @Value("${retolab.judge.bridge-enabled:false}") boolean enabled,
                         @Value("${retolab.judge.bridge-extension-ids:}") String rawAllowedExtensionIds,
-                        @Value("${server.port:8741}") int instancePort) {
-        this(db, enabled, parseExtensionIds(rawAllowedExtensionIds), Clock.systemUTC(), instancePort);
+                        @Value("${server.port:8741}") int instancePort,
+                        @Value("${retolab.judge.bridge-g1-auth-file:}") String rawG1AuthFile) {
+        this(db, enabled, parseExtensionIds(rawAllowedExtensionIds), Clock.systemUTC(), instancePort,
+                rawG1AuthFile == null || rawG1AuthFile.isBlank() ? null : Path.of(rawG1AuthFile.strip()));
     }
 
     JudgeBridgeSecurity(Db db, boolean enabled, Set<String> allowedExtensionIds, Clock clock, int instancePort) {
+        this(db, enabled, allowedExtensionIds, clock, instancePort, null);
+    }
+
+    JudgeBridgeSecurity(Db db, boolean enabled, Set<String> allowedExtensionIds, Clock clock, int instancePort,
+                        Path g1AuthFile) {
         this.db = Objects.requireNonNull(db);
         this.enabledFlag = enabled;
         this.allowedExtensionIds = sanitizeExtensionIds(allowedExtensionIds);
         this.clock = Objects.requireNonNull(clock);
         this.instancePort = instancePort;
+        this.g1AuthFile = g1AuthFile;
         this.instanceId = UUID.randomUUID();
         this.unauthBucket = new RateBucket(UNAUTH_LIMIT_PER_MIN, RATE_WINDOW, clock);
         this.pairingBucket = new RateBucket(PAIRING_LIMIT_PER_MIN, RATE_WINDOW, clock);
@@ -219,7 +248,152 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
     }
 
     boolean isEnabled() {
-        return enabledFlag && !allowedExtensionIds.isEmpty();
+        if (!enabledFlag || allowedExtensionIds.isEmpty()) {
+            return false;
+        }
+        if (!isG1AuthorizationValid()) {
+            revokeForG1Invalidation();
+            return false;
+        }
+        return true;
+    }
+
+    private void revokeForG1Invalidation() {
+        synchronized (stateLock) {
+            if (pendingPairing != null || activeSession != null) {
+                revocationEpoch++;
+                pendingPairing = null;
+                revokeSessionLocked();
+            }
+        }
+    }
+
+    private boolean isG1AuthorizationValid() {
+        if (g1AuthFile == null) {
+            return true;
+        }
+        try {
+            if (Files.isSymbolicLink(g1AuthFile)
+                    || !Files.isRegularFile(g1AuthFile, LinkOption.NOFOLLOW_LINKS)) {
+                return false;
+            }
+            long size = Files.size(g1AuthFile);
+            if (size <= 0 || size > G1_MAX_FILE_BYTES) {
+                return false;
+            }
+            byte[] bytes;
+            try (InputStream in = Files.newInputStream(g1AuthFile, LinkOption.NOFOLLOW_LINKS)) {
+                bytes = in.readNBytes(G1_MAX_FILE_BYTES + 1);
+            }
+            if (bytes.length == 0 || bytes.length > G1_MAX_FILE_BYTES) {
+                return false;
+            }
+            JsonNode root = g1Json.readTree(bytes);
+            if (root == null || !root.isObject()) {
+                return false;
+            }
+            JsonNode schema = root.get("schemaVersion");
+            if (schema == null || !schema.isIntegralNumber() || schema.asInt() != 1) {
+                return false;
+            }
+            if (!"G1".equals(textOrNull(root, "gate"))) {
+                return false;
+            }
+            JsonNode revoked = root.get("revoked");
+            JsonNode revokedAt = root.get("revokedAt");
+            if (!"ACTIVE".equals(textOrNull(root, "status"))
+                    || revoked == null || !revoked.isBoolean() || revoked.booleanValue()
+                    || (revokedAt != null && !revokedAt.isNull())) {
+                return false;
+            }
+            if (!"G2_A_EXPERIMENTAL".equals(textOrNull(root, "mode"))
+                    || !G1_OPERATOR.equals(textOrNull(root, "operator"))
+                    || !G1_PROVENANCE.equals(textOrNull(root, "provenance"))) {
+                return false;
+            }
+            JsonNode manual = root.get("manualSubmitOnly");
+            JsonNode lookupAllowed = root.get("lookupAllowed");
+            if (manual == null || !manual.isBoolean() || !manual.booleanValue()
+                    || lookupAllowed == null || !lookupAllowed.isBoolean() || lookupAllowed.booleanValue()) {
+                return false;
+            }
+            for (String key : Set.of("lookup", "lookupEnabled", "enableLookup")) {
+                JsonNode val = root.get(key);
+                if (val != null && !val.isNull() && !(val.isBoolean() && !val.booleanValue())) {
+                    return false;
+                }
+            }
+            Instant now = clock.instant();
+            LocalDate nowDate = now.atZone(ZoneOffset.UTC).toLocalDate();
+            String receivedRaw = textOrNull(root, "receivedDate");
+            if (receivedRaw == null || !G1_ISO_DATE_PATTERN.matcher(receivedRaw).matches()) {
+                return false;
+            }
+            LocalDate received = LocalDate.parse(receivedRaw);
+            if (received.isAfter(nowDate)) {
+                return false;
+            }
+            Instant receivedStart = received.atStartOfDay().toInstant(ZoneOffset.UTC);
+            String validUntilRaw = textOrNull(root, "validUntil");
+            if (validUntilRaw == null || validUntilRaw.isBlank()) {
+                return false;
+            }
+            Instant validUntil;
+            LocalDate validUntilDate;
+            if (G1_ISO_DATE_PATTERN.matcher(validUntilRaw.strip()).matches()) {
+                validUntilDate = LocalDate.parse(validUntilRaw.strip());
+                validUntil = validUntilDate.atTime(23, 59, 59).toInstant(ZoneOffset.UTC);
+            } else {
+                OffsetDateTime parsed = OffsetDateTime.parse(validUntilRaw.strip());
+                validUntil = parsed.toInstant();
+                validUntilDate = validUntil.atZone(ZoneOffset.UTC).toLocalDate();
+            }
+            if (validUntil.isBefore(receivedStart)
+                    || ChronoUnit.DAYS.between(received, validUntilDate) > G1_MAX_EXPERIMENTAL_DAYS) {
+                return false;
+            }
+            if (now.isAfter(validUntil)) {
+                return false;
+            }
+            JsonNode scopes = root.get("scopes");
+            if (scopes == null || !scopes.isArray() || scopes.isEmpty()) {
+                return false;
+            }
+            Set<String> scopeSet = new HashSet<>();
+            for (JsonNode item : scopes) {
+                if (!item.isTextual()) {
+                    return false;
+                }
+                scopeSet.add(item.asText());
+            }
+            if (!scopeSet.equals(G1_REQUIRED_SCOPES_G2A)) {
+                return false;
+            }
+            JsonNode allowedIdsNode = root.get("allowedExtensionIds");
+            if (allowedIdsNode != null && !allowedIdsNode.isNull()) {
+                if (!allowedIdsNode.isArray() || allowedIdsNode.isEmpty()) {
+                    return false;
+                }
+                Set<String> manifestIds = new HashSet<>();
+                for (JsonNode item : allowedIdsNode) {
+                    if (!item.isTextual() || !EXTENSION_ID_PATTERN.matcher(item.asText()).matches()) {
+                        return false;
+                    }
+                    manifestIds.add(item.asText());
+                }
+                if (!manifestIds.containsAll(allowedExtensionIds)) {
+                    return false;
+                }
+            }
+            return true;
+        } catch (IOException | RuntimeException e) {
+            return false;
+        }
+    }
+
+    private static String textOrNull(JsonNode node, String field) {
+        JsonNode value = node.get(field);
+        return value != null && value.isTextual() ? value.asText() : null;
     }
 
     Set<String> allowedExtensionIds() {
@@ -438,6 +612,7 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
     }
 
     BridgeStatus status() {
+        boolean enabled = isEnabled();
         Instant now = clock.instant();
         synchronized (stateLock) {
             if (activeSession != null && activeSession.isExpired(now)) {
@@ -445,7 +620,7 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
             }
             boolean paired = activeSession != null;
             return new BridgeStatus(
-                    isEnabled(),
+                    enabled,
                     paired,
                     paired ? activeSession.extensionId : null,
                     paired ? OffsetDateTime.ofInstant(activeSession.expiresAt, ZoneOffset.UTC) : null,

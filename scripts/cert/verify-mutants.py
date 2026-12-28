@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Ejecuta la suite permanente de mutantes (M1-M16) sobre una copia limpia de git archive HEAD.
+"""Ejecuta la suite permanente de mutantes (M1-M18) sobre una copia limpia de git archive HEAD.
 
 No modifica el árbol de trabajo ni el repositorio. Comprueba primero que la línea base
 pasa sin fallos y después que cada mutante es detectado por su prueba objetivo.
@@ -71,6 +71,20 @@ BACKEND_MUTANTS = [
         "            } catch (SourceLimit e) {\n                throw e;\n            } catch (IOException e) {",
         "            } catch (IOException e) {",
         "ImporterSourceLimitTest#attempt1Http403And429AfterTransient500StillPropagateSourceLimit",
+    ),
+    (
+        "M17-bridge-g1-runtime-expiry",
+        "backend/src/main/java/es/retolab/JudgeBridgeSecurity.java",
+        "            if (now.isAfter(validUntil)) {\n                return false;\n            }",
+        "            if (false) {\n                return false;\n            }",
+        "JudgeBridgeSecurityTest#g1ExpirationDuringActiveSessionImmediatelyBlocksAndRevokesWithoutManualStatus",
+    ),
+    (
+        "M18-bridge-g1-runtime-revoked",
+        "backend/src/main/java/es/retolab/JudgeBridgeSecurity.java",
+        "            if (!\"ACTIVE\".equals(textOrNull(root, \"status\"))\n                    || revoked == null || !revoked.isBoolean() || revoked.booleanValue()\n                    || (revokedAt != null && !revokedAt.isNull())) {",
+        "            if (false) {",
+        "JudgeBridgeSecurityTest#g1RevocationOrCorruptionOnDiskImmediatelyBlocksActiveSession",
     ),
 ]
 

@@ -4,6 +4,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -19,6 +21,7 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
@@ -389,5 +392,121 @@ class JudgeBridgeSecurityTest {
         jdbc.update("UPDATE workspace SET generation = gen_random_uuid()");
         assertThatThrownBy(() -> security.completePairing(pairingGen.code(), EXT_A, PORT))
                 .isInstanceOf(Api.class).hasFieldOrPropertyWithValue("status", 409);
+    }
+
+    private static String validG1Json(String status, boolean revoked, String validUntil,
+                                      boolean lookupAllowed, String scopesJson) {
+        return """
+                {
+                  "schemaVersion": 1,
+                  "gate": "G1",
+                  "status": "%s",
+                  "revoked": %s,
+                  "revokedAt": %s,
+                  "mode": "G2_A_EXPERIMENTAL",
+                  "operator": "aceptaelreto.com",
+                  "provenance": "https://aceptaelreto.com/doc/contact.php",
+                  "receivedDate": "2026-12-28",
+                  "validUntil": "%s",
+                  "manualSubmitOnly": true,
+                  "lookupAllowed": %s,
+                  "scopes": %s,
+                  "browsers": ["chrome", "chromium", "brave"],
+                  "languages": ["JAVA", "C", "CPP"],
+                  "allowedExtensionIds": ["%s"]
+                }
+                """.formatted(
+                status,
+                revoked,
+                revoked ? "\"2026-12-29T00:00:00Z\"" : "null",
+                validUntil,
+                lookupAllowed,
+                scopesJson,
+                EXT_A);
+    }
+
+    @Test
+    void g1ExpirationDuringActiveSessionImmediatelyBlocksAndRevokesWithoutManualStatus(@TempDir Path tempDir)
+            throws Exception {
+        Path authFile = tempDir.resolve("g1-auth.json");
+        String defaultScopes = "[\"form_autofill\",\"passive_submission_id\",\"local_private_storage\",\"direct_ce_only\"]";
+        Files.writeString(authFile, validG1Json("ACTIVE", false, "2027-03-28", false, defaultScopes));
+        clock = new MutableClock(Instant.parse("2027-03-28T23:59:59Z"), ZoneOffset.UTC);
+
+        var security = new JudgeBridgeSecurity(db, true, Set.of(EXT_A), clock, PORT, authFile);
+        UUID gen = generation();
+        var pairing = security.startPairing(gen, EXT_A);
+        var session = security.completePairing(pairing.code(), EXT_A, PORT);
+        String bearer = "Bearer " + session.token();
+
+        assertThat(security.authenticate(bearer, EXT_A, PORT).extensionId()).isEqualTo(EXT_A);
+        assertThat(security.allowsCorsOrigin(EXT_A)).isTrue();
+        assertThat(security.contribute().assist()).isTrue();
+        assertThat(security.contribute().lookup()).isFalse();
+
+        // Avanzar exactamente 1 segundo: G1 expira en caliente sin llamar manualmente a status().
+        clock.advance(Duration.ofSeconds(1));
+        assertThatThrownBy(() -> security.authenticate(bearer, EXT_A, PORT))
+                .isInstanceOf(Api.class)
+                .hasFieldOrPropertyWithValue("status", 403)
+                .hasFieldOrPropertyWithValue("code", "puente_desactivado");
+        assertThatThrownBy(() -> security.startPairing(gen, EXT_A))
+                .isInstanceOf(Api.class)
+                .hasFieldOrPropertyWithValue("status", 403)
+                .hasFieldOrPropertyWithValue("code", "puente_desactivado");
+        assertThat(security.allowsCorsOrigin(EXT_A)).isFalse();
+        assertThat(security.contribute().assist()).isFalse();
+        assertThat(security.contribute().lookup()).isFalse();
+        var st = security.status();
+        assertThat(st.enabled()).isFalse();
+        assertThat(st.paired()).isFalse();
+    }
+
+    @Test
+    void g1RevocationOrCorruptionOnDiskImmediatelyBlocksActiveSession(@TempDir Path tempDir)
+            throws Exception {
+        Path authFile = tempDir.resolve("g1-auth.json");
+        String defaultScopes = "[\"form_autofill\",\"passive_submission_id\",\"local_private_storage\",\"direct_ce_only\"]";
+        Files.writeString(authFile, validG1Json("ACTIVE", false, "2027-03-28", false, defaultScopes));
+        clock = new MutableClock(Instant.parse("2026-12-29T12:00:00Z"), ZoneOffset.UTC);
+
+        var security = new JudgeBridgeSecurity(db, true, Set.of(EXT_A), clock, PORT, authFile);
+        UUID gen = generation();
+        var session = security.completePairing(security.startPairing(gen, EXT_A).code(), EXT_A, PORT);
+        String bearer = "Bearer " + session.token();
+        assertThat(security.authenticate(bearer, EXT_A, PORT).extensionId()).isEqualTo(EXT_A);
+
+        // 1) Revocación en disco durante sesión activa.
+        Files.writeString(authFile, validG1Json("REVOKED", true, "2027-03-28", false, defaultScopes));
+        assertThatThrownBy(() -> security.authenticate(bearer, EXT_A, PORT))
+                .isInstanceOf(Api.class)
+                .hasFieldOrPropertyWithValue("status", 403)
+                .hasFieldOrPropertyWithValue("code", "puente_desactivado");
+
+        // Restaurar el archivo NO debe resucitar la sesión revocada (debe devolver 401).
+        Files.writeString(authFile, validG1Json("ACTIVE", false, "2027-03-28", false, defaultScopes));
+        assertThatThrownBy(() -> security.authenticate(bearer, EXT_A, PORT))
+                .isInstanceOf(Api.class)
+                .hasFieldOrPropertyWithValue("status", 401);
+
+        // 2) Archivo borrado, lookupAllowed=true, alcance desconocido y symlink bloquean fail-closed.
+        var s2 = security.completePairing(security.startPairing(gen, EXT_A).code(), EXT_A, PORT);
+        Files.delete(authFile);
+        assertThatThrownBy(() -> security.authenticate("Bearer " + s2.token(), EXT_A, PORT))
+                .isInstanceOf(Api.class).hasFieldOrPropertyWithValue("status", 403);
+
+        Files.writeString(authFile, validG1Json("ACTIVE", false, "2027-03-28", true, defaultScopes));
+        assertThat(security.isEnabled()).isFalse();
+
+        Files.writeString(authFile, validG1Json("ACTIVE", false, "2027-03-28", false,
+                "[\"form_autofill\",\"passive_submission_id\",\"local_private_storage\",\"direct_ce_only\",\"ws_lookup\"]"));
+        assertThat(security.isEnabled()).isFalse();
+
+        Path target = tempDir.resolve("real-g1.json");
+        Files.writeString(target, validG1Json("ACTIVE", false, "2027-03-28", false, defaultScopes));
+        Path link = tempDir.resolve("link-g1.json");
+        Files.createSymbolicLink(link, target);
+        var symSecurity = new JudgeBridgeSecurity(db, true, Set.of(EXT_A), clock, PORT, link);
+        assertThat(symSecurity.isEnabled()).isFalse();
     }
 }

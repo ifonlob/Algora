@@ -368,6 +368,7 @@ def build_api_command(
     assist: bool = False,
     extension_ids: tuple[str, ...] | list[str] = (),
     lookup: bool = False,
+    g1_auth: Path | str | None = None,
 ) -> list[str]:
     if lookup:
         raise G2ConfigError("Activación de lookup prohibida: G2-B bloqueada hasta acordar e implementar JudgeOwnership.")
@@ -379,9 +380,12 @@ def build_api_command(
         "--retolab.judge.lookup-enabled=false",
     ]
     if assist:
+        if g1_auth is None:
+            raise G2ConfigError("Se requiere g1_auth para --assist.")
         validated = validate_extension_ids(extension_ids)
         cmd.append("--retolab.judge.bridge-enabled=true")
         cmd.append(f"--retolab.judge.bridge-extension-ids={','.join(validated)}")
+        cmd.append(f"--retolab.judge.bridge-g1-auth-file={Path(g1_auth).resolve()}")
     else:
         cmd.append("--retolab.judge.bridge-enabled=false")
     return cmd
@@ -804,7 +808,13 @@ def start(
         shared = dict(RETOLAB_RUNNER_TOKEN=secrets.token_hex(32), RETOLAB_RUNNER_PORT=str(state["runner"]))
         ports = dict(RETOLAB_API_PORT=str(state["api"]), RETOLAB_WEB_PORT=str(state["web"]))
         launch("runner", shared | dict(RETOLAB_SANDBOX_JDK=str(java)), "python3", "runner/server.py")
-        api_cmd = build_api_command(jar, assist=assist, extension_ids=validated_ext_ids, lookup=False)
+        api_cmd = build_api_command(
+            jar,
+            assist=assist,
+            extension_ids=validated_ext_ids,
+            lookup=False,
+            g1_auth=g1_auth_resolved,
+        )
         launch("api", shared | ports | dict(RETOLAB_JDBC_URL=f"jdbc:postgresql://{db}/{database}",
                RETOLAB_DB_USER="g2", RETOLAB_DB_PASSWORD=password, RETOLAB_LOAD_SAMPLES="false",
                RETOLAB_AI_URL="http://127.0.0.1:1"), *api_cmd)

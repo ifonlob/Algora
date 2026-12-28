@@ -49,7 +49,7 @@ final class JudgeWsClient {
                     + "(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) "
                     + "[0-9]{4} [0-9]{2}:[0-9]{2}:[0-9]{2} GMT$");
     private static final DateTimeFormatter IMF_FIXDATE_FORMATTER =
-            DateTimeFormatter.RFC_1123_DATE_TIME.withLocale(Locale.US).withZone(ZoneOffset.UTC);
+            DateTimeFormatter.ofPattern("EEE, dd MMM uuuu HH:mm:ss 'GMT'", Locale.US).withZone(ZoneOffset.UTC);
 
     sealed interface FetchResult {
         record Success(JudgeVerdictMapper.ParsedSubmission submission) implements FetchResult {}
@@ -395,10 +395,13 @@ final class JudgeWsClient {
             return null;
         }
         String raw = all.getFirst();
-        if (raw == null || raw.isBlank()) {
+        if (raw == null || raw.isEmpty()) {
             return null;
         }
-        String value = raw.strip();
+        String value = trimOws(raw);
+        if (value.isEmpty()) {
+            return null;
+        }
         if (ASCII_DIGITS.matcher(value).matches()) {
             try {
                 long seconds = Long.parseLong(value);
@@ -427,6 +430,18 @@ final class JudgeWsClient {
             }
         }
         return null;
+    }
+
+    private static String trimOws(String raw) {
+        int start = 0;
+        int end = raw.length();
+        while (start < end && (raw.charAt(start) == ' ' || raw.charAt(start) == '\t')) {
+            start++;
+        }
+        while (end > start && (raw.charAt(end - 1) == ' ' || raw.charAt(end - 1) == '\t')) {
+            end--;
+        }
+        return raw.substring(start, end);
     }
 
     private static final class BodyTooLargeException extends IOException {}

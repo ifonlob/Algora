@@ -287,6 +287,7 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
         }
         String remoteId = requireRemoteId(request.remoteId());
         return db.write(generation, () -> {
+            lockAdmissionParents();
             StoredIntent locked = lockIntent(intentId);
             Intent intent = locked.intent();
             requireSameGeneration(intent);
@@ -297,7 +298,7 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
                 throw Api.conflict("El intento no admite conciliación manual en estado " + intent.state() + ".");
             }
             boolean lookupEnabled = owns(intent, remoteId)
-                    && !scopeState(db.snapshotTime().toInstant()).stopped();
+                    && !scopeStateReadOnly(db.snapshotTime().toInstant()).stopped();
             String nextState = lookupEnabled ? "POLLING" : "CANDIDATE";
             return db.one("""
                     UPDATE judge_intent
@@ -550,11 +551,19 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
         return verifyOwnershipLocked(intent, task.remoteId(), task, now);
     }
 
+    private void lockAdmissionParents() {
+        db.sql.query("SELECT generation FROM workspace FOR SHARE", (rs, i) -> rs.getObject(1));
+        db.sql.query("SELECT id FROM judge_profile WHERE id = 1 FOR SHARE", (rs, i) -> rs.getInt(1));
+        db.sql.query("SELECT judge FROM judge_poll_scope WHERE judge = ? FOR SHARE", (rs, i) -> rs.getString(1), JUDGE);
+    }
+
     @Override
     public Optional<PollTask> reserveDispatch(String owner, Duration lease, UUID ticket, Instant now) {
         var quota = new JudgeRequestQuota(db);
         return db.transaction(() -> {
             if (!quota.reserve(ticket, now, false)) return Optional.empty();
+            // Orden global de bloqueos antes de tocar judge_intent: workspace -> judge_profile -> judge_poll_scope -> judge_intent.
+            lockAdmissionParents();
             // Una cola larga puede agotar la ventana sin que ningún worker llegue a reclamar la fila.
             db.sql.update("""
                     UPDATE judge_intent
@@ -570,7 +579,7 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
                 return Optional.empty();
             }
             // También se pueden encontrar filas POLLING antiguas o una autorización revocada.
-            if (authorizedLanguage(task).isEmpty()) {
+            if (admitBeforeTransport(task, now).isEmpty()) {
                 db.sql.update("""
                         UPDATE judge_intent SET state = 'RECONCILE', lease_owner = NULL, lease_until = NULL,
                             next_poll_at = NULL, poll_count = poll_count - 1, remote_error_code = ?,
@@ -874,6 +883,7 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
         final String finalPhase = canonicalPhase;
 
         return db.write(generation, () -> {
+            lockAdmissionParents();
             if (currentEpoch() != expectedEpoch) {
                 throw Api.conflict("La época del perfil de Acepta el Reto cambió.");
             }
@@ -912,7 +922,7 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
             } else if (canonicalRemoteId != null) {
                 if ("UNCHANGED".equals(canonicalChange) && "SUBMISSION_PAGE".equals(finalPhase)
                         && "CLAIMED".equals(intent.state()) && intent.claimedAt() != null
-                        && owns(intent, canonicalRemoteId) && !scopeState(db.snapshotTime().toInstant()).stopped()) {
+                        && owns(intent, canonicalRemoteId) && !scopeStateReadOnly(db.snapshotTime().toInstant()).stopped()) {
                     nextState = "POLLING";
                     startPolling = true;
                 } else {

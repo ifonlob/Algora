@@ -298,6 +298,14 @@ class JudgeWsClientTest {
                 java.net.http.HttpHeaders.of(
                         Map.of("Retry-After", List.of("Sat, 15 Jun 2030 12:05:00 GMT")), (k, v) -> true), fixedClock))
                 .isEqualTo(Duration.ofMinutes(5));
+        assertThat(JudgeWsClient.parseRetryAfter(
+                java.net.http.HttpHeaders.of(
+                        Map.of("Retry-After", List.of("Mon, 01 Jul 2030 12:05:00 GMT")), (k, v) -> true),
+                java.time.Clock.fixed(java.time.Instant.parse("2030-07-01T12:00:00Z"), ZoneOffset.UTC)))
+                .isEqualTo(Duration.ofMinutes(5));
+        assertThat(JudgeWsClient.parseRetryAfter(
+                java.net.http.HttpHeaders.of(Map.of("Retry-After", List.of(" \t60\t ")), (k, v) -> true), fixedClock))
+                .isEqualTo(Duration.ofSeconds(60));
 
         // Casos inválidos, ambiguos, múltiples, con signo, cero o fuera de rango -> null (parada hasta revisión)
         List<List<String>> invalidCases = List.of(
@@ -309,6 +317,7 @@ class JudgeWsClientTest {
                 List.of("86401"),
                 List.of("99999999999999999999999"),
                 List.of("60s"),
+                List.of("\u00A060"),
                 List.of("60, 3600"),
                 List.of("٦٠"),
                 List.of("60", "3600"),

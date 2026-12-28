@@ -351,6 +351,78 @@ class JudgeAuditRegressionTest {
         assertTrue(wsScope.stopped());
         assertEquals(429, wsScope.httpStatus());
         assertNull(wsScope.blockedUntil());
+
+        // Precedencia creciente: 15s -> 90s (GREATEST) -> NULL (indefinida domina sobre acotada).
+        sql.update("DELETE FROM judge_poll_scope");
+        quota.recordScopeStop(429, now.plusSeconds(15), "corta");
+        quota.recordScopeStop(429, now.plusSeconds(90), "larga");
+        assertEquals(now.plusSeconds(90), store.scopeState(now).blockedUntil());
+        quota.recordScopeStop(429, null, "ambigua");
+        assertNull(store.scopeState(now.plusSeconds(86400)).blockedUntil());
+    }
+
+    @Test
+    void concurrentReserveDispatchVsRecordScopeStopNeverDeadlocks() throws Exception {
+        var proof = new AtomicReference<JudgeOwnership.Proof>();
+        var store = new JudgeSubmissions(db, practice, learning, List.of(), true, id -> proof.get());
+        var admin = new JudgeSubmissions(db, practice, learning, List.of(), false);
+        for (int iter = 0; iter < 10; iter++) {
+            resetDbState();
+            var p = store.updateProfile(gen, "42", true);
+            var i = store.prepare(116, gen, new JudgeSubmissions.PrepareRequest(
+                    UUID.randomUUID(), null, "class Main {}", Language.JAVA, null, "D_PLUS")).intent();
+            String remoteId = String.valueOf(900 + iter);
+            proof.set(new JudgeOwnership.Proof(i.id(), gen, i.judge(), p.epoch(), "42", remoteId, 116, Language.JAVA));
+            store.reconcile(i.id(), gen, new JudgeSubmissions.ReconcileRequest(i.version(), remoteId));
+
+            var barrier = new CyclicBarrier(2);
+            try (var pool = Executors.newFixedThreadPool(2)) {
+                var dispatch = pool.submit(() -> {
+                    barrier.await(5, TimeUnit.SECONDS);
+                    return store.reserveDispatch("w-" + UUID.randomUUID().toString().substring(0, 8),
+                            Duration.ofSeconds(30), UUID.randomUUID(), Instant.now());
+                });
+                var stop = pool.submit(() -> {
+                    barrier.await(5, TimeUnit.SECONDS);
+                    return admin.recordScopeStop(403, null, "stop-test");
+                });
+                dispatch.get(15, TimeUnit.SECONDS);
+                var scope = stop.get(15, TimeUnit.SECONDS);
+                assertTrue(scope.stopped());
+                assertEquals(403, scope.httpStatus());
+            }
+        }
+    }
+
+    @Test
+    void concurrentReconcileNeverUpgradeDeadlocksOnScope() throws Exception {
+        var proofs = new java.util.concurrent.ConcurrentHashMap<UUID, JudgeOwnership.Proof>();
+        var store = new JudgeSubmissions(db, practice, learning, List.of(), true, proofs::get);
+        for (int iter = 0; iter < 10; iter++) {
+            resetDbState();
+            var p = store.updateProfile(gen, "42", true);
+            store.recordScopeStop(429, now.minusSeconds(1), "expired");
+            var i1 = store.prepare(116, gen, new JudgeSubmissions.PrepareRequest(
+                    UUID.randomUUID(), null, "class Main {}", Language.JAVA, null, "D_PLUS")).intent();
+            var i2 = store.prepare(116, gen, new JudgeSubmissions.PrepareRequest(
+                    UUID.randomUUID(), null, "class Main { int x; }", Language.JAVA, null, "D_PLUS")).intent();
+            proofs.put(i1.id(), new JudgeOwnership.Proof(i1.id(), gen, i1.judge(), p.epoch(), "42", "910", 116, Language.JAVA));
+            proofs.put(i2.id(), new JudgeOwnership.Proof(i2.id(), gen, i2.judge(), p.epoch(), "42", "911", 116, Language.JAVA));
+
+            var barrier = new CyclicBarrier(2);
+            try (var pool = Executors.newFixedThreadPool(2)) {
+                var f1 = pool.submit(() -> {
+                    barrier.await(5, TimeUnit.SECONDS);
+                    return store.reconcile(i1.id(), gen, new JudgeSubmissions.ReconcileRequest(i1.version(), "910"));
+                });
+                var f2 = pool.submit(() -> {
+                    barrier.await(5, TimeUnit.SECONDS);
+                    return store.reconcile(i2.id(), gen, new JudgeSubmissions.ReconcileRequest(i2.version(), "911"));
+                });
+                assertNotNull(f1.get(15, TimeUnit.SECONDS));
+                assertNotNull(f2.get(15, TimeUnit.SECONDS));
+            }
+        }
     }
 
     private void resetDbState() {

@@ -594,20 +594,21 @@ class Importer {
             }
             try {
                 response = Http.send(request.GET().build(), CAP, 9);
+                int code = response.statusCode();
+                if (code == 429 || code == 403) {
+                    java.time.Duration retryAfter = code == 429 ? JudgeWsClient.parseRetryAfter(response.headers()) : null;
+                    Instant until = (code == 429 && retryAfter != null && !retryAfter.isNegative() && !retryAfter.isZero())
+                            ? Instant.now().plus(retryAfter)
+                            : null;
+                    quota.recordScopeStop(code, until, "El catálogo recibió HTTP " + code + " del origen oficial.");
+                    throw new SourceLimit(code);
+                }
             } catch (IOException e) {
                 continue;
             } finally {
                 quota.finish(ticket, Instant.now(), JudgePoller.DEFAULT_MIN_INTERVAL, shareWsInterval);
             }
             int code = response.statusCode();
-            if (code == 429 || code == 403) {
-                java.time.Duration retryAfter = code == 429 ? JudgeWsClient.parseRetryAfter(response.headers()) : null;
-                Instant until = (code == 429 && retryAfter != null && !retryAfter.isNegative() && !retryAfter.isZero())
-                        ? Instant.now().plus(retryAfter)
-                        : null;
-                quota.recordScopeStop(code, until, "El catálogo recibió HTTP " + code + " del origen oficial.");
-                throw new SourceLimit(code);
-            }
             if (code >= 500) continue;
             if (code != 200 && (code != 304 || previous == null)) throw new IOException("La fuente respondió HTTP " + code + ".");
             byte[] body = code == 304 ? previous.body() : response.body();

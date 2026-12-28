@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Ejecuta la suite permanente de mutantes (M1-M16) sobre una copia limpia de git archive HEAD.
+"""Ejecuta la suite permanente de mutantes (M1-M20) sobre una copia limpia de git archive HEAD.
 
 No modifica el árbol de trabajo ni el repositorio. Comprueba primero que la línea base
 pasa sin fallos y después que cada mutante es detectado por su prueba objetivo.
@@ -71,6 +71,34 @@ BACKEND_MUTANTS = [
         "            } catch (SourceLimit e) {\n                throw e;\n            } catch (IOException e) {",
         "            } catch (IOException e) {",
         "ImporterSourceLimitTest#attempt1Http403And429AfterTransient500StillPropagateSourceLimit",
+    ),
+    (
+        "M17-bridge-g1-runtime-expiry",
+        "backend/src/main/java/es/retolab/JudgeBridgeSecurity.java",
+        "            if (now.isAfter(validUntil)) {\n                return false;\n            }",
+        "            if (false) {\n                return false;\n            }",
+        "JudgeBridgeSecurityTest#g1ExpirationDuringActiveSessionImmediatelyBlocksAndRevokesWithoutManualStatus",
+    ),
+    (
+        "M18-bridge-g1-runtime-revoked",
+        "backend/src/main/java/es/retolab/JudgeBridgeSecurity.java",
+        "            if (!\"ACTIVE\".equals(textOrNull(root, \"status\"))\n                    || revoked == null || !revoked.isBoolean() || revoked.booleanValue()\n                    || (revokedAt != null && !revokedAt.isNull())) {",
+        "            if (false) {",
+        "JudgeBridgeSecurityTest#g1RevocationOrCorruptionOnDiskImmediatelyBlocksActiveSession",
+    ),
+    (
+        "M19-bridge-g1-file-required",
+        "backend/src/main/java/es/retolab/JudgeBridgeSecurity.java",
+        "return enabledFlag && !allowedExtensionIds.isEmpty() && g1AuthFile != null;",
+        "return enabledFlag && !allowedExtensionIds.isEmpty();",
+        "JudgeBridgeSecurityTest#failClosedWhenEnabledWithoutG1AuthFile",
+    ),
+    (
+        "M20-bridge-filter-post-body-g1-check",
+        "backend/src/main/java/es/retolab/JudgeBridgeFilter.java",
+        "        // Revalidar G1 tras readBounded para evitar carrera entre lectura de cuerpo y ejecución.\n        if (!security.isEnabled()) {",
+        "        // Revalidar G1 tras readBounded para evitar carrera entre lectura de cuerpo y ejecución.\n        if (false) {",
+        "JudgeBridgeApiTest#revocationDuringBodyReadBlocksControllerExecution",
     ),
 ]
 
@@ -194,7 +222,7 @@ def run_maven_test(backend_dir: Path, target: str, env: dict[str, str]) -> list[
     if bool(failures) != bool(proc.returncode):
         print(proc.stdout[-2000:], file=sys.stderr)
         raise RuntimeError(f"Estado inconsistente en {target}: rc={proc.returncode} failures={failures}")
-    if method and failures and failures != [method]:
+    if method and failures and not all(f == method or f.startswith(f"{method}(") for f in failures):
         raise RuntimeError(f"Fallo inesperado para {target}: {failures}")
     return failures
 
@@ -216,11 +244,12 @@ def main() -> int:
         extract_archive(sha, root)
         backend_dir = root / "backend"
 
-        # Línea base limpia (backend + extensión).
-        base_failures = run_maven_test(backend_dir, "JudgeAuditRegressionTest", env)
-        if base_failures:
-            print(f"ERROR: la línea base backend falló: {base_failures}", file=sys.stderr)
-            return 1
+        # Línea base limpia (backend + extensión + lanzador G2).
+        for base_cls in ("JudgeAuditRegressionTest", "JudgeBridgeSecurityTest", "JudgeBridgeApiTest"):
+            base_failures = run_maven_test(backend_dir, base_cls, env)
+            if base_failures:
+                print(f"ERROR: la línea base backend ({base_cls}) falló: {base_failures}", file=sys.stderr)
+                return 1
         ext_base = subprocess.run(
             ["node", "--test", "extension/tests/pairing-lock.test.mjs"],
             cwd=root,
@@ -245,7 +274,7 @@ def main() -> int:
             print(g2_base.stdout[-2000:], file=sys.stderr)
             print("ERROR: la línea base de scripts/g2.py falló.", file=sys.stderr)
             return 1
-        print("BASELINE PASS: JudgeAuditRegressionTest, pairing-lock.test.mjs y test_g2.py")
+        print("BASELINE PASS: JudgeAuditRegressionTest, JudgeBridgeSecurityTest, JudgeBridgeApiTest, pairing-lock.test.mjs y test_g2.py")
 
         detected = 0
         total = len(BACKEND_MUTANTS) + len(EXTENSION_MUTANTS) + len(G2_MUTANTS)

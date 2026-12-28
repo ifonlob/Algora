@@ -165,6 +165,15 @@ def validate_extension_ids(raw_ids) -> tuple[str, ...]:
     return tuple(validated)
 
 
+def _reject_duplicate_json_keys(pairs: list[tuple[str, object]]) -> dict:
+    result: dict = {}
+    for key, value in pairs:
+        if key in result:
+            raise G2ConfigError(f"Clave JSON duplicada en manifiesto G1: {key!r}.")
+        result[key] = value
+    return result
+
+
 def validate_g1_authorization(
     path: Path | str,
     *,
@@ -178,12 +187,17 @@ def validate_g1_authorization(
         raise G2ConfigError("Manifiesto de autorización G1 inexistente o no accesible.")
     if auth_path.stat().st_size > G1_MAX_FILE_BYTES:
         raise G2ConfigError("Manifiesto G1 vacío o excede el tamaño máximo permitido.")
-    with auth_path.open("rb") as fh:
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(auth_path, flags)
+    except OSError as exc:
+        raise G2ConfigError("No se pudo abrir el manifiesto G1 de forma segura.") from exc
+    with os.fdopen(fd, "rb") as fh:
         raw_bytes = fh.read(G1_MAX_FILE_BYTES + 1)
     if len(raw_bytes) == 0 or len(raw_bytes) > G1_MAX_FILE_BYTES:
         raise G2ConfigError("Manifiesto G1 vacío o excede el tamaño máximo permitido.")
     try:
-        data = json.loads(raw_bytes.decode("utf-8"))
+        data = json.loads(raw_bytes.decode("utf-8"), object_pairs_hook=_reject_duplicate_json_keys)
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise G2ConfigError("Manifiesto G1 no es un JSON UTF-8 válido.") from exc
     if not isinstance(data, dict):
@@ -213,8 +227,10 @@ def validate_g1_authorization(
     if type(data.get("lookupAllowed")) is not bool or data.get("lookupAllowed") is not False:
         raise G2ConfigError("Activación de lookup prohibida: G2-B sigue bloqueada por JudgeOwnership.")
     for forbidden_lookup_key in ("lookup", "lookupEnabled", "enableLookup"):
-        if forbidden_lookup_key in data and data[forbidden_lookup_key] not in (False, None):
-            raise G2ConfigError("Activación de lookup prohibida en manifiesto G1.")
+        if forbidden_lookup_key in data:
+            val = data[forbidden_lookup_key]
+            if val is not None and (type(val) is not bool or val is not False):
+                raise G2ConfigError("Activación de lookup prohibida en manifiesto G1.")
 
     now_utc = _utc_now(now)
     received = _parse_iso_date(data.get("receivedDate"), "receivedDate")
@@ -368,6 +384,7 @@ def build_api_command(
     assist: bool = False,
     extension_ids: tuple[str, ...] | list[str] = (),
     lookup: bool = False,
+    g1_auth: Path | str | None = None,
 ) -> list[str]:
     if lookup:
         raise G2ConfigError("Activación de lookup prohibida: G2-B bloqueada hasta acordar e implementar JudgeOwnership.")
@@ -379,9 +396,15 @@ def build_api_command(
         "--retolab.judge.lookup-enabled=false",
     ]
     if assist:
+        if g1_auth is None or not str(g1_auth).strip():
+            raise G2ConfigError("Se requiere g1_auth para --assist.")
+        auth_path = Path(g1_auth)
+        if auth_path.is_symlink():
+            raise G2ConfigError("Manifiesto G1 no puede ser un enlace simbólico.")
         validated = validate_extension_ids(extension_ids)
         cmd.append("--retolab.judge.bridge-enabled=true")
         cmd.append(f"--retolab.judge.bridge-extension-ids={','.join(validated)}")
+        cmd.append(f"--retolab.judge.bridge-g1-auth-file={auth_path.resolve()}")
     else:
         cmd.append("--retolab.judge.bridge-enabled=false")
     return cmd
@@ -804,7 +827,13 @@ def start(
         shared = dict(RETOLAB_RUNNER_TOKEN=secrets.token_hex(32), RETOLAB_RUNNER_PORT=str(state["runner"]))
         ports = dict(RETOLAB_API_PORT=str(state["api"]), RETOLAB_WEB_PORT=str(state["web"]))
         launch("runner", shared | dict(RETOLAB_SANDBOX_JDK=str(java)), "python3", "runner/server.py")
-        api_cmd = build_api_command(jar, assist=assist, extension_ids=validated_ext_ids, lookup=False)
+        api_cmd = build_api_command(
+            jar,
+            assist=assist,
+            extension_ids=validated_ext_ids,
+            lookup=False,
+            g1_auth=g1_auth_resolved,
+        )
         launch("api", shared | ports | dict(RETOLAB_JDBC_URL=f"jdbc:postgresql://{db}/{database}",
                RETOLAB_DB_USER="g2", RETOLAB_DB_PASSWORD=password, RETOLAB_LOAD_SAMPLES="false",
                RETOLAB_AI_URL="http://127.0.0.1:1"), *api_cmd)

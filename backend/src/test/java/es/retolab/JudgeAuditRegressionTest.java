@@ -9,6 +9,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -146,29 +148,36 @@ class JudgeAuditRegressionTest {
     }
 
     @Test
-    void oldPairReplacementExpiryAndRevocation() {
+    void oldPairReplacementExpiryAndRevocation() throws Exception {
         var c = new JudgeBridgeSecurityTest.MutableClock(now, ZoneOffset.UTC);
-        var bridge = new JudgeBridgeSecurity(db, true, Set.of(EXT), c, 8741);
-        var first = bridge.startPairing(gen, EXT);
-        bridge.completePairing(first.code(), EXT, 8741);
-        var stale = bridge.startPairing(gen, EXT);
-        var current = bridge.startPairing(gen, EXT);
-        assertTrue(bridge.status().paired());
-        assertEquals(current.challengeId(), bridge.status().pendingChallengeId());
-        var err = assertThrows(Api.class, () -> bridge.completePairing(stale.code(), EXT, 8741));
-        assertEquals(401, err.status);
-        assertEquals("no_autorizado", err.code);
-        c.advance(Duration.ofMillis(89_999));
-        assertEquals(current.challengeId(), bridge.status().pendingChallengeId());
-        c.advance(Duration.ofMillis(1));
-        assertNull(bridge.status().pendingChallengeId());
-        assertTrue(bridge.status().paired());
-        assertEquals(401, assertThrows(Api.class, () -> bridge.completePairing(current.code(), EXT, 8741)).status);
-        var last = bridge.startPairing(gen, EXT);
-        bridge.revoke(gen);
-        assertFalse(bridge.status().paired());
-        assertNull(bridge.status().pendingChallengeId());
-        assertEquals(401, assertThrows(Api.class, () -> bridge.completePairing(last.code(), EXT, 8741)).status);
+        Path dir = Files.createTempDirectory("algora-audit-g1-");
+        Path g1Fixture = JudgeBridgeSecurityTest.writeSyntheticG1Fixture(dir, c, Set.of(EXT));
+        try {
+            var bridge = new JudgeBridgeSecurity(db, true, Set.of(EXT), c, 8741, g1Fixture);
+            var first = bridge.startPairing(gen, EXT);
+            bridge.completePairing(first.code(), EXT, 8741);
+            var stale = bridge.startPairing(gen, EXT);
+            var current = bridge.startPairing(gen, EXT);
+            assertTrue(bridge.status().paired());
+            assertEquals(current.challengeId(), bridge.status().pendingChallengeId());
+            var err = assertThrows(Api.class, () -> bridge.completePairing(stale.code(), EXT, 8741));
+            assertEquals(401, err.status);
+            assertEquals("no_autorizado", err.code);
+            c.advance(Duration.ofMillis(89_999));
+            assertEquals(current.challengeId(), bridge.status().pendingChallengeId());
+            c.advance(Duration.ofMillis(1));
+            assertNull(bridge.status().pendingChallengeId());
+            assertTrue(bridge.status().paired());
+            assertEquals(401, assertThrows(Api.class, () -> bridge.completePairing(current.code(), EXT, 8741)).status);
+            var last = bridge.startPairing(gen, EXT);
+            bridge.revoke(gen);
+            assertFalse(bridge.status().paired());
+            assertNull(bridge.status().pendingChallengeId());
+            assertEquals(401, assertThrows(Api.class, () -> bridge.completePairing(last.code(), EXT, 8741)).status);
+        } finally {
+            Files.deleteIfExists(g1Fixture);
+            Files.deleteIfExists(dir);
+        }
     }
 
     @Test

@@ -110,3 +110,56 @@ Cgroup activo: 384 MiB, swap 0, 48 tareas, hasta una CPU
   ✓ Sin unidades systemd huérfanas
 Sin Bubblewrap/systemd en PATH: inicio rechazado, cero perfiles
 OK: TODAS LAS PRUEBAS R-101 SUPERADAS
+
+S8 ampliación: duplicación nativa y replay (chrome.tabs.duplicate)
+LOSS Playwright Chromium REMOVED POST=1 observed=0
+LOSS Playwright Chromium INVALID POST=1 observed=0
+DUP Playwright Chromium send-before-submit tab=1308748744 path=/problem/send.php
+DUP Playwright Chromium result-after-submit tab=1308748746 path=/problem/submission.php
+NATIVE Playwright Chromium duplicateSend=0 duplicateResult=0 POST=1 observed=1 replayEntry=true replay90210=0
+LOSS Brave Browser REMOVED POST=1 observed=0
+LOSS Brave Browser INVALID POST=1 observed=0
+DUP Brave Browser send-before-submit tab=344186268 path=/problem/send.php
+DUP Brave Browser result-after-submit tab=344186270 path=/problem/submission.php
+NATIVE Brave Browser duplicateSend=0 duplicateResult=0 POST=1 observed=1 replayEntry=true replay90210=0
+
+published.py (activos descargados de las releases de GitHub)
+ASSET v1.0.0 algora-1.0.0.tar.gz 51e23c5ce3db90a148184a649792a92dc996b98179acc1ad71661968a9d21dc9
+JAR v1.0.0 1aee1633e686e668b5ed73a7bd9327b00dcabda363bee37814666e38cde3dd42 schema=V18
+ASSET v1.1.0 algora-1.1.0.tar.gz f55f8ec5f2048611900b5273f59593d6ae8fbfc1246a21a9103829f3db0cb0b2
+ASSET v1.1.0 algora-1.1.0-linux-x86_64.zip 519d1cc472a38cd9a949f3b151b8daf45b674b8afe4d2b80da435d4f15de7332
+JAR v1.1.0 64b44f9b1dfd98ed3f4a2bc639f3f9d97a4f324d22672a2c77ea31071ed09951 schema=V18
+ASSET v1.1.1 algora-1.1.1.tar.gz 8c8a3b1e3e14b6715d426dd3853689249ef05c184babfc959be50097bc5fd83c
+ASSET v1.1.1 algora-1.1.1-linux-x86_64.zip 9e3cc2a16553b029d28da5a90a822978fc752622f801576c2d1497e76673bf10
+JAR v1.1.1 10ec773ef5c9628c2f24b03b92b655fd1e48f6eb1f495adb7b456d3d5252fc2b schema=V19
+
+history.py con JAR publicados
+PUBLISHED v1.0.0 algora-1.0.0.tar.gz 1aee1633e686e668b5ed73a7bd9327b00dcabda363bee37814666e38cde3dd42
+AUDIT v1.0.0 source 18|t => 23|t tables+BKT+Elo OK
+AUDIT v1.0.0 logical 18|t => 23|t tables+BKT+Elo OK
+AUDIT v1.0.0 rollback 18|t => 18|t tables+BKT+Elo OK
+PUBLISHED v1.1.0 algora-1.1.0.tar.gz 64b44f9b1dfd98ed3f4a2bc639f3f9d97a4f324d22672a2c77ea31071ed09951
+AUDIT v1.1.0 source 18|t => 23|t tables+BKT+Elo OK
+AUDIT v1.1.0 logical 18|t => 23|t tables+BKT+Elo OK
+AUDIT v1.1.0 rollback 18|t => 18|t tables+BKT+Elo OK
+PUBLISHED v1.1.1 algora-1.1.1.tar.gz 10ec773ef5c9628c2f24b03b92b655fd1e48f6eb1f495adb7b456d3d5252fc2b
+AUDIT v1.1.1 source 19|t => 23|t tables+BKT+Elo OK
+AUDIT v1.1.1 logical 19|t => 23|t tables+BKT+Elo OK
+AUDIT v1.1.1 rollback 19|t => 19|t tables+BKT+Elo OK
+
+portable.py con JAR publicados (OID/generación omitidos)
+PUBLISHED v1.0.0 1aee1633e686e668b5ed73a7bd9327b00dcabda363bee37814666e38cde3dd42
+PORTABLE d2ecbec715f7fe31d2058d3e6cea8ea6a772a655
+Injected: after after migration
+PASS after V18
+PASS retry/upgrade V23
+PUBLISHED v1.1.0 64b44f9b1dfd98ed3f4a2bc639f3f9d97a4f324d22672a2c77ea31071ed09951
+PORTABLE e37c753a1ee535928af1e4f5a5a57da53483e0c5
+Injected: after after migration
+PASS after V18
+PASS retry/upgrade V23
+PUBLISHED v1.1.1 10ec773ef5c9628c2f24b03b92b655fd1e48f6eb1f495adb7b456d3d5252fc2b
+PORTABLE 61b445c95564445b14bd0e29249772493bee60fa
+Injected: after after migration
+PASS after V19
+PASS retry/upgrade V23

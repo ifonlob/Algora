@@ -136,8 +136,9 @@ encabeza la entrega como 1.1.0; distinguir versión del producto y versión MV3 
   cancelar, otro contexto con almacenamiento copiado sin correlación, un POST por clic
   aceptado, un reclamo y un `/observed`; sin repetición al navegar, volver y recargar.
   Al borrar o sustituir la referencia desde la página en `formdata`, cuatro casos:
-  **un POST intacto**; tres sin `/observed` y uno (Brave, referencia sustituida) con un
-  único aviso coincidente por el canal directo. La falta de referencia requiere
+  **un POST intacto** y como máximo un `/observed` coincidente por el canal directo
+  (en las ejecuciones se observó 0 o 1 según la carrera entre ambos canales).
+  La falta de referencia requiere
   conciliación manual si también se pierde ese canal. La referencia es visible al origen.
   Una edición de `formdata` puede coexistir con `UNCHANGED` del textarea. No demuestra
   los bytes recibidos ni propiedad. Además se ejercitó la duplicación nativa real con

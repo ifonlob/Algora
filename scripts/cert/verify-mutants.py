@@ -65,6 +65,13 @@ BACKEND_MUTANTS = [
         "        if (!expected.equals(first)) {\n            return Optional.empty();\n        }\n        if (true) {\n            return Optional.of(expected.language());\n        }\n        return db.transaction(() -> {",
         "JudgeAuditRegressionTest#accountReplacementDuringProofReadNeverAuthorizes",
     ),
+    (
+        "M9-importer-source-limit",
+        "backend/src/main/java/es/retolab/Importer.java",
+        "            } catch (SourceLimit e) {\n                throw e;\n            } catch (IOException e) {",
+        "            } catch (IOException e) {",
+        "ImporterSourceLimitTest#attempt1Http403And429AfterTransient500StillPropagateSourceLimit",
+    ),
 ]
 
 EXTENSION_MUTANTS = [
@@ -85,6 +92,20 @@ EXTENSION_MUTANTS = [
       localCleared: true,
       status: result.status ?? 0,
       error: 'UNLINK_UNCONFIRMED',""",
+        ["node", "--test", "extension/tests/pairing-lock.test.mjs"],
+    ),
+    (
+        "M10-sw-late-fetch-pending",
+        "extension/src/service_worker.js",
+        """    if (
+      current.bearerToken !== pairing.bearerToken ||
+      current.pairEpoch !== pairing.pairEpoch
+    ) {
+      return { ok: false, error: 'PAIR_EPOCH_MISMATCH' };
+    }""",
+        """    if (false) {
+      return { ok: false, error: 'PAIR_EPOCH_MISMATCH' };
+    }""",
         ["node", "--test", "extension/tests/pairing-lock.test.mjs"],
     ),
 ]

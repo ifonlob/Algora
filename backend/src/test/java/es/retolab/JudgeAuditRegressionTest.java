@@ -427,6 +427,303 @@ class JudgeAuditRegressionTest {
         }
     }
 
+    // ---- A2-03 (#163): aislamiento individual de defensas M7a, M7b, M7c, M7d, M7e y M7g ----
+    // Nota formal sobre M7f (pollExpiresAt en fase 2): checkExpiryAt es inmutable y poll_expires_at es
+    // write-once (COALESCE en reconcile/recordObserved) al entrar en POLLING; la comprobación de fase 1
+    // ya garantiza el mismo predicado, por lo que M7f es formalmente redundante bajo transiciones normales.
+
+    @Test
+    void phase2IsolatesExternalProofRevocationWithoutDbChange() {
+        var calls = new AtomicInteger();
+        var proof = new AtomicReference<JudgeOwnership.Proof>();
+        var stable = new JudgeSubmissions(db, practice, learning, List.of(), true, id -> proof.get());
+        var p = stable.updateProfile(gen, "42", true);
+        var i = stable.prepare(116, gen, new JudgeSubmissions.PrepareRequest(
+                UUID.randomUUID(), null, "class Main {}", Language.JAVA, null, "D_PLUS")).intent();
+        var valid = new JudgeOwnership.Proof(i.id(), gen, i.judge(), p.epoch(), "42", "701", 116, Language.JAVA);
+        proof.set(valid);
+        stable.reconcile(i.id(), gen, new JudgeSubmissions.ReconcileRequest(i.version(), "701"));
+        var task = stable.reserveDispatch("w-m7a", Duration.ofSeconds(60), UUID.randomUUID(), Instant.now()).orElseThrow();
+
+        var revoking = new JudgeSubmissions(db, practice, learning, List.of(), true,
+                id -> calls.incrementAndGet() == 1 ? valid : null);
+        assertTrue(revoking.admitBeforeTransport(task, Instant.now()).isEmpty());
+        assertEquals(2, calls.get(), "Debe invocar ownership.find dos veces (fase 1 y fase 2)");
+    }
+
+    @Test
+    void phase2IsolatesWorkspaceGenerationFlipDuringProofRead() {
+        var proof = new AtomicReference<JudgeOwnership.Proof>();
+        var stable = new JudgeSubmissions(db, practice, learning, List.of(), true, id -> proof.get());
+        var p = stable.updateProfile(gen, "42", true);
+        var i = stable.prepare(116, gen, new JudgeSubmissions.PrepareRequest(
+                UUID.randomUUID(), null, "class Main {}", Language.JAVA, null, "D_PLUS")).intent();
+        var valid = new JudgeOwnership.Proof(i.id(), gen, i.judge(), p.epoch(), "42", "702", 116, Language.JAVA);
+        proof.set(valid);
+        stable.reconcile(i.id(), gen, new JudgeSubmissions.ReconcileRequest(i.version(), "702"));
+        var task = stable.reserveDispatch("w-m7b", Duration.ofSeconds(60), UUID.randomUUID(), Instant.now()).orElseThrow();
+
+        var flipped = new AtomicBoolean();
+        var flippingStore = new JudgeSubmissions(db, practice, learning, List.of(), true, id -> {
+            if (flipped.compareAndSet(false, true)) {
+                // Solo cambia workspace.generation entre fase 1 y fase 2 (perfil, ámbito, intento y second intactos).
+                sql.update("UPDATE workspace SET generation = ?", UUID.randomUUID());
+            }
+            return valid;
+        });
+        assertTrue(flippingStore.admitBeforeTransport(task, Instant.now()).isEmpty(),
+                "lockedGen en fase 2 debe rechazar un cambio de workspace.generation");
+    }
+
+    @Test
+    void phase2IsolatesProfileLookupDisableDuringProofRead() {
+        var proof = new AtomicReference<JudgeOwnership.Proof>();
+        var stable = new JudgeSubmissions(db, practice, learning, List.of(), true, id -> proof.get());
+        var p = stable.updateProfile(gen, "42", true);
+        var i = stable.prepare(116, gen, new JudgeSubmissions.PrepareRequest(
+                UUID.randomUUID(), null, "class Main {}", Language.JAVA, null, "D_PLUS")).intent();
+        var valid = new JudgeOwnership.Proof(i.id(), gen, i.judge(), p.epoch(), "42", "703", 116, Language.JAVA);
+        proof.set(valid);
+        stable.reconcile(i.id(), gen, new JudgeSubmissions.ReconcileRequest(i.version(), "703"));
+        var task = stable.reserveDispatch("w-m7c", Duration.ofSeconds(60), UUID.randomUUID(), Instant.now()).orElseThrow();
+
+        var mutated = new AtomicBoolean();
+        var profileStore = new JudgeSubmissions(db, practice, learning, List.of(), true, id -> {
+            if (mutated.compareAndSet(false, true)) {
+                // Solo cambia judge_profile.lookup_enabled entre fase 1 y fase 2 (intento, generación, ámbito y second intactos).
+                sql.update("UPDATE judge_profile SET lookup_enabled = false WHERE id = 1");
+            }
+            return valid;
+        });
+        assertTrue(profileStore.admitBeforeTransport(task, Instant.now()).isEmpty(),
+                "lockedProfile en fase 2 debe rechazar lookup_enabled=false");
+    }
+
+    @Test
+    void phase2IsolatesScopeStopWithoutIntentMutationDuringProofRead() {
+        var proof = new AtomicReference<JudgeOwnership.Proof>();
+        var stable = new JudgeSubmissions(db, practice, learning, List.of(), true, id -> proof.get());
+        var p = stable.updateProfile(gen, "42", true);
+        var i = stable.prepare(116, gen, new JudgeSubmissions.PrepareRequest(
+                UUID.randomUUID(), null, "class Main {}", Language.JAVA, null, "D_PLUS")).intent();
+        var valid = new JudgeOwnership.Proof(i.id(), gen, i.judge(), p.epoch(), "42", "704", 116, Language.JAVA);
+        proof.set(valid);
+        stable.reconcile(i.id(), gen, new JudgeSubmissions.ReconcileRequest(i.version(), "704"));
+        var task = stable.reserveDispatch("w-m7d", Duration.ofSeconds(60), UUID.randomUUID(), Instant.now()).orElseThrow();
+
+        var stopped = new AtomicBoolean();
+        var scopeStore = new JudgeSubmissions(db, practice, learning, List.of(), true, id -> {
+            if (stopped.compareAndSet(false, true)) {
+                // Solo inserta parada en judge_poll_scope entre fase 1 y fase 2 (intento, perfil, generación y second intactos).
+                sql.update("""
+                        INSERT INTO judge_poll_scope(judge, stopped, http_status, blocked_until, reason, updated_at)
+                        VALUES ('ACEPTA_EL_RETO', true, 403, NULL, 'isolated-m7d', statement_timestamp())
+                        ON CONFLICT (judge) DO UPDATE SET stopped = true, http_status = 403, blocked_until = NULL
+                        """);
+            }
+            return valid;
+        });
+        assertTrue(scopeStore.admitBeforeTransport(task, Instant.now()).isEmpty(),
+                "lockedScope en fase 2 debe rechazar una parada de ámbito activa");
+    }
+
+    @Test
+    void phase2IsolatesIntentCancellationViaPublicApiDuringProofRead() {
+        var proof = new AtomicReference<JudgeOwnership.Proof>();
+        var stable = new JudgeSubmissions(db, practice, learning, List.of(), true, id -> proof.get());
+        var admin = new JudgeSubmissions(db, practice, learning, List.of(), false);
+        var p = stable.updateProfile(gen, "42", true);
+        var i = stable.prepare(116, gen, new JudgeSubmissions.PrepareRequest(
+                UUID.randomUUID(), null, "class Main {}", Language.JAVA, null, "D_PLUS")).intent();
+        var valid = new JudgeOwnership.Proof(i.id(), gen, i.judge(), p.epoch(), "42", "705", 116, Language.JAVA);
+        proof.set(valid);
+        stable.reconcile(i.id(), gen, new JudgeSubmissions.ReconcileRequest(i.version(), "705"));
+        var task = stable.reserveDispatch("w-m7e", Duration.ofSeconds(60), UUID.randomUUID(), Instant.now()).orElseThrow();
+
+        var canceled = new AtomicBoolean();
+        var intentStore = new JudgeSubmissions(db, practice, learning, List.of(), true, id -> {
+            if (canceled.compareAndSet(false, true)) {
+                // API pública cancel(): solo muta judge_intent (perfil, generación, ámbito y second intactos).
+                admin.cancel(i.id(), gen);
+            }
+            return valid;
+        });
+        assertTrue(intentStore.admitBeforeTransport(task, Instant.now()).isEmpty(),
+                "lockedIntent en fase 2 debe rechazar un intento cancelado");
+    }
+
+    @Test
+    void pollerAdmitBeforeTransportBlocksHttpWhenProofRevokedAfterReservation() {
+        var requests = new AtomicInteger();
+        server.onRequest(req -> {
+            requests.incrementAndGet();
+            return SimulatedJudgeServer.MockResponse.status(503, java.util.Map.of());
+        });
+        var calls = new AtomicInteger();
+        var proof = new AtomicReference<JudgeOwnership.Proof>();
+        var stable = new JudgeSubmissions(db, practice, learning, List.of(), true, id -> proof.get());
+        var p = stable.updateProfile(gen, "42", true);
+        var i = stable.prepare(116, gen, new JudgeSubmissions.PrepareRequest(
+                UUID.randomUUID(), null, "class Main {}", Language.JAVA, null, "D_PLUS")).intent();
+        var valid = new JudgeOwnership.Proof(i.id(), gen, i.judge(), p.epoch(), "42", "706", 116, Language.JAVA);
+        proof.set(valid);
+        stable.reconcile(i.id(), gen, new JudgeSubmissions.ReconcileRequest(i.version(), "706"));
+
+        // Las 2 primeras llamadas son fase 1 + fase 2 dentro de reserveDispatch (pasan);
+        // a partir de la 3.ª (admitBeforeTransport en JudgePoller.pollOnce antes de HTTP) la prueba ya fue revocada.
+        var pollerStore = new JudgeSubmissions(db, practice, learning, List.of(), true,
+                id -> calls.incrementAndGet() <= 2 ? valid : null);
+        var client = new JudgeWsClient(server.baseUri(), json, true);
+        var poller = new JudgePoller(pollerStore, client, true, Clock.systemUTC(), Duration.ofSeconds(10), "m7g-worker");
+
+        assertTrue(poller.pollOnce());
+        assertEquals(0, requests.get(), "Revocar la prueba tras reserveDispatch debe impedir el GET");
+        assertEquals("RECONCILE",
+                sql.queryForObject("SELECT state FROM judge_intent WHERE id = ?", String.class, i.id()));
+    }
+
+    // ---- Regresiones permanentes de auditoría independiente #163 ----
+
+    @Test
+    void retryAfterAdversarialRfc9110EdgeCases() throws Exception {
+        var jul1 = Clock.fixed(Instant.parse("2030-07-01T12:00:00Z"), ZoneOffset.UTC);
+        var leap2032 = Clock.fixed(Instant.parse("2032-02-29T12:00:00Z"), ZoneOffset.UTC);
+        var feb2030 = Clock.fixed(Instant.parse("2030-02-28T12:00:00Z"), ZoneOffset.UTC);
+
+        assertEquals(Duration.ofSeconds(1),
+                JudgeWsClient.parseRetryAfter(java.net.http.HttpHeaders.of(java.util.Map.of("Retry-After", List.of("1")), (k, v) -> true), jul1));
+        assertEquals(Duration.ofSeconds(60),
+                JudgeWsClient.parseRetryAfter(java.net.http.HttpHeaders.of(java.util.Map.of("Retry-After", List.of("0060")), (k, v) -> true), jul1));
+        assertEquals(Duration.ofMinutes(5),
+                JudgeWsClient.parseRetryAfter(java.net.http.HttpHeaders.of(java.util.Map.of("Retry-After", List.of("Mon, 01 Jul 2030 12:05:00 GMT")), (k, v) -> true), jul1));
+        assertEquals(Duration.ofMinutes(5),
+                JudgeWsClient.parseRetryAfter(java.net.http.HttpHeaders.of(java.util.Map.of("Retry-After", List.of("Sun, 29 Feb 2032 12:05:00 GMT")), (k, v) -> true), leap2032));
+
+        for (var vals : List.of(
+                List.of("0000"),
+                List.of("9223372036854775808"),
+                List.of("\u00A060"),
+                List.of("60\u00A0"),
+                List.of("\u200060"),
+                List.of("6\t0"),
+                List.of("Tue, 01 Jul 2030 12:05:00 GMT"),
+                List.of("Mon, 1 Jul 2030 12:05:00 GMT"),
+                List.of("Mon, 01 Jul 2030 12:05:00 gmt"),
+                List.of("Mon, 01 Jul 2030 24:00:00 GMT"),
+                List.of("Monday, 01-Jul-30 12:05:00 GMT"),
+                List.of("Mon Jul  1 12:05:00 2030"))) {
+            assertNull(JudgeWsClient.parseRetryAfter(
+                    java.net.http.HttpHeaders.of(java.util.Map.of("Retry-After", vals), (k, v) -> true), jul1),
+                    "Debe rechazar Retry-After=" + vals);
+        }
+        assertNull(JudgeWsClient.parseRetryAfter(
+                java.net.http.HttpHeaders.of(java.util.Map.of("Retry-After", List.of("Fri, 29 Feb 2030 12:05:00 GMT")), (k, v) -> true), feb2030));
+
+        var client = new JudgeWsClient(server.baseUri(), json, true, jul1);
+        for (int status : List.of(401, 403)) {
+            server.onRequest(req -> SimulatedJudgeServer.MockResponse.status(status, java.util.Map.of("Retry-After", List.of("60"))));
+            assertEquals(new JudgeWsClient.FetchResult.HttpStop(status, null), client.fetch("12345"));
+        }
+    }
+
+    @Test
+    void staleHttp200DiscardedIfAccountChangesDuringInFlightGet() throws Exception {
+        var inHttp = new java.util.concurrent.CountDownLatch(1);
+        var releaseHttp = new java.util.concurrent.CountDownLatch(1);
+        server.onRequest(req -> {
+            inHttp.countDown();
+            try {
+                assertTrue(releaseHttp.await(10, TimeUnit.SECONDS));
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            return SimulatedJudgeServer.MockResponse.json(200, """
+                    {"num":709,"user":{"id":42},"problem":{"num":116},"language":"JAVA","result":"AC",
+                     "executionTime":0.01,"memoryUsed":1024,"ranking":1,"submissionDate":1893456000000}
+                    """);
+        });
+        var proof = new AtomicReference<JudgeOwnership.Proof>();
+        var store = new JudgeSubmissions(db, practice, learning, List.of(), true, id -> proof.get());
+        var admin = new JudgeSubmissions(db, practice, learning, List.of(), false);
+        var p = store.updateProfile(gen, "42", true);
+        var i = store.prepare(116, gen, new JudgeSubmissions.PrepareRequest(
+                UUID.randomUUID(), null, "class Main {}", Language.JAVA, null, "D_PLUS")).intent();
+        proof.set(new JudgeOwnership.Proof(i.id(), gen, i.judge(), p.epoch(), "42", "709", 116, Language.JAVA));
+        store.reconcile(i.id(), gen, new JudgeSubmissions.ReconcileRequest(i.version(), "709"));
+
+        var client = new JudgeWsClient(server.baseUri(), json, true);
+        var poller = new JudgePoller(store, client, true, Clock.systemUTC(), Duration.ofSeconds(10), "in-flight-worker");
+
+        try (var pool = Executors.newSingleThreadExecutor()) {
+            Future<Boolean> fut = pool.submit(poller::pollOnce);
+            assertTrue(inHttp.await(10, TimeUnit.SECONDS));
+            admin.updateProfile(gen, "99");
+            releaseHttp.countDown();
+            assertTrue(fut.get(15, TimeUnit.SECONDS));
+        }
+
+        assertEquals("CANCELED", sql.queryForObject("SELECT state FROM judge_intent WHERE id = ?", String.class, i.id()));
+        assertNull(sql.queryForObject("SELECT remote_verdict FROM judge_intent WHERE id = ?", String.class, i.id()));
+        assertEquals(0, sql.queryForObject("SELECT count(*) FROM official_result", Integer.class));
+        assertEquals(0, sql.queryForObject("SELECT count(*) FROM learning_observation", Integer.class));
+    }
+
+    @Test
+    void fourThreadDeadlockStressEmptyAndExistingScope() throws Exception {
+        var proofs = new java.util.concurrent.ConcurrentHashMap<UUID, JudgeOwnership.Proof>();
+        var store = new JudgeSubmissions(db, practice, learning, List.of(), true, proofs::get);
+        var admin = new JudgeSubmissions(db, practice, learning, List.of(), false);
+        for (int iter = 0; iter < 16; iter++) {
+            final int round = iter;
+            resetDbState();
+            var p = store.updateProfile(gen, "42", true);
+            if (round % 2 == 1) {
+                store.recordScopeStop(429, now.minusSeconds(1), "expired");
+                store.scopeState(Instant.now());
+            }
+            var i1 = store.prepare(116, gen, new JudgeSubmissions.PrepareRequest(
+                    UUID.randomUUID(), null, "class A {}", Language.JAVA, null, "D_PLUS")).intent();
+            var i2 = store.prepare(116, gen, new JudgeSubmissions.PrepareRequest(
+                    UUID.randomUUID(), null, "class B {}", Language.JAVA, null, "D_PLUS")).intent();
+            String r1 = String.valueOf(1000 + round * 2);
+            String r2 = String.valueOf(1001 + round * 2);
+            proofs.put(i1.id(), new JudgeOwnership.Proof(i1.id(), gen, i1.judge(), p.epoch(), "42", r1, 116, Language.JAVA));
+            proofs.put(i2.id(), new JudgeOwnership.Proof(i2.id(), gen, i2.judge(), p.epoch(), "42", r2, 116, Language.JAVA));
+            store.reconcile(i1.id(), gen, new JudgeSubmissions.ReconcileRequest(i1.version(), r1));
+
+            var barrier = new CyclicBarrier(4);
+            try (var pool = Executors.newFixedThreadPool(4)) {
+                var f1 = pool.submit(() -> {
+                    barrier.await(5, TimeUnit.SECONDS);
+                    return store.reserveDispatch("w-" + UUID.randomUUID().toString().substring(0, 8),
+                            Duration.ofSeconds(30), UUID.randomUUID(), Instant.now());
+                });
+                var f2 = pool.submit(() -> {
+                    barrier.await(5, TimeUnit.SECONDS);
+                    return admin.recordScopeStop(round % 3 == 0 ? 403 : 429,
+                            round % 3 == 0 ? null : Instant.now().plusSeconds(60), "stress");
+                });
+                var f3 = pool.submit(() -> {
+                    barrier.await(5, TimeUnit.SECONDS);
+                    try {
+                        return store.reconcile(i2.id(), gen, new JudgeSubmissions.ReconcileRequest(i2.version(), r2));
+                    } catch (Api conflict) {
+                        assertEquals(409, conflict.status);
+                        return null;
+                    }
+                });
+                var f4 = pool.submit(() -> {
+                    barrier.await(5, TimeUnit.SECONDS);
+                    return round % 4 == 0 ? admin.updateProfile(gen, "43") : admin.profile();
+                });
+                f1.get(15, TimeUnit.SECONDS);
+                f2.get(15, TimeUnit.SECONDS);
+                f3.get(15, TimeUnit.SECONDS);
+                f4.get(15, TimeUnit.SECONDS);
+            }
+        }
+    }
+
     private void resetDbState() {
         sql.update("DELETE FROM judge_submission_budget");
         sql.update("UPDATE judge_request_gate SET ticket=null,reserved_at=null,next_catalog_at='-infinity',next_ws_at='-infinity'");

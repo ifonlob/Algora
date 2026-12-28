@@ -164,3 +164,44 @@ git fetch origin audit/167-independent
 test "$(git rev-parse FETCH_HEAD)" = "0941da616fd8cd0a085e6428c475e2221d50f108" || exit 1
 git worktree add --detach ../Algora-repro-audit-168 0941da616fd8cd0a085e6428c475e2221d50f108
 ```
+
+---
+
+## 7. Trazabilidad posterior: residuales A3-01/A3-02 (`#170`) y archivo de auditorías
+
+> Anexo añadido tras la integración de `#170`. Las secciones 1–6 se conservan sin cambios retrospectivos; donde el §6 menciona «PR draft accesibles», a partir de este anexo esas PR están **cerradas (archivadas)**, siguen accesibles en GitHub y sus ramas remotas **no se eliminan**.
+
+### 7.1 Candidato técnico integrado
+
+| Elemento | Valor |
+|---|---|
+| PR | [#170](https://github.com/ifonlob/Algora/pull/170) (`fix/v120-a3-residuals`), cierra [#169](https://github.com/ifonlob/Algora/issues/169) |
+| Head auditado | `feca9e3872bcc0379a7cbaff482196f8a8e3abcc` |
+| Base previa de `develop` | `3da1b0e91dbbeab396287e02e7f6fdfd07d1729e` (árbol `986fc08b68abfd422cfdfaa6ad4e83c83416cd85`) |
+| Merge commit en `develop` | `8d926b6a8b476972b07ed693947ae02ff412d567` (padres `3da1b0e9` + `feca9e38`) |
+| Árbol integrado | `73d0cc87e2f4528f63635a1ef1bb69f2be7180b8` = árbol de `feca9e38` = árbol de merge simulado antes de integrar |
+| Alcance del diff `3da1b0e9..feca9e38` | 4 archivos: `extension/src/service_worker.js`, `extension/tests/pairing-lock.test.mjs`, `scripts/cert/verify-mutants.py`, este dossier. **0 bytes** en `backend/`, `frontend/`, `runner/` y migraciones (subárbol `backend` `0282ffc1b7eeff5a6084d1798bab4c3dbf195df2` sin cambios) |
+
+### 7.2 Evidencias
+
+- `Algora CI` (`pull_request`, `feca9e38`): [run 52300533814](https://github.com/ifonlob/Algora/actions/runs/52300533814) — **7/7 `success`**.
+- `Preparar distribución` (`pull_request`, `feca9e38`): [run 52300533825](https://github.com/ifonlob/Algora/actions/runs/52300533825) — **5/5 ejecutados `success`** (`Invitado real` omitido por condición `workflow_dispatch`). `SHA256SUMS` externos 4/4 OK.
+- `Algora CI` post-merge (`push`, `8d926b6a`): [run 52302781428](https://github.com/ifonlob/Algora/actions/runs/52302781428) — **7/7 `success`**.
+- **Mutantes** (`python3 scripts/cert/verify-mutants.py --ref feca9e38…`): **11/11 detectados** (`M1`–`M7`, `M9` por `JudgeAuditRegressionTest`/`ImporterSourceLimitTest`; `M8`, `M10`, `M11` por `pairing-lock.test.mjs`), con línea base en verde.
+- **A3-01:** `node --test` de `manifest-security`, `protocol`, `popup-ux` y `pairing-lock` **30/30**; sonda adversarial de `#168` (`scripts/audit167/sw_adversarial.mjs`) sobre `feca9e38`: respuestas tardías de `/claim` tras `PAIR`/`UNLINK`/cambio de cuenta sin modificar `PENDING_KEY` ni el almacenamiento de la sesión posterior, expiración, `UNLINK 429` sin falso OK, estrés **70/70 sin deadlocks**.
+- **MV3 del nuevo candidato** (nuevos valores esperados; **no** son los de `#167` porque cambia el service worker). Reconstrucción local con `scripts/package-extension.sh --ref feca9e38…`, idéntica bit a bit al artefacto de `52300533825`:
+  - `algora-judge-bridge-native-0.1.0.zip`: `81744683b945418434b3325fee26a34bb0cfc386da19091fc351c0076f6fdfb7`
+  - `algora-judge-bridge-portable-0.1.0.zip`: `920e6d7d9d2cf864672147b0bf0f7225d24d778c9beaf70dde4a0f6785fffb8c`
+- **Valores seguros:** `retolab.judge.lookup-enabled` y `retolab.judge.bridge-enabled` siguen en `false` por defecto.
+
+### 7.3 Reutilización justificada de auditorías anteriores
+
+Como el diff no toca `backend/`, `frontend/`, `runner/` ni migraciones, las evidencias de `#168` sobre BKT/Elo/FSRS, Backup v6 y su privacidad, envío humano, `D+`, aislamiento del runner y corpus congelado siguen siendo aplicables por equivalencia exacta de subárboles. Solo se revalidaron el service worker (S8, A3-01), los mutantes y el empaquetado MV3.
+
+### 7.4 Archivo de auditorías independientes
+
+Las PR [#154](https://github.com/ifonlob/Algora/pull/154), [#163](https://github.com/ifonlob/Algora/pull/163) y [#168](https://github.com/ifonlob/Algora/pull/168) se archivan cerrándolas con comentario de trazabilidad. Las ramas `audit/153-independent` (`4d2fdd7d…`, 13 archivos), `audit/162-independent` (`1c6a0966…`, 8 archivos) y `audit/167-independent` (`0941da61…`, 7 archivos) se conservan en `origin` con los SHA y árboles del §6, verificados antes del cierre. El procedimiento de reproducción del §6 sigue siendo válido.
+
+### 7.5 Estado de puertas
+
+Sin cambios: `G0` ratificada (sin ampliar) · **`G1` PENDIENTE** · `G2` real pendiente · `G3` pendiente. `main` sigue en `61b445c95564445b14bd0e29249772493bee60fa`; no hay publicación, no hay acceso al juez real y asistencia/lookup siguen desactivados. Siguen abiertas [#136](https://github.com/ifonlob/Algora/issues/136) (adaptador WS, pendiente de G1 y `JudgeOwnership`) y [#171](https://github.com/ifonlob/Algora/issues/171) (Spring Boot 4, v1.3+).

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Ejecuta la suite permanente de mutantes (M1-M11) sobre una copia limpia de git archive HEAD.
+"""Ejecuta la suite permanente de mutantes (M1-M16) sobre una copia limpia de git archive HEAD.
 
 No modifica el árbol de trabajo ni el repositorio. Comprueba primero que la línea base
 pasa sin fallos y después que cada mutante es detectado por su prueba objetivo.
@@ -121,9 +121,47 @@ EXTENSION_MUTANTS = [
     ),
 ]
 
+G2_MUTANTS = [
+    (
+        "M12-g2-expired-g1",
+        "scripts/g2.py",
+        "    if now_utc > valid_until_dt:\n        raise G2ConfigError(\"Autorización G1 expirada; no se permite activar --assist.\")",
+        "    if False:\n        raise G2ConfigError(\"Autorización G1 expirada; no se permite activar --assist.\")",
+        ["python3", "-m", "unittest", "scripts/tests/test_g2.py"],
+    ),
+    (
+        "M13-g2-revoked-g1",
+        "scripts/g2.py",
+        "    if status != \"ACTIVE\" or type(revoked) is not bool or revoked is not False or revoked_at is not None:\n        raise G2ConfigError(\"Autorización G1 revocada o no activa; no se permite activar --assist.\")",
+        "    if False:\n        raise G2ConfigError(\"Autorización G1 revocada o no activa; no se permite activar --assist.\")",
+        ["python3", "-m", "unittest", "scripts/tests/test_g2.py"],
+    ),
+    (
+        "M14-g2-lookup-blocked",
+        "scripts/g2.py",
+        "    if type(data.get(\"lookupAllowed\")) is not bool or data.get(\"lookupAllowed\") is not False:\n        raise G2ConfigError(\"Activación de lookup prohibida: G2-B sigue bloqueada por JudgeOwnership.\")",
+        "    if False:\n        raise G2ConfigError(\"Activación de lookup prohibida: G2-B sigue bloqueada por JudgeOwnership.\")",
+        ["python3", "-m", "unittest", "scripts/tests/test_g2.py"],
+    ),
+    (
+        "M15-g2-scope-missing",
+        "scripts/g2.py",
+        "    missing_scopes = sorted(G1_REQUIRED_SCOPES_G2A - scope_set)\n    if missing_scopes:",
+        "    missing_scopes = sorted(G1_REQUIRED_SCOPES_G2A - scope_set)\n    if False:",
+        ["python3", "-m", "unittest", "scripts/tests/test_g2.py"],
+    ),
+    (
+        "M16-g2-non-v23-env",
+        "scripts/g2.py",
+        "    if not v23_file.is_file():\n        raise G2ConfigError(\"Entorno fuera de V23: falta la migración V23__judge_request_budget.sql.\")",
+        "    if False:\n        raise G2ConfigError(\"Entorno fuera de V23: falta la migración V23__judge_request_budget.sql.\")",
+        ["python3", "-m", "unittest", "scripts/tests/test_g2.py"],
+    ),
+]
+
 
 def extract_archive(ref: str, dest: Path) -> None:
-    archive = subprocess.check_output(["git", "archive", ref, "backend", "extension"])
+    archive = subprocess.check_output(["git", "archive", ref, "backend", "extension", "scripts"])
     subprocess.run(["tar", "-x", "-C", str(dest)], input=archive, check=True)
 
 
@@ -195,10 +233,22 @@ def main() -> int:
             print(ext_base.stdout[-2000:], file=sys.stderr)
             print("ERROR: la línea base de extensión falló.", file=sys.stderr)
             return 1
-        print("BASELINE PASS: JudgeAuditRegressionTest y pairing-lock.test.mjs")
+        g2_base = subprocess.run(
+            ["python3", "-m", "unittest", "scripts/tests/test_g2.py"],
+            cwd=root,
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
+        if g2_base.returncode != 0:
+            print(g2_base.stdout[-2000:], file=sys.stderr)
+            print("ERROR: la línea base de scripts/g2.py falló.", file=sys.stderr)
+            return 1
+        print("BASELINE PASS: JudgeAuditRegressionTest, pairing-lock.test.mjs y test_g2.py")
 
         detected = 0
-        total = len(BACKEND_MUTANTS) + len(EXTENSION_MUTANTS)
+        total = len(BACKEND_MUTANTS) + len(EXTENSION_MUTANTS) + len(G2_MUTANTS)
 
         for name, rel_path, old, new, target in BACKEND_MUTANTS:
             path = root / rel_path
@@ -217,7 +267,7 @@ def main() -> int:
             finally:
                 path.write_text(original, encoding="utf-8")
 
-        for name, rel_path, old, new, cmd in EXTENSION_MUTANTS:
+        for name, rel_path, old, new, cmd in EXTENSION_MUTANTS + G2_MUTANTS:
             path = root / rel_path
             original = path.read_text(encoding="utf-8")
             count = original.count(old)

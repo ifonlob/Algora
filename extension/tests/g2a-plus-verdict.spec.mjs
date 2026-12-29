@@ -167,7 +167,29 @@ function startJudgeFixture() {
             <div id="source-view"><span data-verdict="AC">AC</span></div>
             <div id="code-container"><span data-verdict="AC">AC</span></div>
             <div id="user-comment"><span data-verdict="AC">AC</span></div>
+            <div class="error-box"><div class="form-group"><label class="col-md-3 control-label">Veredicto</label><div class="col-md-9"><p class="form-control-static">Accepted (AC)</p></div></div></div>
           </div>
+        `;
+      } else if (submissionMode === 'bootstrap_real_direct') {
+        bodyHtml = `
+          <div id="content"><div class="row"><div class="col-md-10"><div class="form-horizontal">
+            <div class="form-group"><label class="col-md-3 control-label">Veredicto</label><div class="col-md-9"><p class="form-control-static">Accepted (AC)</p></div></div>
+            <div class="form-group"><label class="col-md-3 control-label">Tiempo</label><div class="col-md-9"><p class="form-control-static">0.106 segs.</p></div></div>
+          </div></div></div></div>
+        `;
+      } else if (submissionMode === 'bootstrap_real_pending') {
+        bodyHtml = `
+          <div id="content"><div class="row"><div class="col-md-10"><div class="form-horizontal">
+            <div class="form-group"><label class="col-md-3 control-label">Veredicto</label><div class="col-md-9"><p id="bs-verdict" class="form-control-static">In Queue (IQ)</p></div></div>
+            <div class="form-group"><label class="col-md-3 control-label">Tiempo</label><div class="col-md-9"><p class="form-control-static">0.106 segs.</p></div></div>
+          </div></div></div></div>
+        `;
+      } else if (submissionMode === 'bootstrap_ambiguous') {
+        bodyHtml = `
+          <div id="content"><div class="row"><div class="col-md-10"><div class="form-horizontal">
+            <div class="form-group"><label class="col-md-3 control-label">Veredicto</label><div class="col-md-9"><p class="form-control-static">Accepted (AC)</p></div></div>
+            <div class="form-group"><label class="col-md-3 control-label">Resultado</label><div class="col-md-9"><p class="form-control-static">Wrong Answer (WA)</p></div></div>
+          </div></div></div></div>
         `;
       } else {
         bodyHtml = `
@@ -677,8 +699,24 @@ async function runDomOnly() {
       'nodos excluidos simétricamente por id/class no deben enviar veredicto',
     );
 
+    const bsDirect = await submitCase('bootstrap_real_direct');
+    await waitFor(() => observedEvents.some((e) => e.intentId === bsDirect.id && e.verdictRaw === 'AC'), { label: 'bootstrap direct AC' });
+
+    const bsPending = await submitCase('bootstrap_real_pending');
+    await waitFor(() => observedEvents.some((e) => e.intentId === bsPending.id && e.verdictRaw === 'IQ'), { label: 'bootstrap pending IQ' });
+    await bsPending.tab.evaluate(() => { document.getElementById('bs-verdict').textContent = 'Accepted (AC)'; });
+    await waitFor(() => observedEvents.some((e) => e.intentId === bsPending.id && e.verdictRaw === 'AC'), { label: 'bootstrap pending->AC' });
+
+    const bsAmb = await submitCase('bootstrap_ambiguous');
+    await new Promise((r) => setTimeout(r, 400));
+    assert.deepEqual(
+      observedEvents.filter((e) => e.intentId === bsAmb.id && e.verdictRaw),
+      [],
+      'DOM Bootstrap ambiguo (Accepted (AC) + Wrong Answer (WA)) no debe enviar veredicto',
+    );
+
     assert.equal(judge.getWsHits(), 0);
-    console.log('[OK] G2-A+ --dom-only: IQ->AC, IQ->CE (sin CE privado), ambiguo rechazado, mismatch rechazado, exclusión simétrica y 0 WS');
+    console.log('[OK] G2-A+ --dom-only: IQ->AC, IQ->CE (sin CE privado), Bootstrap real directo/pendiente/ambiguo, ambiguo rechazado, mismatch rechazado, exclusión simétrica y 0 WS');
   } finally {
     await context?.close().catch(() => {});
     await new Promise((r) => bridgeSrv.close(r));

@@ -135,6 +135,12 @@ export function parseVisibleVerdictLabel(rawText) {
     const codeB = VERDICT_LABELS[normalizeVerdictToken(pairMatch[2])];
     if (codeA && codeB && codeA === codeB) return codeA;
   }
+  const labelFirstMatch = /^([^()]{1,64})\s*\(([A-Za-z]{2,3})\)$/.exec(trimmed);
+  if (labelFirstMatch) {
+    const codeA = VERDICT_LABELS[normalizeVerdictToken(labelFirstMatch[1])];
+    const codeB = VERDICT_LABELS[normalizeVerdictToken(labelFirstMatch[2])];
+    if (codeA && codeB && codeA === codeB) return codeA;
+  }
   return null;
 }
 

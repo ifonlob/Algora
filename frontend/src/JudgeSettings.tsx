@@ -99,6 +99,9 @@ export function JudgeSettings({ workspace, judge, reloadServices, loading }: {
   const scope = judge?.pollScope ?? null;
   const serverLookupActive = !!judge?.lookup;
   const bridgeEnabled = bridgeValid && !!bridge.value?.enabled;
+  const verdictObserveActive = bridgeEnabled && !!judge?.verdictObserve && !!bridge.value?.verdictObserve;
+  const autoSubmitActive = verdictObserveActive && !!judge?.autoSubmit && !!judge?.backgroundTab
+    && !!bridge.value?.autoSubmit && !!bridge.value?.backgroundTab;
   const trimmedExtension = extensionInput.trim();
   const hasExtensionIdMismatch =
     EXTENSION_ID_RE.test(trimmedExtension) &&
@@ -246,6 +249,16 @@ export function JudgeSettings({ workspace, judge, reloadServices, loading }: {
       <Chip tone={bridgeEnabled ? 'blue' : 'neutral'}>
         Puente MV3: {loading ? 'comprobando…' : bridgeEnabled ? 'habilitado' : 'desactivado (G1)'}
       </Chip>
+      {bridgeEnabled && (
+        <Chip tone={!loading && verdictObserveActive ? 'blue' : 'neutral'}>
+          Veredicto en página (G2-A+): {loading ? 'comprobando…' : verdictObserveActive ? 'habilitado' : 'desactivado'}
+        </Chip>
+      )}
+      {bridgeEnabled && (
+        <Chip tone={!loading && autoSubmitActive ? 'blue' : 'neutral'}>
+          Envío en 1 clic (G2-A++): {loading ? 'comprobando…' : autoSubmitActive ? 'habilitado' : 'desactivado'}
+        </Chip>
+      )}
       <Chip tone={serverLookupActive ? 'blue' : 'neutral'}>
         Consulta WS: {loading ? 'comprobando…' : serverLookupActive ? 'habilitada' : 'desactivada (G1)'}
       </Chip>
@@ -359,7 +372,7 @@ export function JudgeSettings({ workspace, judge, reloadServices, loading }: {
         <li>Pulsa <strong>Cargar descomprimida</strong> y selecciona la carpeta <code>extension/</code> del repositorio (perfil nativo <code>127.0.0.1:8741</code>; usa <code>manifest.portable.json</code> como <code>manifest.json</code> para la edición portátil en <code>127.0.0.1:18741</code>).</li>
         <li>Copia el ID de 32 letras asignado a <em>Algora Judge Bridge</em> y configúralo en <code>RETOLAB_JUDGE_BRIDGE_EXTENSION_IDS</code> (o <code>--retolab.judge.bridge-extension-ids</code>) cuando el entorno esté autorizado.</li>
         <li>En esta pantalla, genera un código de emparejamiento (90 s), abre el popup de la extensión, pega el código y confirma el emparejamiento (no hace falta configurar ningún ID numérico para <strong>G2-A</strong>).</li>
-        <li>La extensión nunca envía automáticamente ni lee contraseñas o cookies: prepara código y lenguaje en <code>send.php</code> para que revises y pulses Enviar tú mismo.</li>
+        <li>La extensión nunca lee contraseñas ni cookies ni consulta WS. En modo G2-A/G2-A+ prepara código y lenguaje para tu envío manual; cuando G2-A++ está autorizado bajo G1, ejecuta como máximo un único envío tras tu clic expreso en «Enviar al juez», observa el veredicto en página y cae a D+ ante login, CAPTCHA o incertidumbre.</li>
       </ol>
     </details>
 

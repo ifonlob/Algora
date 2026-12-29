@@ -95,7 +95,7 @@ function makeIntent(id: string, revisionId: string, body: Record<string, unknown
     claimedAt: null,
     observedRemoteId: null,
     observedChange: 'UNKNOWN',
-    observedPhase: null,
+    observedPhase: body.autoSubmit === true ? 'AUTO_SUBMIT_PREPARED' : null,
     pollCount: 0,
     nextPollAt: null,
     pollStartedAt: null,
@@ -119,7 +119,14 @@ function makeIntent(id: string, revisionId: string, body: Record<string, unknown
   };
 }
 
-async function installBridgeMocks(page: Page, state: BridgeMockState) {
+async function installBridgeMocks(
+  page: Page,
+  state: BridgeMockState,
+  opts: { autoSubmit?: boolean; backgroundTab?: boolean; lookup?: boolean } = {},
+) {
+  const autoSubmit = opts.autoSubmit ?? false;
+  const backgroundTab = opts.backgroundTab ?? false;
+  const lookup = opts.lookup ?? true;
   const fulfill = (route: Route, body: unknown, status = 200) => route.fulfill({
     status, contentType: 'application/json', body: JSON.stringify(body),
   });
@@ -141,7 +148,8 @@ async function installBridgeMocks(page: Page, state: BridgeMockState) {
         runner: { available: false, profiles: {}, message: null },
         ai: { configured: false, provider: '', model: '', destination: null, local: true, version: 'v0', temporary: false, serverDestination: null },
         judge: {
-          manual: true, lookup: true, assist: true, receipt: false, verdictObserve: true,
+          manual: true, lookup, assist: true, receipt: false, verdictObserve: true,
+          autoSubmit, backgroundTab,
           reviewRatingSupported: true, reason: null,
           pollScope: { stopped: false, httpStatus: null, blockedUntil: null, reason: null },
         },
@@ -149,7 +157,7 @@ async function installBridgeMocks(page: Page, state: BridgeMockState) {
     }
     if (path === '/judge/bridge/pair' && method === 'GET') {
       return fulfill(route, {
-        enabled: true, paired: true, extensionId: EXT_ID,
+        enabled: true, paired: true, verdictObserve: true, autoSubmit, backgroundTab, extensionId: EXT_ID,
         expiresAt: '2026-12-25T12:00:00Z', idleExpiresAt: '2026-12-25T10:10:00Z',
         instanceId: '11111111-1111-1111-1111-111111111111',
         allowedExtensionIds: [EXT_ID],
@@ -229,6 +237,16 @@ async function installBridgeMocks(page: Page, state: BridgeMockState) {
     if (intentMatch && method === 'GET') {
       const intent = state.intents.get(intentMatch[1]!);
       return intent ? fulfill(route, intent) : fulfill(route, { detail: 'No existe.' }, 404);
+    }
+    if (intentMatch && method === 'DELETE') {
+      const intent = state.intents.get(intentMatch[1]!);
+      if (!intent) return fulfill(route, { detail: 'No existe.' }, 404);
+      intent.version += 1;
+      intent.state = 'CANCELED';
+      return fulfill(route, intent, 200);
+    }
+    if (path === '/judge/profile' && method === 'GET') {
+      return fulfill(route, { configured: false, judge: 'ACEPTA_EL_RETO', accountId: null, epoch: 0, lookupEnabled: false, updatedAt: null });
     }
     const reconcileMatch = /^\/judge-submissions\/([^/]+)\/reconcile$/.exec(path);
     if (reconcileMatch && method === 'POST') {
@@ -569,4 +587,160 @@ test('G2-A+ UI: observación pasiva en página (IQ -> WA -> CE -> AC) diferencia
   expect(state.confirmPayloads).toHaveLength(1);
   expect(state.confirmPayloads[0]!.body.verdict).toBe('AC');
   expect(state.confirmPayloads[0]!.body.attested).toBe(true);
+});
+
+test('G2-A++ UI: envío en 1 clic sin abandonar Algora, progreso en vivo, bloqueo post-autorización y confirmación humana', async ({ page }) => {
+  const state = createState();
+  await installBridgeMocks(page, state, { autoSubmit: true, backgroundTab: true, lookup: false });
+  await page.addInitScript(() => {
+    const win = window as unknown as { __windowOpenCalls: number; __wakeEvents: number; __wakeHadPayload: boolean };
+    win.__windowOpenCalls = 0;
+    win.__wakeEvents = 0;
+    win.__wakeHadPayload = false;
+    window.open = () => {
+      win.__windowOpenCalls += 1;
+      return null;
+    };
+    document.addEventListener('algora:judge-bridge-wake', (ev) => {
+      win.__wakeEvents += 1;
+      if (ev instanceof CustomEvent || 'detail' in ev) {
+        win.__wakeHadPayload = true;
+      }
+    });
+  });
+
+  await page.goto(`/#/reto/${problemId}`);
+  const sendBtn = page.getByRole('button', { name: 'Enviar al juez' });
+  const manualBtn = page.getByRole('button', { name: 'Envío manual (D+)' });
+  await expect(sendBtn).toBeVisible();
+  await expect(manualBtn).toBeVisible();
+
+  await sendBtn.click();
+  await expect(page.getByText(/Preparando envío/)).toBeVisible();
+  await expect.poll(() => state.preparePayloads.length).toBe(1);
+  expect(state.preparePayloads[0]!.channel).toBe('BRIDGE');
+  expect(state.preparePayloads[0]!.autoSubmit).toBe(true);
+  await expect.poll(() => page.evaluate(() => (window as unknown as { __wakeEvents: number }).__wakeEvents)).toBe(1);
+  const counters = await page.evaluate(() => {
+    const win = window as unknown as { __windowOpenCalls: number; __wakeHadPayload: boolean };
+    return { opens: win.__windowOpenCalls, hadPayload: win.__wakeHadPayload };
+  });
+  expect(counters.opens).toBe(0);
+  expect(counters.hadPayload).toBe(false);
+
+  const intent = [...state.intents.values()][0]!;
+  await expect(page.getByRole('button', { name: 'Cancelar seguimiento', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: /Enviando al juez/ })).toBeDisabled();
+  // P2-2: Envío manual (D+) queda deshabilitado mientras hay autoenvío activo en vuelo
+  await expect(manualBtn).toBeDisabled();
+
+  // Fases en vivo sin recargar la página
+  intent.version = 2;
+  intent.state = 'CLAIMED';
+  intent.observedPhase = 'BG_TAB_OPENING';
+  await expect(page.getByText(/Conectando con el juez en segundo plano/)).toBeVisible({ timeout: 4000 });
+
+  intent.version = 3;
+  intent.observedPhase = 'FORM_RECOGNIZED';
+  await expect(page.getByText(/Formulario reconocido en ¡Acepta el reto!/)).toBeVisible({ timeout: 4000 });
+
+  intent.version = 4;
+  intent.observedPhase = 'INTEGRITY_VERIFIED';
+  await expect(page.getByText(/Verificando solución e integridad SHA-256/)).toBeVisible({ timeout: 4000 });
+
+  // Tras AUTO_SUBMIT_AUTHORIZED desaparece el botón Cancelar seguimiento (inline y en el diálogo)
+  intent.version = 5;
+  intent.observedPhase = 'AUTO_SUBMIT_AUTHORIZED';
+  await expect(page.getByText(/Enviando solución autorizada al juez/)).toBeVisible({ timeout: 4000 });
+  await expect(page.getByRole('button', { name: 'Cancelar seguimiento', exact: true })).toHaveCount(0);
+  await expect(manualBtn).toBeDisabled();
+
+  await page.getByRole('button', { name: 'Confirmar AC' }).click();
+  const authDialog = page.getByRole('dialog', { name: 'Declarar veredicto del juez' });
+  await expect(authDialog).toBeVisible();
+  await expect(authDialog.getByRole('button', { name: 'Cancelar seguimiento' })).toHaveCount(0);
+  await expect(authDialog.getByText(/no se permite cancelar silenciosamente/)).toBeVisible();
+  await authDialog.getByRole('button', { name: 'Cancelar', exact: true }).click();
+  await expect(authDialog).not.toBeVisible();
+
+  intent.version = 6;
+  intent.observedPhase = 'AUTO_SUBMIT_DISPATCHED';
+  await expect(page.getByText(/Enviando solución autorizada al juez/)).toBeVisible({ timeout: 4000 });
+  await expect(page.getByRole('button', { name: 'Cancelar seguimiento', exact: true })).toHaveCount(0);
+
+  // CANDIDATE -> IQ -> OBSERVED AC
+  intent.version = 7;
+  intent.state = 'CANDIDATE';
+  intent.observedRemoteId = '98001';
+  intent.observedPhase = 'PAGE_VERDICT_PENDING';
+  intent.remoteEvidence = 'OBSERVED_ID';
+  intent.remoteVerdictRaw = 'IQ';
+  await expect(page.getByText(/En cola en la página \(IQ\)/)).toBeVisible({ timeout: 4000 });
+
+  intent.version = 8;
+  intent.state = 'OBSERVED';
+  intent.observedPhase = 'PAGE_VERDICT_OBSERVED';
+  intent.remoteVerdictRaw = 'AC';
+  intent.remoteVerdict = 'AC';
+  await expect(page.getByRole('button', { name: 'Confirmar resultado' })).toBeVisible({ timeout: 4000 });
+  await page.getByRole('button', { name: 'Confirmar resultado' }).click();
+
+  const dialog = page.getByRole('dialog', { name: 'Declarar veredicto del juez' });
+  await expect(dialog.getByRole('combobox', { name: 'Veredicto' })).toHaveValue('AC');
+  await expect(dialog.getByRole('checkbox', { name: /Confirmo que revisé el veredicto/ })).not.toBeChecked();
+  await dialog.getByRole('checkbox', { name: /Confirmo que revisé el veredicto/ }).check();
+  await dialog.getByRole('button', { name: 'Sí, registrar AC de hoy' }).click();
+  await expect(dialog).not.toBeVisible();
+  expect(state.confirmPayloads).toHaveLength(1);
+  expect(state.confirmPayloads[0]!.body.attested).toBe(true);
+});
+
+test('G2-A++ UI: cancelación pre-autorización, intervención requerida, envío incierto, capacidades parciales y Ajustes', async ({ page }) => {
+  const state = createState();
+  await installBridgeMocks(page, state, { autoSubmit: true, backgroundTab: true, lookup: false });
+
+  await page.goto(`/#/reto/${problemId}`);
+  await page.getByRole('button', { name: 'Enviar al juez' }).click();
+  await expect.poll(() => state.intents.size).toBe(1);
+  const intent1 = [...state.intents.values()][0]!;
+
+  // Intervención requerida (ej. login) -> muestra mensaje claro y enlace al juez
+  intent1.version = 2;
+  intent1.state = 'RECONCILE';
+  intent1.observedPhase = 'INTERVENTION_REQUIRED';
+  intent1.remoteErrorCode = 'LOGIN_REQUIRED';
+  intent1.remoteErrorMessage = 'Inicia sesión manualmente en ¡Acepta el reto! en tu navegador.';
+  await expect(page.getByText(/Intervención requerida \(no se realizó ningún envío\)/)).toBeVisible({ timeout: 4000 });
+  await expect(page.getByRole('link', { name: /Abrir en ¡Acepta el reto!/ })).toBeVisible();
+
+  // Cancelación segura pre-autorización limpia el seguimiento
+  await page.getByRole('button', { name: 'Cancelar seguimiento', exact: true }).click();
+  await expect(page.getByText(/Seguimiento cancelado/)).toBeVisible();
+
+  // Envío incierto post-autorización avisa explícitamente de ausencia de reintento automático
+  await page.getByRole('button', { name: 'Enviar al juez' }).click();
+  await expect.poll(() => state.intents.size).toBe(2);
+  const intent2 = [...state.intents.values()][1]!;
+  intent2.version = 2;
+  intent2.state = 'RECONCILE';
+  intent2.observedPhase = 'AUTO_SUBMIT_UNCERTAIN';
+  intent2.remoteErrorCode = 'BG_TAB_CLOSED_AFTER_AUTH';
+  intent2.remoteErrorMessage = 'La pestaña secundaria se cerró tras autorizar el envío.';
+  await expect(page.getByText(/Resultado incierto tras autorizar el envío \(sin reintento automático\)/)).toBeVisible({ timeout: 4000 });
+
+  // Ajustes refleja las capacidades reales G2-A+ / G2-A++ y lookup=false
+  await page.goto('/#/ajustes');
+  await expect(page.getByText('Manual D+: disponible')).toBeVisible();
+  await expect(page.getByText('Puente MV3: habilitado')).toBeVisible();
+  await expect(page.getByText('Veredicto en página (G2-A+): habilitado')).toBeVisible();
+  await expect(page.getByText('Envío en 1 clic (G2-A++): habilitado')).toBeVisible();
+  await expect(page.getByText('Consulta WS: desactivada (G1)')).toBeVisible();
+
+  // Capacidad parcial (autoSubmit=true pero backgroundTab=false) NO activa 1-clic
+  const partialState = createState();
+  await page.unroute('**/api/v1/**');
+  await installBridgeMocks(page, partialState, { autoSubmit: true, backgroundTab: false, lookup: false });
+  await page.goto(`/#/reto/${problemId}`);
+  await expect(page.getByRole('button', { name: 'Preparar con extensión' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Envío manual (D+)' })).toHaveCount(0);
 });

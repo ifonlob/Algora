@@ -141,6 +141,8 @@ export interface JudgeStatus {
   assist: boolean;
   receipt: boolean;
   verdictObserve?: boolean;
+  autoSubmit?: boolean;
+  backgroundTab?: boolean;
   reviewRatingSupported: boolean;
   reason: string | null;
   pollScope?: JudgePollScope | null;
@@ -150,6 +152,8 @@ export interface JudgeBridgeStatus {
   enabled: boolean;
   paired: boolean;
   verdictObserve?: boolean;
+  autoSubmit?: boolean;
+  backgroundTab?: boolean;
   extensionId: string | null;
   expiresAt: string | null;
   idleExpiresAt: string | null;

@@ -41,7 +41,7 @@ class VerifyMutantsRegistryTest(unittest.TestCase):
         )
         self.assertGreater(summary["active"], 0)
         self.assertEqual(summary["active"] + summary["equivalent"], summary["total"])
-        self.assertEqual(summary["unique_patterns"], summary["active"])
+        self.assertEqual(summary["unique_patterns"], summary["total"])
 
     def test_accepts_dynamic_active_and_equivalent_sequence(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -53,7 +53,7 @@ class VerifyMutantsRegistryTest(unittest.TestCase):
                 [("M2-bar-x", "extension/src/bar.js", "const x = true;", "const x = false;", ["node", "--test", "extension/tests/sample.test.mjs"])],
                 [("M3-bar-equiv", "extension/src/bar.js", "const y = false;", "Equivalente demostrado: rama cubierta por guarda padre inmutable.")],
             )
-            self.assertEqual(summary, {"active": 2, "equivalent": 1, "total": 3, "unique_patterns": 2})
+            self.assertEqual(summary, {"active": 2, "equivalent": 1, "total": 3, "unique_patterns": 3})
 
     def test_rejects_duplicate_numeric_id(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -147,6 +147,10 @@ class VerifyMutantsRegistryTest(unittest.TestCase):
             "DETECTED",
         )
         self.assertEqual(
+            VM.classify_non_maven_result(["/usr/bin/python3.12", "-m", "unittest"], 1, "AssertionError: 1 != 2"),
+            "DETECTED",
+        )
+        self.assertEqual(
             VM.classify_non_maven_result(["python3", "-m", "unittest"], 2, "AssertionError: boom"),
             "INFRA_ERROR",
         )
@@ -171,6 +175,31 @@ class VerifyMutantsRegistryTest(unittest.TestCase):
             )
             with self.assertRaisesRegex(RuntimeError, "no asertivo"):
                 VM.parse_surefire_report(infra_fail, 1, "FooTest#checksA", "checksA")
+
+            missing_type = Path(td) / "missing_type.xml"
+            missing_type.write_text(
+                '<testsuite errors="0" skipped="0"><testcase name="checksA">'
+                "<failure>sin tipo</failure>"
+                "</testcase></testsuite>",
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(RuntimeError, "sin tipo explícito"):
+                VM.parse_surefire_report(missing_type, 1, "FooTest#checksA", "checksA")
+
+    def test_validate_registry_rejects_duplicate_equivalent_pattern(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "backend/src/main/java/es/retolab").mkdir(parents=True)
+            (root / "backend/src/test/java/es/retolab").mkdir(parents=True)
+            (root / "backend/src/main/java/es/retolab/Foo.java").write_text("int a = 1;", encoding="utf-8")
+            (root / "backend/src/test/java/es/retolab/FooTest.java").write_text("void checksA() {}", encoding="utf-8")
+            with self.assertRaisesRegex(RuntimeError, "patrón duplicado"):
+                VM.validate_registry(
+                    root,
+                    [("M1-a", "backend/src/main/java/es/retolab/Foo.java", "int a = 1;", "int a = 0;", "FooTest#checksA")],
+                    [],
+                    [("M2-dup", "backend/src/main/java/es/retolab/Foo.java", "int a = 1;", "Justificación suficientemente larga para el registro.")],
+                )
 
 
 if __name__ == "__main__":

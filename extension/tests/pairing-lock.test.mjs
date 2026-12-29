@@ -18,6 +18,8 @@ async function loadSw({
     entryId: 'entry-1',
     receipts: { UNCHANGED: 'r-u', CHANGED: 'r-c', UNKNOWN: 'r-k' },
   }),
+  createTabImpl = async () => ({ id: 99 }),
+  removeTabImpl = async () => {},
 } = {}) {
   const source = (await readFile(SW_URL, 'utf8')).replace(
     "'./protocol.js'",
@@ -67,6 +69,12 @@ async function loadSw({
           events.onUpdatedListeners.push(fn);
         },
       },
+      async create(opts) {
+        return createTabImpl(opts);
+      },
+      async remove(tabId) {
+        return removeTabImpl(tabId);
+      },
       async sendMessage(tabId, payload, opts) {
         return sendMessageImpl(tabId, payload, opts);
       },
@@ -83,7 +91,7 @@ async function loadSw({
   };
 
   const body =
-    `${source}\nexport { handlePair, handleUnlink, handleFetchPending, handleStatus, handleDeliverIntent, handleSendPageReady, handleSubmissionCandidate, handleSubmissionVerdict };\n// instance-${serial++}`;
+    `${source}\nexport { handlePair, handleUnlink, handleFetchPending, handleStatus, handleDeliverIntent, handleSendPageReady, handleSubmissionCandidate, handleSubmissionVerdict, handleAlgoraWake };\n// instance-${serial++}`;
   const sw = await import(`data:text/javascript;base64,${Buffer.from(body).toString('base64')}`);
   return { sw, store, events };
 }
@@ -1646,4 +1654,129 @@ test('content_submission.js ignora respuestas tardías de SUBMISSION_VERDICT de 
   verdictDeferreds[1].resolve({ ok: true, stopObserving: false });
   await tick();
   assert.ok(observerCb, 'observerCb debe estar registrado');
+});
+
+test('G2-A++: handleAlgoraWake exige pairing.autoSubmit y revalida sesión antes de EXECUTE_AUTO_SUBMIT (P1-3)', async () => {
+  const { createHash } = await import('node:crypto');
+  const code = 'class Main {}';
+  const sha = createHash('sha256').update(code, 'utf8').digest('hex');
+  const intentId = '55555555-5555-4555-8555-555555555555';
+
+  // 1) Sin pairing.autoSubmit === true, handleAlgoraWake ignora sin llamar a /pending
+  let pendingCallsDisabled = 0;
+  const disabledSw = await loadSw({
+    initialSession: {
+      'session:pairing': {
+        ...makePairing('tok-no-auto', 1, 60_000),
+        verdictObserve: true,
+        backgroundTab: true,
+        autoSubmit: false,
+      },
+    },
+    fetchImpl: async () => {
+      pendingCallsDisabled += 1;
+      return new Response(JSON.stringify(null), { status: 200 });
+    },
+  });
+  const disabledRes = await disabledSw.sw.handleAlgoraWake(CONFIG);
+  assert.equal(disabledRes.ignored, true);
+  assert.equal(disabledRes.reason, 'AUTO_SUBMIT_NOT_ENABLED');
+  assert.equal(pendingCallsDisabled, 0, 'sin autoSubmit no debe consultar /pending');
+
+  // 2) P1-3: si la sesión cambia/se revoca mientras /authorize-submit está en vuelo,
+  // jamás debe enviarse EXECUTE_AUTO_SUBMIT y la pestaña secundaria debe cerrarse.
+  const sentToTab = [];
+  const closedTabs = [];
+  let releaseAuth;
+  const authGate = new Promise((r) => { releaseAuth = r; });
+  let authStarted;
+  const authStartedProm = new Promise((r) => { authStarted = r; });
+
+  const raceSw = await loadSw({
+    initialSession: {
+      'session:pairing': {
+        ...makePairing('tok-race-1', 1, 60_000),
+        verdictObserve: true,
+        backgroundTab: true,
+        autoSubmit: true,
+      },
+    },
+    createTabImpl: async () => {
+      // Pre-poblar FORM_READY en pestaña 77 para avanzar directo a FILL + authorize-submit
+      raceSw.store.set('session:tab:77', {
+        tabId: 77,
+        documentId: 'doc-77',
+        navigationEpoch: 1,
+        problemId: '116',
+        pageState: 'FORM_READY',
+        state: 'FORM_READY',
+      });
+      return { id: 77 };
+    },
+    removeTabImpl: async (tabId) => {
+      closedTabs.push(tabId);
+    },
+    sendMessageImpl: async (_tabId, payload) => {
+      sentToTab.push(payload.type);
+      if (payload.type === 'FILL_INTENT') {
+        return {
+          ok: true,
+          filled: true,
+          entryId: 'entry-77',
+          receipts: { UNCHANGED: 'r1', CHANGED: 'r2', UNKNOWN: 'r3' },
+        };
+      }
+      return { ok: true, submitted: true };
+    },
+    fetchImpl: async (url) => {
+      if (url.endsWith('/pending')) {
+        return new Response(JSON.stringify({
+          id: intentId,
+          problemId: 116,
+          language: 'JAVA',
+          version: 1,
+          codeSha256: sha,
+          autoSubmitAuthorized: true,
+        }), { status: 200 });
+      }
+      if (url.endsWith('/claim')) {
+        return new Response(JSON.stringify({
+          id: intentId,
+          problemId: 116,
+          language: 'JAVA',
+          version: 2,
+          pairEpoch: 1,
+          code,
+          codeBytes: Buffer.byteLength(code, 'utf8'),
+          codeSha256: sha,
+          autoSubmitAuthorized: true,
+        }), { status: 200 });
+      }
+      if (url.endsWith('/progress')) {
+        return new Response(JSON.stringify({ applied: true, version: 3, state: 'CLAIMED' }), { status: 200 });
+      }
+      if (url.endsWith('/authorize-submit')) {
+        authStarted();
+        await authGate;
+        return new Response(JSON.stringify({
+          authorized: true,
+          state: 'CLAIMED',
+          version: 4,
+          observedPhase: 'AUTO_SUBMIT_AUTHORIZED',
+        }), { status: 200 });
+      }
+      return new Response(null, { status: 204 });
+    },
+  });
+
+  const wakePromise = raceSw.sw.handleAlgoraWake(CONFIG);
+  await authStartedProm;
+  // Simular desvinculación/cambio de sesión mientras /authorize-submit está en vuelo
+  raceSw.store.delete('session:pairing');
+  releaseAuth();
+  const raceRes = await wakePromise;
+  assert.equal(raceRes.ok, false);
+  assert.equal(raceRes.error, 'SESSION_CLEARED');
+  assert.equal(sentToTab.includes('EXECUTE_AUTO_SUBMIT'), false, 'jamás debe enviar EXECUTE_AUTO_SUBMIT tras perder sesión');
+  assert.equal(closedTabs.includes(77), true, 'debe cerrar la pestaña secundaria gestionada');
 });

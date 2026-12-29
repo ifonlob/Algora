@@ -297,6 +297,8 @@ BACKEND_MUTANTS = [
                     || "PREPARED".equals(intent.state()) || "POLLING".equals(intent.state())
                     || "OBSERVED".equals(intent.state())
                     || "PAGE_VERDICT_OBSERVED".equals(intent.observedPhase())
+                    || (canonicalRemoteId == null && intent.observedPhase() != null
+                        && ALL_AUTO_SUBMIT_PHASES.contains(intent.observedPhase()))
                     || (intent.remoteVerdict() != null
                         && Objects.equals(intent.observedRemoteId(), canonicalRemoteId))) {""",
         """            if (intent.version() != expectedVersion || TERMINAL_STATES.contains(intent.state())
@@ -328,6 +330,64 @@ BACKEND_MUTANTS = [
                 && scopes.contains(G1_SCOPE_AUTO_SUBMIT);""",
         "        return true;",
         "JudgeG2APlusPlusCapabilitiesTest#autoSubmitAndBackgroundTabDisabledByDefaultAndRequireDoubleGateAndDependencies",
+    ),
+    (
+        "M63-g2app-authorize-single-use",
+        "backend/src/main/java/es/retolab/JudgeSubmissions.java",
+        """            if (!"CLAIMED".equals(intent.state())
+                    || intent.observedPhase() == null
+                    || !PRE_AUTH_AUTO_PHASES.contains(intent.observedPhase())) {""",
+        """            if (!"CLAIMED".equals(intent.state())) {""",
+        "JudgeG2APlusPlusAutoSubmitTest#singleUseAuthorizeSubmitLifecycleIdempotencyAndNoDoubleAuthorization",
+    ),
+    (
+        "M64-g2app-authorize-integrity-check",
+        "backend/src/main/java/es/retolab/JudgeSubmissions.java",
+        """            if (intent.problemId() != problemId
+                    || intent.language() != language
+                    || !intent.codeSha256().equals(codeSha256)) {""",
+        """            if (false) {""",
+        "JudgeG2APlusPlusAutoSubmitTest#singleUseAuthorizeSubmitLifecycleIdempotencyAndNoDoubleAuthorization",
+    ),
+    (
+        "M65-g2app-authorize-scope-stop",
+        "backend/src/main/java/es/retolab/JudgeSubmissions.java",
+        """            if (scopeStateReadOnly(db.snapshotTime().toInstant()).stopped()) {
+                throw new Api(409, "ambito_detenido",
+                        "Las operaciones con el juez están detenidas temporalmente por HTTP 403/429.");
+            }""",
+        """            if (false) {
+                throw new Api(409, "ambito_detenido",
+                        "Las operaciones con el juez están detenidas temporalmente por HTTP 403/429.");
+            }""",
+        "JudgeG2APlusPlusAutoSubmitTest#enforcesFailClosedOnDisabledFlagsRevocationExpiryScopeStopManualIntentAndUncertainSubmit",
+    ),
+    (
+        "M66-g2app-cancel-post-auth-blocked",
+        "backend/src/main/java/es/retolab/JudgeSubmissions.java",
+        """            if ("CLAIMED".equals(intent.state())
+                    && intent.observedPhase() != null
+                    && POST_AUTH_AUTO_PHASES.contains(intent.observedPhase())) {""",
+        """            if (false) {""",
+        "JudgeG2APlusPlusAutoSubmitTest#singleUseAuthorizeSubmitLifecycleIdempotencyAndNoDoubleAuthorization",
+    ),
+    (
+        "M67-g2app-observed-cannot-overwrite-auto-phase",
+        "backend/src/main/java/es/retolab/JudgeSubmissions.java",
+        """                    || (canonicalRemoteId == null && intent.observedPhase() != null
+                        && ALL_AUTO_SUBMIT_PHASES.contains(intent.observedPhase()))""",
+        """                    || false""",
+        "JudgeG2APlusPlusAutoSubmitTest#auditRegressionsCancelManualObservedOverwritePendingPriorityAndNulCheck",
+    ),
+    (
+        "M68-g2app-replay-auto-marker",
+        "backend/src/main/java/es/retolab/JudgeSubmissions.java",
+        """        boolean existingAuto = hasAutoMarker
+                || (existing.observedPhase() != null
+                    && ALL_AUTO_SUBMIT_PHASES.contains(existing.observedPhase()));""",
+        """        boolean existingAuto = (existing.observedPhase() != null
+                    && ALL_AUTO_SUBMIT_PHASES.contains(existing.observedPhase()));""",
+        "JudgeG2APlusPlusAutoSubmitTest#singleUseAuthorizeSubmitLifecycleIdempotencyAndNoDoubleAuthorization",
     ),
 ]
 
@@ -425,6 +485,38 @@ EXTENSION_MUTANTS = [
         "    if (\n      false && retryPair.ok &&",
         ["node", "--test", "extension/tests/pairing-lock.test.mjs"],
     ),
+    (
+        "M69-g2app-algora-wake-origin-check",
+        "extension/src/protocol.js",
+        """    if (
+      !isValidLoopbackOrigin(parsed.origin) ||
+      !Array.isArray(allowedAlgoraOrigins) ||
+      !allowedAlgoraOrigins.includes(parsed.origin)
+    ) {""",
+        """    if (false) {""",
+        ["node", "--test", "extension/tests/protocol.test.mjs"],
+    ),
+    (
+        "M70-g2app-sw-auto-submit-flag-gate",
+        "extension/src/service_worker.js",
+        "  if (pairing.autoSubmit !== true || pairing.backgroundTab !== true || pairing.verdictObserve !== true) {",
+        "  if (false) {",
+        ["node", "--test", "extension/tests/pairing-lock.test.mjs"],
+    ),
+    (
+        "M71-g2app-sw-pre-exec-session-recheck",
+        "extension/src/service_worker.js",
+        "  if (!preExecValid) {\n    closeManagedTabQuietly(openedTabId);\n    return { ok: false, error: 'SESSION_CLEARED' };\n  }",
+        "  if (false) {\n    closeManagedTabQuietly(openedTabId);\n    return { ok: false, error: 'SESSION_CLEARED' };\n  }",
+        ["node", "--test", "extension/tests/pairing-lock.test.mjs"],
+    ),
+    (
+        "M72-g2app-content-send-prevent-default-gate",
+        "extension/src/content_send.js",
+        "      if (gateFailure !== null) {\n        event.preventDefault();\n      } else if (event.defaultPrevented) {",
+        "      if (gateFailure !== null) {\n      } else if (event.defaultPrevented) {",
+        ["node", "--test", "extension/tests/manifest-security.test.mjs"],
+    ),
 ]
 
 CODEMIRROR_MUTANTS = [
@@ -464,8 +556,10 @@ CODEMIRROR_MUTANTS = [
     (
         "M24-cm3-submit-mode-switch",
         "extension/src/content_send.js",
-        "(inlineRadio && (!document.contains(inlineRadio) || inlineRadio.form !== form || !inlineRadio.checked))",
-        "false",
+        """      hasAttachedFile(form) ||
+      (inlineRadio && (!document.contains(inlineRadio) || inlineRadio.form !== form || !inlineRadio.checked))""",
+        """      hasAttachedFile(form) ||
+      false""",
         ["node", "extension/tests/codemirror3-contract.spec.mjs", "--chromium-only"],
     ),
     (
@@ -666,7 +760,7 @@ def main() -> int:
         backend_dir = root / "backend"
 
         # Línea base limpia (backend + extensión + lanzador G2).
-        for base_cls in ("JudgeAuditRegressionTest", "JudgeBridgeSecurityTest", "JudgeBridgeApiTest", "JudgeBridgeSessionIsolationTest", "JudgeG2BReceiptAndPollingTest", "JudgeG2APlusVerdictObserveTest", "JudgeG2APlusPlusCapabilitiesTest"):
+        for base_cls in ("JudgeAuditRegressionTest", "JudgeBridgeSecurityTest", "JudgeBridgeApiTest", "JudgeBridgeSessionIsolationTest", "JudgeG2BReceiptAndPollingTest", "JudgeG2APlusVerdictObserveTest", "JudgeG2APlusPlusCapabilitiesTest", "JudgeG2APlusPlusAutoSubmitTest"):
             base_failures = run_maven_test(backend_dir, base_cls, env)
             if base_failures:
                 print(f"ERROR: la línea base backend ({base_cls}) falló: {base_failures}", file=sys.stderr)

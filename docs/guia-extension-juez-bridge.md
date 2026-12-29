@@ -7,9 +7,11 @@
 
 ## 1. Qué hace (y qué no hace) Algora Judge Bridge
 
-- **Qué hace:** tras un clic explícito del usuario en el popup de la extensión, solicita un único reclamo (`claim`) al servidor local de Algora, comprueba el `SHA-256` del código y **rellena** el `textarea` y el `select` de lenguaje en `https://aceptaelreto.com/problem/send.php?id=<n>`. Tras el envío **manual** del usuario, observa únicamente el parámetro numérico `id` en `/problem/submission.php?id=<n>` y el indicador local de cambio en el formulario (`UNCHANGED` / `CHANGED` / `UNKNOWN`).
-- **Qué no hace:** nunca envía soluciones automáticamente, no inicia sesión, no lee ni almacena contraseñas ni cookies, no elude CAPTCHA/anti-bot y no extrae errores privados de compilación (`CE`) ni HTML de terceros.
-- **Honestidad epistémica:** el juez oficial no certifica qué código recibió. Un veredicto consultado mediante WS (`WS_CONTRASTED`) aparece siempre como **código sin confirmar** hasta que el usuario confirma explícitamente (`attested: true`).
+- **Qué hace:**
+  - En modo **G2-A / G2-A+**: tras un clic explícito del usuario en el popup de la extensión, solicita un único reclamo (`claim`) al servidor local de Algora, comprueba el `SHA-256` del código y **rellena** el `textarea` (incluido CodeMirror 3.18.1) y el `select` de lenguaje en `https://aceptaelreto.com/problem/send.php?id=<n>`. Tras el envío **manual** del usuario, observa el parámetro numérico `id` en `/problem/submission.php?id=<n>` y, si G2-A+ está autorizado (`passive_submission_verdict`), observa pasivamente el veredicto visible mediante `MutationObserver`.
+  - En modo **G2-A++** (desactivado por defecto; requiere flags explícitos y los 7 alcances G1 incluyendo `user_initiated_auto_submit` y `background_submission_tab`): tras un único clic explícito del usuario en **«Enviar al juez»** desde Algora, recibe una señal pura sin payload (`algora:judge-bridge-wake`), abre una pestaña secundaria (`active: false`), verifica sesión existente, formulario, lenguaje e integridad exacta `SHA-256`, solicita una autorización atómica de **un solo uso** (`/authorize-submit`), ejecuta **como máximo un** `form.requestSubmit(submitControl)` protegido por una compuerta `submit` post-CodeMirror (`event.preventDefault()` ante cualquier discrepancia), observa pasivamente `IQ → veredicto terminal`, actualiza Algora sin recargar y cierra automáticamente la pestaña secundaria.
+- **Qué no hace:** jamás realiza envíos autónomos, masivos, periódicos ni reintentos automáticos tras autorizar un envío; no inicia sesión, no lee ni almacena contraseñas ni cookies, no elude CAPTCHA/anti-bot, no realiza consultas WS (`/ws/submission/{id}`) ni recargas automáticas y no extrae errores privados de compilación (`CE`).
+- **Honestidad epistémica:** el juez oficial no certifica qué código recibió. Un veredicto observado en página (`OBSERVED_ID`) o consultado mediante WS (`WS_CONTRASTED`, G2-B desactivada) requiere siempre confirmación humana explícita (`attested: true`, `binding=DECLARADO`).
 
 ---
 
@@ -91,6 +93,16 @@ export RETOLAB_JUDGE_BRIDGE_EXTENSION_IDS="abcdefghijklmnopabcdefghijklmnop"
 
 ## 6. Flujo diario de uso
 
+### Modo G2-A++ (1 clic desde Algora, cuando los 7 alcances G1 están activos)
+
+1. En el editor de Algora, elige tu lenguaje (**Java**, **C** o **C++**) y pulsa una sola vez **«Enviar al juez»** (el botón **«Envío manual (D+)»** sigue siempre disponible como respaldo).
+2. Algora prepara el intento con su `SHA-256`, muestra el progreso en vivo sin salir de Algora (*Preparando envío* → *Conectando con el juez en segundo plano* → *Formulario reconocido* → *Verificando solución e integridad SHA-256* → *Enviando solución autorizada* → *En cola (IQ)* → *Veredicto observado*) y despierta la extensión mediante una señal pura sin payload.
+3. Si falta sesión en el navegador, aparece un CAPTCHA o el formulario no se reconoce, la extensión **no envía nada** (0 POST), cierra la pestaña secundaria y muestra **Intervención requerida** con enlace directo a ¡Acepta el reto!.
+4. Si ocurre cualquier fallo o cierre de pestaña **después** de autorizar el envío, Algora pasa a **Resultado incierto (`AUTO_SUBMIT_UNCERTAIN` / `RECONCILE`)** y **nunca reintenta automáticamente** para evitar duplicados.
+5. Cuando aparece el veredicto observado en página (`OBSERVED_ID`, chip neutral diferenciado de WS), pulsa **«Confirmar resultado»**, revisa y marca la atestación humana (`attested`) para guardar el resultado oficial (`binding=DECLARADO`) y actualizar el aprendizaje adaptativo.
+
+### Modo G2-A / G2-A+ (asistencia manual con popup)
+
 1. En el editor de Algora, elige tu lenguaje (**Java**, **C** o **C++**) y pulsa **Preparar con extensión** (el botón **Enviar al juez** conserva siempre el canal manual `D+`).
 2. Algora congela una revisión exacta con su `SHA-256` y abre `https://aceptaelreto.com/problem/send.php?id=<n>` en una pestaña nueva.
 3. En esa pestaña, abre el popup de **Algora Judge Bridge**:
@@ -140,3 +152,4 @@ Al enviar un formulario HTML `<textarea>` con `application/x-www-form-urlencoded
 - Antes del ensayo acredita G1 y sigue el [protocolo G2](juez-oficial-autorizacion-y-operacion.md). La activación general requiere además G2 y G3 acreditadas.
 - La propuesta técnica offline de recibos criptográficos Ed25519 para habilitar la lectura automática G2-B (`lookup=false` y `receipt=false` por defecto) está documentada en [contrato-recibos-g2b-judge-ownership.md](contrato-recibos-g2b-judge-ownership.md).
 - La ampliación opcional **G2-A+** (observación pasiva de la etiqueta visible del veredicto en la página correlacionada del envío, sin WS ni Ed25519, **desactivada por defecto** con `retolab.judge.bridge-verdict-observe-enabled=false` hasta ampliación expresa de G1 con `passive_submission_verdict`) registra siempre `remoteEvidence="OBSERVED_ID"`, nunca `WS_CONTRASTED`, y mantiene `binding=DECLARADO` y confirmación humana (`attested=true`). Véase [`juez-oficial-autorizacion-y-operacion.md`](juez-oficial-autorizacion-y-operacion.md).
+- La ampliación experimental **G2-A++** (envío en 1 clic desde Algora con pestaña secundaria gestionada, **desactivada por defecto** con `retolab.judge.bridge-background-tab-enabled=false` y `retolab.judge.bridge-auto-submit-enabled=false`) exige los 7 alcances G1 vigentes (incluyendo `user_initiated_auto_submit` y `background_submission_tab`), mantiene `permissions: ["storage"]`, `lookup=false`, `receipt=false`, at-most-once vía `/authorize-submit` y confirmación humana final. Véase [`juez-oficial-autorizacion-y-operacion.md`](juez-oficial-autorizacion-y-operacion.md).

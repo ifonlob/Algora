@@ -85,6 +85,8 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
                     + "|\\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}\\b",
             Pattern.CASE_INSENSITIVE);
     private static final Pattern G1_ISO_DATE_PATTERN = Pattern.compile("^\\d{4}-\\d{2}-\\d{2}$");
+    private static final Pattern G1_ISO_TIMESTAMP_PATTERN = Pattern.compile(
+            "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,9})?(?:Z|[+-]\\d{2}:\\d{2})$");
     private static final int UNAUTH_LIMIT_PER_MIN = 10;
     private static final int PAIRING_LIMIT_PER_MIN = 10;
     private static final int PAIR_LIMIT_PER_MIN = 60;
@@ -530,10 +532,12 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
             if (G1_ISO_DATE_PATTERN.matcher(validUntilRaw.strip()).matches()) {
                 validUntilDate = LocalDate.parse(validUntilRaw.strip());
                 validUntil = validUntilDate.atTime(23, 59, 59).toInstant(ZoneOffset.UTC);
-            } else {
+            } else if (G1_ISO_TIMESTAMP_PATTERN.matcher(validUntilRaw.strip()).matches()) {
                 OffsetDateTime parsed = OffsetDateTime.parse(validUntilRaw.strip());
                 validUntil = parsed.toInstant();
                 validUntilDate = validUntil.atZone(ZoneOffset.UTC).toLocalDate();
+            } else {
+                return null;
             }
             if (validUntil.isBefore(receivedStart)
                     || ChronoUnit.DAYS.between(received, validUntilDate) > G1_MAX_EXPERIMENTAL_DAYS) {

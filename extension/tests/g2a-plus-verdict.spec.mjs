@@ -191,6 +191,20 @@ function startJudgeFixture() {
             <div class="form-group"><label class="col-md-3 control-label">Resultado</label><div class="col-md-9"><p class="form-control-static">Wrong Answer (WA)</p></div></div>
           </div></div></div></div>
         `;
+      } else if (submissionMode === 'bootstrap_clobbered_form') {
+        bodyHtml = `
+          <form class="form-group">
+            <input name="closest">
+            <label class="col-md-3 control-label">Veredicto</label>
+            <div class="col-md-9"><p class="form-control-static">Accepted (AC)</p></div>
+          </form>
+        `;
+      } else if (submissionMode === 'bootstrap_multi_static') {
+        bodyHtml = `
+          <div id="content"><div class="row"><div class="col-md-10"><div class="form-horizontal">
+            <div class="form-group"><label class="col-md-3 control-label">Veredicto</label><div class="col-md-9"><p class="form-control-static">Accepted (AC)</p><p class="form-control-static">Accepted (AC)</p></div></div>
+          </div></div></div></div>
+        `;
       } else if (submissionMode.startsWith('bs_code_')) {
         const label = decodeURIComponent(submissionMode.slice('bs_code_'.length));
         bodyHtml = `
@@ -729,6 +743,26 @@ async function runDomOnly() {
       [],
       'DOM Bootstrap ambiguo (Accepted (AC) + Wrong Answer (WA)) no debe enviar veredicto',
     );
+
+    // M100 (audit-M84): DOM clobbering <form class="form-group"><input name="closest"> debe ignorarse.
+    const bsClobbered = await submitCase('bootstrap_clobbered_form');
+    await new Promise((r) => setTimeout(r, 400));
+    assert.deepEqual(
+      observedEvents.filter((e) => e.intentId === bsClobbered.id && e.verdictRaw),
+      [],
+      'M100: form con input name=closest (clobbering de element.closest) debe ignorarse',
+    );
+    await bsClobbered.tab.close();
+
+    // M102 (audit-M86): múltiples .form-control-static en el mismo .form-group deben tratarse como ambiguos.
+    const bsMultiStatic = await submitCase('bootstrap_multi_static');
+    await new Promise((r) => setTimeout(r, 400));
+    assert.deepEqual(
+      observedEvents.filter((e) => e.intentId === bsMultiStatic.id && e.verdictRaw),
+      [],
+      'M102: dos p.form-control-static incluso con igual veredicto deben rechazarse como ambiguos',
+    );
+    await bsMultiStatic.tab.close();
 
     // R3: los 11 códigos de veredicto oficiales en Bootstrap 3 (con nodos excluidos contaminados con "Accepted (AC)").
     const allEleven = [

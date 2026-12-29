@@ -279,8 +279,12 @@ class JudgeBridgeApi {
             throw new Api(403, "autoenvio_desactivado",
                     "El envío automático iniciado desde Algora (G2-A++) está desactivado o carece de autorización G1 vigente.");
         }
-        return intentPort.preSubmitCheck(session.workspaceGeneration(), session.judgeEpoch(),
+        var check = intentPort.preSubmitCheck(session.workspaceGeneration(), session.judgeEpoch(),
                 session.pairId(), id, request.version());
+        if (!check.valid()) return check;
+        long deadlineMs = Math.min(check.deadlineMs(), security.autoSubmitDeadline(session).toEpochMilli());
+        return new JudgeBridgeIntentPort.PreSubmitCheckOutcome(true, check.state(), check.version(),
+                check.observedPhase(), deadlineMs);
     }
 
     @PostMapping("/judge-bridge/intents/{id}/progress")

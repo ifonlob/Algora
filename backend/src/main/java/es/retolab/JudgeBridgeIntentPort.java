@@ -21,7 +21,8 @@ interface JudgeBridgeIntentPort {
 
     record AutoSubmitAuthOutcome(boolean authorized, String state, long version, String observedPhase) {}
 
-    record PreSubmitCheckOutcome(boolean valid, String state, long version, String observedPhase) {}
+    record PreSubmitCheckOutcome(boolean valid, String state, long version, String observedPhase,
+                                 Long deadlineMs) {}
 
     record ObservedOutcome(boolean applied, boolean duplicateEvent, String state, long version,
                            String observedRemoteId, String observedChange, String observedPhase,

@@ -620,7 +620,9 @@ async function callBridge({
       };
     }
     if (response.status === 403 && /\/observed$/.test(path)) {
-      const bounded403 = await readBoundedText(response, maxResponseBytes);
+      const bounded403 = await readBoundedText(response, maxResponseBytes).catch(
+        () => ({ ok: false, error: 'BRIDGE_RESPONSE_LOST' }),
+      );
       if (bounded403.ok) {
         try {
           const errData = JSON.parse(bounded403.text);
@@ -649,7 +651,9 @@ async function callBridge({
     return { ok: true, status: 204, data: null };
   }
 
-  const bounded = await readBoundedText(response, maxResponseBytes);
+  const bounded = await readBoundedText(response, maxResponseBytes).catch(
+    () => ({ ok: false, error: 'BRIDGE_RESPONSE_LOST' }),
+  );
   if (!bounded.ok) {
     return { ok: false, status: response.status, error: bounded.error };
   }
@@ -1884,32 +1888,6 @@ async function handleAlgoraWake(config) {
     }
   });
 
-  const execPayload = {
-    type: 'EXECUTE_AUTO_SUBMIT',
-    intentId: claimed.id,
-    problemId: claimedProblemId,
-    language: claimed.language,
-    sha256: claimed.codeSha256,
-    pairEpoch: pairing.pairEpoch,
-    navigationEpoch: expectedNavEpoch,
-  };
-  const execCheck = validateSwToContentMessage(execPayload);
-  if (!execCheck.ok) {
-    closeManagedTabQuietly(openedTabId);
-    await markJobTerminal('AUTO_SUBMIT_UNCERTAIN');
-    await reportAutoProgress({
-      config,
-      pairing,
-      intentId: claimed.id,
-      version: currentVersion,
-      phase: 'AUTO_SUBMIT_UNCERTAIN',
-      eventSuffix: 'invalid-exec-payload',
-      errorCode: execCheck.reason,
-      errorMessage: 'No se pudo confirmar el disparo del envío tras la autorización. Revisa tu historial en el juez.',
-    });
-    return { ok: false, error: execCheck.reason };
-  }
-
   // P1-3: revalidar sesión activa y vigencia de AUTO_JOB_KEY inmediatamente antes de enviar EXECUTE_AUTO_SUBMIT.
   const checkLocalExecution = () => withKeyLock(AUTO_JOB_KEY, async () => {
     const pairNow = await readMatchingPairing(config);
@@ -1950,10 +1928,23 @@ async function handleAlgoraWake(config) {
     },
     bearerToken: pairing.bearerToken,
   });
+  const execPayload = {
+    type: 'EXECUTE_AUTO_SUBMIT',
+    intentId: claimed.id,
+    problemId: claimedProblemId,
+    language: claimed.language,
+    sha256: claimed.codeSha256,
+    pairEpoch: pairing.pairEpoch,
+    navigationEpoch: expectedNavEpoch,
+    deadlineMs: preSubmitRes.data?.deadlineMs,
+  };
+  const execCheck = validateSwToContentMessage(execPayload);
+  const localExecutionValid = preSubmitRes.ok && execCheck.ok && await checkLocalExecution();
   if (!preSubmitRes.ok || preSubmitRes.data?.valid !== true
       || preSubmitRes.data.version !== currentVersion
       || preSubmitRes.data.state !== 'CLAIMED'
-      || preSubmitRes.data.observedPhase !== 'AUTO_SUBMIT_AUTHORIZED') {
+      || preSubmitRes.data.observedPhase !== 'AUTO_SUBMIT_AUTHORIZED'
+      || !localExecutionValid || Date.now() >= execPayload.deadlineMs) {
     closeManagedTabQuietly(openedTabId);
     if (preSubmitRes.sessionInvalidated) {
       await markJobTerminal('SESSION_CLEARED');
@@ -1973,11 +1964,6 @@ async function handleAlgoraWake(config) {
     });
     return { ok: false, error: 'PRE_SUBMIT_REVALIDATION_FAILED' };
   }
-  if (!(await checkLocalExecution())) {
-    closeManagedTabQuietly(openedTabId);
-    return { ok: false, error: 'SESSION_CLEARED' };
-  }
-
   let execResponse;
   try {
     execResponse = await chrome.tabs.sendMessage(openedTabId, execPayload, {

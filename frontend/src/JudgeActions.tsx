@@ -79,6 +79,11 @@ function isPostAuthLocked(intent: JudgeIntent | null): boolean {
     && AUTO_SUBMIT_POST_AUTH_PHASES.has(intent.observedPhase);
 }
 
+function isUncertainAutoSubmit(intent: JudgeIntent | null): boolean {
+  return intent?.state === 'RECONCILE' && !!intent.observedPhase
+    && (intent.observedPhase === 'AUTO_SUBMIT_UNCERTAIN' || AUTO_SUBMIT_POST_AUTH_PHASES.has(intent.observedPhase));
+}
+
 function isAutoSubmitActiveFlight(intent: JudgeIntent | null): boolean {
   if (!intent || intent.channel !== 'BRIDGE') return false;
   if (intent.state === 'PREPARED' && intent.observedPhase === 'AUTO_SUBMIT_PREPARED') return true;
@@ -479,7 +484,8 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
   }
 
   async function sendOneClick() {
-    if (sendingRef.current || !autoSubmitEnabled || busy || disabled || !code.trim() || isAutoSubmitActiveFlight(last?.intent ?? null)) return;
+    if (sendingRef.current || !autoSubmitEnabled || busy || disabled || !code.trim()
+        || isAutoSubmitActiveFlight(last?.intent ?? null) || isUncertainAutoSubmit(last?.intent ?? null)) return;
     sendingRef.current = true;
     setBusy(true); setError(''); setStatus(''); setWakeSlowHint(false);
     const source = code;
@@ -691,11 +697,11 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
     }
   }
 
-  async function reconcileRemoteId() {
+  async function reconcileRemoteId(noSubmission = false) {
     const intent = selected?.submission?.intent;
     if (!intent || busy || isTerminalState(intent.state)) return;
     const candidate = remoteInput.trim();
-    if (!REMOTE_ID_RE.test(candidate)) {
+    if (!noSubmission && !REMOTE_ID_RE.test(candidate)) {
       setRemoteError('Introduce un identificador numérico válido sin ceros iniciales (ejemplo: 7654321).');
       return;
     }
@@ -703,7 +709,7 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
     try {
       const updated = await api<JudgeIntent>(`/judge-submissions/${encodeURIComponent(intent.id)}/reconcile`, {
         ...write,
-        data: { version: intent.version, remoteId: candidate },
+        data: { version: intent.version, ...(noSubmission ? { noSubmission: true } : { remoteId: candidate }) },
       });
       const updatedSubmission: Submission = {
         ...selected.submission!,
@@ -714,6 +720,10 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
       setSelected({ ...selected, submission: updatedSubmission });
       persistOperation(updatedSubmission);
       confirmOpRef.current = null;
+      if (noSubmission) {
+        setSelected(undefined);
+        setStatus('Conciliación cerrada: confirmaste que el envío no figura en el historial del juez.');
+      }
     } catch (issue) {
       if (issue instanceof ApiError && issue.status === 409) {
         try {
@@ -913,13 +923,13 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
   const autoPhaseLabel = lastIntent ? describeAutoSubmitPhase(lastIntent) : null;
   const lastPostAuthLocked = isPostAuthLocked(lastIntent);
   const lastInterventionRequired = lastIntent?.state === 'RECONCILE' && lastIntent.observedPhase === 'INTERVENTION_REQUIRED';
-  const lastAutoUncertain = lastIntent?.state === 'RECONCILE' && lastIntent.observedPhase === 'AUTO_SUBMIT_UNCERTAIN';
+  const lastAutoUncertain = isUncertainAutoSubmit(lastIntent);
   const showInlineCancel = !!last && !!lastIntent && !isTerminalState(lastIntent.state) && !lastPostAuthLocked
     && (autoFlight || lastInterventionRequired);
 
   return <>
     {autoSubmitEnabled ? <>
-      <button className="button primary" disabled={busy || disabled || !code.trim() || autoFlight}
+      <button className="button primary" disabled={busy || disabled || !code.trim() || autoFlight || lastAutoUncertain}
         onClick={() => void sendOneClick()}>
         {autoFlight ? <Loader2 size={16} className="spin-icon" aria-hidden="true"/> : <Send size={16} aria-hidden="true"/>}{' '}
         {autoFlight ? 'Enviando al juez…' : 'Enviar al juez'}
@@ -1008,7 +1018,7 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
         {lastAutoUncertain && (
           <p>
             <strong>Resultado incierto tras autorizar el envío (sin reintento automático):</strong>{' '}
-            {lastIntent.remoteErrorMessage || 'Comprueba tu historial en ¡Acepta el reto! antes de volver a enviar.'}
+            {lastIntent?.remoteErrorMessage || 'Comprueba tu historial en ¡Acepta el reto! antes de volver a enviar.'}
           </p>
         )}
         {lastIntent?.state === 'RECONCILE' && !lastInterventionRequired && !lastAutoUncertain && lastIntent.remoteErrorMessage && (
@@ -1035,6 +1045,11 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
         {showInlineCancel && (
           <button className="button compact danger" type="button" disabled={busy} onClick={() => void cancelLiveIntent(last)}>
             <XCircle size={14} aria-hidden="true"/> Cancelar seguimiento</button>
+        )}
+        {last && (lastAutoUncertain || lastPostAuthLocked) && (
+          <button className="button compact" type="button" disabled={busy} onClick={() => void choose(last)}>
+            Conciliar envío
+          </button>
         )}
         {last && <>
           <button className="button compact" type="button" disabled={busy} onClick={() => void handleDownloadSnapshot()}>
@@ -1143,6 +1158,13 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
             <button className="button compact" type="button" disabled={busy || !remoteInput.trim()}
               onClick={() => void reconcileRemoteId()}>
               <Link2 size={14} aria-hidden="true"/> Vincular ID de envío</button>
+            {!activeIntent.observedRemoteId && (isPostAuthLocked(activeIntent) || isUncertainAutoSubmit(activeIntent)) && (
+              <button className="button compact" type="button" disabled={busy} onClick={() => {
+                if (window.confirm('¿Has comprobado en el historial de ¡Acepta el reto! que este envío no figura?')) {
+                  void reconcileRemoteId(true);
+                }
+              }}>He comprobado que no se envió</button>
+            )}
           </div>
         )}
         {activeIntent && (

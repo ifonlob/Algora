@@ -401,6 +401,17 @@ class JudgeG2APlusPlusAutoSubmitTest {
         assertThat(uncIntent.state()).isEqualTo("RECONCILE");
         assertThat(uncIntent.observedPhase()).isEqualTo("AUTO_SUBMIT_UNCERTAIN");
         assertThat(uncIntent.remoteErrorCode()).isEqualTo("TAB_CLOSED_AFTER_AUTH");
+        assertThatThrownBy(() -> active.judge().prepare(116, workspaceGen, new JudgeSubmissions.PrepareRequest(
+                UUID.randomUUID(), null, CODE_JAVA, Language.JAVA, null, "BRIDGE", true)))
+                .isInstanceOf(Api.class)
+                .satisfies(e -> assertThat(((Api) e).code).isEqualTo("envio_auto_en_curso"));
+        assertThatThrownBy(() -> active.judge().cancel(uncIntent.id(), workspaceGen))
+                .isInstanceOf(Api.class)
+                .satisfies(e -> assertThat(((Api) e).code).isEqualTo("envio_ya_autorizado"));
+        var noSubmission = active.judge().reconcile(uncIntent.id(), workspaceGen,
+                new JudgeSubmissions.ReconcileRequest(uncIntent.version(), null, true));
+        assertThat(noSubmission.state()).isEqualTo("CANCELED");
+        assertThat(noSubmission.remoteErrorCode()).isEqualTo("no_submission_attested");
 
         // 4) Parada global HTTP 429 bloquea /authorize-submit con 409 ambito_detenido
         var stopPrep = active.judge().prepare(116, workspaceGen, new JudgeSubmissions.PrepareRequest(

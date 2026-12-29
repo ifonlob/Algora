@@ -401,7 +401,23 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
         }
     }
 
+    private record G1Authorization(Set<String> scopes, Instant validUntil) {}
+
     private Set<String> readValidG1Scopes() {
+        G1Authorization authorization = readValidG1Authorization();
+        return authorization == null ? null : authorization.scopes();
+    }
+
+    Instant autoSubmitDeadline(BridgeSessionView session) {
+        G1Authorization authorization = readValidG1Authorization();
+        if (authorization == null || !authorization.scopes().equals(G1_REQUIRED_SCOPES_G2A_PLUS_PLUS)) {
+            throw new Api(403, "autoenvio_desactivado", "La autorización G1 de autoenvío ya no está vigente.");
+        }
+        return java.util.stream.Stream.of(authorization.validUntil(), session.expiresAt(), session.idleExpiresAt(),
+                clock.instant().plusSeconds(5)).min(Instant::compareTo).orElseThrow();
+    }
+
+    private G1Authorization readValidG1Authorization() {
         if (g1AuthFile == null) {
             return null;
         }
@@ -522,7 +538,7 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
                     return null;
                 }
             }
-            return Collections.unmodifiableSet(scopeSet);
+            return new G1Authorization(Collections.unmodifiableSet(scopeSet), validUntil);
         } catch (IOException | RuntimeException e) {
             return null;
         }

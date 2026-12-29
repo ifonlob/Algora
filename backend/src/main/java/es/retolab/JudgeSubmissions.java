@@ -96,7 +96,12 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
 
     record PrepareResult(Intent intent, boolean created) {}
 
-    record ReconcileRequest(@NotNull @Min(1) Long version, @NotBlank @Size(max = 16) String remoteId) {}
+    record ReconcileRequest(@NotNull @Min(1) Long version, @Size(max = 16) String remoteId,
+                            Boolean noSubmission) {
+        ReconcileRequest(Long version, String remoteId) {
+            this(version, remoteId, null);
+        }
+    }
 
     record SubmitReceiptRequest(@NotNull @Min(1) Long version, @NotBlank @Size(max = 4096) String receipt) {
         @Override
@@ -306,6 +311,8 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
                                   AND expires_at > statement_timestamp())
                                 OR (state = 'CLAIMED' AND observed_phase IN
                                     ('AUTO_SUBMIT_AUTHORIZED', 'AUTO_SUBMIT_DISPATCHED'))
+                                OR (state = 'RECONCILE' AND observed_phase IN
+                                    ('AUTO_SUBMIT_AUTHORIZED', 'AUTO_SUBMIT_DISPATCHED', 'AUTO_SUBMIT_UNCERTAIN'))
                               )
                         )
                         """, Boolean.class, effectiveGeneration, problemId));
@@ -394,7 +401,11 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
         if (request == null || request.version() == null || request.version() < 1) {
             throw Api.invalid("Indica la versión actual del intento.");
         }
-        String remoteId = requireRemoteId(request.remoteId());
+        boolean noSubmission = Boolean.TRUE.equals(request.noSubmission());
+        if (noSubmission && request.remoteId() != null) {
+            throw Api.invalid("La conciliación sin envío no admite un identificador remoto.");
+        }
+        String remoteId = noSubmission ? null : requireRemoteId(request.remoteId());
         return db.write(generation, () -> {
             lockAdmissionParents();
             StoredIntent locked = lockIntent(intentId);
@@ -409,6 +420,19 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
                     && !intent.expiresAt().isAfter(db.snapshotTime());
             if (!Set.of("PREPARED", "RECONCILE", "CANDIDATE").contains(intent.state()) && !postAuthClaimed) {
                 throw Api.conflict("El intento no admite conciliación manual en estado " + intent.state() + ".");
+            }
+            if (noSubmission) {
+                if ((!postAuthClaimed && !isUncertainAutoSubmit(intent)) || intent.observedRemoteId() != null) {
+                    throw Api.conflict("El intento no admite cerrar la conciliación sin un envío.");
+                }
+                return db.one("""
+                        UPDATE judge_intent
+                        SET state = 'CANCELED', version = version + 1,
+                            remote_error_code = 'no_submission_attested',
+                            remote_error_message = NULL, updated_at = statement_timestamp()
+                        WHERE id = ?
+                        RETURNING *
+                        """, this::intentRow, intentId);
             }
             boolean lookupEnabled = owns(intent, remoteId)
                     && !scopeStateReadOnly(db.snapshotTime().toInstant()).stopped();
@@ -441,6 +465,12 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
                     lookupEnabled, lookupEnabled, lookupEnabled,
                     intentId, request.version());
         });
+    }
+
+    private static boolean isUncertainAutoSubmit(Intent intent) {
+        return "RECONCILE".equals(intent.state()) && intent.observedPhase() != null
+                && (POST_AUTH_AUTO_PHASES.contains(intent.observedPhase())
+                    || PHASE_AUTO_SUBMIT_UNCERTAIN.equals(intent.observedPhase()));
     }
 
     ConfirmResult confirm(UUID intentId, UUID generation, ConfirmRequest request) {
@@ -610,6 +640,9 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
                     && POST_AUTH_AUTO_PHASES.contains(intent.observedPhase())) {
                 throw new Api(409, "envio_ya_autorizado",
                         "El envío ya fue autorizado o despachado al juez; comprueba su estado en ¡Acepta el reto! antes de volver a enviar.");
+            }
+            if (isUncertainAutoSubmit(intent)) {
+                throw new Api(409, "envio_ya_autorizado", "Concilia el intento tras comprobar el historial del juez.");
             }
             Intent canceled = db.one("""
                     UPDATE judge_intent
@@ -1423,7 +1456,8 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
             if (!bridgeSessionGuard.isSessionActive(pairId, generation)) {
                 throw new Api(401, "no_autorizado", "La sesión del puente ya no está activa.");
             }
-            return new PreSubmitCheckOutcome(valid, intent.state(), intent.version(), intent.observedPhase());
+            return new PreSubmitCheckOutcome(valid, intent.state(), intent.version(), intent.observedPhase(),
+                    valid ? intent.expiresAt().toInstant().toEpochMilli() : null);
         });
     }
 

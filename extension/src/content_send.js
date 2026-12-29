@@ -571,6 +571,7 @@
       'sha256',
       'pairEpoch',
       'navigationEpoch',
+      'deadlineMs',
     ]);
     const keys = Object.keys(msg);
     if (keys.length !== allowedKeys.size || keys.some((k) => !allowedKeys.has(k))) {
@@ -624,6 +625,9 @@
     if (!submitControlResult.ok) {
       return { ok: false, reason: submitControlResult.reason, preSubmitAborted: true };
     }
+    if (!Number.isSafeInteger(msg.deadlineMs) || Date.now() >= msg.deadlineMs) {
+      return { ok: false, reason: 'AUTO_SUBMIT_AUTHORIZATION_EXPIRED', preSubmitAborted: true };
+    }
 
     // Bloqueo de un solo disparo en memoria antes de invocar requestSubmit.
     filledSnapshot.autoSubmitConsumed = true;
@@ -636,7 +640,9 @@
     const integrityGate = (event) => {
       if (event.target !== form) return;
       gateExecuted = true;
-      if (detectChallenge()) {
+      if (Date.now() >= msg.deadlineMs) {
+        gateFailure = 'AUTO_SUBMIT_AUTHORIZATION_EXPIRED';
+      } else if (detectChallenge()) {
         gateFailure = 'CHALLENGE_DETECTED';
       } else if (detectLoginRequired()) {
         gateFailure = 'LOGIN_REQUIRED';

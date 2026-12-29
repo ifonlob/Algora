@@ -473,9 +473,11 @@ test('G2-A++: ALGORA_WAKE (señal pura loopback) y EXECUTE_AUTO_SUBMIT validan c
     sha256: digest,
     pairEpoch: 1,
     navigationEpoch: 1,
+    deadlineMs: Date.now() + 5000,
   };
   assert.equal(validateSwToContentMessage(validExec).ok, true);
   assert.equal(validateSwToContentMessage({ ...validExec, extra: 1 }).ok, false);
   assert.equal(validateSwToContentMessage({ ...validExec, sha256: 'bad' }).ok, false);
   assert.equal(validateSwToContentMessage({ ...validExec, language: 'PYTHON' }).ok, false);
+  assert.equal(validateSwToContentMessage({ ...validExec, deadlineMs: undefined }).ok, false);
 });

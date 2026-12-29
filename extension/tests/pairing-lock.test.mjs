@@ -1852,8 +1852,8 @@ test('G2-A++: revalidación previa al envío (servidor) bloquea el dispatch aunq
   assert.equal(sw.store.get('session:pairing'), undefined, 'sesión limpiada tras revalidación de servidor fallida');
 });
 
-for (const unlinkDuringCheck of [false, true]) {
-test(`G2-A++: revalidación aceptada por servidor (desvinculación local en vuelo: ${unlinkDuringCheck})`, async () => {
+for (const outcome of ['accepted', 'unlinked', 'expired', 'lost-body']) {
+test(`G2-A++: resultado de revalidación del servidor: ${outcome}`, async () => {
   const { createHash } = await import('node:crypto');
   const code = 'class Main {}';
   const sha = createHash('sha256').update(code, 'utf8').digest('hex');
@@ -1899,8 +1899,14 @@ test(`G2-A++: revalidación aceptada por servidor (desvinculación local en vuel
           observedPhase: 'AUTO_SUBMIT_AUTHORIZED' }), { status: 200 });
       }
       if (url.endsWith('/pre-submit-check')) {
-        if (unlinkDuringCheck) sw.store.delete('session:pairing');
+        if (outcome === 'unlinked') sw.store.delete('session:pairing');
+        if (outcome === 'lost-body') {
+          return new Response(new ReadableStream({
+            start(controller) { controller.error(new Error('respuesta interrumpida')); },
+          }));
+        }
         return new Response(JSON.stringify({ valid: true, state: 'CLAIMED', version: 4,
+          deadlineMs: outcome === 'expired' ? Date.now() - 1 : Date.now() + 5000,
           observedPhase: 'AUTO_SUBMIT_AUTHORIZED' }), { status: 200 });
       }
       if (url.endsWith('/progress')) {
@@ -1911,8 +1917,14 @@ test(`G2-A++: revalidación aceptada por servidor (desvinculación local en vuel
   });
 
   const res = await sw.sw.handleAlgoraWake(CONFIG);
-  assert.equal(res.ok, !unlinkDuringCheck);
-  assert.equal(sentToTab.filter((t) => t === 'EXECUTE_AUTO_SUBMIT').length, unlinkDuringCheck ? 0 : 1);
+  const accepted = outcome === 'accepted';
+  assert.equal(res.ok, accepted);
+  assert.equal(sentToTab.filter((t) => t === 'EXECUTE_AUTO_SUBMIT').length, accepted ? 1 : 0);
+  if (outcome === 'lost-body' || outcome === 'expired') {
+    assert.equal(sw.store.get('session:auto-job').phase, 'AUTO_SUBMIT_UNCERTAIN');
+    assert.ok(sw.events.requests.some(({ url, body }) =>
+      url.endsWith('/progress') && JSON.parse(body).phase === 'AUTO_SUBMIT_UNCERTAIN'));
+  }
 });
 }
 
@@ -2013,6 +2025,8 @@ test('G2-A++ (M72): content_send.js invoca event.preventDefault() ante desincron
   };
 
   let onMessageHandler = null;
+  let nowMs = Date.now();
+  let expireDuringDigest = false;
   const sandbox = {
     URL,
     Set,
@@ -2033,7 +2047,17 @@ test('G2-A++ (M72): content_send.js invoca event.preventDefault() ante desincron
     Element: FakeElement,
     HTMLTextAreaElement: FakeTextArea,
     HTMLSelectElement: FakeSelect,
-    crypto: globalThis.crypto,
+    Date: { now: () => nowMs },
+    crypto: {
+      randomUUID: () => globalThis.crypto.randomUUID(),
+      subtle: {
+        async digest(...args) {
+          const digest = await globalThis.crypto.subtle.digest(...args);
+          if (expireDuringDigest) nowMs += 5000;
+          return digest;
+        },
+      },
+    },
     navigator: { platform: 'Linux', userActivation: { isActive: false } },
     navigation: { currentEntry: { id: 'nav-entry-1' } },
     chrome: {
@@ -2084,6 +2108,21 @@ test('G2-A++ (M72): content_send.js invoca event.preventDefault() ante desincron
   });
   assert.equal(fillRes.ok, true);
 
+  expireDuringDigest = true;
+  const expiredRes = await callMsg({
+    type: 'EXECUTE_AUTO_SUBMIT',
+    intentId: 'intent-m72',
+    problemId: '116',
+    language: 'JAVA',
+    sha256: sha,
+    pairEpoch: 1,
+    navigationEpoch: 1,
+    deadlineMs: nowMs + 5000,
+  });
+  assert.equal(expiredRes.reason, 'AUTO_SUBMIT_AUTHORIZATION_EXPIRED');
+  assert.equal(lastSubmitEvent, null, 'el plazo debe seguir vigente después de calcular el SHA-256');
+  expireDuringDigest = false;
+
   const execRes = await callMsg({
     type: 'EXECUTE_AUTO_SUBMIT',
     intentId: 'intent-m72',
@@ -2092,6 +2131,7 @@ test('G2-A++ (M72): content_send.js invoca event.preventDefault() ante desincron
     sha256: sha,
     pairEpoch: 1,
     navigationEpoch: 1,
+    deadlineMs: nowMs + 5000,
   });
   assert.equal(execRes.ok, false);
   assert.equal(execRes.reason, 'CODE_DESYNC_ON_SUBMIT');
@@ -2108,6 +2148,7 @@ test('G2-A++ (M72): content_send.js invoca event.preventDefault() ante desincron
     sha256: sha,
     pairEpoch: 1,
     navigationEpoch: 1,
+    deadlineMs: nowMs + 5000,
   });
   assert.equal(secondRes.ok, false);
   assert.equal(secondRes.reason, 'AUTO_SUBMIT_ALREADY_CONSUMED');

@@ -344,6 +344,18 @@ function startMockJudge() {
         '720': { id, invalidateMode: 'detach-form' },
         '721': { id, initialCode: '' },
         '722': { id, initialCode: '// previo s8\n' },
+        '725': { id, initialCode: '// previo crlf\n' },
+        '726': { id, initialCode: '' },
+        '727': { id, initialCode: '' },
+        '728': { id, initialCode: '' },
+        '729': { id, initialCode: '' },
+        '730': { id, initialCode: '' },
+        '731': { id, initialCode: '' },
+        '732': { id, initialCode: '' },
+        '733': { id, initialCode: '' },
+        '734': { id, initialCode: '' },
+        '735': { id, initialCode: '' },
+        '736': { id, initialCode: '' },
       };
       const cfg = configs[id] || { id };
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
@@ -790,6 +802,219 @@ async function runSuiteForBrowser({ name, executablePath }) {
     await popupCheck.close();
     await cm9.page.close();
     console.log(`[${name}] CM9 OK: DELIVERED abandonado limpiado al consultar STATUS`);
+
+    // CM10 (H-02): contrato de canonicalización CRLF/CR/mixto + preservación estricta de integridad.
+    const normalizeEol = (s) => s.replace(/\r\n?/g, '\n');
+    const crlfCases = [
+      { id: 725, lang: 'JAVA', intent: 'cm10-crlf', code: 'class Main {\r\n    public static void main(String[] args) {\r\n        System.out.println("hola");\r\n    }\r\n}\r\n' },
+      { id: 726, lang: 'C', intent: 'cm10-cr', code: 'int main(void) {\r    return 0;\r}\r' },
+      { id: 727, lang: 'CPP', intent: 'cm10-mixed', code: '#include <iostream>\r\nint main() {\n    std::cout << "ok";\r    return 0;\r\n}\n' },
+      { id: 728, lang: 'JAVA', intent: 'cm10-bom-unicode', code: '\uFEFFclass Hola {\r\n    // áéíóú ñ 🚀\r\n    String s = "fin $";\r\n}\r\n' },
+      { id: 729, lang: 'C', intent: 'cm10-tabs-spaces-blank', code: 'int main(void) {\r\n\tint x = 1;  \r\n\r\n\treturn x;\r\n}\r\n' },
+      { id: 730, lang: 'CPP', intent: 'cm10-dollar-end', code: 'int main() { return 0; } // $$$' },
+      { id: 731, lang: 'JAVA', intent: 'cm10-lf', code: 'class Lf {\n    int x = 1;\n}\n' },
+    ];
+    for (const tc of crlfCases) {
+      const canonical = normalizeEol(tc.code);
+      const r = await openAndDeliver(tc.id, tc.lang, tc.code, tc.intent);
+      assert.equal(r.res.ok, true, `CM10 ${tc.intent} fill fallo: ${JSON.stringify(r.res)}`);
+      assert.equal(await r.page.evaluate(() => window.__cm.getValue()), canonical, `CM10 ${tc.intent} debe cargar versión canónica LF en CM3`);
+      const beforeCand = bridge.state.candidates.length;
+      const beforeSub = judge.submissions.length;
+      await r.page.getByRole('button', { name: 'Enviar' }).click();
+      await waitFor(async () => bridge.state.candidates.length > beforeCand, { label: `CM10 ${tc.intent} candidato` });
+      assert.equal(judge.submissions.length, beforeSub + 1);
+      assert.equal(normalizeEol(judge.submissions.at(-1).code), canonical, `CM10 ${tc.intent} cuerpo HTTP debe preservar contenido canónico`);
+      assert.equal(bridge.state.candidates.at(-1).change, 'UNCHANGED', `CM10 ${tc.intent} debe reportar UNCHANGED`);
+      await r.page.close();
+    }
+
+    // CM10b (H-02): EXECUTE_AUTO_SUBMIT con CRLF, CR solo, mixto y CRLF sin \n final completan 1 POST.
+    const autoEolCases = [
+      { id: 732, lang: 'JAVA', intent: 'cm10-auto-crlf', code: 'class AutoCrlf {\r\n    public static void main(String[] args) {\r\n        System.out.println("ok");\r\n    }\r\n}\r\n' },
+      { id: 732, lang: 'C', intent: 'cm10-auto-cr', code: 'int main(void) {\r    return 0;\r}\r' },
+      { id: 732, lang: 'CPP', intent: 'cm10-auto-mixed', code: '#include <iostream>\r\nint main() {\n    return 0;\r}' },
+      { id: 732, lang: 'JAVA', intent: 'cm10-auto-crlf-no-nl', code: 'class NoTrail {\r\n    int a = 1;\r\n}' },
+    ];
+    for (const tc of autoEolCases) {
+      const canonical = normalizeEol(tc.code);
+      const r = await openAndDeliver(tc.id, tc.lang, tc.code, tc.intent);
+      assert.equal(r.res.ok, true, `CM10b ${tc.intent} fill fallo: ${JSON.stringify(r.res)}`);
+      assert.equal(await r.page.evaluate(() => window.__cm.getValue()), canonical);
+      const beforeAutoSub = judge.submissions.length;
+      const autoSubmitRes = await serviceWorker.evaluate(async (payload) => {
+        return chrome.tabs.sendMessage(payload.tabId, {
+          type: 'EXECUTE_AUTO_SUBMIT',
+          intentId: payload.intentId,
+          problemId: payload.problemId,
+          language: payload.language,
+          sha256: payload.sha256,
+          pairEpoch: payload.pairEpoch,
+          navigationEpoch: payload.navigationEpoch,
+          deadlineMs: Date.now() + 5000,
+        });
+      }, {
+        tabId: r.entry.tabId,
+        intentId: tc.intent,
+        problemId: String(tc.id),
+        language: tc.lang,
+        sha256: sha256(tc.code),
+        pairEpoch: bridge.state.pairEpoch,
+        navigationEpoch: r.entry.navigationEpoch ?? 1,
+      });
+      assert.equal(autoSubmitRes.ok, true, `CM10b ${tc.intent} fallo: ${JSON.stringify(autoSubmitRes)}`);
+      assert.equal(autoSubmitRes.submitted, true);
+      await waitFor(async () => judge.submissions.length > beforeAutoSub, { label: `CM10b ${tc.intent} POST` });
+      assert.equal(normalizeEol(judge.submissions.at(-1).code), canonical);
+      await r.page.close();
+    }
+
+    // CM10c (H-02): diferencias sustantivas (espacio final, tab, BOM, $) siguen bloqueando EXECUTE_AUTO_SUBMIT (0 POST).
+    const baseSubst = '\uFEFFclass Strict {\r\n\tint x = 1; // $  \r\n}\r\n';
+    const strictVariants = [
+      { id: 733, intent: 'cm10-diff-space', base: baseSubst, mutated: '\uFEFFclass Strict {\n\tint x = 1; // $ \n}\n' },
+      { id: 734, intent: 'cm10-diff-bom', base: baseSubst, mutated: 'class Strict {\n\tint x = 1; // $  \n}\n' },
+      { id: 733, intent: 'cm10-diff-tab', base: baseSubst, mutated: '\uFEFFclass Strict {\n    int x = 1; // $  \n}\n' },
+      { id: 734, intent: 'cm10-diff-dollar', base: 'class Dol {\n\tString s = "$$";\n}\n', mutated: 'class Dol {\n\tString s = "$";\n}\n' },
+    ];
+    for (const v of strictVariants) {
+      const r = await openAndDeliver(v.id, 'JAVA', v.base, v.intent);
+      assert.equal(r.res.ok, true);
+      await r.page.evaluate((val) => window.__cm.setValue(val), v.mutated);
+      const beforeSub = judge.submissions.length;
+      const submitRes = await serviceWorker.evaluate(async (payload) => {
+        return chrome.tabs.sendMessage(payload.tabId, {
+          type: 'EXECUTE_AUTO_SUBMIT',
+          intentId: payload.intentId,
+          problemId: payload.problemId,
+          language: payload.language,
+          sha256: payload.sha256,
+          pairEpoch: payload.pairEpoch,
+          navigationEpoch: payload.navigationEpoch,
+          deadlineMs: Date.now() + 5000,
+        });
+      }, {
+        tabId: r.entry.tabId,
+        intentId: v.intent,
+        problemId: String(v.id),
+        language: 'JAVA',
+        sha256: sha256(v.base),
+        pairEpoch: bridge.state.pairEpoch,
+        navigationEpoch: r.entry.navigationEpoch ?? 1,
+      });
+      assert.equal(submitRes.ok, false, `CM10c ${v.intent} debe rechazar cambio sustantivo`);
+      assert.equal(submitRes.reason, 'CODE_DESYNC_ON_SUBMIT');
+      assert.equal(judge.submissions.length, beforeSub, `CM10c ${v.intent} no debe enviar POST`);
+      await r.page.close();
+    }
+
+    // CM10d (H-02 + ADD-MOCK-1): 60 KiB, frontera exacta 65536 B (ASCII y UTF-8 multibyte) y 65537 B rechazado (mock /pending sin code).
+    const header60k = 'class Big60k {\r\n';
+    const footer60k = '}\r\n';
+    const line60k = '// ' + 'a'.repeat(95) + '\r\n';
+    const repeat60k = Math.floor((60 * 1024 - Buffer.byteLength(header60k + footer60k, 'utf8')) / Buffer.byteLength(line60k, 'utf8'));
+    const code60k = header60k + line60k.repeat(repeat60k) + footer60k;
+    assert.ok(Buffer.byteLength(code60k, 'utf8') > 59000 && Buffer.byteLength(code60k, 'utf8') <= 65536);
+    const r60k = await openAndDeliver(735, 'JAVA', code60k, 'cm10-60k');
+    assert.equal(r60k.res.ok, true, `CM10d 60 KiB fallo: ${JSON.stringify(r60k.res)}`);
+    const before60k = judge.submissions.length;
+    const submit60k = await serviceWorker.evaluate(async (payload) => {
+      return chrome.tabs.sendMessage(payload.tabId, {
+        type: 'EXECUTE_AUTO_SUBMIT',
+        intentId: payload.intentId,
+        problemId: payload.problemId,
+        language: payload.language,
+        sha256: payload.sha256,
+        pairEpoch: payload.pairEpoch,
+        navigationEpoch: payload.navigationEpoch,
+        deadlineMs: Date.now() + 5000,
+      });
+    }, {
+      tabId: r60k.entry.tabId,
+      intentId: 'cm10-60k',
+      problemId: '735',
+      language: 'JAVA',
+      sha256: sha256(code60k),
+      pairEpoch: bridge.state.pairEpoch,
+      navigationEpoch: r60k.entry.navigationEpoch ?? 1,
+    });
+    assert.equal(submit60k.ok, true, `CM10d 60 KiB auto-submit fallo: ${JSON.stringify(submit60k)}`);
+    await waitFor(async () => judge.submissions.length > before60k, { label: 'CM10d 60 KiB POST' });
+    assert.equal(normalizeEol(judge.submissions.at(-1).code), normalizeEol(code60k));
+    await r60k.page.close();
+
+    // Exactamente 65536 bytes UTF-8 multibyte ('á' = 2 bytes UTF-8) aceptado E2E vs 65537 bytes rechazado con error exacto.
+    const code64kUtf8 = 'á'.repeat(32768);
+    assert.equal(Buffer.byteLength(code64kUtf8, 'utf8'), 65536);
+    const r64k = await openAndDeliver(736, 'JAVA', code64kUtf8, 'cm10-64k-utf8-exact');
+    assert.equal(r64k.res.ok, true, `CM10d 65536 B UTF-8 debe aceptarse: ${JSON.stringify(r64k.res)}`);
+    const before64k = judge.submissions.length;
+    const submit64k = await serviceWorker.evaluate(async (payload) => {
+      return chrome.tabs.sendMessage(payload.tabId, {
+        type: 'EXECUTE_AUTO_SUBMIT',
+        intentId: payload.intentId,
+        problemId: payload.problemId,
+        language: payload.language,
+        sha256: payload.sha256,
+        pairEpoch: payload.pairEpoch,
+        navigationEpoch: payload.navigationEpoch,
+        deadlineMs: Date.now() + 5000,
+      });
+    }, {
+      tabId: r64k.entry.tabId,
+      intentId: 'cm10-64k-utf8-exact',
+      problemId: '736',
+      language: 'JAVA',
+      sha256: sha256(code64kUtf8),
+      pairEpoch: bridge.state.pairEpoch,
+      navigationEpoch: r64k.entry.navigationEpoch ?? 1,
+    });
+    assert.equal(submit64k.ok, true, `CM10d 65536 B UTF-8 auto-submit fallo: ${JSON.stringify(submit64k)}`);
+    await waitFor(async () => judge.submissions.length > before64k, { label: 'CM10d 65536 B UTF-8 POST' });
+    assert.equal(normalizeEol(judge.submissions.at(-1).code), code64kUtf8);
+    await r64k.page.close();
+
+    const code64kTooBig = 'á'.repeat(32768) + 'a';
+    assert.equal(Buffer.byteLength(code64kTooBig, 'utf8'), 65537);
+    const rTooBig = await openAndDeliver(736, 'JAVA', code64kTooBig, 'cm10-64k-utf8-plus1');
+    assert.equal(rTooBig.res.ok, false, 'CM10d 65537 B UTF-8 debe rechazarse');
+    assert.equal(rTooBig.res.error, 'INVALID_CLAIMED_INTENT');
+    await rTooBig.page.close();
+
+    // Tampered SHA-256, hash normalizado contra CRLF crudo y navigationEpoch obsoleto deben rechazarse.
+    const rTamper = await context.newPage();
+    await rTamper.goto(`${judge.origin}/problem/send.php?id=736`, { waitUntil: 'load' });
+    const tamperEntry = await waitForFormClassification(serviceWorker, 736);
+    const rawCrlfForHash = 'class Tampered {}\r\n';
+    for (const badHashCase of [
+      { label: 'zero-sha', sha: '0'.repeat(64), expectedReason: 'DIGEST_MISMATCH', navEpoch: tamperEntry.navigationEpoch ?? 1 },
+      { label: 'normalized-sha-with-raw-crlf', sha: sha256(normalizeEol(rawCrlfForHash)), expectedReason: 'DIGEST_MISMATCH', navEpoch: tamperEntry.navigationEpoch ?? 1 },
+      { label: 'stale-nav-epoch', sha: sha256(rawCrlfForHash), expectedReason: 'NAVIGATION_EPOCH_MISMATCH', navEpoch: (tamperEntry.navigationEpoch ?? 1) + 99 },
+    ]) {
+      const tamperRes = await serviceWorker.evaluate(async (payload) => {
+        return chrome.tabs.sendMessage(payload.tabId, {
+          type: 'FILL_INTENT',
+          intentId: `cm10-bad-${payload.label}`,
+          problemId: '736',
+          language: 'JAVA',
+          sourceCode: payload.sourceCode,
+          sha256: payload.sha,
+          pairEpoch: payload.pairEpoch,
+          navigationEpoch: payload.navEpoch,
+        });
+      }, {
+        tabId: tamperEntry.tabId,
+        label: badHashCase.label,
+        sourceCode: rawCrlfForHash,
+        sha: badHashCase.sha,
+        pairEpoch: bridge.state.pairEpoch,
+        navEpoch: badHashCase.navEpoch,
+      });
+      assert.equal(tamperRes.ok, false, `CM10 ${badHashCase.label} debe rechazarse`);
+      assert.equal(tamperRes.reason, badHashCase.expectedReason, `CM10 ${badHashCase.label} razón esperada`);
+    }
+    await rTamper.close();
+    console.log(`[${name}] CM10 OK: canonicalización CRLF/CR/mixto, BOM/Unicode/tabs/$, auto-submit 60 KiB, frontera 64 KiB UTF-8, hash crudo vs normalizado y epoch`);
   } finally {
     await context?.close().catch(() => {});
     await bridge.close();

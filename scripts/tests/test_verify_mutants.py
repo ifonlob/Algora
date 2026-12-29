@@ -1,0 +1,177 @@
+"""Pruebas unitarias de validación dinámica del registro de mutantes (H-01)."""
+
+from __future__ import annotations
+
+import importlib.util
+import tempfile
+import unittest
+from pathlib import Path
+
+SCRIPT_PATH = Path(__file__).resolve().parents[1] / "cert" / "verify-mutants.py"
+SPEC = importlib.util.spec_from_file_location("verify_mutants", SCRIPT_PATH)
+assert SPEC and SPEC.loader
+VM = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(VM)
+
+
+class VerifyMutantsRegistryTest(unittest.TestCase):
+    def _build_fixture(self, tmp: Path) -> None:
+        (tmp / "backend/src/main/java/es/retolab").mkdir(parents=True)
+        (tmp / "backend/src/main/java/es/retolab/Foo.java").write_text(
+            "class Foo { int a = 1; int b = 2; int c = 3; }\n",
+            encoding="utf-8",
+        )
+        (tmp / "backend/src/test/java/es/retolab").mkdir(parents=True)
+        (tmp / "backend/src/test/java/es/retolab/FooTest.java").write_text(
+            "class FooTest { void checksA() {} }\n",
+            encoding="utf-8",
+        )
+        (tmp / "extension/tests").mkdir(parents=True)
+        (tmp / "extension/tests/sample.test.mjs").write_text("import assert from 'node:assert';\n", encoding="utf-8")
+        (tmp / "extension/src").mkdir(parents=True)
+        (tmp / "extension/src/bar.js").write_text("const x = true; const y = false;\n", encoding="utf-8")
+
+    def test_repository_registry_passes_without_hardcoded_count(self) -> None:
+        repo_root = SCRIPT_PATH.parents[2]
+        summary = VM.validate_registry(
+            repo_root,
+            VM.BACKEND_MUTANTS,
+            VM.EXTENSION_MUTANTS + VM.CODEMIRROR_MUTANTS + VM.G2_MUTANTS,
+            VM.EQUIVALENT_MUTANTS,
+        )
+        self.assertGreater(summary["active"], 0)
+        self.assertEqual(summary["active"] + summary["equivalent"], summary["total"])
+        self.assertEqual(summary["unique_patterns"], summary["active"])
+
+    def test_accepts_dynamic_active_and_equivalent_sequence(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            self._build_fixture(root)
+            summary = VM.validate_registry(
+                root,
+                [("M1-foo-a", "backend/src/main/java/es/retolab/Foo.java", "int a = 1;", "int a = 0;", "FooTest#checksA")],
+                [("M2-bar-x", "extension/src/bar.js", "const x = true;", "const x = false;", ["node", "--test", "extension/tests/sample.test.mjs"])],
+                [("M3-bar-equiv", "extension/src/bar.js", "const y = false;", "Equivalente demostrado: rama cubierta por guarda padre inmutable.")],
+            )
+            self.assertEqual(summary, {"active": 2, "equivalent": 1, "total": 3, "unique_patterns": 2})
+
+    def test_rejects_duplicate_numeric_id(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            self._build_fixture(root)
+            with self.assertRaisesRegex(RuntimeError, "ID numérico duplicado"):
+                VM.validate_registry(
+                    root,
+                    [
+                        ("M1-first", "backend/src/main/java/es/retolab/Foo.java", "int a = 1;", "int a = 0;", "FooTest#checksA"),
+                        ("M1-second", "backend/src/main/java/es/retolab/Foo.java", "int b = 2;", "int b = 0;", "FooTest#checksA"),
+                    ],
+                    [],
+                )
+
+    def test_rejects_sequence_gap(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            self._build_fixture(root)
+            with self.assertRaisesRegex(RuntimeError, "no contigua"):
+                VM.validate_registry(
+                    root,
+                    [
+                        ("M1-first", "backend/src/main/java/es/retolab/Foo.java", "int a = 1;", "int a = 0;", "FooTest#checksA"),
+                        ("M3-gap", "backend/src/main/java/es/retolab/Foo.java", "int b = 2;", "int b = 0;", "FooTest#checksA"),
+                    ],
+                    [],
+                )
+
+    def test_rejects_duplicate_pattern(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            self._build_fixture(root)
+            with self.assertRaisesRegex(RuntimeError, "patrón duplicado"):
+                VM.validate_registry(
+                    root,
+                    [
+                        ("M1-first", "backend/src/main/java/es/retolab/Foo.java", "int a = 1;", "int a = 0;", "FooTest#checksA"),
+                        ("M2-dup", "backend/src/main/java/es/retolab/Foo.java", "int a = 1;", "int a = 9;", "FooTest#checksA"),
+                    ],
+                    [],
+                )
+
+    def test_rejects_missing_test_method_or_file(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            self._build_fixture(root)
+            with self.assertRaisesRegex(RuntimeError, "método de prueba"):
+                VM.validate_registry(
+                    root,
+                    [("M1-first", "backend/src/main/java/es/retolab/Foo.java", "int a = 1;", "int a = 0;", "FooTest#missing")],
+                    [],
+                )
+            with self.assertRaisesRegex(RuntimeError, "archivo de prueba inexistente"):
+                VM.validate_registry(
+                    root,
+                    [],
+                    [("M1-bar", "extension/src/bar.js", "const x = true;", "const x = false;", ["node", "--test", "extension/tests/nope.test.mjs"])],
+                )
+
+    def test_rejects_noop_mutation_and_short_equivalent_justification(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            self._build_fixture(root)
+            with self.assertRaisesRegex(RuntimeError, "sin cambio"):
+                VM.validate_registry(
+                    root,
+                    [("M1-noop", "backend/src/main/java/es/retolab/Foo.java", "int a = 1;", "int a = 1;", "FooTest#checksA")],
+                    [],
+                )
+            with self.assertRaisesRegex(RuntimeError, "justificación insuficiente"):
+                VM.validate_registry(
+                    root,
+                    [("M1-ok", "backend/src/main/java/es/retolab/Foo.java", "int a = 1;", "int a = 0;", "FooTest#checksA")],
+                    [],
+                    [("M2-short", "extension/src/bar.js", "const y = false;", "equivalente")],
+                )
+
+    def test_classifies_assertion_vs_infra_failure(self) -> None:
+        self.assertEqual(VM.classify_non_maven_result(["node", "x.mjs"], 0, "ok"), "SURVIVED")
+        self.assertEqual(
+            VM.classify_non_maven_result(["node", "x.mjs"], 1, "AssertionError [ERR_ASSERTION]: nope"),
+            "DETECTED",
+        )
+        self.assertEqual(
+            VM.classify_non_maven_result(["node", "x.mjs"], 1, "SyntaxError: Unexpected token"),
+            "INFRA_ERROR",
+        )
+        self.assertEqual(
+            VM.classify_non_maven_result(["python3", "-m", "unittest"], 1, "AssertionError: 1 != 2"),
+            "DETECTED",
+        )
+        self.assertEqual(
+            VM.classify_non_maven_result(["python3", "-m", "unittest"], 2, "AssertionError: boom"),
+            "INFRA_ERROR",
+        )
+
+    def test_surefire_parser_rejects_non_assertion_failure(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ok_fail = Path(td) / "ok.xml"
+            ok_fail.write_text(
+                '<testsuite errors="0" skipped="0"><testcase name="checksA">'
+                '<failure type="org.opentest4j.AssertionFailedError">expected</failure>'
+                "</testcase></testsuite>",
+                encoding="utf-8",
+            )
+            self.assertEqual(VM.parse_surefire_report(ok_fail, 1, "FooTest#checksA", "checksA"), ["checksA"])
+
+            infra_fail = Path(td) / "infra.xml"
+            infra_fail.write_text(
+                '<testsuite errors="0" skipped="0"><testcase name="checksA">'
+                '<failure type="java.lang.IllegalStateException">boom</failure>'
+                "</testcase></testsuite>",
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(RuntimeError, "no asertivo"):
+                VM.parse_surefire_report(infra_fail, 1, "FooTest#checksA", "checksA")
+
+
+if __name__ == "__main__":
+    unittest.main()

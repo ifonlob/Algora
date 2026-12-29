@@ -261,12 +261,19 @@ async function installBridgeMocks(
     if (reconcileMatch && method === 'POST') {
       const intent = state.intents.get(reconcileMatch[1]!);
       if (!intent) return fulfill(route, { detail: 'No existe.' }, 404);
-      const body = request.postDataJSON() as { version: number; remoteId: string };
+      const body = request.postDataJSON() as { version: number; remoteId?: string; noSubmission?: boolean };
       if (body.version !== intent.version) {
         return fulfill(route, { code: 'conflicto_version', detail: 'El intento cambió en otra pestaña. Actualizando.' }, 409);
       }
       intent.version += 1;
-      intent.observedRemoteId = body.remoteId;
+      if (body.noSubmission) {
+        // Paridad con JudgeSubmissions.java: CANCELED, remoteErrorCode='no_submission_attested', remoteErrorMessage=null.
+        intent.state = 'CANCELED';
+        intent.remoteErrorCode = 'no_submission_attested';
+        intent.remoteErrorMessage = null;
+        return fulfill(route, intent, 200);
+      }
+      intent.observedRemoteId = body.remoteId ?? null;
       intent.state = 'POLLING';
       intent.remoteEvidence = 'OBSERVED_ID';
       return fulfill(route, intent, 200);
@@ -783,4 +790,84 @@ test('G2-A++ UI: cancelación pre-autorización, intervención requerida, envío
   await page.goto(`/#/reto/${problemId}`);
   await expect(page.getByRole('button', { name: 'Preparar con extensión' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Envío manual (D+)' })).toHaveCount(0);
+});
+
+test('H-03 (WCAG 2.1.2): conciliar sin envío cierra <dialog>, limpia operación, restaura foco y evita duplicados', async ({ page }) => {
+  const state = createState();
+  let reconcileCalls = 0;
+  await installBridgeMocks(page, state, { autoSubmit: true, backgroundTab: true, lookup: false });
+  await page.route('**/api/v1/judge-submissions/*/reconcile', async (route) => {
+    reconcileCalls += 1;
+    await new Promise((r) => setTimeout(r, 120));
+    await route.fallback();
+  });
+  await page.addInitScript(() => { window.open = () => null; });
+  page.on('dialog', async (d) => { await d.accept(); });
+
+  await page.goto(`/#/reto/${problemId}`);
+  await page.getByRole('button', { name: 'Enviar al juez' }).click();
+  await expect.poll(() => state.intents.size).toBe(1);
+  const intent = [...state.intents.values()][0]!;
+  intent.version = 2;
+  intent.state = 'RECONCILE';
+  intent.observedPhase = 'AUTO_SUBMIT_UNCERTAIN';
+  intent.remoteErrorCode = 'CODE_DESYNC_ON_SUBMIT';
+  intent.remoteErrorMessage = 'Incertidumbre simulada';
+
+  const openReconcileBtn = page.getByRole('button', { name: 'Conciliar envío' });
+  await expect(openReconcileBtn).toBeVisible({ timeout: 4000 });
+  await openReconcileBtn.click();
+
+  const dialog = page.getByRole('dialog', { name: 'Declarar veredicto del juez' });
+  await expect(dialog).toBeVisible();
+  const noSubBtn = dialog.getByRole('button', { name: 'He comprobado que no se envió' });
+  await expect(noSubBtn).toBeVisible();
+  // Activar dos veces rápidamente para verificar protección contra duplicados.
+  await noSubBtn.dblclick();
+
+  await expect.poll(() => reconcileCalls).toBe(1);
+  const statusAnnouncement = page.getByRole('status').filter({ hasText: /Conciliación cerrada: confirmaste que el envío no figura/ });
+  await expect(statusAnnouncement).toHaveCount(1);
+  await expect(statusAnnouncement).toBeVisible();
+
+  const dialogState = await page.evaluate(() => {
+    const dlg = document.querySelector('dialog.practice-dialog') as HTMLDialogElement | null;
+    const focusables = dlg ? dlg.querySelectorAll('a, button, input, select, textarea, [tabindex]').length : -1;
+    const active = document.activeElement;
+    const storedLocal = Object.keys(localStorage).filter(
+      (k) => k.startsWith('algora:judge-op:') || k.startsWith('algora:judge-last:') || k.startsWith('algora:submission:'),
+    );
+    const storedSession = Object.keys(sessionStorage).filter((k) => k.startsWith('algora:judge-tab:'));
+    return {
+      open: !!dlg?.open,
+      focusables,
+      activeInsideDialog: dlg ? dlg.contains(active) : false,
+      storedLocal,
+      storedSession,
+    };
+  });
+  expect(dialogState.open).toBe(false);
+  expect(dialogState.focusables).toBe(0);
+  expect(dialogState.activeInsideDialog).toBe(false);
+  expect(dialogState.storedLocal).toHaveLength(0);
+  expect(dialogState.storedSession).toHaveLength(0);
+  const confirmBtn = page.getByRole('button', { name: 'Confirmar AC' });
+  await expect(confirmBtn).toBeFocused();
+
+  // Tras recargar, el intento cancelado no debe resucitar.
+  await page.reload();
+  await expect(page.getByRole('button', { name: 'Conciliar envío' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Enviar al juez' })).toBeEnabled();
+
+  // Además, comprobar cierre accesible con Escape y restauración exacta del foco.
+  const confirmBtnAfterReload = page.getByRole('button', { name: 'Confirmar AC' });
+  await confirmBtnAfterReload.click();
+  await expect(dialog).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(dialog).not.toBeVisible();
+  await expect(confirmBtnAfterReload).toBeFocused();
+  expect(await page.evaluate(() => {
+    const dlg = document.querySelector('dialog.practice-dialog') as HTMLDialogElement | null;
+    return !dlg?.open;
+  })).toBe(true);
 });

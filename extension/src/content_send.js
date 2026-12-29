@@ -467,6 +467,15 @@
     return true;
   }
 
+  // Contrato de canonicalización del formulario HTML / CodeMirror 3:
+  // solo se normalizan saltos de línea (\r\n y \r -> \n). La integridad criptográfica
+  // inicial siempre se valida contra msg.sourceCode original y msg.sha256; cualquier
+  // otra diferencia (espacios, tabulaciones, líneas vacías, BOM, $, etc.) sigue
+  // siendo estrictamente significativa.
+  function canonicalizeFormCode(code) {
+    return code.replace(/\r\n?/g, '\n');
+  }
+
   async function fillCodeMirror3(cm, sourceCode, validateStillValid) {
     cm.cmTextarea.focus();
     const isMac = /Mac/i.test(navigator.platform || '');
@@ -615,7 +624,10 @@
       return { ok: false, reason: 'LANGUAGE_CHANGED_BEFORE_SUBMIT', preSubmitAborted: true };
     }
     const computedDigest = await sha256Hex(expectedCode);
-    if (computedDigest !== msg.sha256) {
+    if (
+      computedDigest !== filledSnapshot.canonicalSha256 ||
+      msg.sha256 !== filledSnapshot.originalSha256
+    ) {
       return { ok: false, reason: 'DIGEST_MISMATCH', preSubmitAborted: true };
     }
     if (!filledSnapshot || filledSnapshot.intentId !== msg.intentId || filledSnapshot.autoSubmitConsumed) {
@@ -755,6 +767,8 @@
         if (computed !== msg.sha256) {
           return { ok: false, reason: 'DIGEST_MISMATCH' };
         }
+        const canonicalCode = canonicalizeFormCode(msg.sourceCode);
+        const canonicalSha256 = await sha256Hex(canonicalCode);
 
         const classified = classifyPage(problemId);
         if (classified.pageState !== 'FORM_READY' || !classified.target) {
@@ -782,12 +796,12 @@
         const validateStillValid = () =>
           isTargetStillValid(form, textarea, select, codeMirror, inlineRadio, expectedNavEpoch);
         if (codeMirror) {
-          const fillResult = await fillCodeMirror3(codeMirror, msg.sourceCode, validateStillValid);
+          const fillResult = await fillCodeMirror3(codeMirror, canonicalCode, validateStillValid);
           if (!fillResult.ok) {
             return fillResult;
           }
         } else {
-          setNativeValue(textarea, msg.sourceCode);
+          setNativeValue(textarea, canonicalCode);
           if (!validateStillValid()) {
             return { ok: false, reason: 'FILL_ABORTED' };
           }
@@ -806,7 +820,9 @@
           textarea,
           select,
           codeMirror,
-          expectedCode: msg.sourceCode,
+          expectedCode: canonicalCode,
+          originalSha256: msg.sha256,
+          canonicalSha256,
           expectedSha256: msg.sha256,
           expectedLanguage: msg.language,
           inlineRadio,

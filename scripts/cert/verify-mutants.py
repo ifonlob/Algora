@@ -529,16 +529,16 @@ G2_MUTANTS = [
     (
         "M53-g2-verdict-observe-requires-assist",
         "scripts/g2.py",
-        """    if lookup:
+        """) -> list[str]:
+    if lookup:
         raise G2ConfigError("Activación de lookup prohibida: G2-B bloqueada hasta acordar e implementar JudgeOwnership.")
     if verdict_observe and not assist:
-        raise G2ConfigError("--verdict-observe exige --assist, --g1-auth y alcance G1 passive_submission_verdict.")
-    if background_tab and not assist:""",
-        """    if lookup:
+        raise G2ConfigError("--verdict-observe exige --assist, --g1-auth y alcance G1 passive_submission_verdict.")""",
+        """) -> list[str]:
+    if lookup:
         raise G2ConfigError("Activación de lookup prohibida: G2-B bloqueada hasta acordar e implementar JudgeOwnership.")
     if False:
-        raise G2ConfigError("--verdict-observe exige --assist, --g1-auth y alcance G1 passive_submission_verdict.")
-    if background_tab and not assist:""",
+        raise G2ConfigError("--verdict-observe exige --assist, --g1-auth y alcance G1 passive_submission_verdict.")""",
         ["python3", "-m", "unittest", "scripts/tests/test_g2.py"],
     ),
     (

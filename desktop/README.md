@@ -1,8 +1,9 @@
 # Algora Desktop · laboratorio #205
 
-**NO-GO para uso estable.** Rama independiente `feat/algora-desktop`. Se necesita
-la base final de la certificación transversal G2-A++, repetir las pruebas y
-obtener la aprobación del responsable de publicación. Ningún comando de este
+**NO-GO para uso estable.** Rama independiente `feat/algora-desktop`.
+Se incorporó `1269d198`, base certificada al cerrar #200. Continúan pendientes
+las comprobaciones de usuario y la cadena real de firma y publicación.
+Ningún comando de este
 directorio publica, fusiona, aprueba G1 ni habilita funciones del juez.
 
 ## Instalación personal
@@ -160,7 +161,7 @@ de JDK 17 real de tu sistema. Los tests no necesitan claves de publicación.
 python3 desktop/package.py "$TMPDIR/kit.tar.gz"
 python3 -m unittest discover -s desktop -v
 node --test extension/tests/*.test.mjs
-scripts/prepare-release.sh 1.2.0-desktop.205 "$TMPDIR/out"
+scripts/prepare-release.sh 1.2.0-desktop.206 "$TMPDIR/out"
 curl -fLsS https://github.com/ifonlob/Algora/releases/download/v1.1.1/algora-1.1.1.tar.gz -o "$TMPDIR/old.tar.gz"
 python3 desktop/integration.py "$TMPDIR"/out/*.tar.gz "$TMPDIR/old.tar.gz" /ruta/jdk-17
 python3 desktop/smoke.py "$TMPDIR"/out/*.tar.gz /ruta/jdk-17
@@ -169,7 +170,7 @@ python3 desktop/accessibility.py
 python3 desktop/dock.py
 python3 desktop/dev_probe.py /ruta/jdk-17
 scripts/prepare-release.sh 1.2.1 "$TMPDIR/segundo"
-python3 desktop/signed.py "$TMPDIR"/out/*.tar.gz "$TMPDIR"/segundo/*.tar.gz /ruta/jdk-17
+python3 desktop/signed.py "$TARBALL_PREVIO" "$TMPDIR"/segundo/*.tar.gz /ruta/jdk-17
 ```
 
 `integration.py` usa HOME temporal, puertos 29751/29752/59451 y destruye
@@ -182,8 +183,9 @@ y termina exclusivamente el navegador de esa prueba. `wayland.py` verifica
 la identidad del compositor con un servidor HTTP local efímero; admite rutas
 absolutas. Se registran alias `.desktop` ocultos para el ID que generan Chrome
 y Brave con el perfil `Algora`, además del lanzador visible `algora.desktop`.
-Para `signed.py` usa dos compilaciones locales distintas (la inicial de
-`b178695` y la segunda de `89166e8` o posterior, ambas V23). `1.2.1` es
+Para `signed.py` establece `TARBALL_PREVIO` en el tarball local
+`algora-1.2.0-desktop.205.tar.gz` generado sobre `b178695`. La segunda
+compilación debe tener un JAR diferente de esquema V23. `1.2.1` es
 un identificador de prueba local. Se usan los puertos 29781/29782/59481.
 `dev_probe.py` requiere las dependencias de `frontend` y caché Maven ya
 preparadas. Usa una copia temporal de HEAD y puertos 29871–29873 y 59871.

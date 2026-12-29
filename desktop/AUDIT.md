@@ -1,5 +1,39 @@
 # Algora Desktop · continuidad y evaluación de #205
 
+## Base certificada incorporada · 29-12-2026
+
+**NO-GO para publicación de Desktop.** Durante la última ronda de CI se cerró
+[#200](https://github.com/ifonlob/Algora/issues/200). El cierre acredita 102/102
+mutantes, 0 equivalentes y dos dictámenes favorables para el núcleo. Se comprobó
+que el [run 52601720807](https://github.com/ifonlob/Algora/actions/runs/52601720807)
+finalizó correctamente en el SHA remoto `1269d198e440e97f7d12ea25a48f0d9d53c590e4`.
+Se integró esa base sin conflictos en `feat/algora-desktop` en `f4bf76f`.
+La PR #206 permanece en borrador. Respecto a la base, los únicos cambios
+son `desktop/` y `.github/workflows/desktop.yml`.
+
+La nueva revisión estática tras la integración no identificó riesgos altos
+adicionales. El perfil portátil sigue en 18741 y los flags siguen desactivados.
+El asistente de activación de la web no habilita el puente en el lanzador.
+Desktop no distribuye la extensión ni configura el JDK 7 opcional. El workflow
+de distribución no publica el manifiesto y firma externos: ese paso necesita
+un responsable y una clave autorizada. El GO del núcleo no acredita el canal
+Desktop.
+
+Se repitieron 37 pruebas Desktop, 51 pruebas Node de la extensión y el
+preflight de 102 patrones únicos. La ejecución completa de los mutantes
+corresponde a #200. El diagnóstico de `scripts/dev` mantuvo los mismos
+resultados. Se repitieron Orca, el recorrido de teclado y la identidad de
+ventana en los tres motores. Paquetes de prueba construidos desde `f4bf76f`:
+
+| Archivo de laboratorio | SHA-256 |
+|---|---|
+| `algora-1.2.0-desktop.206.tar.gz` | `81b4772848895435cd951e050cb6460d5323e8c0f6a4ce3094dbb2a7b4846ac4` |
+| `algora-1.2.1.tar.gz` | `1575f98e9e5ffc89ee307ec0ad26accd27d3c1bed644f7c76bb233a4131e5794` |
+
+El seguimiento de la CI del último commit y las repeticiones se registra
+en #205. Las referencias a #200 pendiente en las secciones históricas
+corresponden al estado previo a esta integración.
+
 ## Continuación de #206 desde 89166e8 · 29-12-2026
 
 **NO-GO estable.** La [CI inicial](https://github.com/ifonlob/Algora/actions/runs/52595022257)
@@ -84,7 +118,7 @@ preexistente sin asumir su parada. La tercera lectura confirmó el cierre
 estático de ambos casos. Las pruebas específicas pasaron; la segunda usa
 un hijo real y Compose/SQL simulados. No constituye certificación forense.
 
-### Qué queda
+### Requisitos de la ronda previa a la integración
 
 1. **Humano o anfitrión desechable:** reinicio completo y pérdida de energía,
    anclaje real desde el menú y asociación con ventana tras volver a entrar,

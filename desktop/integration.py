@@ -1,0 +1,102 @@
+"""Prueba destructiva confinada a un HOME nuevo y un proyecto Compose aleatorio."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess as sp
+import sys
+import tempfile
+import urllib.error
+from unittest.mock import patch
+
+import algora
+
+
+def verify(d, package, legacy):
+    digest = hashlib.sha256(package.read_bytes()).hexdigest()
+    d.install([package, digest])
+    d.install([package, digest])
+    for path in (d.data / "applications").glob("*.desktop"):
+        sp.run(["desktop-file-validate", path], check=True)
+    target = json.loads(d.current.read_text())
+    old = dict(version="1.1.1", db="retolab",
+               digest="8c8a3b1e3e14b6715d426dd3853689249ef05c184babfc959be50097bc5fd83c")
+    d.unpack(legacy, old["version"], old["digest"])
+    d.current.write_text(json.dumps(old))
+    d.select_release(old)
+    try:
+        with patch.object(d, "backup", side_effect=InterruptedError):
+            try:
+                d.activate(old, target)
+            except InterruptedError:
+                pass
+            else:
+                raise AssertionError("Falta interrupción en instalación nueva")
+        print("Instalación vacía: inicialización previa a la actualización", flush=True)
+        with d.database(), d.server():
+            assert d.identity(d.db)["version"] == 19
+            assert d.sql(d.db, "select count(*) from import_job") == "0"
+            d.sql(d.db, """insert into revision(problem_id,code,name,kind)
+                  select min(id),'// desktop','desktop','MANUAL' from problem""")
+        print("V19 + revisión sintética", flush=True)
+        original = d.current.read_bytes()
+        with patch.object(d, "contents", side_effect=InterruptedError):
+            try:
+                d.activate(old, target)
+            except InterruptedError:
+                pass
+            else:
+                raise AssertionError("Falta interrupción")
+        assert d.current.read_bytes() == original
+        print("Interrupción antes de migrar: selector intacto", flush=True)
+        d.activate(old, target)
+        active = json.loads(d.current.read_text())
+        d.select_release(active)
+        with d.database(), d.server():
+            assert d.identity(d.db)["version"] == 23
+            assert d.sql(d.db, "select count(*) from revision where code='// desktop'") == "1"
+            pid = d.sql(d.db, "select min(id) from problem")
+            assert d.api("problems/" + pid)
+            req = algora.web.Request(d.url + "/api/v1/problems/" + pid,
+                                     headers={"Sec-Fetch-Site": "same-site"})
+            try:
+                algora.web.build_opener(algora.web.ProxyHandler({})).open(req)
+            except urllib.error.HTTPError as error:
+                assert error.code == 403 and b"solo_local" in error.read()
+            else:
+                raise AssertionError("Filtro local inactivo")
+        print("V23, persistencia, ficha y filtro confirmados", flush=True)
+        try:
+            d.activate(active, old, rollback=True)
+        except RuntimeError as error:
+            assert "incompatible" in str(error)
+        else:
+            raise AssertionError("Downgrade indebido")
+        d.activate(active, target, rollback=True)
+        with d.database():
+            assert d.sql(d.db, "select count(*) from revision where code='// desktop'") == "1"
+        d.action("uninstall")
+        assert d.current.exists() and not (d.bin / "algora.py").exists()
+        d.install([])
+        print("Rollback mismo esquema, rechazo V19 y reinstalación correctos", flush=True)
+    finally:
+        d.compose("down", "-v")
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    package, legacy, jdk = map(lambda value: Path(value).resolve(), sys.argv[1:])
+    with tempfile.TemporaryDirectory() as tmp:
+        bus = os.environ["DBUS_SESSION_BUS_ADDRESS"]
+        with patch.dict(os.environ, {"HOME": tmp, "PATH": "/usr/bin:/bin",
+                                    "DBUS_SESSION_BUS_ADDRESS": bus}, clear=True):
+            d = algora.Desktop()
+            d.env.update(RETOLAB_API_PORT="29751", RETOLAB_WEB_PORT="29751",
+                         RETOLAB_RUNNER_PORT="29752", RETOLAB_DB_PORT="59451",
+                         RETOLAB_SANDBOX_JDK=str(jdk))
+            try:
+                verify(d, package, legacy)
+            except Exception:
+                if d.log.exists():
+                    print(d.log.read_text()[-2500:])
+                raise

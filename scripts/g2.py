@@ -271,9 +271,13 @@ def validate_g1_authorization(
     unknown_scopes = sorted(scope_set - G1_REQUIRED_SCOPES_G2A_PLUS_PLUS)
     if unknown_scopes:
         raise G2ConfigError(f"Manifiesto G1: alcances no admitidos en allowlist G2-A/G2-A+/G2-A++ ({unknown_scopes}).")
-    if scope_set not in (G1_REQUIRED_SCOPES_G2A, G1_REQUIRED_SCOPES_G2A_PLUS, G1_REQUIRED_SCOPES_G2A_PLUS_PLUS):
+    g2app_extras = scope_set & frozenset({G1_SCOPE_AUTO_SUBMIT, G1_SCOPE_BACKGROUND_TAB})
+    if g2app_extras and (
+        g2app_extras != frozenset({G1_SCOPE_AUTO_SUBMIT, G1_SCOPE_BACKGROUND_TAB})
+        or G1_SCOPE_PASSIVE_VERDICT not in scope_set
+    ):
         raise G2ConfigError(
-            "Manifiesto G1: combinación parcial de alcances no admitida; usa G2-A (4), G2-A+ (5) o G2-A++ (7)."
+            "Manifiesto G1: combinación parcial de alcances G2-A++ no admitida; se requieren los 7 alcances completos."
         )
     if require_verdict_observe and G1_SCOPE_PASSIVE_VERDICT not in scope_set:
         raise G2ConfigError(

@@ -163,7 +163,7 @@ class JudgeG2APlusPlusAutoSubmitTest {
                 g1File, true, autoSubmitFlag, bgTabFlag);
         var judge = new JudgeSubmissions(db, practice, learning, List.of(security), false, null, security, null);
         var api = new JudgeBridgeApi(security, judge, practice, json);
-        var mvc = MockMvcBuilders.standaloneSetup(api)
+        var mvc = MockMvcBuilders.standaloneSetup(api, new JudgeApi(judge))
                 .setControllerAdvice(new ApiErrors())
                 .addFilters(new JudgeBridgeFilter(security, json))
                 .build();
@@ -207,6 +207,10 @@ class JudgeG2APlusPlusAutoSubmitTest {
                 opId, null, CODE_JAVA, Language.JAVA, null, "BRIDGE", true));
         assertThat(replay.created()).isFalse();
         assertThat(replay.intent().id()).isEqualTo(prep.intent().id());
+        assertThatThrownBy(() -> h.judge().prepare(116, workspaceGen, new JudgeSubmissions.PrepareRequest(
+                UUID.randomUUID(), null, CODE_JAVA, Language.JAVA, null, "BRIDGE", true)))
+                .isInstanceOf(Api.class)
+                .satisfies(e -> assertThat(((Api) e).code).isEqualTo("envio_auto_en_curso"));
         assertThatThrownBy(() -> h.judge().prepare(116, workspaceGen, new JudgeSubmissions.PrepareRequest(
                 opId, null, CODE_JAVA, Language.JAVA, null, "BRIDGE", false)))
                 .isInstanceOf(Api.class)
@@ -276,10 +280,20 @@ class JudgeG2APlusPlusAutoSubmitTest {
         assertThat(disp.getResponse().getStatus()).isEqualTo(200);
         ver = json.readTree(disp.getResponse().getContentAsString()).path("version").asLong();
 
+        // El POST se autorizó a tiempo; la respuesta de la página puede llegar tras la caducidad.
+        jdbc.update("""
+                UPDATE judge_intent
+                SET prepared_at = statement_timestamp() - interval '11 minutes',
+                    expires_at = statement_timestamp() - interval '1 minute'
+                WHERE id = ?
+                """, prep.intent().id());
         MvcResult obsSub = bridgePost(h, "/api/v1/judge-bridge/intents/" + prep.intent().id() + "/observed",
                 new JudgeBridgeApi.ObservedRequest(nonce(), "ev-sub", ver, "991001", "UNCHANGED", "SUBMISSION_PAGE"));
         assertThat(obsSub.getResponse().getStatus()).isEqualTo(200);
-        ver = json.readTree(obsSub.getResponse().getContentAsString()).path("version").asLong();
+        JsonNode lateObserved = json.readTree(obsSub.getResponse().getContentAsString());
+        assertThat(lateObserved.path("applied").asBoolean()).isTrue();
+        assertThat(lateObserved.path("observedRemoteId").asText()).isEqualTo("991001");
+        ver = lateObserved.path("version").asLong();
 
         MvcResult obsAc = bridgePost(h, "/api/v1/judge-bridge/intents/" + prep.intent().id() + "/observed",
                 new JudgeBridgeApi.ObservedRequest(nonce(), "ev-ac", ver, "991001", "UNCHANGED", "PAGE_VERDICT_OBSERVED", "AC"));
@@ -291,10 +305,17 @@ class JudgeG2APlusPlusAutoSubmitTest {
 
         // P2-5: tras avanzar a PAGE_VERDICT_OBSERVED, replay con autoSubmit=true sigue siendo idempotente
         // y replay con autoSubmit=false sigue rechazándose con 409.
-        var lateReplay = h.judge().prepare(116, workspaceGen, new JudgeSubmissions.PrepareRequest(
-                opId, null, CODE_JAVA, Language.JAVA, null, "BRIDGE", true));
-        assertThat(lateReplay.created()).isFalse();
-        assertThat(lateReplay.intent().id()).isEqualTo(prep.intent().id());
+        var replayRequest = new JudgeSubmissions.PrepareRequest(
+                opId, null, CODE_JAVA, Language.JAVA, null, "BRIDGE", true);
+        MvcResult lateReplay = h.mvc().perform(post("/api/v1/problems/116/judge-submissions")
+                        .header(Api.WORKSPACE, workspaceGen)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json.writeValueAsString(replayRequest)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.id").value(prep.intent().id().toString()))
+                .andReturn();
+        assertThat(json.readTree(lateReplay.getResponse().getContentAsString()).path("observedPhase").asText())
+                .isEqualTo("PAGE_VERDICT_OBSERVED");
         assertThatThrownBy(() -> h.judge().prepare(116, workspaceGen, new JudgeSubmissions.PrepareRequest(
                 opId, null, CODE_JAVA, Language.JAVA, null, "BRIDGE", false)))
                 .isInstanceOf(Api.class)
@@ -397,6 +418,19 @@ class JudgeG2APlusPlusAutoSubmitTest {
         assertThat(uncIntent.state()).isEqualTo("RECONCILE");
         assertThat(uncIntent.observedPhase()).isEqualTo("AUTO_SUBMIT_UNCERTAIN");
         assertThat(uncIntent.remoteErrorCode()).isEqualTo("TAB_CLOSED_AFTER_AUTH");
+        assertThat(active.judge().blockingAutoSubmit(116)).extracting(JudgeSubmissions.Intent::id)
+                .containsExactly(uncIntent.id());
+        assertThatThrownBy(() -> active.judge().prepare(116, workspaceGen, new JudgeSubmissions.PrepareRequest(
+                UUID.randomUUID(), null, CODE_JAVA, Language.JAVA, null, "BRIDGE", true)))
+                .isInstanceOf(Api.class)
+                .satisfies(e -> assertThat(((Api) e).code).isEqualTo("envio_auto_en_curso"));
+        assertThatThrownBy(() -> active.judge().cancel(uncIntent.id(), workspaceGen))
+                .isInstanceOf(Api.class)
+                .satisfies(e -> assertThat(((Api) e).code).isEqualTo("envio_ya_autorizado"));
+        var noSubmission = active.judge().reconcile(uncIntent.id(), workspaceGen,
+                new JudgeSubmissions.ReconcileRequest(uncIntent.version(), null, true));
+        assertThat(noSubmission.state()).isEqualTo("CANCELED");
+        assertThat(noSubmission.remoteErrorCode()).isEqualTo("no_submission_attested");
 
         // 4) Parada global HTTP 429 bloquea /authorize-submit con 409 ambito_detenido
         var stopPrep = active.judge().prepare(116, workspaceGen, new JudgeSubmissions.PrepareRequest(
@@ -445,5 +479,124 @@ class JudgeG2APlusPlusAutoSubmitTest {
                 new JudgeBridgeApi.AuthorizeSubmitRequest(nonce(), dVer, 116, Language.JAVA, dSha));
         assertThat(dAuth.getResponse().getStatus()).isEqualTo(403);
         assertThat(dAuth.getResponse().getContentAsString()).contains("autoenvio_desactivado");
+    }
+
+    @Test
+    void preSubmitCheckRevalidaSesionAntesDelDespacho() throws Exception {
+        Harness h = createHarness(true, true, true);
+        UUID opId = UUID.randomUUID();
+        var prep = h.judge().prepare(116, workspaceGen, new JudgeSubmissions.PrepareRequest(
+                opId, null, CODE_JAVA, Language.JAVA, null, "BRIDGE", true)).intent();
+        MvcResult claimRes = bridgePost(h, "/api/v1/judge-bridge/intents/" + prep.id() + "/claim",
+                new JudgeBridgeApi.ClaimRequest(nonce(), prep.version()));
+        long ver = json.readTree(claimRes.getResponse().getContentAsString()).path("version").asLong();
+        String sha = json.readTree(claimRes.getResponse().getContentAsString()).path("codeSha256").asText();
+        for (String ph : List.of("BG_TAB_OPENING", "FORM_RECOGNIZED", "INTEGRITY_VERIFIED")) {
+            MvcResult pr = bridgePost(h, "/api/v1/judge-bridge/intents/" + prep.id() + "/progress",
+                    new JudgeBridgeApi.ProgressRequest(nonce(), "ev-" + ph, ver, ph, null, null));
+            assertThat(pr.getResponse().getStatus()).isEqualTo(200);
+            ver = json.readTree(pr.getResponse().getContentAsString()).path("version").asLong();
+        }
+        MvcResult auth = bridgePost(h, "/api/v1/judge-bridge/intents/" + prep.id() + "/authorize-submit",
+                new JudgeBridgeApi.AuthorizeSubmitRequest(nonce(), ver, 116, Language.JAVA, sha));
+        assertThat(auth.getResponse().getStatus()).isEqualTo(200);
+        ver = json.readTree(auth.getResponse().getContentAsString()).path("version").asLong();
+
+        // P2-1: /pre-submit-check con sesión y época vigentes valida y devuelve valid=true
+        MvcResult checkOk = bridgePost(h, "/api/v1/judge-bridge/intents/" + prep.id() + "/pre-submit-check",
+                new JudgeBridgeApi.PreSubmitCheckRequest(nonce(), ver));
+        assertThat(checkOk.getResponse().getStatus()).isEqualTo(200);
+        JsonNode checkJson = json.readTree(checkOk.getResponse().getContentAsString());
+        assertThat(checkJson.path("valid").asBoolean()).isTrue();
+        assertThat(checkJson.path("observedPhase").asText()).isEqualTo("AUTO_SUBMIT_AUTHORIZED");
+        MvcResult stale = bridgePost(h, "/api/v1/judge-bridge/intents/" + prep.id() + "/pre-submit-check",
+                new JudgeBridgeApi.PreSubmitCheckRequest(nonce(), ver - 1));
+        assertThat(stale.getResponse().getStatus()).isEqualTo(200);
+        assertThat(json.readTree(stale.getResponse().getContentAsString()).path("valid").booleanValue()).isFalse();
+        jdbc.update("""
+                UPDATE judge_intent
+                SET prepared_at = statement_timestamp() - interval '15 minutes',
+                    expires_at = statement_timestamp() - interval '1 minute'
+                WHERE id = ?
+                """, prep.id());
+        MvcResult expired = bridgePost(h, "/api/v1/judge-bridge/intents/" + prep.id() + "/pre-submit-check",
+                new JudgeBridgeApi.PreSubmitCheckRequest(nonce(), ver));
+        assertThat(expired.getResponse().getStatus()).isEqualTo(409);
+        assertThat(json.readTree(expired.getResponse().getContentAsString()).path("code").asText())
+                .isEqualTo("envio_expirado");
+
+        // Cambiar la época del perfil entre autorización y pre-submit-check -> 409 fail-closed
+        // El perfil todavía no existe (epoch implícito 0); se crea en la época 1.
+        jdbc.update("""
+                INSERT INTO judge_profile(account_id) VALUES ('1')""");
+        jdbc.update("UPDATE judge_profile SET epoch = epoch + 1 WHERE id = 1");
+        MvcResult checkBad = bridgePost(h, "/api/v1/judge-bridge/intents/" + prep.id() + "/pre-submit-check",
+                new JudgeBridgeApi.PreSubmitCheckRequest(nonce(), ver));
+        assertThat(checkBad.getResponse().getStatus()).isEqualTo(409);
+        assertThat(json.readTree(checkBad.getResponse().getContentAsString()).path("code").asText())
+                .isEqualTo("espacio_cambiado");
+    }
+
+    @Test
+    void reconcilePermiteIntentoClaimedPostAutorizacion() throws Exception {
+        Harness h = createHarness(true, true, true);
+        UUID opId = UUID.randomUUID();
+        var prep = h.judge().prepare(116, workspaceGen, new JudgeSubmissions.PrepareRequest(
+                opId, null, CODE_JAVA, Language.JAVA, null, "BRIDGE", true)).intent();
+        MvcResult claimRes = bridgePost(h, "/api/v1/judge-bridge/intents/" + prep.id() + "/claim",
+                new JudgeBridgeApi.ClaimRequest(nonce(), prep.version()));
+        long ver = json.readTree(claimRes.getResponse().getContentAsString()).path("version").asLong();
+        String sha = json.readTree(claimRes.getResponse().getContentAsString()).path("codeSha256").asText();
+        for (String ph : List.of("BG_TAB_OPENING", "FORM_RECOGNIZED", "INTEGRITY_VERIFIED")) {
+            MvcResult pr = bridgePost(h, "/api/v1/judge-bridge/intents/" + prep.id() + "/progress",
+                    new JudgeBridgeApi.ProgressRequest(nonce(), "ev-" + ph, ver, ph, null, null));
+            assertThat(pr.getResponse().getStatus()).isEqualTo(200);
+            ver = json.readTree(pr.getResponse().getContentAsString()).path("version").asLong();
+        }
+        MvcResult auth = bridgePost(h, "/api/v1/judge-bridge/intents/" + prep.id() + "/authorize-submit",
+                new JudgeBridgeApi.AuthorizeSubmitRequest(nonce(), ver, 116, Language.JAVA, sha));
+        assertThat(auth.getResponse().getStatus()).isEqualTo(200);
+        ver = json.readTree(auth.getResponse().getContentAsString()).path("version").asLong();
+        assertThat(h.judge().get(prep.id()).observedPhase()).isEqualTo("AUTO_SUBMIT_AUTHORIZED");
+
+        var reconciliation = new JudgeSubmissions.ReconcileRequest(ver, "991001");
+        assertThatThrownBy(() -> h.judge().reconcile(prep.id(), workspaceGen, reconciliation))
+                .isInstanceOf(Api.class)
+                .satisfies(e -> assertThat(((Api) e).status).isEqualTo(409));
+        jdbc.update("""
+                UPDATE judge_intent
+                SET prepared_at = statement_timestamp() - interval '15 minutes',
+                    expires_at = statement_timestamp() - interval '1 minute'
+                WHERE id = ?
+                """, prep.id());
+        JudgeSubmissions.Intent reconciled = h.judge().reconcile(prep.id(), workspaceGen,
+                reconciliation);
+        assertThat(reconciled.state()).isEqualTo("CANDIDATE");
+        assertThat(reconciled.observedRemoteId()).isEqualTo("991001");
+    }
+
+    @Test
+    void cambiarOEliminarPerfilConservaElBloqueoPostAutorizacion() throws Exception {
+        Harness h = createHarness(true, true, true);
+        var prep = h.judge().prepare(116, workspaceGen, new JudgeSubmissions.PrepareRequest(
+                UUID.randomUUID(), null, CODE_JAVA, Language.JAVA, null, "BRIDGE", true)).intent();
+        String path = "/api/v1/judge-bridge/intents/" + prep.id();
+        MvcResult claim = bridgePost(h, path + "/claim", new JudgeBridgeApi.ClaimRequest(nonce(), prep.version()));
+        assertThat(claim.getResponse().getStatus()).isEqualTo(200);
+        JsonNode claimed = json.readTree(claim.getResponse().getContentAsString());
+        MvcResult auth = bridgePost(h, path + "/authorize-submit", new JudgeBridgeApi.AuthorizeSubmitRequest(
+                nonce(), claimed.path("version").asLong(), 116, Language.JAVA, prep.codeSha256()));
+        assertThat(auth.getResponse().getStatus()).isEqualTo(200);
+
+        h.judge().updateProfile(workspaceGen, "991");
+        assertThat(h.judge().get(prep.id()).observedPhase()).isEqualTo("AUTO_SUBMIT_UNCERTAIN");
+        h.judge().deleteProfile(workspaceGen);
+        assertThat(h.judge().blockingAutoSubmit(116)).extracting(JudgeSubmissions.Intent::id)
+                .containsExactly(prep.id());
+        Harness pairedAgain = createHarness(true, true, true);
+        assertThatThrownBy(() -> pairedAgain.judge().prepare(116, workspaceGen, new JudgeSubmissions.PrepareRequest(
+                UUID.randomUUID(), null, CODE_JAVA, Language.JAVA, null, "BRIDGE", true)))
+                .isInstanceOf(Api.class)
+                .satisfies(e -> assertThat(((Api) e).code).isEqualTo("envio_auto_en_curso"));
     }
 }

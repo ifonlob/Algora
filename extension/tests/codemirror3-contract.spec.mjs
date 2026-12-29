@@ -429,6 +429,15 @@ async function findTabEntryByProblem(serviceWorker, problemId) {
   }, problemId);
 }
 
+async function waitForFormClassification(serviceWorker, problemId) {
+  let entry;
+  await waitFor(async () => {
+    entry = await findTabEntryByProblem(serviceWorker, String(problemId));
+    return entry?.pageState === 'FORM_READY' || entry?.pageState === 'UNKNOWN_FORM';
+  }, { label: `clasificación del formulario ${problemId}` });
+  return entry;
+}
+
 async function attachPopupDriver(context, anchorPage, serviceWorker, extensionId) {
   await anchorPage.bringToFront();
   await serviceWorker.evaluate(async () => {
@@ -508,10 +517,8 @@ async function runSuiteForBrowser({ name, executablePath }) {
     const page = await context.newPage();
     await page.goto(`${judge.origin}/problem/send.php?id=${problemId}`, { waitUntil: 'load' });
     assert.equal(await page.evaluate(() => window.CodeMirror?.version), '3.18.1');
-    await waitFor(async () => (await findTabEntryByProblem(serviceWorker, String(problemId)))?.pageState === 'FORM_READY', {
-      label: `${problemId} FORM_READY`,
-    });
-    const entry = await findTabEntryByProblem(serviceWorker, String(problemId));
+    const entry = await waitForFormClassification(serviceWorker, problemId);
+    assert.equal(entry.pageState, 'FORM_READY', `El formulario ${problemId} debe reconocer su campo de código`);
     const popup = await attachPopupDriver(context, page, serviceWorker, extensionId);
     await popup.evaluate(async () => chrome.runtime.sendMessage({ type: 'FETCH_PENDING' }));
     const res = await popup.evaluate(async ({ id, tabId }) => chrome.runtime.sendMessage({
@@ -668,9 +675,8 @@ async function runSuiteForBrowser({ name, executablePath }) {
     for (const id of [711, 712, 713, 714, 715, 716, 717, 718]) {
       const p = await context.newPage();
       await p.goto(`${judge.origin}/problem/send.php?id=${id}`, { waitUntil: 'load' });
-      await waitFor(async () => (await findTabEntryByProblem(serviceWorker, String(id)))?.pageState === 'UNKNOWN_FORM', {
-        label: `CM6 ${id} UNKNOWN_FORM`,
-      });
+      const entry = await waitForFormClassification(serviceWorker, id);
+      assert.equal(entry.pageState, 'UNKNOWN_FORM', `CM6 ${id}: el formulario ambiguo debe rechazarse`);
       await p.close();
     }
     console.log(`[${name}] CM6 OK: 8 casos ambiguos/P3 (711–718) rechazados como UNKNOWN_FORM`);

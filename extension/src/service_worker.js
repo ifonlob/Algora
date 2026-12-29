@@ -620,7 +620,9 @@ async function callBridge({
       };
     }
     if (response.status === 403 && /\/observed$/.test(path)) {
-      const bounded403 = await readBoundedText(response, maxResponseBytes);
+      const bounded403 = await readBoundedText(response, maxResponseBytes).catch(
+        () => ({ ok: false, error: 'BRIDGE_RESPONSE_LOST' }),
+      );
       if (bounded403.ok) {
         try {
           const errData = JSON.parse(bounded403.text);
@@ -649,7 +651,9 @@ async function callBridge({
     return { ok: true, status: 204, data: null };
   }
 
-  const bounded = await readBoundedText(response, maxResponseBytes);
+  const bounded = await readBoundedText(response, maxResponseBytes).catch(
+    () => ({ ok: false, error: 'BRIDGE_RESPONSE_LOST' }),
+  );
   if (!bounded.ok) {
     return { ok: false, status: response.status, error: bounded.error };
   }
@@ -1291,6 +1295,15 @@ async function reportAutoProgress({
   return { ...res, version: nextVersion };
 }
 
+async function reportAutoProgressWithRetry(report) {
+  const first = await reportAutoProgress(report);
+  if (first.ok && first.data?.applied !== true && first.data?.duplicateEvent !== true
+      && first.data?.state === 'CLAIMED' && first.version > report.version) {
+    return reportAutoProgress({ ...report, version: first.version });
+  }
+  return first;
+}
+
 async function handleManagedAutoTabRemoved(tabId) {
   const transition = await withKeyLock(AUTO_JOB_KEY, async () => {
     const job = await readAutoJob();
@@ -1331,31 +1344,17 @@ async function handleManagedAutoTabRemoved(tabId) {
   if (!pairCheck.ok || !pairCheck.pairing || pairCheck.pairing.pairEpoch !== transition.job.pairEpoch) {
     return;
   }
-  const sendRemovedReport = (version, phase, eventSuffix, errorCode, errorMessage) =>
-    reportAutoProgress({
+  const reportWithVersionRetry = (phase, eventSuffix, errorCode, errorMessage) =>
+    reportAutoProgressWithRetry({
       config,
       pairing: pairCheck.pairing,
       intentId: transition.job.intentId,
-      version,
+      version: transition.job.version,
       phase,
       eventSuffix,
       errorCode,
       errorMessage,
     });
-
-  const reportWithVersionRetry = async (phase, eventSuffix, errorCode, errorMessage) => {
-    const first = await sendRemovedReport(transition.job.version, phase, eventSuffix, errorCode, errorMessage);
-    if (
-      first.ok &&
-      first.data?.applied !== true &&
-      first.data?.duplicateEvent !== true &&
-      first.data?.state === 'CLAIMED' &&
-      typeof first.data?.version === 'number' &&
-      first.data.version > transition.job.version
-    ) {
-      await sendRemovedReport(first.data.version, phase, eventSuffix, errorCode, errorMessage);
-    }
-  };
 
   if (transition.kind === 'UNCERTAIN') {
     await reportWithVersionRetry(
@@ -1479,17 +1478,20 @@ async function handleAlgoraWake(config) {
   });
   if (staleJobToReport && staleJobToReport.pairEpoch === pairing.pairEpoch) {
     const wasPostAuth = POST_AUTH_AUTO_JOB_PHASES.has(staleJobToReport.phase);
-    void reportAutoProgress({
+    const phase = wasPostAuth ? 'AUTO_SUBMIT_UNCERTAIN' : 'INTERVENTION_REQUIRED';
+    const errorCode = wasPostAuth ? 'AUTO_SUBMIT_STALE_TIMEOUT' : 'AUTO_JOB_STALE_TIMEOUT';
+    const errorMessage = wasPostAuth
+      ? 'No se recibió confirmación del juez tras autorizar el envío. Comprueba tu historial antes de reintentar.'
+      : 'La operación anterior se interrumpió antes de enviar. No se realizó ningún envío.';
+    await reportAutoProgressWithRetry({
       config,
       pairing,
       intentId: staleJobToReport.intentId,
       version: staleJobToReport.version,
-      phase: wasPostAuth ? 'AUTO_SUBMIT_UNCERTAIN' : 'INTERVENTION_REQUIRED',
+      phase,
       eventSuffix: 'stale-job-timeout',
-      errorCode: wasPostAuth ? 'AUTO_SUBMIT_STALE_TIMEOUT' : 'AUTO_JOB_STALE_TIMEOUT',
-      errorMessage: wasPostAuth
-        ? 'No se recibió confirmación del juez tras autorizar el envío. Comprueba tu historial antes de reintentar.'
-        : 'La operación anterior se interrumpió antes de enviar. No se realizó ningún envío.',
+      errorCode,
+      errorMessage,
     }).catch(() => {});
   }
   if (!acquired.ok) {
@@ -1886,34 +1888,8 @@ async function handleAlgoraWake(config) {
     }
   });
 
-  const execPayload = {
-    type: 'EXECUTE_AUTO_SUBMIT',
-    intentId: claimed.id,
-    problemId: claimedProblemId,
-    language: claimed.language,
-    sha256: claimed.codeSha256,
-    pairEpoch: pairing.pairEpoch,
-    navigationEpoch: expectedNavEpoch,
-  };
-  const execCheck = validateSwToContentMessage(execPayload);
-  if (!execCheck.ok) {
-    closeManagedTabQuietly(openedTabId);
-    await markJobTerminal('AUTO_SUBMIT_UNCERTAIN');
-    await reportAutoProgress({
-      config,
-      pairing,
-      intentId: claimed.id,
-      version: currentVersion,
-      phase: 'AUTO_SUBMIT_UNCERTAIN',
-      eventSuffix: 'invalid-exec-payload',
-      errorCode: execCheck.reason,
-      errorMessage: 'No se pudo confirmar el disparo del envío tras la autorización. Revisa tu historial en el juez.',
-    });
-    return { ok: false, error: execCheck.reason };
-  }
-
   // P1-3: revalidar sesión activa y vigencia de AUTO_JOB_KEY inmediatamente antes de enviar EXECUTE_AUTO_SUBMIT.
-  const preExecValid = await withKeyLock(AUTO_JOB_KEY, async () => {
+  const checkLocalExecution = () => withKeyLock(AUTO_JOB_KEY, async () => {
     const pairNow = await readMatchingPairing(config);
     if (
       !pairNow.ok ||
@@ -1934,11 +1910,60 @@ async function handleAlgoraWake(config) {
       cur.tabId === openedTabId,
     );
   });
+  const preExecValid = await checkLocalExecution();
   if (!preExecValid) {
     closeManagedTabQuietly(openedTabId);
     return { ok: false, error: 'SESSION_CLEARED' };
   }
 
+  // Revalidación en servidor inmediatamente antes del dispatch: una revocación
+  // (unlink/desvinculación), cambio de época o parada 403/429 posterior a
+  // /authorize-submit se detecta aquí, antes de enviar nada al juez.
+  const preSubmitRes = await callBridge({
+    bridgeOrigin: config.bridgeOrigin,
+    path: `/api/v1/judge-bridge/intents/${encodeURIComponent(claimed.id)}/pre-submit-check`,
+    body: {
+      nonce: generateNonce(),
+      version: currentVersion,
+    },
+    bearerToken: pairing.bearerToken,
+  });
+  const execPayload = {
+    type: 'EXECUTE_AUTO_SUBMIT',
+    intentId: claimed.id,
+    problemId: claimedProblemId,
+    language: claimed.language,
+    sha256: claimed.codeSha256,
+    pairEpoch: pairing.pairEpoch,
+    navigationEpoch: expectedNavEpoch,
+    deadlineMs: preSubmitRes.data?.deadlineMs,
+  };
+  const execCheck = validateSwToContentMessage(execPayload);
+  const localExecutionValid = preSubmitRes.ok && execCheck.ok && await checkLocalExecution();
+  if (!preSubmitRes.ok || preSubmitRes.data?.valid !== true
+      || preSubmitRes.data.version !== currentVersion
+      || preSubmitRes.data.state !== 'CLAIMED'
+      || preSubmitRes.data.observedPhase !== 'AUTO_SUBMIT_AUTHORIZED'
+      || !localExecutionValid || Date.now() >= execPayload.deadlineMs) {
+    closeManagedTabQuietly(openedTabId);
+    if (preSubmitRes.sessionInvalidated) {
+      await markJobTerminal('SESSION_CLEARED');
+      await clearSessionState(pairing.bearerToken);
+      return { ok: false, error: 'SESSION_CLEARED' };
+    }
+    await markJobTerminal('AUTO_SUBMIT_UNCERTAIN');
+    await reportAutoProgressWithRetry({
+      config,
+      pairing,
+      intentId: claimed.id,
+      version: currentVersion,
+      phase: 'AUTO_SUBMIT_UNCERTAIN',
+      eventSuffix: 'pre-submit-revalidation-failed',
+      errorCode: 'PRE_SUBMIT_REVALIDATION_FAILED',
+      errorMessage: 'La revalidación previa al envío en Algora no confirmó la autorización vigente. No se realizó ningún envío; comprueba el emparejamiento antes de reintentar.',
+    });
+    return { ok: false, error: 'PRE_SUBMIT_REVALIDATION_FAILED' };
+  }
   let execResponse;
   try {
     execResponse = await chrome.tabs.sendMessage(openedTabId, execPayload, {

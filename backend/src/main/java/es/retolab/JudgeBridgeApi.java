@@ -67,6 +67,9 @@ class JudgeBridgeApi {
                                   @NotNull Language language,
                                   @NotBlank @Size(min = 64, max = 64) String codeSha256) {}
 
+    record PreSubmitCheckRequest(@NotBlank String nonce,
+                                 @NotNull @Min(1) Long version) {}
+
     record ProgressRequest(@NotBlank String nonce,
                            @NotBlank @Size(max = 80) String eventId,
                            @NotNull @Min(1) Long version,
@@ -263,6 +266,25 @@ class JudgeBridgeApi {
         return intentPort.authorizeAutoSubmit(session.workspaceGeneration(), session.judgeEpoch(),
                 session.pairId(), id, request.version(), request.problemId(),
                 request.language(), request.codeSha256());
+    }
+
+    @PostMapping("/judge-bridge/intents/{id}/pre-submit-check")
+    JudgeBridgeIntentPort.PreSubmitCheckOutcome preSubmitCheck(@PathVariable UUID id,
+                                                               @Valid @RequestBody PreSubmitCheckRequest request,
+                                                               HttpServletRequest httpRequest) {
+        var session = requireSession(httpRequest);
+        security.consumeNonce(session, request.nonce());
+        security.requireMatchingWorkspace(session);
+        if (!security.isAutoSubmitEnabled() || !security.isBackgroundTabEnabled()) {
+            throw new Api(403, "autoenvio_desactivado",
+                    "El envío automático iniciado desde Algora (G2-A++) está desactivado o carece de autorización G1 vigente.");
+        }
+        var check = intentPort.preSubmitCheck(session.workspaceGeneration(), session.judgeEpoch(),
+                session.pairId(), id, request.version());
+        if (!check.valid()) return check;
+        long deadlineMs = Math.min(check.deadlineMs(), security.autoSubmitDeadline(session).toEpochMilli());
+        return new JudgeBridgeIntentPort.PreSubmitCheckOutcome(true, check.state(), check.version(),
+                check.observedPhase(), deadlineMs);
     }
 
     @PostMapping("/judge-bridge/intents/{id}/progress")

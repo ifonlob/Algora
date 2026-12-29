@@ -18,6 +18,8 @@ async function loadSw({
     entryId: 'entry-1',
     receipts: { UNCHANGED: 'r-u', CHANGED: 'r-c', UNKNOWN: 'r-k' },
   }),
+  createTabImpl = async () => ({ id: 99 }),
+  removeTabImpl = async () => {},
 } = {}) {
   const source = (await readFile(SW_URL, 'utf8')).replace(
     "'./protocol.js'",
@@ -67,6 +69,12 @@ async function loadSw({
           events.onUpdatedListeners.push(fn);
         },
       },
+      async create(opts) {
+        return createTabImpl(opts);
+      },
+      async remove(tabId) {
+        return removeTabImpl(tabId);
+      },
       async sendMessage(tabId, payload, opts) {
         return sendMessageImpl(tabId, payload, opts);
       },
@@ -83,7 +91,7 @@ async function loadSw({
   };
 
   const body =
-    `${source}\nexport { handlePair, handleUnlink, handleFetchPending, handleStatus, handleDeliverIntent, handleSendPageReady, handleSubmissionCandidate, handleSubmissionVerdict };\n// instance-${serial++}`;
+    `${source}\nexport { handlePair, handleUnlink, handleFetchPending, handleStatus, handleDeliverIntent, handleSendPageReady, handleSubmissionCandidate, handleSubmissionVerdict, handleAlgoraWake };\n// instance-${serial++}`;
   const sw = await import(`data:text/javascript;base64,${Buffer.from(body).toString('base64')}`);
   return { sw, store, events };
 }
@@ -1646,4 +1654,502 @@ test('content_submission.js ignora respuestas tardías de SUBMISSION_VERDICT de 
   verdictDeferreds[1].resolve({ ok: true, stopObserving: false });
   await tick();
   assert.ok(observerCb, 'observerCb debe estar registrado');
+});
+
+test('G2-A++: handleAlgoraWake exige pairing.autoSubmit y revalida sesión antes de EXECUTE_AUTO_SUBMIT (P1-3)', async () => {
+  const { createHash } = await import('node:crypto');
+  const code = 'class Main {}';
+  const sha = createHash('sha256').update(code, 'utf8').digest('hex');
+  const intentId = '55555555-5555-4555-8555-555555555555';
+
+  // 1) Sin pairing.autoSubmit === true, handleAlgoraWake ignora sin llamar a /pending
+  let pendingCallsDisabled = 0;
+  const disabledSw = await loadSw({
+    initialSession: {
+      'session:pairing': {
+        ...makePairing('tok-no-auto', 1, 60_000),
+        verdictObserve: true,
+        backgroundTab: true,
+        autoSubmit: false,
+      },
+    },
+    fetchImpl: async () => {
+      pendingCallsDisabled += 1;
+      return new Response(JSON.stringify(null), { status: 200 });
+    },
+  });
+  const disabledRes = await disabledSw.sw.handleAlgoraWake(CONFIG);
+  assert.equal(disabledRes.ignored, true);
+  assert.equal(disabledRes.reason, 'AUTO_SUBMIT_NOT_ENABLED');
+  assert.equal(pendingCallsDisabled, 0, 'sin autoSubmit no debe consultar /pending');
+
+  // 2) P1-3: si la sesión cambia/se revoca mientras /authorize-submit está en vuelo,
+  // jamás debe enviarse EXECUTE_AUTO_SUBMIT y la pestaña secundaria debe cerrarse.
+  const sentToTab = [];
+  const closedTabs = [];
+  let releaseAuth;
+  const authGate = new Promise((r) => { releaseAuth = r; });
+  let authStarted;
+  const authStartedProm = new Promise((r) => { authStarted = r; });
+
+  const raceSw = await loadSw({
+    initialSession: {
+      'session:pairing': {
+        ...makePairing('tok-race-1', 1, 60_000),
+        verdictObserve: true,
+        backgroundTab: true,
+        autoSubmit: true,
+      },
+    },
+    createTabImpl: async () => {
+      // Pre-poblar FORM_READY en pestaña 77 para avanzar directo a FILL + authorize-submit
+      raceSw.store.set('session:tab:77', {
+        tabId: 77,
+        documentId: 'doc-77',
+        navigationEpoch: 1,
+        problemId: '116',
+        pageState: 'FORM_READY',
+        state: 'FORM_READY',
+      });
+      return { id: 77 };
+    },
+    removeTabImpl: async (tabId) => {
+      closedTabs.push(tabId);
+    },
+    sendMessageImpl: async (_tabId, payload) => {
+      sentToTab.push(payload.type);
+      if (payload.type === 'FILL_INTENT') {
+        return {
+          ok: true,
+          filled: true,
+          entryId: 'entry-77',
+          receipts: { UNCHANGED: 'r1', CHANGED: 'r2', UNKNOWN: 'r3' },
+        };
+      }
+      return { ok: true, submitted: true };
+    },
+    fetchImpl: async (url) => {
+      if (url.endsWith('/pending')) {
+        return new Response(JSON.stringify({
+          id: intentId,
+          problemId: 116,
+          language: 'JAVA',
+          version: 1,
+          codeSha256: sha,
+          autoSubmitAuthorized: true,
+        }), { status: 200 });
+      }
+      if (url.endsWith('/claim')) {
+        return new Response(JSON.stringify({
+          id: intentId,
+          problemId: 116,
+          language: 'JAVA',
+          version: 2,
+          pairEpoch: 1,
+          code,
+          codeBytes: Buffer.byteLength(code, 'utf8'),
+          codeSha256: sha,
+          autoSubmitAuthorized: true,
+        }), { status: 200 });
+      }
+      if (url.endsWith('/progress')) {
+        return new Response(JSON.stringify({ applied: true, version: 3, state: 'CLAIMED' }), { status: 200 });
+      }
+      if (url.endsWith('/authorize-submit')) {
+        authStarted();
+        await authGate;
+        return new Response(JSON.stringify({
+          authorized: true,
+          state: 'CLAIMED',
+          version: 4,
+          observedPhase: 'AUTO_SUBMIT_AUTHORIZED',
+        }), { status: 200 });
+      }
+      return new Response(null, { status: 204 });
+    },
+  });
+
+  const wakePromise = raceSw.sw.handleAlgoraWake(CONFIG);
+  await authStartedProm;
+  // Simular desvinculación/cambio de sesión mientras /authorize-submit está en vuelo
+  raceSw.store.delete('session:pairing');
+  releaseAuth();
+  const raceRes = await wakePromise;
+  assert.equal(raceRes.ok, false);
+  assert.equal(raceRes.error, 'SESSION_CLEARED');
+  assert.equal(sentToTab.includes('EXECUTE_AUTO_SUBMIT'), false, 'jamás debe enviar EXECUTE_AUTO_SUBMIT tras perder sesión');
+  assert.equal(raceSw.events.requests.some(({ url }) => url.endsWith('/pre-submit-check')), false,
+    'no se debe consultar al servidor con la sesión local ya perdida');
+  assert.equal(closedTabs.includes(77), true, 'debe cerrar la pestaña secundaria gestionada');
+});
+
+test('G2-A++: revalidación previa al envío (servidor) bloquea el dispatch aunque el pairing local siga presente', async () => {
+  const { createHash } = await import('node:crypto');
+  const code = 'class Main {}';
+  const sha = createHash('sha256').update(code, 'utf8').digest('hex');
+  const intentId = '66666666-6666-4666-8666-666666666666';
+  const sentToTab = [];
+  const closedTabs = [];
+  let preSubmitCalled = 0;
+
+  const sw = await loadSw({
+    initialSession: {
+      'session:pairing': {
+        ...makePairing('tok-pre-submit', 1, 60_000),
+        verdictObserve: true,
+        backgroundTab: true,
+        autoSubmit: true,
+      },
+    },
+    createTabImpl: async () => {
+      sw.store.set('session:tab:77', {
+        tabId: 77, documentId: 'doc-77', navigationEpoch: 1, problemId: '116',
+        pageState: 'FORM_READY', state: 'FORM_READY',
+      });
+      return { id: 77 };
+    },
+    removeTabImpl: async (tabId) => { closedTabs.push(tabId); },
+    sendMessageImpl: async (_tabId, payload) => {
+      sentToTab.push(payload.type);
+      if (payload.type === 'FILL_INTENT') {
+        return { ok: true, filled: true, entryId: 'entry-77',
+          receipts: { UNCHANGED: 'r1', CHANGED: 'r2', UNKNOWN: 'r3' } };
+      }
+      return { ok: true, submitted: true };
+    },
+    fetchImpl: async (url) => {
+      if (url.endsWith('/pending')) {
+        return new Response(JSON.stringify({ id: intentId, problemId: 116, language: 'JAVA',
+          version: 1, codeSha256: sha, autoSubmitAuthorized: true }), { status: 200 });
+      }
+      if (url.endsWith('/claim')) {
+        return new Response(JSON.stringify({ id: intentId, problemId: 116, language: 'JAVA',
+          version: 2, pairEpoch: 1, code, codeBytes: Buffer.byteLength(code, 'utf8'),
+          codeSha256: sha, autoSubmitAuthorized: true }), { status: 200 });
+      }
+      if (url.endsWith('/authorize-submit')) {
+        return new Response(JSON.stringify({ authorized: true, state: 'CLAIMED', version: 4,
+          observedPhase: 'AUTO_SUBMIT_AUTHORIZED' }), { status: 200 });
+      }
+      if (url.endsWith('/pre-submit-check')) {
+        preSubmitCalled += 1;
+        // Gate de servidor: pairing/época/sesión ya no vigentes aunque el store local tenga pairing.
+        return new Response(JSON.stringify({ valid: false, state: 'CLAIMED', version: 5,
+          observedPhase: 'AUTO_SUBMIT_AUTHORIZED' }), { status: 401 });
+      }
+      if (url.endsWith('/progress')) {
+        return new Response(JSON.stringify({ applied: true, version: 6, state: 'RECONCILE' }), { status: 200 });
+      }
+      return new Response(null, { status: 204 });
+    },
+  });
+
+  const res = await sw.sw.handleAlgoraWake(CONFIG);
+  assert.equal(res.ok, false, 'revalidación de servidor fallida debe rechazar el envío');
+  assert.equal(preSubmitCalled, 1, '/pre-submit-check debe consultarse justo antes del dispatch');
+  assert.equal(sentToTab.includes('EXECUTE_AUTO_SUBMIT'), false, 'jamás debe enviar EXECUTE_AUTO_SUBMIT si el servidor no revalida');
+  assert.equal(closedTabs.includes(77), true, 'debe cerrar la pestaña secundaria gestionada');
+  assert.equal(sw.store.get('session:pairing'), undefined, 'sesión limpiada tras revalidación de servidor fallida');
+});
+
+for (const outcome of ['accepted', 'unlinked', 'expired', 'lost-body']) {
+test(`G2-A++: resultado de revalidación del servidor: ${outcome}`, async () => {
+  const { createHash } = await import('node:crypto');
+  const code = 'class Main {}';
+  const sha = createHash('sha256').update(code, 'utf8').digest('hex');
+  const intentId = '77777777-7777-4777-8777-777777777777';
+  const sentToTab = [];
+
+  const sw = await loadSw({
+    initialSession: {
+      'session:pairing': {
+        ...makePairing('tok-pre-ok', 1, 60_000),
+        verdictObserve: true,
+        backgroundTab: true,
+        autoSubmit: true,
+      },
+    },
+    createTabImpl: async () => {
+      sw.store.set('session:tab:77', {
+        tabId: 77, documentId: 'doc-77', navigationEpoch: 1, problemId: '116',
+        pageState: 'FORM_READY', state: 'FORM_READY',
+      });
+      return { id: 77 };
+    },
+    sendMessageImpl: async (_tabId, payload) => {
+      sentToTab.push(payload.type);
+      if (payload.type === 'FILL_INTENT') {
+        return { ok: true, filled: true, entryId: 'entry-77',
+          receipts: { UNCHANGED: 'r1', CHANGED: 'r2', UNKNOWN: 'r3' } };
+      }
+      return { ok: true, submitted: true };
+    },
+    fetchImpl: async (url) => {
+      if (url.endsWith('/pending')) {
+        return new Response(JSON.stringify({ id: intentId, problemId: 116, language: 'JAVA',
+          version: 1, codeSha256: sha, autoSubmitAuthorized: true }), { status: 200 });
+      }
+      if (url.endsWith('/claim')) {
+        return new Response(JSON.stringify({ id: intentId, problemId: 116, language: 'JAVA',
+          version: 2, pairEpoch: 1, code, codeBytes: Buffer.byteLength(code, 'utf8'),
+          codeSha256: sha, autoSubmitAuthorized: true }), { status: 200 });
+      }
+      if (url.endsWith('/authorize-submit')) {
+        return new Response(JSON.stringify({ authorized: true, state: 'CLAIMED', version: 4,
+          observedPhase: 'AUTO_SUBMIT_AUTHORIZED' }), { status: 200 });
+      }
+      if (url.endsWith('/pre-submit-check')) {
+        if (outcome === 'unlinked') sw.store.delete('session:pairing');
+        if (outcome === 'lost-body') {
+          return new Response(new ReadableStream({
+            start(controller) { controller.error(new Error('respuesta interrumpida')); },
+          }));
+        }
+        return new Response(JSON.stringify({ valid: true, state: 'CLAIMED', version: 4,
+          deadlineMs: outcome === 'expired' ? Date.now() - 1 : Date.now() + 5000,
+          observedPhase: 'AUTO_SUBMIT_AUTHORIZED' }), { status: 200 });
+      }
+      if (url.endsWith('/progress')) {
+        return new Response(JSON.stringify({ applied: true, version: 6, state: 'CLAIMED' }), { status: 200 });
+      }
+      return new Response(null, { status: 204 });
+    },
+  });
+
+  const res = await sw.sw.handleAlgoraWake(CONFIG);
+  const accepted = outcome === 'accepted';
+  assert.equal(res.ok, accepted);
+  assert.equal(sentToTab.filter((t) => t === 'EXECUTE_AUTO_SUBMIT').length, accepted ? 1 : 0);
+  if (outcome === 'lost-body' || outcome === 'expired') {
+    assert.equal(sw.store.get('session:auto-job').phase, 'AUTO_SUBMIT_UNCERTAIN');
+    assert.ok(sw.events.requests.some(({ url, body }) =>
+      url.endsWith('/progress') && JSON.parse(body).phase === 'AUTO_SUBMIT_UNCERTAIN'));
+  }
+});
+}
+
+test('G2-A++ (M72): content_send.js invoca event.preventDefault() ante desincronización y bloquea segundo disparo', async () => {
+  const vm = await import('node:vm');
+  const { createHash } = await import('node:crypto');
+  const contentUrl = new URL('../src/content_send.js', import.meta.url);
+  const src = await readFile(contentUrl, 'utf8');
+
+  class FakeEvent {
+    constructor(type, opts = {}) {
+      this.type = type;
+      this.bubbles = Boolean(opts.bubbles);
+      this.cancelable = Boolean(opts.cancelable);
+      this.defaultPrevented = false;
+      this.isTrusted = false;
+      this.eventPhase = 0;
+    }
+    preventDefault() {
+      this.defaultPrevented = true;
+    }
+  }
+  class FakeElement {
+    constructor(tag) {
+      this.tagName = tag;
+      this.attrs = new Map();
+      this.disabled = false;
+      this.readOnly = false;
+      this.listeners = [];
+      this.children = [];
+      this.classList = { contains: () => false };
+    }
+    hasAttribute(k) { return this.attrs.has(k); }
+    getAttribute(k) { return this.attrs.has(k) ? this.attrs.get(k) : null; }
+    addEventListener(type, fn, opts) {
+      const capture = typeof opts === 'boolean' ? opts : Boolean(opts?.capture);
+      const once = typeof opts === 'object' && Boolean(opts?.once);
+      this.listeners.push({ type, fn, capture, once });
+    }
+    removeEventListener(type, fn, opts) {
+      const capture = typeof opts === 'boolean' ? opts : Boolean(opts?.capture);
+      this.listeners = this.listeners.filter((l) => !(l.type === type && l.fn === fn && l.capture === capture));
+    }
+    dispatchEvent(ev) {
+      ev.target = this;
+      const snapshot = this.listeners.filter((l) => l.type === ev.type);
+      for (const l of snapshot) {
+        if (l.once) this.removeEventListener(l.type, l.fn, l.capture);
+        l.fn(ev);
+      }
+      return !ev.defaultPrevented;
+    }
+  }
+  class FakeTextArea extends FakeElement {
+    constructor() { super('TEXTAREA'); this._v = ''; }
+    get value() { return this._v; }
+    set value(v) { this._v = String(v); }
+  }
+  class FakeSelect extends FakeElement {
+    constructor() { super('SELECT'); this._v = 'JAVA'; this.options = []; this.selectedIndex = 0; }
+    get value() { return this._v; }
+    set value(v) {
+      this._v = String(v);
+      const idx = this.options.findIndex((o) => o.value === this._v);
+      if (idx >= 0) this.selectedIndex = idx;
+    }
+  }
+
+  const form = new FakeElement('FORM');
+  const textarea = new FakeTextArea();
+  textarea.name = 'immediateCode';
+  textarea.id = 'immediateCode';
+  textarea.form = form;
+  const select = new FakeSelect();
+  select.name = 'language';
+  select.id = 'language';
+  select.form = form;
+  select.options = [{ value: 'JAVA', textContent: 'Java' }];
+  const submitBtn = new FakeElement('BUTTON');
+  submitBtn.form = form;
+
+  let lastSubmitEvent = null;
+  // Listener previo que simula desincronización de CodeMirror 3 antes de integrityGate
+  form.addEventListener('submit', () => {
+    textarea.value = '// TAMPERED_BEFORE_SEND';
+  }, { capture: false });
+
+  form.querySelectorAll = (sel) => {
+    if (sel === 'select') return [select];
+    if (sel === 'textarea') return [textarea];
+    if (sel.includes('button[type="submit"]')) return [submitBtn];
+    return [];
+  };
+  form.requestSubmit = () => {
+    const ev = new FakeEvent('submit', { bubbles: true, cancelable: true });
+    lastSubmitEvent = ev;
+    form.dispatchEvent(ev);
+  };
+
+  let onMessageHandler = null;
+  let nowMs = Date.now();
+  let expireDuringDigest = false;
+  const sandbox = {
+    URL,
+    Set,
+    Array,
+    Object,
+    String,
+    Boolean,
+    Number,
+    JSON,
+    Uint8Array,
+    TextEncoder,
+    Promise,
+    console,
+    setTimeout,
+    clearTimeout,
+    Event: FakeEvent,
+    KeyboardEvent: FakeEvent,
+    Element: FakeElement,
+    HTMLTextAreaElement: FakeTextArea,
+    HTMLSelectElement: FakeSelect,
+    Date: { now: () => nowMs },
+    crypto: {
+      randomUUID: () => globalThis.crypto.randomUUID(),
+      subtle: {
+        async digest(...args) {
+          const digest = await globalThis.crypto.subtle.digest(...args);
+          if (expireDuringDigest) nowMs += 5000;
+          return digest;
+        },
+      },
+    },
+    navigator: { platform: 'Linux', userActivation: { isActive: false } },
+    navigation: { currentEntry: { id: 'nav-entry-1' } },
+    chrome: {
+      runtime: {
+        id: 'ext-id-1',
+        getManifest: () => ({ content_scripts: [{ matches: ['https://aceptaelreto.com/problem/send.php*'] }] }),
+        sendMessage: () => Promise.resolve({ ok: true }),
+        onMessage: { addListener: (fn) => { onMessageHandler = fn; } },
+      },
+    },
+    window: {
+      location: { href: 'https://aceptaelreto.com/problem/send.php?id=116' },
+      getComputedStyle: () => ({ display: 'block', visibility: 'visible' }),
+      addEventListener() {},
+      navigation: { currentEntry: { id: 'nav-entry-1' } },
+    },
+    document: {
+      documentElement: new FakeElement('HTML'),
+      body: new FakeElement('BODY'),
+      contains: (el) => el === form || el === textarea || el === select || el === submitBtn,
+      querySelectorAll(sel) {
+        if (sel === 'form') return [form];
+        return [];
+      },
+    },
+  };
+
+  vm.runInNewContext(src, sandbox, { filename: 'content_send.js' });
+  assert.equal(typeof onMessageHandler, 'function');
+
+  const callMsg = (msg) =>
+    new Promise((resolve) => {
+      onMessageHandler(msg, { id: 'ext-id-1' }, resolve);
+    });
+
+  const code = 'class Main { public static void main(String[] a) {} }';
+  const sha = createHash('sha256').update(code, 'utf8').digest('hex');
+
+  const fillRes = await callMsg({
+    type: 'FILL_INTENT',
+    intentId: 'intent-m72',
+    problemId: '116',
+    language: 'JAVA',
+    sourceCode: code,
+    sha256: sha,
+    pairEpoch: 1,
+    navigationEpoch: 1,
+  });
+  assert.equal(fillRes.ok, true);
+
+  expireDuringDigest = true;
+  const expiredRes = await callMsg({
+    type: 'EXECUTE_AUTO_SUBMIT',
+    intentId: 'intent-m72',
+    problemId: '116',
+    language: 'JAVA',
+    sha256: sha,
+    pairEpoch: 1,
+    navigationEpoch: 1,
+    deadlineMs: nowMs + 5000,
+  });
+  assert.equal(expiredRes.reason, 'AUTO_SUBMIT_AUTHORIZATION_EXPIRED');
+  assert.equal(lastSubmitEvent, null, 'el plazo debe seguir vigente después de calcular el SHA-256');
+  expireDuringDigest = false;
+
+  const execRes = await callMsg({
+    type: 'EXECUTE_AUTO_SUBMIT',
+    intentId: 'intent-m72',
+    problemId: '116',
+    language: 'JAVA',
+    sha256: sha,
+    pairEpoch: 1,
+    navigationEpoch: 1,
+    deadlineMs: nowMs + 5000,
+  });
+  assert.equal(execRes.ok, false);
+  assert.equal(execRes.reason, 'CODE_DESYNC_ON_SUBMIT');
+  assert.equal(execRes.preSubmitAborted, true);
+  assert.ok(lastSubmitEvent, 'requestSubmit debe haber emitido evento submit');
+  assert.equal(lastSubmitEvent.defaultPrevented, true, 'integrityGate debe invocar event.preventDefault() ante desincronización');
+
+  // Segundo disparo sobre el mismo snapshot queda bloqueado en memoria
+  const secondRes = await callMsg({
+    type: 'EXECUTE_AUTO_SUBMIT',
+    intentId: 'intent-m72',
+    problemId: '116',
+    language: 'JAVA',
+    sha256: sha,
+    pairEpoch: 1,
+    navigationEpoch: 1,
+    deadlineMs: nowMs + 5000,
+  });
+  assert.equal(secondRes.ok, false);
+  assert.equal(secondRes.reason, 'AUTO_SUBMIT_ALREADY_CONSUMED');
 });

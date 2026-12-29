@@ -500,6 +500,7 @@ export function validateSwToContentMessage(msg) {
         'sha256',
         'pairEpoch',
         'navigationEpoch',
+        'deadlineMs',
       ])
     ) {
       return { ok: false, reason: 'INVALID_KEYS' };
@@ -521,6 +522,9 @@ export function validateSwToContentMessage(msg) {
     }
     if (!isNonNegativeInt(msg.navigationEpoch)) {
       return { ok: false, reason: 'INVALID_NAVIGATION_EPOCH' };
+    }
+    if (!Number.isSafeInteger(msg.deadlineMs) || msg.deadlineMs <= 0) {
+      return { ok: false, reason: 'INVALID_SUBMIT_DEADLINE' };
     }
     if (containsForbiddenEvidence(msg)) {
       return { ok: false, reason: 'FORBIDDEN_EVIDENCE_TERM' };

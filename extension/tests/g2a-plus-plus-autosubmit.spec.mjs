@@ -178,7 +178,9 @@ function startJudgeFixture() {
     if (req.method === 'POST' && url.pathname === '/problem/submit') {
       const raw = await readBody(req);
       const params = new URLSearchParams(raw);
+      const remoteId = (nextRemoteId++).toString();
       posts.push({
+        remoteId,
         id: params.get('id'),
         language: params.get('language'),
         sentCode: params.get('sentCode'),
@@ -193,7 +195,6 @@ function startJudgeFixture() {
         res.end();
         return;
       }
-      const remoteId = (nextRemoteId++).toString();
       res.writeHead(303, { Location: `/problem/submission.php?id=${remoteId}` });
       res.end();
       return;
@@ -527,6 +528,13 @@ async function run() {
 
     // 1) HAPPY PATH: 1 clic + doble wake deduplicado + CodeMirror 3.18.1 + IQ->AC + cierre automático de pestaña
     const javaCode = 'import java.util.*;\npublic class Main {\n    public static void main(String[] args) {\n        System.out.println("Hola mundo.");\n    }\n}';
+    const reconcile = async (intent, fields, state) => {
+      const result = await apiJson(apiBase, `/judge-submissions/${intent.id}/reconcile`, {
+        method: 'POST', headers: wsHdr, body: { version: intent.version, ...fields },
+      });
+      assert.equal(result.status, 200);
+      assert.equal(result.data.state, state);
+    };
     const prep1 = await apiJson(apiBase, '/problems/116/judge-submissions', {
       method: 'POST',
       headers: wsHdr,
@@ -642,6 +650,7 @@ async function run() {
       const st = (await apiJson(apiBase, `/judge-submissions/${prep.data.id}`)).data;
       assert.equal(st.remoteErrorCode, 'CODE_DESYNC_ON_SUBMIT');
       assert.equal(judge.getPosts().length, postsBefore, 'Compuerta preventDefault debe bloquear el POST');
+      await reconcile(st, { noSubmission: true }, 'CANCELED');
       console.log('[OK] 3. Desincronización CodeMirror -> preventDefault(), 0 POST, AUTO_SUBMIT_UNCERTAIN');
     }
 
@@ -671,6 +680,7 @@ async function run() {
       const st = (await apiJson(apiBase, `/judge-submissions/${prep.data.id}`)).data;
       assert.equal(st.remoteErrorCode, 'SUBMIT_NOT_DISPATCHED');
       assert.equal(judge.getPosts().length, postsBefore, '0 POST cuando el sitio cancela submit');
+      await reconcile(st, { noSubmission: true }, 'CANCELED');
       console.log('[OK] 3b. P2-2: preventDefault del sitio -> SUBMIT_NOT_DISPATCHED, 0 POST, pestaña cerrada');
     }
 
@@ -699,6 +709,7 @@ async function run() {
 
       const st = (await apiJson(apiBase, `/judge-submissions/${prep.data.id}`)).data;
       assert.equal(st.remoteErrorCode, 'SEND_PAGE_RELOADED_AFTER_AUTH');
+      await reconcile(st, { remoteId: judge.getPosts().at(-1).remoteId }, 'CANDIDATE');
       judge.setSubmitMode('normal_ac');
       console.log('[OK] 3c. P2-3: recarga de send.php post-auth -> AUTO_SUBMIT_UNCERTAIN + pestaña cerrada');
     }
@@ -743,6 +754,15 @@ async function run() {
       await algoraPage.click('#wake-btn');
       await new Promise((r) => setTimeout(r, 400));
       assert.equal(judge.getPosts().length, postsBefore + 1, 'Cero reintentos tras AUTO_SUBMIT_UNCERTAIN');
+      const competing = await apiJson(apiBase, '/problems/116/judge-submissions', {
+        method: 'POST', headers: wsHdr,
+        body: { clientOperationId: crypto.randomUUID(), code: javaCode, language: 'JAVA',
+          channel: 'BRIDGE', autoSubmit: true },
+      });
+      assert.equal(competing.status, 409);
+      assert.equal(competing.data.code, 'envio_auto_en_curso');
+      const uncertain = (await apiJson(apiBase, `/judge-submissions/${prep.data.id}`)).data;
+      await reconcile(uncertain, { remoteId: judge.getPosts().at(-1).remoteId }, 'CANDIDATE');
       judge.setSubmitMode('normal_ac');
       console.log('[OK] 4. Cierre de pestaña tras autorización -> AUTO_SUBMIT_UNCERTAIN, 0 reintentos');
     }

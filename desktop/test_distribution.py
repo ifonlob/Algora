@@ -35,6 +35,7 @@ class Distribution(unittest.TestCase):
                     provenance(bundle, 42, "a"*40, files)
             doc = root/"desktop.json"
             doc.write_text(json.dumps(dict(repository="ifonlob/Algora", version="1.2.3", certified=True,
+                run=42, commit="a"*40, artifact_sha256=digest, report_sha256="b"*64,
                 desktop_protocol=1, platform="linux-x86_64", kit_sha256=files["desktop-kit.tgz"],
                 sha256=files["algora-1.2.3.tar.gz"])))
             key, pub = root/"key", root/"pub"
@@ -46,5 +47,13 @@ class Distribution(unittest.TestCase):
             with self.assertRaises(ValueError):
                 verify(root, pub, "1.2.4")
             (root/"desktop-kit.tgz").write_bytes(b"otro")
+            with self.assertRaises(ValueError):
+                verify(root, pub, "1.2.3")
+            (root/"desktop-kit.tgz").write_bytes(b"desktop-kit.tgz")
+            data = json.loads(doc.read_bytes())
+            del data["artifact_sha256"]
+            doc.write_text(json.dumps(data))
+            sp.run(["openssl", "pkeyutl", "-sign", "-rawin", "-inkey", key,
+                    "-in", doc, "-out", root/"desktop.sig"], check=True)
             with self.assertRaises(ValueError):
                 verify(root, pub, "1.2.3")

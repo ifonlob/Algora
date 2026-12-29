@@ -13,6 +13,7 @@ import uuid
 
 import algora
 from uat import DIGEST
+from acceptance_upgrade import RELEASE, VERSION
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/"scripts/ci"))
 from upgrade import compare
@@ -77,7 +78,7 @@ def snapshot(d):
     return d.api("backup"), (d.api("workspace"), states, elo, fsrs)
 
 
-def verify(d, package, jdk):
+def verify(d, package, jdk, candidate=None):
     d.env.update(RETOLAB_API_PORT="29651", RETOLAB_WEB_PORT="29651",
                  RETOLAB_DB_PORT="59651", RETOLAB_RUNNER_PORT="29652", RETOLAB_SANDBOX_JDK=str(jdk))
     d.install([package, DIGEST])
@@ -90,14 +91,30 @@ def verify(d, package, jdk):
             before, models = snapshot(d)
             print("MATCH local; 3 borradores, BKT, Elo y FSRS con evidencia", flush=True)
         original = d.selected()
-        d.activate(original, original)
-        d.select_release(d.selected())
-        assert d.db != original["db"]
-        with d.database(), d.server():
-            after, restored = snapshot(d)
-            compare(before, after)
-            for name, a, b in zip(("workspace", "BKT", "Elo", "FSRS"), models, restored):
-                assert a == b, name
+        target = original
+        if candidate:
+            d.unpack(candidate, VERSION, RELEASE)
+            target = dict(version=VERSION, digest=RELEASE, db=original["db"])
+        d.activate(original, target)
+        seen = {original["db"]}
+        for expected in ([target, original] if candidate else [target]):
+            if len(seen) == 2:
+                d.action("rollback")
+            active = d.selected()
+            d.select_release(active)
+            assert active["digest"] == expected["digest"] and d.db not in seen
+            seen.add(d.db)
+            with d.database(), d.server():
+                after, restored = snapshot(d)
+                compare(before, after)
+                for name, a, b in zip(("workspace", "BKT", "Elo", "FSRS"), models, restored):
+                    assert a == b, name
+                if candidate and active["digest"] == RELEASE:
+                    d.sql(d.db, """insert into revision(problem_id,code,name,kind)
+                          values(116,'// UAT posterior','posterior','MANUAL')""")
+                    before, models = snapshot(d)
+                    assert any(r["code"] == "// UAT posterior" for r in before["tables"]["revision"])
+            print("Reconciliación correcta:", active["version"], flush=True)
         for path in d.state.glob("backup-*"):
             print(path.suffix, hashlib.sha256(path.read_bytes()).hexdigest())
         print("Restauración en copia y comparación de modelos correctas")
@@ -109,10 +126,10 @@ if __name__ == "__main__":
     if not __debug__:
         sys.exit("Se requieren aserciones")
     os.umask(0o077)
-    package, jdk = (Path(arg).resolve() for arg in sys.argv[1:])
+    package, jdk, *candidate = (Path(arg).resolve() for arg in sys.argv[1:])
     with tempfile.TemporaryDirectory() as home, patch.dict(os.environ, {
             "HOME": home, "PATH": "/usr/bin:/bin", "XDG_RUNTIME_DIR": os.environ["XDG_RUNTIME_DIR"],
             "DBUS_SESSION_BUS_ADDRESS": os.environ["DBUS_SESSION_BUS_ADDRESS"]}, clear=True):
         with tempfile.TemporaryDirectory(dir=os.environ["XDG_RUNTIME_DIR"]) as runtime:
             algora.Desktop.runtime_name = Path(runtime).name
-            verify(algora.Desktop(), package, jdk)
+            verify(algora.Desktop(), package, jdk, *candidate)

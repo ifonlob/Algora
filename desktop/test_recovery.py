@@ -272,6 +272,27 @@ class Recovery(unittest.TestCase):
             self.install()
         self.assertFalse(self.d.current.exists())
 
+    def test_uat_reconcile_after_commit(self):
+        import acceptance_upgrade as upgrade
+        import shutil
+        self.install()
+        d = self.d
+        kit = shutil.copytree(d.bin, self.home/"kit")
+        d.unpack(self.next_file, self.new["version"], self.new["digest"])
+        d.commit_release(dict(self.new, db="stage_1234567890abcdef"))
+        confirmed = d.committed.read_bytes()
+        d.current.unlink()
+        (d.bin/"algora.py").unlink()
+        (d.base/self.new["digest"]/"backend/algora.jar").unlink()
+        entry = self.home/"uat.desktop"
+        with patch.object(upgrade, "VERSION", self.new["version"]), \
+                patch.object(upgrade, "RELEASE", self.new["digest"]), \
+                patch.object(upgrade.uat, "entries", return_value=[(entry, "UAT")]):
+            upgrade.recover(d, kit, self.next_file)
+        self.assertEqual(confirmed, d.committed.read_bytes())
+        self.assertEqual(entry.read_text(), "UAT")
+        d.validate(d.root)
+
     def test_channel_after_manual_rollback(self):
         self.install()
         self.d.commit_release(dict(self.old, highest="1.4.0"))

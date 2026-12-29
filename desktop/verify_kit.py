@@ -20,6 +20,10 @@ def verify(folder, key, expected):
     if (doc.read_bytes() != raw or data["repository"] != "ifonlob/Algora"
             or data["version"] != expected or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", expected)
             or data["desktop_protocol"] != 1 or data["platform"] != "linux-x86_64"
+            or type(data.get("run")) is not int or data["run"] <= 0
+            or not re.fullmatch("[a-f0-9]{40}", data.get("commit", ""))
+            or not re.fullmatch("[a-f0-9]{64}", data.get("artifact_sha256", ""))
+            or not re.fullmatch("[a-f0-9]{64}", data.get("report_sha256", ""))
             or data["certified"] is not True):
         raise ValueError("Identidad, versión o certificación incorrectas")
     for name, field in (("desktop-kit.tgz", "kit_sha256"), (f"algora-{expected}.tar.gz", "sha256")):

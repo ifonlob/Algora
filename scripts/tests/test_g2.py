@@ -1016,9 +1016,11 @@ class G2APlusPlusLauncherTest(unittest.TestCase):
             ]), "g2app_bad.json")
             m_over90 = write_manifest(base, self._manifest_g2app(validUntil="2027-04-15T23:00:00Z"), "g2app_90.json")
 
-            # Manifiesto de 5 alcances falla con require_auto_submit o require_background_tab
+            # Manifiesto de 5 alcances falla con require_background_tab o require_auto_submit (incluso de forma aislada)
             with self.assertRaises(g2.G2ConfigError):
                 g2.validate_g1_authorization(m_g2ap, now=NOW_OK, require_background_tab=True)
+            with self.assertRaises(g2.G2ConfigError):
+                g2.validate_g1_authorization(m_g2ap, now=NOW_OK, require_auto_submit=True)
             with self.assertRaises(g2.G2ConfigError):
                 g2.validate_g1_authorization(m_g2ap, now=NOW_OK, require_verdict_observe=True,
                                              require_background_tab=True, require_auto_submit=True)

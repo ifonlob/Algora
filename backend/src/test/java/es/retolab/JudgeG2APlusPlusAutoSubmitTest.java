@@ -163,7 +163,7 @@ class JudgeG2APlusPlusAutoSubmitTest {
                 g1File, true, autoSubmitFlag, bgTabFlag);
         var judge = new JudgeSubmissions(db, practice, learning, List.of(security), false, null, security, null);
         var api = new JudgeBridgeApi(security, judge, practice, json);
-        var mvc = MockMvcBuilders.standaloneSetup(api)
+        var mvc = MockMvcBuilders.standaloneSetup(api, new JudgeApi(judge))
                 .setControllerAdvice(new ApiErrors())
                 .addFilters(new JudgeBridgeFilter(security, json))
                 .build();
@@ -305,10 +305,17 @@ class JudgeG2APlusPlusAutoSubmitTest {
 
         // P2-5: tras avanzar a PAGE_VERDICT_OBSERVED, replay con autoSubmit=true sigue siendo idempotente
         // y replay con autoSubmit=false sigue rechazándose con 409.
-        var lateReplay = h.judge().prepare(116, workspaceGen, new JudgeSubmissions.PrepareRequest(
-                opId, null, CODE_JAVA, Language.JAVA, null, "BRIDGE", true));
-        assertThat(lateReplay.created()).isFalse();
-        assertThat(lateReplay.intent().id()).isEqualTo(prep.intent().id());
+        var replayRequest = new JudgeSubmissions.PrepareRequest(
+                opId, null, CODE_JAVA, Language.JAVA, null, "BRIDGE", true);
+        MvcResult lateReplay = h.mvc().perform(post("/api/v1/problems/116/judge-submissions")
+                        .header(Api.WORKSPACE, workspaceGen)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json.writeValueAsString(replayRequest)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.id").value(prep.intent().id().toString()))
+                .andReturn();
+        assertThat(json.readTree(lateReplay.getResponse().getContentAsString()).path("observedPhase").asText())
+                .isEqualTo("PAGE_VERDICT_OBSERVED");
         assertThatThrownBy(() -> h.judge().prepare(116, workspaceGen, new JudgeSubmissions.PrepareRequest(
                 opId, null, CODE_JAVA, Language.JAVA, null, "BRIDGE", false)))
                 .isInstanceOf(Api.class)

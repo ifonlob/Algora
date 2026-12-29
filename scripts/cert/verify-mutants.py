@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""Ejecuta la suite permanente de mutantes (M1-M74) sobre una copia limpia de git archive HEAD.
+"""Ejecuta la suite permanente de mutantes (registro dinámico) sobre una copia limpia de git archive HEAD.
 
-No modifica el árbol de trabajo ni el repositorio. Comprueba primero que la línea base
-pasa sin fallos y después que cada mutante es detectado por su prueba objetivo.
+No modifica el árbol de trabajo ni el repositorio. Valida la integridad del registro
+(IDs únicos, secuencia contigua, patrones únicos, correspondencia mutante-prueba y
+mutantes equivalentes documentados), comprueba que la línea base pasa sin fallos y
+después que cada mutante activo es detectado por un fallo de aserción de su prueba objetivo.
 """
 
 from __future__ import annotations
@@ -16,6 +18,13 @@ import sys
 import tempfile
 import xml.etree.ElementTree as ET
 from pathlib import Path
+
+MUTANT_NAME_RE = re.compile(r"^M([1-9][0-9]*)-[a-z0-9-]+$")
+MIN_EQUIVALENT_JUSTIFICATION_LEN = 20
+
+# Registro explícito de mutantes equivalentes documentados:
+# (nombre, rel_path, patron, justificacion)
+EQUIVALENT_MUTANTS: tuple[tuple[str, str, str, str], ...] = ()
 
 BACKEND_MUTANTS = [
     (
@@ -608,6 +617,28 @@ CODEMIRROR_MUTANTS = [
     }""",
         ["node", "extension/tests/codemirror3-contract.spec.mjs", "--chromium-only"],
     ),
+    (
+        "M75-cm3-crlf-canonicalization",
+        "extension/src/content_send.js",
+        "  function canonicalizeFormCode(code) {\n    return code.replace(/\\r\\n?/g, '\\n');\n  }",
+        "  function canonicalizeFormCode(code) {\n    return code;\n  }",
+        ["node", "extension/tests/codemirror3-contract.spec.mjs", "--chromium-only"],
+    ),
+    (
+        "M76-cm3-original-sha-check",
+        "extension/src/content_send.js",
+        """        const computed = await sha256Hex(msg.sourceCode);
+        if (computed !== msg.sha256) {
+          return { ok: false, reason: 'DIGEST_MISMATCH' };
+        }
+        const canonicalCode = canonicalizeFormCode(msg.sourceCode);""",
+        """        const canonicalCode = canonicalizeFormCode(msg.sourceCode);
+        const computed = await sha256Hex(canonicalCode);
+        if (computed !== msg.sha256) {
+          return { ok: false, reason: 'DIGEST_MISMATCH' };
+        }""",
+        ["node", "extension/tests/codemirror3-contract.spec.mjs", "--chromium-only"],
+    ),
 ]
 
 G2_MUTANTS = [
@@ -721,6 +752,130 @@ G2_MUTANTS = [
 ]
 
 
+def _resolve_command_test_file(root: Path, cmd: list[str] | tuple[str, ...]) -> Path | None:
+    for token in cmd:
+        if token.startswith("-"):
+            continue
+        if token.endswith((".mjs", ".js", ".ts", ".py", ".sh")):
+            return root / token
+    return None
+
+
+def validate_registry(
+    root: Path,
+    backend_mutants: list[tuple[str, str, str, str, str]],
+    other_mutants: list[tuple[str, str, str, str, list[str]]],
+    equivalent_mutants: tuple[tuple[str, str, str, str], ...] | list[tuple[str, str, str, str]] = (),
+) -> dict[str, int]:
+    """Valida dinámicamente el registro de mutantes sin constantes fijas de total."""
+    active_entries = list(backend_mutants) + list(other_mutants)
+    if not active_entries:
+        raise RuntimeError("El registro de mutantes activos no puede estar vacío.")
+
+    seen_ids: dict[int, str] = {}
+    seen_names: set[str] = set()
+    seen_patterns: set[tuple[str, str]] = set()
+    file_cache: dict[str, str] = {}
+
+    def read_source(rel_path: str) -> str:
+        if rel_path not in file_cache:
+            source_path = root / rel_path
+            if not source_path.is_file():
+                raise RuntimeError(f"Archivo objetivo inexistente: {rel_path}")
+            file_cache[rel_path] = source_path.read_text(encoding="utf-8")
+        return file_cache[rel_path]
+
+    def register_identity(name: str) -> int:
+        match = MUTANT_NAME_RE.match(name)
+        if not match:
+            raise RuntimeError(f"Identificador de mutante inválido: {name}")
+        if name in seen_names:
+            raise RuntimeError(f"Nombre de mutante duplicado: {name}")
+        numeric_id = int(match.group(1))
+        if numeric_id in seen_ids:
+            raise RuntimeError(f"ID numérico duplicado M{numeric_id}: {seen_ids[numeric_id]} y {name}")
+        seen_names.add(name)
+        seen_ids[numeric_id] = name
+        return numeric_id
+
+    test_root = root / "backend" / "src" / "test"
+    for name, rel_path, old, new, target in backend_mutants:
+        register_identity(name)
+        if not old or old == new:
+            raise RuntimeError(f"Mutante {name}: patrón vacío o sin cambio (old == new).")
+        pattern_key = (rel_path, old)
+        if pattern_key in seen_patterns:
+            raise RuntimeError(f"Mutante {name}: patrón duplicado en {rel_path}.")
+        seen_patterns.add(pattern_key)
+        count = read_source(rel_path).count(old)
+        if count != 1:
+            raise RuntimeError(f"Mutante {name}: coincidencia esperada=1, encontrada={count} en {rel_path}")
+        cls_name, _, method = target.partition("#")
+        matches = list(test_root.rglob(f"{cls_name}.java")) if test_root.is_dir() else []
+        if len(matches) != 1:
+            raise RuntimeError(f"Mutante {name}: clase de prueba no localizada inequívocamente: {cls_name}")
+        if method:
+            test_text = matches[0].read_text(encoding="utf-8")
+            if not re.search(rf"\b{re.escape(method)}\s*\(", test_text):
+                raise RuntimeError(f"Mutante {name}: método de prueba no encontrado: {target}")
+
+    for name, rel_path, old, new, cmd in other_mutants:
+        register_identity(name)
+        if not old or old == new:
+            raise RuntimeError(f"Mutante {name}: patrón vacío o sin cambio (old == new).")
+        pattern_key = (rel_path, old)
+        if pattern_key in seen_patterns:
+            raise RuntimeError(f"Mutante {name}: patrón duplicado en {rel_path}.")
+        seen_patterns.add(pattern_key)
+        count = read_source(rel_path).count(old)
+        if count != 1:
+            raise RuntimeError(f"Mutante {name}: coincidencia esperada=1, encontrada={count} en {rel_path}")
+        if not cmd:
+            raise RuntimeError(f"Mutante {name}: comando de prueba vacío.")
+        test_file = _resolve_command_test_file(root, cmd)
+        if test_file is None or not test_file.is_file():
+            raise RuntimeError(f"Mutante {name}: archivo de prueba inexistente para comando: {' '.join(cmd)}")
+
+    for name, rel_path, pattern, justification in equivalent_mutants:
+        register_identity(name)
+        if not pattern:
+            raise RuntimeError(f"Mutante equivalente {name}: patrón vacío.")
+        if not isinstance(justification, str) or len(justification.strip()) < MIN_EQUIVALENT_JUSTIFICATION_LEN:
+            raise RuntimeError(f"Mutante equivalente {name}: justificación insuficiente.")
+        count = read_source(rel_path).count(pattern)
+        if count != 1:
+            raise RuntimeError(f"Mutante equivalente {name}: coincidencia esperada=1, encontrada={count} en {rel_path}")
+
+    total_expected = len(active_entries) + len(equivalent_mutants)
+    expected_ids = set(range(1, total_expected + 1))
+    actual_ids = set(seen_ids.keys())
+    if actual_ids != expected_ids:
+        missing = sorted(expected_ids - actual_ids)
+        extra = sorted(actual_ids - expected_ids)
+        raise RuntimeError(f"Secuencia de mutantes no contigua (faltan={missing}, sobran={extra}).")
+
+    return {
+        "active": len(active_entries),
+        "equivalent": len(equivalent_mutants),
+        "total": total_expected,
+        "unique_patterns": len(seen_patterns),
+    }
+
+
+def classify_non_maven_result(cmd: list[str] | tuple[str, ...], returncode: int, output: str) -> str:
+    """Distingue supervivencia, fallo de aserción verificable y fallo de infraestructura."""
+    if returncode == 0:
+        return "SURVIVED"
+    assertion = (
+        re.search(r"^AssertionError:", output, re.MULTILINE)
+        if cmd and cmd[0] == "python3"
+        else re.search(r"\b(?:ERR_ASSERTION|AssertionError)\b", output)
+    )
+    if returncode == 1 and assertion:
+        return "DETECTED"
+    return "INFRA_ERROR"
+
+
 def extract_archive(ref: str, dest: Path) -> None:
     archive = subprocess.check_output(["git", "archive", ref, "backend", "extension", "scripts"])
     subprocess.run(["tar", "-x", "-C", str(dest)], input=archive, check=True)
@@ -746,20 +901,40 @@ def run_maven_test(backend_dir: Path, target: str, env: dict[str, str],
     if not report.exists():
         print(proc.stdout[-3000:], file=sys.stderr)
         raise RuntimeError(f"No se generó informe Surefire para {target}")
+    return parse_surefire_report(report, proc.returncode, target, method, proc.stdout)
+
+
+def parse_surefire_report(
+    report: Path,
+    returncode: int,
+    target: str,
+    method: str = "",
+    output: str = "",
+) -> list[str]:
+    """Separa fallos de aserción reales de errores de compilación/infraestructura en Surefire."""
     root = ET.parse(report).getroot()
     if root.get("errors") != "0" or root.get("skipped") != "0":
-        print(proc.stdout[-3000:], file=sys.stderr)
+        if output:
+            print(output[-3000:], file=sys.stderr)
         raise RuntimeError(
             f"Errores o pruebas omitidas en {target}: errors={root.get('errors')} skipped={root.get('skipped')}"
         )
-    failures = [
-        tc.get("name")
-        for tc in root.findall("testcase")
-        if tc.find("failure") is not None
-    ]
-    if bool(failures) != bool(proc.returncode):
-        print(proc.stdout[-2000:], file=sys.stderr)
-        raise RuntimeError(f"Estado inconsistente en {target}: rc={proc.returncode} failures={failures}")
+    failures = []
+    for tc in root.findall("testcase"):
+        failure = tc.find("failure")
+        if failure is not None:
+            ftype = (failure.get("type") or "").strip()
+            if ftype and any(tok in ftype for tok in ("Error", "Exception")) and not (
+                "Assertion" in ftype or "ComparisonFailure" in ftype or "MultipleFailuresError" in ftype
+            ):
+                raise RuntimeError(
+                    f"Fallo no asertivo (infraestructura/excepción) en {target}#{tc.get('name')}: {ftype}"
+                )
+            failures.append(tc.get("name"))
+    if bool(failures) != bool(returncode):
+        if output:
+            print(output[-2000:], file=sys.stderr)
+        raise RuntimeError(f"Estado inconsistente en {target}: rc={returncode} failures={failures}")
     if method and failures and not all(f == method or f.startswith(f"{method}(") for f in failures):
         raise RuntimeError(f"Fallo inesperado para {target}: {failures}")
     return failures
@@ -769,11 +944,34 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Verifica la suite permanente de mutantes sobre git archive HEAD.")
     parser.add_argument("--ref", default="HEAD", help="Referencia Git a archivar (por defecto: HEAD)")
     parser.add_argument("--evidence-dir", type=Path, help="Directorio nuevo para conservar informes y salidas")
+    parser.add_argument(
+        "--preflight-only",
+        action="store_true",
+        help="Valida integridad del registro de mutantes contra el árbol de trabajo (o --ref si no es HEAD).",
+    )
     args = parser.parse_args()
 
     repo_root = Path(
         subprocess.check_output(["git", "rev-parse", "--show-toplevel"], text=True).strip()
     )
+    other_mutants = EXTENSION_MUTANTS + CODEMIRROR_MUTANTS + G2_MUTANTS
+
+    if args.preflight_only:
+        if args.ref == "HEAD":
+            summary = validate_registry(repo_root, BACKEND_MUTANTS, other_mutants, EQUIVALENT_MUTANTS)
+        else:
+            sha = subprocess.check_output(["git", "rev-parse", args.ref], cwd=repo_root, text=True).strip()
+            with tempfile.TemporaryDirectory(prefix="algora-mutants-preflight-") as tmp:
+                root = Path(tmp)
+                extract_archive(sha, root)
+                summary = validate_registry(root, BACKEND_MUTANTS, other_mutants, EQUIVALENT_MUTANTS)
+        print(
+            f"PREFLIGHT PASS: {summary['active']} active, {summary['equivalent']} equivalent, "
+            f"sequence 1..{summary['total']}, {summary['unique_patterns']}/{summary['active']} unique patterns",
+            flush=True,
+        )
+        return 0
+
     sha = subprocess.check_output(["git", "rev-parse", args.ref], cwd=repo_root, text=True).strip()
     evidence = args.evidence_dir
     if evidence is not None:
@@ -794,16 +992,12 @@ def main() -> int:
         root = Path(tmp)
         extract_archive(sha, root)
         backend_dir = root / "backend"
-        mutants = BACKEND_MUTANTS + EXTENSION_MUTANTS + CODEMIRROR_MUTANTS + G2_MUTANTS
-        ids = {int(name.split("-", 1)[0][1:]) for name, *_ in mutants}
-        patterns = {(path, old) for _, path, old, _, _ in mutants}
-        if len(mutants) != 72 or ids != set(range(1, 73)) or len(patterns) != 72:
-            raise RuntimeError("Se esperaban exactamente los 72 identificadores y patrones únicos.")
-        for name, rel_path, old, _, _ in mutants:
-            count = (root / rel_path).read_text(encoding="utf-8").count(old)
-            if count != 1:
-                raise RuntimeError(f"Mutante {name}: coincidencia esperada=1, encontrada={count} en {rel_path}")
-        print("PATTERNS PASS: 72/72", flush=True)
+        summary = validate_registry(root, BACKEND_MUTANTS, other_mutants, EQUIVALENT_MUTANTS)
+        print(
+            f"PATTERNS PASS: {summary['active']} active, {summary['equivalent']} equivalent, "
+            f"sequence 1..{summary['total']}, {summary['unique_patterns']}/{summary['active']} unique patterns",
+            flush=True,
+        )
 
         # Línea base limpia (backend + extensión + lanzador G2).
         for base_cls in (
@@ -846,14 +1040,11 @@ def main() -> int:
         print("BASELINE PASS: 9 suites Maven + pairing-lock + protocol + g2a-plus-verdict(--dom-only) + test_g2 + codemirror3-contract")
 
         detected = 0
-        total = len(BACKEND_MUTANTS) + len(EXTENSION_MUTANTS) + len(CODEMIRROR_MUTANTS) + len(G2_MUTANTS)
+        total = summary["active"]
 
         for name, rel_path, old, new, target in BACKEND_MUTANTS:
             path = root / rel_path
             original = path.read_text(encoding="utf-8")
-            count = original.count(old)
-            if count != 1:
-                raise RuntimeError(f"Mutante {name}: coincidencia esperada=1, encontrada={count} en {rel_path}")
             try:
                 path.write_text(original.replace(old, new, 1), encoding="utf-8")
                 failures = run_maven_test(backend_dir, target, env, evidence / name if evidence else None)
@@ -865,12 +1056,9 @@ def main() -> int:
             finally:
                 path.write_text(original, encoding="utf-8")
 
-        for name, rel_path, old, new, cmd in EXTENSION_MUTANTS + CODEMIRROR_MUTANTS + G2_MUTANTS:
+        for name, rel_path, old, new, cmd in other_mutants:
             path = root / rel_path
             original = path.read_text(encoding="utf-8")
-            count = original.count(old)
-            if count != 1:
-                raise RuntimeError(f"Mutante {name}: coincidencia esperada=1, encontrada={count} en {rel_path}")
             try:
                 path.write_text(original.replace(old, new, 1), encoding="utf-8")
                 proc = subprocess.run(
@@ -883,15 +1071,11 @@ def main() -> int:
                 )
                 if evidence:
                     (evidence / f"{name}.log").write_text(proc.stdout, encoding="utf-8")
-                if proc.returncode == 0:
+                status = classify_non_maven_result(cmd, proc.returncode, proc.stdout)
+                if status == "SURVIVED":
                     print(f"SURVIVED {name}: {' '.join(cmd)} pasó con la mutación", file=sys.stderr)
                     return 1
-                assertion = (
-                    re.search(r"^AssertionError:", proc.stdout, re.MULTILINE)
-                    if cmd[0] == "python3"
-                    else re.search(r"\b(?:ERR_ASSERTION|AssertionError)\b", proc.stdout)
-                )
-                if proc.returncode != 1 or not assertion:
+                if status == "INFRA_ERROR":
                     print(proc.stdout[-3000:], file=sys.stderr)
                     raise RuntimeError(f"{name}: salida sin fallo de aserción verificable (rc={proc.returncode})")
                 detected += 1
@@ -899,7 +1083,10 @@ def main() -> int:
             finally:
                 path.write_text(original, encoding="utf-8")
 
-    print(f"SUMMARY: {detected}/{total} mutantes detectados sobre {sha}")
+    print(
+        f"SUMMARY: {detected}/{total} mutantes activos detectados "
+        f"({summary['equivalent']} equivalentes documentados) sobre {sha}"
+    )
     return 0
 
 

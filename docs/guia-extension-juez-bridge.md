@@ -114,9 +114,16 @@ export RETOLAB_JUDGE_BRIDGE_EXTENSION_IDS="abcdefghijklmnopabcdefghijklmnop"
 6. De vuelta en Algora, el diálogo **Confirmar AC** se actualiza automáticamente cuando hay un resultado `WS_CONTRASTED` (veredicto y métricas cuando aplican; `OL`/`OLE`, `IR`/`IE`, `TL`/`TLE`, `ML`/`MLE` sin métricas de tiempo/memoria/ranking).
 7. Revisa el veredicto en Acepta el Reto, ajusta el desplegable si procede, marca la casilla de confirmación manual (`attested`) y pulsa **Confirmar** para guardar el resultado oficial y actualizar el seguimiento.
 
-### Nota técnica sobre saltos de línea (`LF` → `CRLF`)
+### Contrato explícito de canonicalización de saltos de línea (`CRLF` / `CR` / `LF`)
 
-Al enviar un formulario HTML `<textarea>` con `application/x-www-form-urlencoded`, Chromium y Brave convierten los saltos `\n` (LF) en `\r\n` (CRLF) en el cuerpo HTTP enviado al servidor, aunque la extensión inyecte los bytes exactos en LF. Esto es un comportamiento estándar del navegador (no altera el código fuente en Algora ni la huella `SHA-256` de la revisión guardada).
+Para garantizar fidelidad estricta sin falsos bloqueos por diferencias estándar de representación en navegadores y editores HTML, Algora distingue seis elementos:
+
+1. **Código original de la revisión:** bytes UTF-8 exactos guardados en la base de datos local de Algora (sin modificar `\r\n`, `\r`, `\n`, BOM, Unicode, tabulaciones, espacios finales, líneas vacías ni `$`).
+2. **Hash del código original (`originalSha256` / `codeSha256`):** `SHA-256` calculado sobre los bytes UTF-8 exactos del código original; la extensión verifica siempre este hash al recibir `FILL_INTENT` y rechaza cualquier discrepancia (incluido enviar el hash del texto ya normalizado junto con un original CRLF) con `DIGEST_MISMATCH`.
+3. **Código canónico del formulario (`canonicalCode`):** transformación mínima y única `code.replace(/\r\n?/g, '\n')`, equivalente al comportamiento estándar de `<textarea>.value` y CodeMirror 3.18.1 en DOM. No se alteran BOM, Unicode, emoji, tabulaciones, espacios finales, líneas vacías ni caracteres `$`.
+4. **Hash del contenido autorizado (`canonicalSha256`):** `SHA-256` calculado sobre `canonicalCode`, comprobado de nuevo en `EXECUTE_AUTO_SUBMIT` junto con `originalSha256` y la igualdad carácter a carácter `textarea.value === canonicalCode` en la compuerta `integrityGate`. Cualquier diferencia sustantiva (por ejemplo, un espacio final, una tabulación, un BOM omitido o un `$` alterado) aborta con `CODE_DESYNC_ON_SUBMIT` (`0` POST) o se reporta como `CHANGED` en modo manual.
+5. **Transformación estándar del transporte HTTP:** al serializar `<textarea>` como `application/x-www-form-urlencoded`, Chromium, Chrome y Brave convierten los saltos `\n` (LF) en `\r\n` (CRLF) en el cuerpo HTTP enviado al servidor. Es una transformación estándar del protocolo del navegador.
+6. **Código descargado posteriormente:** el botón **Descargar** y la API de revisiones devuelven siempre los bytes originales de la revisión guardada en Algora, sin aplicar la canonicalización del formulario ni alterar su `SHA-256`.
 
 ---
 

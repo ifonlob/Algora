@@ -254,14 +254,49 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
   const [wakeAttempt, setWakeAttempt] = useState(0);
   const [blockingRecovery, setBlockingRecovery] = useState<JudgeIntent | null>(null);
   const sendingRef = useRef(false);
+  const reconcileBusyRef = useRef(false);
   const bridgeSeqRef = useRef(0);
   const suggestedVerdictRef = useRef<string | null>(null);
   const userEditedVerdictRef = useRef(false);
   const dialog = useRef<HTMLDialogElement>(null);
+  const dialogReturnFocusRef = useRef<HTMLElement | null>(null);
+  const shouldRestoreFocusRef = useRef(false);
+  const confirmTriggerRef = useRef<HTMLButtonElement>(null);
+  const sendTriggerRef = useRef<HTMLButtonElement>(null);
   const pendingPrepareRef = useRef<{ key: string; clientOperationId: string } | null>(null);
   const confirmOpRef = useRef<{ key: string; clientOperationId: string } | null>(null);
   const write = { generation, method: 'POST' };
   const defaultUrl = `${SEND_URL_PREFIX}${id}`;
+
+  function closeDialogAndRestoreFocus() {
+    if (dialog.current?.open) {
+      dialog.current.close();
+    }
+    shouldRestoreFocusRef.current = true;
+  }
+
+  useEffect(() => {
+    if (!selected && dialog.current?.open) {
+      closeDialogAndRestoreFocus();
+    }
+    if (!selected && !busy && shouldRestoreFocusRef.current) {
+      shouldRestoreFocusRef.current = false;
+      const target = dialogReturnFocusRef.current;
+      dialogReturnFocusRef.current = null;
+      for (const el of [target, confirmTriggerRef.current, sendTriggerRef.current]) {
+        if (
+          el
+          && el !== document.body
+          && el.isConnected
+          && el.matches('button, a[href], input, select, textarea, [tabindex]')
+          && !(el as HTMLButtonElement).disabled
+        ) {
+          el.focus();
+          break;
+        }
+      }
+    }
+  }, [selected, busy]);
 
   function refreshBridgeStatus() {
     if (!judgeStatus?.assist) {
@@ -672,6 +707,14 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
   }
 
   async function choose(submission: Submission | null) {
+    if (!dialog.current?.open) {
+      const active = document.activeElement;
+      dialogReturnFocusRef.current = active instanceof HTMLElement
+        && active !== document.body
+        && !dialog.current?.contains(active)
+        ? active
+        : null;
+    }
     setBusy(true); setError(''); setStatus('');
     setVerdict('AC');
     userEditedVerdictRef.current = false;
@@ -720,7 +763,9 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
         setVerdict(current.intent.remoteVerdict);
       }
       setSelected({ submission: current, code: revision?.code ?? code });
-      if (!dialog.current?.open) dialog.current?.showModal();
+      if (!dialog.current?.open) {
+        dialog.current?.showModal();
+      }
     } catch (issue) {
       setError(message(issue));
     } finally {
@@ -730,12 +775,13 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
 
   async function reconcileRemoteId(noSubmission = false) {
     const intent = selected?.submission?.intent;
-    if (!intent || busy || isTerminalState(intent.state)) return;
+    if (!intent || busy || reconcileBusyRef.current || isTerminalState(intent.state)) return;
     const candidate = remoteInput.trim();
     if (!noSubmission && !REMOTE_ID_RE.test(candidate)) {
       setRemoteError('Introduce un identificador numérico válido sin ceros iniciales (ejemplo: 7654321).');
       return;
     }
+    reconcileBusyRef.current = true;
     setBusy(true); setRemoteError(''); setError('');
     try {
       const updated = await api<JudgeIntent>(`/judge-submissions/${encodeURIComponent(intent.id)}/reconcile`, {
@@ -747,13 +793,19 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
         intent: updated,
         codeSha256: updated.codeSha256,
       };
-      setLast(updatedSubmission);
-      setSelected({ ...selected, submission: updatedSubmission });
-      persistOperation(updatedSubmission);
       confirmOpRef.current = null;
       if (noSubmission) {
+        clearOperation(selected.submission!);
+        setLast(null);
+        lastSnapshotRef.current = null;
+        setWakeSlowHint(false);
         setSelected(undefined);
+        closeDialogAndRestoreFocus();
         setStatus('Conciliación cerrada: confirmaste que el envío no figura en el historial del juez.');
+      } else {
+        setLast(updatedSubmission);
+        setSelected({ ...selected, submission: updatedSubmission });
+        persistOperation(updatedSubmission);
       }
     } catch (issue) {
       if (issue instanceof ApiError && issue.status === 409) {
@@ -769,6 +821,7 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
       }
       setError(message(issue));
     } finally {
+      reconcileBusyRef.current = false;
       setBusy(false);
     }
   }
@@ -787,7 +840,7 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
       setLast(null);
       lastSnapshotRef.current = null;
       setSelected(undefined);
-      dialog.current?.close();
+      closeDialogAndRestoreFocus();
       setStatus(`Seguimiento cancelado (${INTENT_STATE_LABEL[canceled.state]}). No se borró el envío en Acepta el Reto ni la revisión ${intent.revisionId.slice(0, 8)}.`);
     } catch (issue) {
       if (issue instanceof ApiError && issue.status === 409) {
@@ -882,8 +935,8 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
           ? `Aceptación del juez (AC) registrada para la revisión ${result.official.revisionId.slice(0, 8)}.`
           : `Veredicto ${result.official.verdict} declarado para la revisión ${result.official.revisionId.slice(0, 8)}.`;
         setStatus(`${verdictText}${remoteText} ${closeText}`);
-        dialog.current?.close();
         setSelected(undefined);
+        closeDialogAndRestoreFocus();
         onOfficial();
         return;
       }
@@ -923,8 +976,8 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
       setLast(null);
       lastSnapshotRef.current = null;
       setStatus(`Aceptación del juez (${result.verdict}) registrada para la revisión ${result.revisionId.slice(0, 8)}. ${closeText}`);
-      dialog.current?.close();
       setSelected(undefined);
+      closeDialogAndRestoreFocus();
       onOfficial();
     } catch (issue) {
       setError(message(issue));
@@ -960,7 +1013,7 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
 
   return <>
     {autoSubmitEnabled ? <>
-      <button className="button primary" disabled={busy || disabled || !code.trim() || autoFlight || lastAutoUncertain}
+      <button ref={sendTriggerRef} className="button primary" disabled={busy || disabled || !code.trim() || autoFlight || lastAutoUncertain}
         onClick={() => void sendOneClick()}>
         {autoFlight ? <Loader2 size={16} className="spin-icon" aria-hidden="true"/> : <Send size={16} aria-hidden="true"/>}{' '}
         {autoFlight ? 'Enviando al juez…' : 'Enviar al juez'}
@@ -968,14 +1021,14 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
       <button className="button" disabled={busy || disabled || !code.trim() || autoFlight} onClick={() => void prepare('D_PLUS')}>
         <ExternalLink size={16} aria-hidden="true"/> Envío manual (D+)</button>
     </> : <>
-      <button className="button" disabled={busy || disabled || !code.trim()} onClick={() => void prepare('D_PLUS')}>
+      <button ref={sendTriggerRef} className="button" disabled={busy || disabled || !code.trim()} onClick={() => void prepare('D_PLUS')}>
         <ExternalLink size={16} aria-hidden="true"/> Enviar al juez</button>
       {bridgePaired && (
         <button className="button" disabled={busy || disabled || !code.trim()} onClick={() => void prepare('BRIDGE')}>
           <Link2 size={16} aria-hidden="true"/> Preparar con extensión</button>
       )}
     </>}
-    <button className="button" disabled={busy || disabled || (!last && !code.trim())}
+    <button ref={confirmTriggerRef} className="button" disabled={busy || disabled || (!last && !code.trim())}
       title="Registrar manualmente la aceptación del juez" onClick={() => void choose(last)}>Confirmar AC</button>
     {!autoSubmitEnabled && blockingRecovery && blockingRecovery.id !== lastIntent?.id && (
       <button className="button compact" type="button" disabled={busy}
@@ -1100,7 +1153,15 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
     </Notice>}
     {error && !dialog.current?.open && <Notice error>{error}</Notice>}
     <dialog ref={dialog} className="practice-dialog" aria-label="Declarar veredicto del juez"
-      onCancel={event => { if (busy) event.preventDefault(); else { setSelected(undefined); setError(''); setRemoteError(''); } }}>
+      onCancel={event => {
+        event.preventDefault();
+        if (!busy) {
+          setSelected(undefined);
+          setError('');
+          setRemoteError('');
+          closeDialogAndRestoreFocus();
+        }
+      }}>
       {selected && <>
         <h2>{activeIntent ? 'Confirmar veredicto del juez' : '¿El juez aceptó esta revisión?'}</h2>
         <div className="actions wrap">
@@ -1269,7 +1330,7 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
               <XCircle size={14} aria-hidden="true"/> Cancelar seguimiento</button>
           )}
           <button className="button" disabled={busy} onClick={() => {
-            dialog.current?.close(); setSelected(undefined); setError(''); setRemoteError('');
+            setSelected(undefined); setError(''); setRemoteError(''); closeDialogAndRestoreFocus();
           }}>Cancelar</button>
         </div>
         {activeIntent && !intentTerminal && !isPostAuthLocked(activeIntent) && (

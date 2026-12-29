@@ -394,6 +394,8 @@ def build_api_command(
         str(jar),
         f"--server.address={HOST}",
         "--retolab.judge.lookup-enabled=false",
+        "--retolab.judge.receipt.enabled=false",
+        "--retolab.judge.bridge-verdict-observe-enabled=false",
     ]
     if assist:
         if g1_auth is None or not str(g1_auth).strip():

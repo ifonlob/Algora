@@ -19,4 +19,8 @@ interface JudgeBridgeSessionGuard {
     boolean isIntentOwnedBySession(UUID pairId, UUID intentId);
 
     Set<UUID> ownedIntentIds(UUID pairId);
+
+    default boolean isVerdictObserveEnabled() {
+        return false;
+    }
 }

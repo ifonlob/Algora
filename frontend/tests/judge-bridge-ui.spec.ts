@@ -141,7 +141,8 @@ async function installBridgeMocks(page: Page, state: BridgeMockState) {
         runner: { available: false, profiles: {}, message: null },
         ai: { configured: false, provider: '', model: '', destination: null, local: true, version: 'v0', temporary: false, serverDestination: null },
         judge: {
-          manual: true, lookup: true, assist: true, receipt: false, reviewRatingSupported: true, reason: null,
+          manual: true, lookup: true, assist: true, receipt: false, verdictObserve: true,
+          reviewRatingSupported: true, reason: null,
           pollScope: { stopped: false, httpStatus: null, blockedUntil: null, reason: null },
         },
       });
@@ -508,4 +509,64 @@ test('G2-B UI: actualización en vivo POLLING (IQ) -> OBSERVED (AC con métricas
   intent.remoteErrorMessage = 'El juez detuvo las consultas automáticas (HTTP 429).';
   await page.getByRole('button', { name: 'Confirmar AC' }).click();
   await expect(dialog.getByText(/HTTP 429/)).toBeVisible();
+});
+
+test('G2-A+ UI: observación pasiva en página (IQ -> WA -> CE -> AC) diferenciada de WS, sin métricas y con confirmación humana', async ({ page }) => {
+  const state = createState();
+  await installBridgeMocks(page, state);
+  await page.addInitScript(() => {
+    window.open = () => null;
+  });
+
+  await page.goto(`/#/reto/${problemId}`);
+  await page.getByRole('button', { name: 'Preparar con extensión' }).click();
+  await expect.poll(() => state.intents.size).toBe(1);
+  const intent = [...state.intents.values()][0]!;
+
+  // CANDIDATE -> IQ pendiente (sin consulta WS)
+  intent.version = 2;
+  intent.state = 'CANDIDATE';
+  intent.observedRemoteId = '96001';
+  intent.observedPhase = 'PAGE_VERDICT_PENDING';
+  intent.remoteEvidence = 'OBSERVED_ID';
+  intent.remoteVerdictRaw = 'IQ';
+  intent.remoteVerdict = null;
+  await expect(page.getByText(/En cola en la página \(IQ\) · observación pasiva sin consulta WS/)).toBeVisible({ timeout: 6000 });
+
+  // Transición en vivo a WA observado en página (sin WS, sin métricas)
+  intent.version = 3;
+  intent.state = 'OBSERVED';
+  intent.observedPhase = 'PAGE_VERDICT_OBSERVED';
+  intent.remoteEvidence = 'OBSERVED_ID';
+  intent.remoteVerdictRaw = 'WA';
+  intent.remoteVerdict = 'WA';
+  await expect(page.getByText(/Veredicto observado en la página \(sin verificación WS ni criptográfica\)/)).toBeVisible({ timeout: 6000 });
+  await expect(page.getByText(/Resultado consultado · código sin confirmar/)).toHaveCount(0);
+
+  // Transición en vivo a AC observado en página debe usar chip neutral (NO chip ok verde reservado a WS/confirmado)
+  intent.version = 4;
+  intent.remoteVerdictRaw = 'AC';
+  intent.remoteVerdict = 'AC';
+  const pageObservedChip = page.locator('.chip', { hasText: /Veredicto observado en la página \(sin verificación WS ni criptográfica\)/ });
+  await expect(pageObservedChip).toBeVisible({ timeout: 6000 });
+  await expect(pageObservedChip).toHaveClass(/\bneutral\b/);
+  await expect(pageObservedChip).not.toHaveClass(/\bok\b/);
+
+  // Diálogo precarga AC, mantiene attested desmarcado, chip neutral y aviso manual
+  await page.getByRole('button', { name: 'Confirmar AC' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Declarar veredicto del juez' });
+  const dialogObservedChip = dialog.locator('.chip', { hasText: /sin verificación WS ni criptográfica/ });
+  await expect(dialogObservedChip).toBeVisible();
+  await expect(dialogObservedChip).toHaveClass(/\bneutral\b/);
+  await expect(dialogObservedChip).not.toHaveClass(/\bok\b/);
+  await expect(dialog.getByRole('combobox', { name: 'Veredicto' })).toHaveValue('AC');
+  await expect(dialog.getByRole('checkbox', { name: /Confirmo que revisé el veredicto/ })).not.toBeChecked();
+
+  // Confirmar manualmente guarda binding=DECLARADO y remoteEvidence=OBSERVED_ID
+  await dialog.getByRole('checkbox', { name: /Confirmo que revisé el veredicto/ }).check();
+  await dialog.getByRole('button', { name: 'Sí, registrar AC de hoy' }).click();
+  await expect(dialog).not.toBeVisible();
+  expect(state.confirmPayloads).toHaveLength(1);
+  expect(state.confirmPayloads[0]!.body.verdict).toBe('AC');
+  expect(state.confirmPayloads[0]!.body.attested).toBe(true);
 });

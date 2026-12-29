@@ -11,6 +11,7 @@ import {
   isValidSourceCode,
   parseJudgeSendUrl,
   parseJudgeSubmissionUrl,
+  parseVisibleVerdictLabel,
   sha256Hex,
   validateContentMessage,
   validatePopupMessage,
@@ -355,4 +356,67 @@ test('S8: el candidato solo admite una referencia opaca junto a su entrada', () 
     { entryId, receipt, report: 'CHANGED' }, { entryId, receipt: [receipt] }]) {
     assert.equal(validateContentMessage({ ...candidate, ...extra }).ok, false);
   }
+});
+
+test('G2-A+: parseVisibleVerdictLabel y SUBMISSION_VERDICT aplican vocabulario cerrado estricto', () => {
+  for (const raw of ['IQ', 'In Queue', 'En cola', 'Pendiente', 'Juzgando', 'Compiling', 'Running']) {
+    assert.equal(parseVisibleVerdictLabel(raw), 'IQ', `Debió mapear ${raw} -> IQ`);
+  }
+  assert.equal(parseVisibleVerdictLabel('AC'), 'AC');
+  assert.equal(parseVisibleVerdictLabel('Accepted'), 'AC');
+  assert.equal(parseVisibleVerdictLabel('AC (Aceptado)'), 'AC');
+  assert.equal(parseVisibleVerdictLabel('WA (Respuesta incorrecta)'), 'WA');
+  assert.equal(parseVisibleVerdictLabel('Error de compilación'), 'CE');
+  assert.equal(parseVisibleVerdictLabel('TLE'), 'TL');
+  assert.equal(parseVisibleVerdictLabel('Límite de memoria excedido'), 'ML');
+  assert.equal(parseVisibleVerdictLabel('OLE'), 'OL');
+  assert.equal(parseVisibleVerdictLabel('Función restringida'), 'RF');
+  assert.equal(parseVisibleVerdictLabel('IE'), 'IR');
+  assert.equal(parseVisibleVerdictLabel('AC (Wrong Answer)'), null);
+  assert.equal(parseVisibleVerdictLabel('AC\nWA'), null);
+  assert.equal(parseVisibleVerdictLabel('Aceptado por el equipo'), null);
+  assert.equal(parseVisibleVerdictLabel('A'.repeat(81)), null);
+  assert.equal(parseVisibleVerdictLabel(''), null);
+
+  const valid = {
+    type: 'SUBMISSION_VERDICT',
+    intentId: '11111111-1111-4111-8111-111111111111',
+    remoteId: '9007199254740993',
+    navigationEpoch: 1,
+    verdictRaw: 'AC',
+  };
+  assert.equal(validateContentMessage(valid).ok, true);
+  assert.equal(validateContentMessage({ ...valid, extra: 1 }).ok, false);
+  assert.equal(validateContentMessage({ ...valid, verdictRaw: 'UNKNOWN' }).ok, false);
+  assert.equal(validateContentMessage({ ...valid, remoteId: '0123' }).ok, false);
+  assert.equal(
+    validateSender({
+      sender: {
+        id: EXT_ID,
+        url: 'https://aceptaelreto.com/problem/submission.php?id=9007199254740993',
+        tab: { id: 7 },
+        frameId: 0,
+        documentId: 'DOC-7',
+      },
+      messageType: 'SUBMISSION_VERDICT',
+      extensionId: EXT_ID,
+      popupUrl: POPUP_URL,
+    }).ok,
+    true,
+  );
+  assert.equal(
+    validateSender({
+      sender: {
+        id: EXT_ID,
+        url: 'https://aceptaelreto.com/problem/send.php?id=116',
+        tab: { id: 7 },
+        frameId: 0,
+        documentId: 'DOC-7',
+      },
+      messageType: 'SUBMISSION_VERDICT',
+      extensionId: EXT_ID,
+      popupUrl: POPUP_URL,
+    }).ok,
+    false,
+  );
 });

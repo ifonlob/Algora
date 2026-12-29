@@ -346,6 +346,12 @@ function buildObservedEventId(intentId, remoteId, navigationEpoch) {
   return cleaned.slice(0, 80);
 }
 
+function buildVerdictEventId(intentId, remoteId, navigationEpoch, verdictRaw) {
+  const base = `${intentId}:${remoteId}:${navigationEpoch}:v:${verdictRaw}`;
+  const cleaned = base.replace(/[^A-Za-z0-9._:-]/g, '_');
+  return cleaned.slice(0, 80);
+}
+
 function sanitizeErrorCode(rawError) {
   if (typeof rawError !== 'string') return 'BRIDGE_ERROR';
   const trimmed = rawError.trim().slice(0, 64);
@@ -445,6 +451,24 @@ async function callBridge({
         error: 'INVALID_PAIRING_CODE',
         sessionInvalidated: false,
       };
+    }
+    if (response.status === 403 && /\/observed$/.test(path)) {
+      const bounded403 = await readBoundedText(response, maxResponseBytes);
+      if (bounded403.ok) {
+        try {
+          const errData = JSON.parse(bounded403.text);
+          if (errData?.code === 'observacion_veredicto_desactivada') {
+            return {
+              ok: false,
+              status: 403,
+              error: 'VERDICT_OBSERVE_DISABLED',
+              sessionInvalidated: false,
+            };
+          }
+        } catch {
+          // Cuerpo ilegible o no JSON: mantener fallo cerrado e invalidar sesión.
+        }
+      }
     }
     return {
       ok: false,
@@ -612,6 +636,7 @@ async function handleStatus(config, msg) {
     bridgeOrigin: config.bridgeOrigin,
     paired: Boolean(pairing),
     pairEpoch: pairing?.pairEpoch ?? null,
+    verdictObserve: Boolean(pairing?.verdictObserve),
     expiresAt: computeEffectiveExpiresAt(pairing),
     idleExpiresAt: pairing?.idleExpiresAt ?? null,
     pendingIntent: pending,
@@ -633,7 +658,7 @@ async function handlePair(config, msg) {
       return { ok: false, status: result.status, error: result.error };
     }
 
-    const { token, pairEpoch, expiresAt, idleExpiresAt } = result.data || {};
+    const { token, pairEpoch, expiresAt, idleExpiresAt, verdictObserve } = result.data || {};
     const absMs = typeof expiresAt === 'string' ? Date.parse(expiresAt) : NaN;
     const hasIdle = idleExpiresAt !== undefined && idleExpiresAt !== null;
     const idleMs = typeof idleExpiresAt === 'string' ? Date.parse(idleExpiresAt) : NaN;
@@ -659,6 +684,7 @@ async function handlePair(config, msg) {
       bearerToken: token,
       pairEpoch,
       bridgeOrigin: config.bridgeOrigin,
+      verdictObserve: verdictObserve === true,
       expiresAt,
       ...(normalizedIdle ? { idleExpiresAt: normalizedIdle } : {}),
       pairedAt: new Date().toISOString(),
@@ -670,6 +696,7 @@ async function handlePair(config, msg) {
       bridgeOrigin: config.bridgeOrigin,
       paired: true,
       pairEpoch,
+      verdictObserve: verdictObserve === true,
       expiresAt: computeEffectiveExpiresAt(pairing),
       idleExpiresAt: normalizedIdle ?? null,
     };
@@ -1178,6 +1205,8 @@ async function handleSubmissionCandidate(config, senderInfo, msg) {
   });
 
   // Solo reportar /observed cuando la pestaña tiene una correlación DELIVERED real con submit observado.
+  let observeVerdict = false;
+  let observedIntentId = null;
   if (pairing && candidateRecord.isCorrelated && candidateRecord.record.intentVersion) {
     const rec = candidateRecord.record;
     const obsResult = await callBridge({
@@ -1197,30 +1226,253 @@ async function handleSubmissionCandidate(config, senderInfo, msg) {
       await clearSessionState(pairing.bearerToken);
     } else if (obsResult.ok && typeof obsResult.data?.version === 'number') {
       await withKeyLock(PAIRING_KEY, () => touchPairingIdleUnlocked(pairing));
-      await withKeyLock(tabStorageKey(senderInfo.tabId), async () => {
+      const remoteMatches =
+        obsResult.data.observedRemoteId == null || obsResult.data.observedRemoteId === msg.remoteId;
+      const canObserve =
+        remoteMatches &&
+        pairing.verdictObserve === true &&
+        (obsResult.data.state === 'CANDIDATE' || obsResult.data.state === 'OBSERVED');
+      const updated = await withKeyLock(tabStorageKey(senderInfo.tabId), async () => {
         const current = await readTabState(senderInfo.tabId);
-        if (current && current.intentId === rec.intentId && current.remoteId === msg.remoteId) {
+        if (
+          current &&
+          current.state === 'SUBMISSION_CANDIDATE' &&
+          current.intentId === rec.intentId &&
+          current.remoteId === msg.remoteId &&
+          current.documentId === senderInfo.documentId &&
+          current.navigationEpoch === msg.navigationEpoch &&
+          current.pairEpoch === pairing.pairEpoch &&
+          remoteMatches
+        ) {
           await writeTabState(senderInfo.tabId, {
             ...current,
             intentVersion: obsResult.data.version,
             observedError: null,
+            verdictObserveActive: canObserve,
+            lastObservedVerdictRaw: null,
+            verdictTerminal: false,
           });
+          return true;
         }
+        return false;
       });
+      if (updated && canObserve) {
+        observeVerdict = true;
+        observedIntentId = rec.intentId;
+      }
     } else if (!obsResult.ok && obsResult.error !== 'SESSION_CLEARED') {
       await withKeyLock(tabStorageKey(senderInfo.tabId), async () => {
         const current = await readTabState(senderInfo.tabId);
-        if (current && current.intentId === rec.intentId && current.remoteId === msg.remoteId) {
+        if (
+          current &&
+          current.state === 'SUBMISSION_CANDIDATE' &&
+          current.intentId === rec.intentId &&
+          current.remoteId === msg.remoteId &&
+          current.documentId === senderInfo.documentId &&
+          current.navigationEpoch === msg.navigationEpoch &&
+          current.pairEpoch === pairing.pairEpoch
+        ) {
           await writeTabState(senderInfo.tabId, {
             ...current,
             observedError: sanitizeErrorCode(obsResult.error),
+            verdictObserveActive: false,
           });
         }
       });
     }
   }
 
-  return { ok: true, state: 'SUBMISSION_CANDIDATE', remoteId: msg.remoteId };
+  return {
+    ok: true,
+    state: 'SUBMISSION_CANDIDATE',
+    remoteId: msg.remoteId,
+    observeVerdict,
+    ...(observeVerdict && observedIntentId ? { intentId: observedIntentId } : {}),
+  };
+}
+
+async function handleSubmissionVerdict(config, senderInfo, msg) {
+  if (senderInfo.parsedUrl.remoteId !== msg.remoteId) {
+    return { ok: false, error: 'REMOTE_ID_URL_MISMATCH', stopObserving: true };
+  }
+
+  const pairCheck = await readMatchingPairing(config);
+  if (!pairCheck.ok || !pairCheck.pairing) {
+    return { ok: false, error: pairCheck.error || 'NOT_PAIRED', stopObserving: true };
+  }
+  const pairing = pairCheck.pairing;
+  if (pairing.verdictObserve !== true) {
+    return { ok: false, error: 'VERDICT_OBSERVE_DISABLED', stopObserving: true };
+  }
+
+  const isTerminal = msg.verdictRaw !== 'IQ';
+  const phase = isTerminal ? 'PAGE_VERDICT_OBSERVED' : 'PAGE_VERDICT_PENDING';
+  const matchesCorrelation = (state) => (
+    state &&
+    state.state === 'SUBMISSION_CANDIDATE' &&
+    state.pairEpoch === pairing.pairEpoch &&
+    state.documentId === senderInfo.documentId &&
+    state.navigationEpoch === msg.navigationEpoch &&
+    state.intentId === msg.intentId &&
+    state.remoteId === msg.remoteId
+  );
+
+  // Fase 1: validar y capturar snapshot bajo tabStorageKey sin retener el lock durante fetch.
+  const preCheck = await withKeyLock(tabStorageKey(senderInfo.tabId), async () => {
+    const tabState = await readTabState(senderInfo.tabId);
+    if (
+      !matchesCorrelation(tabState) ||
+      tabState.verdictObserveActive !== true ||
+      typeof tabState.intentVersion !== 'number' ||
+      !CHANGE_REPORTS.includes(tabState.changeReport)
+    ) {
+      return { proceed: false, response: { ok: false, error: 'SUBMISSION_CORRELATION_MISMATCH', stopObserving: true } };
+    }
+    if (tabState.verdictTerminal === true) {
+      return { proceed: false, response: { ok: true, duplicate: true, stopObserving: true } };
+    }
+    if (tabState.lastObservedVerdictRaw === msg.verdictRaw) {
+      return { proceed: false, response: { ok: true, duplicate: true, stopObserving: false } };
+    }
+    return {
+      proceed: true,
+      snapshot: {
+        intentId: tabState.intentId,
+        intentVersion: tabState.intentVersion,
+        changeReport: tabState.changeReport,
+      },
+    };
+  });
+
+  if (!preCheck.proceed) {
+    return preCheck.response;
+  }
+  const { snapshot } = preCheck;
+  const eventId = buildVerdictEventId(snapshot.intentId, msg.remoteId, msg.navigationEpoch, msg.verdictRaw);
+  const sendVerdictCall = (version) => callBridge({
+    bridgeOrigin: config.bridgeOrigin,
+    path: `/api/v1/judge-bridge/intents/${encodeURIComponent(snapshot.intentId)}/observed`,
+    body: {
+      nonce: generateNonce(),
+      eventId,
+      version,
+      remoteId: msg.remoteId,
+      change: snapshot.changeReport,
+      phase,
+      verdictRaw: msg.verdictRaw,
+    },
+    bearerToken: pairing.bearerToken,
+  });
+
+  // Fase 2: llamada de red fuera de locks (+ un único reintento seguro ante carrera de versión).
+  let obsResult = await sendVerdictCall(snapshot.intentVersion);
+
+  const canRetryVersion =
+    obsResult.ok &&
+    obsResult.data?.applied !== true &&
+    obsResult.data?.duplicateEvent !== true &&
+    typeof obsResult.data?.version === 'number' &&
+    obsResult.data.version > snapshot.intentVersion &&
+    (obsResult.data.state === 'CANDIDATE' || obsResult.data.state === 'OBSERVED') &&
+    obsResult.data.remoteVerdict == null &&
+    (obsResult.data.observedRemoteId == null || obsResult.data.observedRemoteId === msg.remoteId);
+
+  if (canRetryVersion) {
+    const retryPair = await readMatchingPairing(config);
+    const retryTabOk = await withKeyLock(tabStorageKey(senderInfo.tabId), async () => {
+      const cur = await readTabState(senderInfo.tabId);
+      return Boolean(
+        matchesCorrelation(cur) &&
+        cur.verdictObserveActive === true &&
+        cur.verdictTerminal !== true,
+      );
+    });
+    if (
+      retryPair.ok &&
+      retryPair.pairing &&
+      retryPair.pairing.pairEpoch === pairing.pairEpoch &&
+      retryPair.pairing.verdictObserve === true &&
+      retryTabOk
+    ) {
+      obsResult = await sendVerdictCall(obsResult.data.version);
+    }
+  }
+
+  // Nunca anidar PAIRING_KEY dentro de tabStorageKey (prevención de deadlocks).
+  if (obsResult.sessionInvalidated) {
+    await clearSessionState(pairing.bearerToken);
+    await withKeyLock(tabStorageKey(senderInfo.tabId), async () => {
+      const current = await readTabState(senderInfo.tabId);
+      if (matchesCorrelation(current)) {
+        await writeTabState(senderInfo.tabId, {
+          ...current,
+          verdictObserveActive: false,
+          observedError: sanitizeErrorCode(obsResult.error),
+        });
+      }
+    });
+    return { ok: false, error: 'SESSION_CLEARED', stopObserving: true };
+  }
+
+  // Fase 3: revalidar correlación exacta bajo tabStorageKey antes de persistir el resultado.
+  let touchIdle = false;
+  const outcome = await withKeyLock(tabStorageKey(senderInfo.tabId), async () => {
+    const current = await readTabState(senderInfo.tabId);
+    if (!matchesCorrelation(current)) {
+      return { ok: false, error: 'SUBMISSION_CORRELATION_MISMATCH', stopObserving: true };
+    }
+
+    if (obsResult.ok) {
+      const remoteMatches =
+        obsResult.data?.observedRemoteId == null || obsResult.data.observedRemoteId === msg.remoteId;
+      if (!remoteMatches) {
+        await writeTabState(senderInfo.tabId, {
+          ...current,
+          verdictObserveActive: false,
+          observedError: 'REMOTE_ID_URL_MISMATCH',
+        });
+        return { ok: false, error: 'REMOTE_ID_URL_MISMATCH', stopObserving: true };
+      }
+      touchIdle = true;
+      const applied = obsResult.data?.applied === true;
+      const duplicate = obsResult.data?.duplicateEvent === true;
+      const nextVersion = typeof obsResult.data?.version === 'number'
+        ? obsResult.data.version
+        : current.intentVersion;
+      const shouldStop = isTerminal || (!applied && !duplicate);
+      await writeTabState(senderInfo.tabId, {
+        ...current,
+        intentVersion: nextVersion,
+        lastObservedVerdictRaw: applied || duplicate ? msg.verdictRaw : current.lastObservedVerdictRaw,
+        verdictTerminal: applied && isTerminal ? true : current.verdictTerminal === true,
+        verdictObserveActive: !shouldStop,
+        observedError: null,
+      });
+      return { ok: true, applied, duplicate, stopObserving: shouldStop };
+    }
+
+    const fatal =
+      obsResult.status === 401 ||
+      obsResult.status === 403 ||
+      obsResult.status === 409;
+    await writeTabState(senderInfo.tabId, {
+      ...current,
+      verdictObserveActive: fatal ? false : current.verdictObserveActive,
+      observedError: sanitizeErrorCode(obsResult.error),
+    });
+    return {
+      ok: false,
+      status: obsResult.status,
+      error: sanitizeErrorCode(obsResult.error),
+      stopObserving: fatal,
+    };
+  });
+
+  if (touchIdle) {
+    await withKeyLock(PAIRING_KEY, () => touchPairingIdleUnlocked(pairing));
+  }
+
+  return outcome;
 }
 
 async function dispatchMessage(msg, sender) {
@@ -1278,6 +1530,8 @@ async function dispatchMessage(msg, sender) {
         return handleSendChangeReport(senderCheck, validated.value);
       case 'SUBMISSION_CANDIDATE':
         return handleSubmissionCandidate(config, senderCheck, validated.value);
+      case 'SUBMISSION_VERDICT':
+        return handleSubmissionVerdict(config, senderCheck, validated.value);
       default:
         return { ok: false, error: 'UNKNOWN_CONTENT_ACTION' };
     }

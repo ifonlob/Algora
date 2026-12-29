@@ -75,8 +75,8 @@ BACKEND_MUTANTS = [
     (
         "M17-bridge-g1-runtime-expiry",
         "backend/src/main/java/es/retolab/JudgeBridgeSecurity.java",
-        "            if (now.isAfter(validUntil)) {\n                return false;\n            }",
-        "            if (false) {\n                return false;\n            }",
+        "            if (now.isAfter(validUntil)) {\n                return null;\n            }",
+        "            if (false) {\n                return null;\n            }",
         "JudgeBridgeSecurityTest#g1ExpirationDuringActiveSessionImmediatelyBlocksAndRevokesWithoutManualStatus",
     ),
     (
@@ -133,9 +133,37 @@ BACKEND_MUTANTS = [
         "M30-bridge-observed-scoped-to-session",
         "backend/src/main/java/es/retolab/JudgeSubmissions.java",
         """                if (!bridgeSessionGuard.isIntentOwnedBySession(pairId, intentId)) {
-                    throw new Api(409, "reclamo_rechazado",""",
+                    throw new Api(409, "reclamo_rechazado",
+                            "El intento pertenece a otra sesión del puente.");
+                }
+            }
+            lockAdmissionParents();
+            if (currentEpoch() != expectedEpoch) {
+                throw Api.conflict("La época del perfil de Acepta el Reto cambió.");
+            }
+            Intent intent = lockIntent(intentId).intent();
+            requireSameGeneration(intent);
+            if (!"BRIDGE".equals(intent.channel())) {
+                throw Api.conflict("Solo los intentos del canal BRIDGE aceptan observaciones del puente local.");
+            }
+
+            boolean alreadySeen =""",
         """                if (false && !bridgeSessionGuard.isIntentOwnedBySession(pairId, intentId)) {
-                    throw new Api(409, "reclamo_rechazado",""",
+                    throw new Api(409, "reclamo_rechazado",
+                            "El intento pertenece a otra sesión del puente.");
+                }
+            }
+            lockAdmissionParents();
+            if (currentEpoch() != expectedEpoch) {
+                throw Api.conflict("La época del perfil de Acepta el Reto cambió.");
+            }
+            Intent intent = lockIntent(intentId).intent();
+            requireSameGeneration(intent);
+            if (!"BRIDGE".equals(intent.channel())) {
+                throw Api.conflict("Solo los intentos del canal BRIDGE aceptan observaciones del puente local.");
+            }
+
+            boolean alreadySeen =""",
         "JudgeBridgeSessionIsolationTest#newSessionCannotSeeClaimOrObservePreviousSessionIntents",
     ),
     (
@@ -225,6 +253,66 @@ BACKEND_MUTANTS = [
         "            if (false) {",
         "JudgeG2BReceiptAndPollingTest#enforcesStrictJwsHeaderUtf8RedactionKeysetHardeningNonConsumingCanPollFalseAndJvmRestartFailClosed",
     ),
+    (
+        "M43-g2aplus-verdict-observe-disabled-default",
+        "backend/src/main/java/es/retolab/JudgeBridgeApi.java",
+        "            if (!security.isVerdictObserveEnabled()) {",
+        "            if (false) {",
+        "JudgeG2APlusVerdictObserveTest#disabledByDefaultAndRequiresG1VerdictScope",
+    ),
+    (
+        "M44-g2aplus-g1-scope-required",
+        "backend/src/main/java/es/retolab/JudgeBridgeSecurity.java",
+        "        return scopes.contains(G1_SCOPE_PASSIVE_VERDICT);",
+        "        return true;",
+        "JudgeG2APlusVerdictObserveTest#disabledByDefaultAndRequiresG1VerdictScope",
+    ),
+    (
+        "M45-g2aplus-remote-id-mismatch-blocked",
+        "backend/src/main/java/es/retolab/JudgeSubmissions.java",
+        "            if (intent.observedRemoteId() == null || !intent.observedRemoteId().equals(canonicalRemoteId)) {",
+        "            if (false) {",
+        "JudgeG2APlusVerdictObserveTest#enforcesValidationMismatchChangedPreservationTlMappingExpiryAndWsProtection",
+    ),
+    (
+        "M46-g2aplus-never-ws-contrasted",
+        "backend/src/main/java/es/retolab/JudgeSubmissions.java",
+        "                        remote_evidence = 'OBSERVED_ID',",
+        "                        remote_evidence = 'WS_CONTRASTED',",
+        "JudgeG2APlusVerdictObserveTest#pendingToAcFlowPreservesObservedIdNoMetricsNoWsAndExportsCleanBackupV6",
+    ),
+    (
+        "M49-g2aplus-service-g1-gate",
+        "backend/src/main/java/es/retolab/JudgeSubmissions.java",
+        """    private void requireVerdictObserveEnabled() {
+        if (bridgeSessionGuard == null || !bridgeSessionGuard.isVerdictObserveEnabled()) {""",
+        """    private void requireVerdictObserveEnabled() {
+        if (false) {""",
+        "JudgeG2APlusVerdictObserveTest#serviceDoubleGatePortFailClosedAndObservedToCandidateNonRegression",
+    ),
+    (
+        "M50-g2aplus-no-observed-to-candidate-regression",
+        "backend/src/main/java/es/retolab/JudgeSubmissions.java",
+        """            if (intent.version() != expectedVersion || TERMINAL_STATES.contains(intent.state())
+                    || "PREPARED".equals(intent.state()) || "POLLING".equals(intent.state())
+                    || "OBSERVED".equals(intent.state())
+                    || "PAGE_VERDICT_OBSERVED".equals(intent.observedPhase())
+                    || (intent.remoteVerdict() != null
+                        && Objects.equals(intent.observedRemoteId(), canonicalRemoteId))) {""",
+        """            if (intent.version() != expectedVersion || TERMINAL_STATES.contains(intent.state())
+                    || "PREPARED".equals(intent.state()) || "POLLING".equals(intent.state())) {""",
+        "JudgeG2APlusVerdictObserveTest#serviceDoubleGatePortFailClosedAndObservedToCandidateNonRegression",
+    ),
+    (
+        "M51-g2aplus-port-no-silent-verdict-drop",
+        "backend/src/main/java/es/retolab/JudgeBridgeIntentPort.java",
+        """        if (verdictRaw != null) {
+            throw new UnsupportedOperationException(
+                    "La implementación de JudgeBridgeIntentPort no soporta observación pasiva de veredicto.");
+        }""",
+        "        if (false) { }",
+        "JudgeG2APlusVerdictObserveTest#serviceDoubleGatePortFailClosedAndObservedToCandidateNonRegression",
+    ),
 ]
 
 EXTENSION_MUTANTS = [
@@ -291,6 +379,34 @@ EXTENSION_MUTANTS = [
         "extension/src/service_worker.js",
         "    if (!alive) {",
         "    if (false) {",
+        ["node", "--test", "extension/tests/pairing-lock.test.mjs"],
+    ),
+    (
+        "M47-g2aplus-sw-uncorrelated-no-observe",
+        "extension/src/service_worker.js",
+        "  if (pairing.verdictObserve !== true) {",
+        "  if (false) {",
+        ["node", "--test", "extension/tests/pairing-lock.test.mjs"],
+    ),
+    (
+        "M48-g2aplus-dom-ambiguous-rejected",
+        "extension/src/content_submission.js",
+        """    if (sawConflict || found.size > 1) {
+      return { kind: 'AMBIGUOUS' };
+    }
+    if (found.size === 1) {
+      return { kind: 'VERDICT', verdictRaw: Array.from(found)[0] };
+    }""",
+        """    if (found.size >= 1) {
+      return { kind: 'VERDICT', verdictRaw: Array.from(found)[0] };
+    }""",
+        ["node", "extension/tests/g2a-plus-verdict.spec.mjs", "--dom-only"],
+    ),
+    (
+        "M52-g2aplus-sw-single-version-retry",
+        "extension/src/service_worker.js",
+        "    if (\n      retryPair.ok &&",
+        "    if (\n      false && retryPair.ok &&",
         ["node", "--test", "extension/tests/pairing-lock.test.mjs"],
     ),
 ]
@@ -462,7 +578,7 @@ def main() -> int:
         backend_dir = root / "backend"
 
         # Línea base limpia (backend + extensión + lanzador G2).
-        for base_cls in ("JudgeAuditRegressionTest", "JudgeBridgeSecurityTest", "JudgeBridgeApiTest", "JudgeBridgeSessionIsolationTest", "JudgeG2BReceiptAndPollingTest"):
+        for base_cls in ("JudgeAuditRegressionTest", "JudgeBridgeSecurityTest", "JudgeBridgeApiTest", "JudgeBridgeSessionIsolationTest", "JudgeG2BReceiptAndPollingTest", "JudgeG2APlusVerdictObserveTest"):
             base_failures = run_maven_test(backend_dir, base_cls, env)
             if base_failures:
                 print(f"ERROR: la línea base backend ({base_cls}) falló: {base_failures}", file=sys.stderr)

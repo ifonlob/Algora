@@ -140,6 +140,7 @@ export interface JudgeStatus {
   lookup: boolean;
   assist: boolean;
   receipt: boolean;
+  verdictObserve?: boolean;
   reviewRatingSupported: boolean;
   reason: string | null;
   pollScope?: JudgePollScope | null;
@@ -148,6 +149,7 @@ export interface JudgeBridgeStatus {
   pendingChallengeId?: string | null;
   enabled: boolean;
   paired: boolean;
+  verdictObserve?: boolean;
   extensionId: string | null;
   expiresAt: string | null;
   idleExpiresAt: string | null;

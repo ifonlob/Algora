@@ -55,12 +55,20 @@ class JudgeBridgeApi {
         }
     }
 
+    static final String PHASE_PAGE_VERDICT_PENDING = "PAGE_VERDICT_PENDING";
+    static final String PHASE_PAGE_VERDICT_OBSERVED = "PAGE_VERDICT_OBSERVED";
+
     record ObservedRequest(@NotBlank String nonce,
                            @NotBlank @Size(max = 80) String eventId,
                            @NotNull @Min(1) Long version,
                            @Size(max = 16) String remoteId,
                            @NotBlank String change,
-                           @Size(max = 40) String phase) {}
+                           @Size(max = 40) String phase,
+                           @Size(max = 16) String verdictRaw) {
+        ObservedRequest(String nonce, String eventId, Long version, String remoteId, String change, String phase) {
+            this(nonce, eventId, version, remoteId, change, phase, null);
+        }
+    }
 
     private final JudgeBridgeSecurity security;
     private final JudgeBridgeIntentPort intentPort;
@@ -179,9 +187,34 @@ class JudgeBridgeApi {
         if (!VALID_CHANGES.contains(request.change())) {
             throw Api.invalid("El cambio observado no es válido.");
         }
+        String phase = request.phase();
+        String verdictRaw = request.verdictRaw();
+        boolean isVerdictPhase = PHASE_PAGE_VERDICT_PENDING.equals(phase)
+                || PHASE_PAGE_VERDICT_OBSERVED.equals(phase);
+        if (verdictRaw != null || isVerdictPhase) {
+            if (!security.isVerdictObserveEnabled()) {
+                throw new Api(403, "observacion_veredicto_desactivada",
+                        "La observación pasiva de veredictos en página está desactivada hasta ampliación de G1.");
+            }
+            if (verdictRaw == null || !JudgeSubmissions.VERDICTS_RAW.contains(verdictRaw)) {
+                throw Api.invalid("El veredicto observado no es válido.");
+            }
+            if (request.remoteId() == null) {
+                throw Api.invalid("La observación de veredicto exige el identificador remoto del envío.");
+            }
+            if ("IQ".equals(verdictRaw) && !PHASE_PAGE_VERDICT_PENDING.equals(phase)) {
+                throw Api.invalid("El estado pendiente IQ exige fase PAGE_VERDICT_PENDING.");
+            }
+            if (!"IQ".equals(verdictRaw) && !PHASE_PAGE_VERDICT_OBSERVED.equals(phase)) {
+                throw Api.invalid("Un veredicto terminal exige fase PAGE_VERDICT_OBSERVED.");
+            }
+            return intentPort.recordObserved(session.workspaceGeneration(), session.judgeEpoch(),
+                    session.pairId(), id, request.eventId(), request.version(), request.remoteId(),
+                    request.change(), phase, verdictRaw);
+        }
         return intentPort.recordObserved(session.workspaceGeneration(), session.judgeEpoch(),
                 session.pairId(), id, request.eventId(), request.version(), request.remoteId(),
-                request.change(), request.phase());
+                request.change(), phase);
     }
 
     @PostMapping("/judge-bridge/unlink")

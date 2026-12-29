@@ -50,6 +50,8 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
     private static final String G1_OPERATOR = "aceptaelreto.com";
     private static final String G1_PROVENANCE = "https://aceptaelreto.com/doc/contact.php";
     static final String G1_SCOPE_PASSIVE_VERDICT = "passive_submission_verdict";
+    static final String G1_SCOPE_AUTO_SUBMIT = "user_initiated_auto_submit";
+    static final String G1_SCOPE_BACKGROUND_TAB = "background_submission_tab";
     private static final Set<String> G1_REQUIRED_SCOPES_G2A = Set.of(
             "form_autofill",
             "passive_submission_id",
@@ -61,6 +63,14 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
             "local_private_storage",
             "direct_ce_only",
             G1_SCOPE_PASSIVE_VERDICT);
+    private static final Set<String> G1_REQUIRED_SCOPES_G2A_PLUS_PLUS = Set.of(
+            "form_autofill",
+            "passive_submission_id",
+            "local_private_storage",
+            "direct_ce_only",
+            G1_SCOPE_PASSIVE_VERDICT,
+            G1_SCOPE_AUTO_SUBMIT,
+            G1_SCOPE_BACKGROUND_TAB);
     private static final Set<String> G1_ALLOWED_BROWSERS = Set.of("chrome", "chromium", "brave");
     private static final Set<String> G1_ALLOWED_LANGUAGES = Set.of("JAVA", "C", "CPP");
     private static final Set<String> G1_FORBIDDEN_KEY_FRAGMENTS = Set.of(
@@ -100,26 +110,40 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
     }
 
     record SessionIssued(String token, long pairEpoch, OffsetDateTime expiresAt, OffsetDateTime idleExpiresAt,
-                         boolean verdictObserve) {
+                         boolean verdictObserve, boolean autoSubmit, boolean backgroundTab) {
+        SessionIssued(String token, long pairEpoch, OffsetDateTime expiresAt, OffsetDateTime idleExpiresAt,
+                      boolean verdictObserve) {
+            this(token, pairEpoch, expiresAt, idleExpiresAt, verdictObserve, false, false);
+        }
+
         SessionIssued(String token, long pairEpoch, OffsetDateTime expiresAt, OffsetDateTime idleExpiresAt) {
-            this(token, pairEpoch, expiresAt, idleExpiresAt, false);
+            this(token, pairEpoch, expiresAt, idleExpiresAt, false, false, false);
         }
 
         @Override public String toString() {
             return "SessionIssued[pairEpoch=" + pairEpoch + ", expiresAt=" + expiresAt
-                    + ", idleExpiresAt=" + idleExpiresAt + ", verdictObserve=" + verdictObserve + ", token=redacted]";
+                    + ", idleExpiresAt=" + idleExpiresAt + ", verdictObserve=" + verdictObserve
+                    + ", autoSubmit=" + autoSubmit + ", backgroundTab=" + backgroundTab + ", token=redacted]";
         }
     }
 
     record BridgeStatus(boolean enabled, boolean paired, String extensionId,
                         OffsetDateTime expiresAt, OffsetDateTime idleExpiresAt,
                         UUID instanceId, Set<String> allowedExtensionIds, UUID pendingChallengeId,
-                        boolean verdictObserve) {
+                        boolean verdictObserve, boolean autoSubmit, boolean backgroundTab) {
+        BridgeStatus(boolean enabled, boolean paired, String extensionId,
+                     OffsetDateTime expiresAt, OffsetDateTime idleExpiresAt,
+                     UUID instanceId, Set<String> allowedExtensionIds, UUID pendingChallengeId,
+                     boolean verdictObserve) {
+            this(enabled, paired, extensionId, expiresAt, idleExpiresAt, instanceId,
+                    allowedExtensionIds, pendingChallengeId, verdictObserve, false, false);
+        }
+
         BridgeStatus(boolean enabled, boolean paired, String extensionId,
                      OffsetDateTime expiresAt, OffsetDateTime idleExpiresAt,
                      UUID instanceId, Set<String> allowedExtensionIds, UUID pendingChallengeId) {
             this(enabled, paired, extensionId, expiresAt, idleExpiresAt, instanceId,
-                    allowedExtensionIds, pendingChallengeId, false);
+                    allowedExtensionIds, pendingChallengeId, false, false, false);
         }
     }
 
@@ -216,6 +240,8 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
     private final Db db;
     private final boolean enabledFlag;
     private final boolean verdictObserveFlag;
+    private final boolean autoSubmitFlag;
+    private final boolean backgroundTabFlag;
     private final Set<String> allowedExtensionIds;
     private final Clock clock;
     private final int instancePort;
@@ -240,33 +266,43 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
                         @Value("${retolab.judge.bridge-extension-ids:}") String rawAllowedExtensionIds,
                         @Value("${server.port:8741}") int instancePort,
                         @Value("${retolab.judge.bridge-g1-auth-file:}") String rawG1AuthFile,
-                        @Value("${retolab.judge.bridge-verdict-observe-enabled:false}") boolean verdictObserveEnabled) {
+                        @Value("${retolab.judge.bridge-verdict-observe-enabled:false}") boolean verdictObserveEnabled,
+                        @Value("${retolab.judge.bridge-auto-submit-enabled:false}") boolean autoSubmitEnabled,
+                        @Value("${retolab.judge.bridge-background-tab-enabled:false}") boolean backgroundTabEnabled) {
         this(db, enabled, parseExtensionIds(rawAllowedExtensionIds), Clock.systemUTC(), instancePort,
                 rawG1AuthFile == null || rawG1AuthFile.isBlank() ? null : Path.of(rawG1AuthFile.strip()),
-                verdictObserveEnabled);
+                verdictObserveEnabled, autoSubmitEnabled, backgroundTabEnabled);
     }
 
     JudgeBridgeSecurity(Db db, boolean enabled, String rawAllowedExtensionIds, int instancePort,
                         String rawG1AuthFile) {
         this(db, enabled, parseExtensionIds(rawAllowedExtensionIds), Clock.systemUTC(), instancePort,
                 rawG1AuthFile == null || rawG1AuthFile.isBlank() ? null : Path.of(rawG1AuthFile.strip()),
-                false);
+                false, false, false);
     }
 
     JudgeBridgeSecurity(Db db, boolean enabled, Set<String> allowedExtensionIds, Clock clock, int instancePort) {
-        this(db, enabled, allowedExtensionIds, clock, instancePort, null, false);
+        this(db, enabled, allowedExtensionIds, clock, instancePort, null, false, false, false);
     }
 
     JudgeBridgeSecurity(Db db, boolean enabled, Set<String> allowedExtensionIds, Clock clock, int instancePort,
                         Path g1AuthFile) {
-        this(db, enabled, allowedExtensionIds, clock, instancePort, g1AuthFile, false);
+        this(db, enabled, allowedExtensionIds, clock, instancePort, g1AuthFile, false, false, false);
     }
 
     JudgeBridgeSecurity(Db db, boolean enabled, Set<String> allowedExtensionIds, Clock clock, int instancePort,
                         Path g1AuthFile, boolean verdictObserveEnabled) {
+        this(db, enabled, allowedExtensionIds, clock, instancePort, g1AuthFile, verdictObserveEnabled, false, false);
+    }
+
+    JudgeBridgeSecurity(Db db, boolean enabled, Set<String> allowedExtensionIds, Clock clock, int instancePort,
+                        Path g1AuthFile, boolean verdictObserveEnabled,
+                        boolean autoSubmitEnabled, boolean backgroundTabEnabled) {
         this.db = Objects.requireNonNull(db);
         this.enabledFlag = enabled;
         this.verdictObserveFlag = verdictObserveEnabled;
+        this.autoSubmitFlag = autoSubmitEnabled;
+        this.backgroundTabFlag = backgroundTabEnabled;
         this.allowedExtensionIds = sanitizeExtensionIds(allowedExtensionIds);
         this.clock = Objects.requireNonNull(clock);
         this.instancePort = instancePort;
@@ -327,6 +363,34 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
             return false;
         }
         return scopes.contains(G1_SCOPE_PASSIVE_VERDICT);
+    }
+
+    @Override
+    public boolean isBackgroundTabEnabled() {
+        if (!backgroundTabFlag || !isStaticallyConfigured()) {
+            return false;
+        }
+        Set<String> scopes = readValidG1Scopes();
+        if (scopes == null) {
+            revokeForG1Invalidation();
+            return false;
+        }
+        return scopes.contains(G1_SCOPE_BACKGROUND_TAB);
+    }
+
+    @Override
+    public boolean isAutoSubmitEnabled() {
+        if (!autoSubmitFlag || !backgroundTabFlag || !verdictObserveFlag || !isStaticallyConfigured()) {
+            return false;
+        }
+        Set<String> scopes = readValidG1Scopes();
+        if (scopes == null) {
+            revokeForG1Invalidation();
+            return false;
+        }
+        return scopes.contains(G1_SCOPE_PASSIVE_VERDICT)
+                && scopes.contains(G1_SCOPE_BACKGROUND_TAB)
+                && scopes.contains(G1_SCOPE_AUTO_SUBMIT);
     }
 
     private void revokeForG1Invalidation() {
@@ -433,7 +497,9 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
                 }
                 scopeSet.add(item.asText());
             }
-            if (!scopeSet.equals(G1_REQUIRED_SCOPES_G2A) && !scopeSet.equals(G1_REQUIRED_SCOPES_G2A_PLUS)) {
+            if (!scopeSet.equals(G1_REQUIRED_SCOPES_G2A)
+                    && !scopeSet.equals(G1_REQUIRED_SCOPES_G2A_PLUS)
+                    && !scopeSet.equals(G1_REQUIRED_SCOPES_G2A_PLUS_PLUS)) {
                 return null;
             }
             if (!isAllowedNonEmptyStringSubset(root.get("browsers"), G1_ALLOWED_BROWSERS)
@@ -532,6 +598,16 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
     @Override
     public boolean verdictObserveEnabled() {
         return isVerdictObserveEnabled();
+    }
+
+    @Override
+    public boolean autoSubmitEnabled() {
+        return isAutoSubmitEnabled();
+    }
+
+    @Override
+    public boolean backgroundTabEnabled() {
+        return isBackgroundTabEnabled();
     }
 
     PairingIssued startPairing(UUID workspace, String extensionId) {
@@ -639,7 +715,9 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
         return new SessionIssued(rawToken, challenge.judgeEpoch(),
                 OffsetDateTime.ofInstant(expiresAt, ZoneOffset.UTC),
                 OffsetDateTime.ofInstant(created.idleExpiresAt(), ZoneOffset.UTC),
-                isVerdictObserveEnabled());
+                isVerdictObserveEnabled(),
+                isAutoSubmitEnabled(),
+                isBackgroundTabEnabled());
     }
 
     BridgeSessionView authenticate(String authorizationHeader, String originExtensionId, int port) {
@@ -750,7 +828,17 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
     }
 
     BridgeStatus status() {
-        boolean enabled = isEnabled();
+        Set<String> validScopes = isStaticallyConfigured() ? readValidG1Scopes() : null;
+        if (isStaticallyConfigured() && validScopes == null) {
+            revokeForG1Invalidation();
+        }
+        boolean enabled = validScopes != null;
+        boolean verdictObserve = enabled && verdictObserveFlag && validScopes.contains(G1_SCOPE_PASSIVE_VERDICT);
+        boolean backgroundTab = enabled && backgroundTabFlag && validScopes.contains(G1_SCOPE_BACKGROUND_TAB);
+        boolean autoSubmit = enabled && autoSubmitFlag && backgroundTabFlag && verdictObserveFlag
+                && validScopes.contains(G1_SCOPE_PASSIVE_VERDICT)
+                && validScopes.contains(G1_SCOPE_BACKGROUND_TAB)
+                && validScopes.contains(G1_SCOPE_AUTO_SUBMIT);
         Instant now = clock.instant();
         synchronized (stateLock) {
             if (activeSession != null && activeSession.isExpired(now)) {
@@ -766,7 +854,9 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
                     instanceId,
                     allowedExtensionIds,
                     pendingPairing != null && now.isBefore(pendingPairing.expiresAt()) ? pendingPairing.id() : null,
-                    isVerdictObserveEnabled());
+                    verdictObserve,
+                    autoSubmit,
+                    backgroundTab);
         }
     }
 

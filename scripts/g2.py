@@ -49,7 +49,13 @@ G1_REQUIRED_SCOPES_G2A = frozenset({
     "direct_ce_only",
 })
 G1_SCOPE_PASSIVE_VERDICT = "passive_submission_verdict"
+G1_SCOPE_AUTO_SUBMIT = "user_initiated_auto_submit"
+G1_SCOPE_BACKGROUND_TAB = "background_submission_tab"
 G1_REQUIRED_SCOPES_G2A_PLUS = G1_REQUIRED_SCOPES_G2A | frozenset({G1_SCOPE_PASSIVE_VERDICT})
+G1_REQUIRED_SCOPES_G2A_PLUS_PLUS = G1_REQUIRED_SCOPES_G2A_PLUS | frozenset({
+    G1_SCOPE_AUTO_SUBMIT,
+    G1_SCOPE_BACKGROUND_TAB,
+})
 G1_FORBIDDEN_SCOPES = frozenset({
     "ws_lookup",
     "auto_submit",
@@ -182,6 +188,8 @@ def validate_g1_authorization(
     now: datetime | None = None,
     extension_ids: tuple[str, ...] | list[str] | None = None,
     require_verdict_observe: bool = False,
+    require_background_tab: bool = False,
+    require_auto_submit: bool = False,
 ) -> dict:
     auth_path = Path(path)
     if auth_path.is_symlink():
@@ -260,12 +268,28 @@ def validate_g1_authorization(
     forbidden_present = sorted(G1_FORBIDDEN_SCOPES & scope_set)
     if forbidden_present:
         raise G2ConfigError(f"Manifiesto G1: alcances prohibidos presentes ({forbidden_present}).")
-    unknown_scopes = sorted(scope_set - G1_REQUIRED_SCOPES_G2A_PLUS)
+    unknown_scopes = sorted(scope_set - G1_REQUIRED_SCOPES_G2A_PLUS_PLUS)
     if unknown_scopes:
-        raise G2ConfigError(f"Manifiesto G1: alcances no admitidos en allowlist G2-A/G2-A+ ({unknown_scopes}).")
+        raise G2ConfigError(f"Manifiesto G1: alcances no admitidos en allowlist G2-A/G2-A+/G2-A++ ({unknown_scopes}).")
+    g2app_extras = scope_set & frozenset({G1_SCOPE_AUTO_SUBMIT, G1_SCOPE_BACKGROUND_TAB})
+    if g2app_extras and (
+        g2app_extras != frozenset({G1_SCOPE_AUTO_SUBMIT, G1_SCOPE_BACKGROUND_TAB})
+        or G1_SCOPE_PASSIVE_VERDICT not in scope_set
+    ):
+        raise G2ConfigError(
+            "Manifiesto G1: combinación parcial de alcances G2-A++ no admitida; se requieren los 7 alcances completos."
+        )
     if require_verdict_observe and G1_SCOPE_PASSIVE_VERDICT not in scope_set:
         raise G2ConfigError(
             "Manifiesto G1: falta el alcance 'passive_submission_verdict' requerido para --verdict-observe."
+        )
+    if require_background_tab and G1_SCOPE_BACKGROUND_TAB not in scope_set:
+        raise G2ConfigError(
+            "Manifiesto G1: falta el alcance 'background_submission_tab' requerido para --background-tab."
+        )
+    if require_auto_submit and G1_SCOPE_AUTO_SUBMIT not in scope_set:
+        raise G2ConfigError(
+            "Manifiesto G1: falta el alcance 'user_initiated_auto_submit' requerido para --auto-submit."
         )
 
     browsers = data.get("browsers")
@@ -300,6 +324,8 @@ def validate_g1_authorization(
         "valid_until": valid_until_str,
         "scopes": sorted(scope_set),
         "verdict_observe_allowed": G1_SCOPE_PASSIVE_VERDICT in scope_set,
+        "background_tab_allowed": G1_SCOPE_BACKGROUND_TAB in scope_set,
+        "auto_submit_allowed": G1_SCOPE_AUTO_SUBMIT in scope_set,
         "browsers": sorted(set(browsers)),
         "languages": sorted(set(languages)),
         "allowed_extension_ids": list(allowed_ext) if allowed_ext is not None else None,
@@ -391,6 +417,8 @@ def build_api_command(
     *,
     assist: bool = False,
     verdict_observe: bool = False,
+    background_tab: bool = False,
+    auto_submit: bool = False,
     extension_ids: tuple[str, ...] | list[str] = (),
     lookup: bool = False,
     g1_auth: Path | str | None = None,
@@ -399,6 +427,12 @@ def build_api_command(
         raise G2ConfigError("Activación de lookup prohibida: G2-B bloqueada hasta acordar e implementar JudgeOwnership.")
     if verdict_observe and not assist:
         raise G2ConfigError("--verdict-observe exige --assist, --g1-auth y alcance G1 passive_submission_verdict.")
+    if background_tab and not assist:
+        raise G2ConfigError("--background-tab exige --assist, --g1-auth y alcance G1 background_submission_tab.")
+    if auto_submit and not (assist and verdict_observe and background_tab):
+        raise G2ConfigError(
+            "--auto-submit exige --assist, --verdict-observe, --background-tab y los 7 alcances G1 de G2-A++."
+        )
     cmd = [
         "java",
         "-jar",
@@ -410,6 +444,16 @@ def build_api_command(
             "--retolab.judge.bridge-verdict-observe-enabled=true"
             if (assist and verdict_observe)
             else "--retolab.judge.bridge-verdict-observe-enabled=false"
+        ),
+        (
+            "--retolab.judge.bridge-background-tab-enabled=true"
+            if (assist and background_tab)
+            else "--retolab.judge.bridge-background-tab-enabled=false"
+        ),
+        (
+            "--retolab.judge.bridge-auto-submit-enabled=true"
+            if (assist and verdict_observe and background_tab and auto_submit)
+            else "--retolab.judge.bridge-auto-submit-enabled=false"
         ),
     ]
     if assist:
@@ -437,6 +481,9 @@ def record_audit_event(
     extension_ids: tuple[str, ...] | list[str] = (),
     lab_name: str | None = None,
     api_port: int | None = None,
+    verdict_observe: bool | None = None,
+    background_tab: bool | None = None,
+    auto_submit: bool | None = None,
     now: datetime | None = None,
     audit_log: Path | None = None,
 ) -> None:
@@ -447,13 +494,20 @@ def record_audit_event(
             return None
         return FORBIDDEN_VALUE_RE.sub("<redacted>", str(value))
 
+    assist_flag = mode in ("g2a_assist", "g2a_plus_assist", "g2a_plus_plus_assist")
+    vo_flag = (mode in ("g2a_plus_assist", "g2a_plus_plus_assist")) if verdict_observe is None else bool(verdict_observe)
+    bg_flag = (mode == "g2a_plus_plus_assist") if background_tab is None else bool(background_tab)
+    as_flag = (mode == "g2a_plus_plus_assist") if auto_submit is None else bool(auto_submit)
     entry = {
         "timestamp_utc": _utc_now(now).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "action": action,
         "mode": mode,
-        "assist": mode in ("g2a_assist", "g2a_plus_assist"),
-        "verdict_observe": mode == "g2a_plus_assist",
+        "assist": assist_flag,
+        "verdict_observe": vo_flag,
+        "background_tab": bg_flag,
+        "auto_submit": as_flag,
         "lookup": False,
+        "receipt": False,
         "result": result,
         "reason": _redact(reason),
         "lab_name": lab_name,
@@ -550,9 +604,15 @@ def inspect(state, *, now: datetime | None = None):
             raise RuntimeError(f"No está activo: {role}")
     expected_assist = bool(state.get("assist", False))
     expected_verdict_observe = bool(state.get("verdict_observe", False))
+    expected_background_tab = bool(state.get("background_tab", False))
+    expected_auto_submit = bool(state.get("auto_submit", False))
     expected_ext_ids = tuple(state.get("extension_ids", ()))
     if expected_verdict_observe and not expected_assist:
         raise G2ConfigError("Estado inválido: verdict_observe=true requiere assist=true.")
+    if expected_background_tab and not expected_assist:
+        raise G2ConfigError("Estado inválido: background_tab=true requiere assist=true.")
+    if expected_auto_submit and not (expected_assist and expected_verdict_observe and expected_background_tab):
+        raise G2ConfigError("Estado inválido: auto_submit=true requiere assist, verdict_observe y background_tab.")
     if expected_assist:
         g1_auth = state.get("g1_auth")
         if not g1_auth:
@@ -563,6 +623,8 @@ def inspect(state, *, now: datetime | None = None):
             now=now,
             extension_ids=validated_ext_ids,
             require_verdict_observe=expected_verdict_observe,
+            require_background_tab=expected_background_tab,
+            require_auto_submit=expected_auto_submit,
         )
         recorded_digest = state.get("g1_digest")
         if recorded_digest and summary["digest_sha256"] != recorded_digest:
@@ -577,6 +639,8 @@ def inspect(state, *, now: datetime | None = None):
             or judge.get("receipt", False) is not False
             or bool(judge["assist"]) is not expected_assist
             or bool(judge.get("verdictObserve", False)) is not expected_verdict_observe
+            or bool(judge.get("backgroundTab", False)) is not expected_background_tab
+            or bool(judge.get("autoSubmit", False)) is not expected_auto_submit
             or profiles != ["C", "CPP", "JAVA"]):
         raise RuntimeError("Capacidades inesperadas")
 
@@ -643,9 +707,13 @@ def stop(state_file: Path = STATE, *, audit_log: Path | None = None):
     if docker_rm_failed and remaining_containers:
         errors.append("docker:rm_failed")
     mode = (
-        "g2a_plus_assist"
-        if (state.get("assist") and state.get("verdict_observe"))
-        else ("g2a_assist" if state.get("assist") else "offline")
+        "g2a_plus_plus_assist"
+        if (state.get("assist") and (state.get("auto_submit") or state.get("background_tab")))
+        else (
+            "g2a_plus_assist"
+            if (state.get("assist") and state.get("verdict_observe"))
+            else ("g2a_assist" if state.get("assist") else "offline")
+        )
     )
     if errors or remaining_units or remaining_containers:
         record_audit_event(
@@ -655,6 +723,9 @@ def stop(state_file: Path = STATE, *, audit_log: Path | None = None):
             reason=f"errors={errors} units={remaining_units} containers={bool(remaining_containers)}",
             lab_name=name,
             api_port=state.get("api"),
+            verdict_observe=bool(state.get("verdict_observe", False)),
+            background_tab=bool(state.get("background_tab", False)),
+            auto_submit=bool(state.get("auto_submit", False)),
             audit_log=audit_log,
         )
         raise RuntimeError(
@@ -669,6 +740,9 @@ def stop(state_file: Path = STATE, *, audit_log: Path | None = None):
         result="ok",
         lab_name=name,
         api_port=state.get("api"),
+        verdict_observe=bool(state.get("verdict_observe", False)),
+        background_tab=bool(state.get("background_tab", False)),
+        auto_submit=bool(state.get("auto_submit", False)),
         audit_log=audit_log,
     )
 
@@ -738,14 +812,22 @@ def revoke(
         if state_file.is_file():
             stop(state_file=state_file, audit_log=audit_log)
 
+    revoke_mode = (
+        "g2a_plus_plus_assist"
+        if (state_data and state_data.get("assist") and (state_data.get("auto_submit") or state_data.get("background_tab")))
+        else ("g2a_plus_assist" if (state_data and state_data.get("assist") and state_data.get("verdict_observe")) else "g2a_assist")
+    )
     record_audit_event(
         "revoke",
-        mode="g2a_assist",
+        mode=revoke_mode,
         result="ok" if manifest_error is None else "stopped_with_manifest_error",
         reason=reason.strip() if manifest_error is None else str(manifest_error),
         g1_summary=g1_summary,
         lab_name=lab_name,
         api_port=api_port,
+        verdict_observe=bool(state_data.get("verdict_observe", False)) if state_data else False,
+        background_tab=bool(state_data.get("background_tab", False)) if state_data else False,
+        auto_submit=bool(state_data.get("auto_submit", False)) if state_data else False,
         now=now,
         audit_log=audit_log,
     )
@@ -759,6 +841,8 @@ def start(
     *,
     assist: bool = False,
     verdict_observe: bool = False,
+    background_tab: bool = False,
+    auto_submit: bool = False,
     g1_auth: Path | str | None = None,
     extension_ids: tuple[str, ...] | list[str] = (),
     lookup: bool = False,
@@ -769,8 +853,18 @@ def start(
         raise G2ConfigError("Activación de lookup prohibida: G2-B bloqueada hasta acordar e implementar JudgeOwnership.")
     if verdict_observe and not assist:
         raise G2ConfigError("--verdict-observe exige --assist, --g1-auth y alcance G1 passive_submission_verdict.")
+    if background_tab and not assist:
+        raise G2ConfigError("--background-tab exige --assist, --g1-auth y alcance G1 background_submission_tab.")
+    if auto_submit and not (assist and verdict_observe and background_tab):
+        raise G2ConfigError(
+            "--auto-submit exige --assist, --verdict-observe, --background-tab y los 7 alcances G1 de G2-A++."
+        )
     local_docker()
-    mode = "g2a_plus_assist" if (assist and verdict_observe) else ("g2a_assist" if assist else "offline")
+    mode = (
+        "g2a_plus_plus_assist"
+        if (assist and (auto_submit or background_tab))
+        else ("g2a_plus_assist" if (assist and verdict_observe) else ("g2a_assist" if assist else "offline"))
+    )
 
     validated_ext_ids: tuple[str, ...] = ()
     g1_summary: dict | None = None
@@ -792,6 +886,8 @@ def start(
                 now=now,
                 extension_ids=validated_ext_ids,
                 require_verdict_observe=verdict_observe,
+                require_background_tab=background_tab,
+                require_auto_submit=auto_submit,
             )
     except G2ConfigError as exc:
         record_audit_event(
@@ -800,6 +896,9 @@ def start(
             result="rejected",
             reason=str(exc),
             extension_ids=validated_ext_ids,
+            verdict_observe=bool(assist and verdict_observe),
+            background_tab=bool(assist and background_tab),
+            auto_submit=bool(assist and verdict_observe and background_tab and auto_submit),
             now=now,
             audit_log=audit_log,
         )
@@ -820,6 +919,8 @@ def start(
         runner=port(0),
         assist=bool(assist),
         verdict_observe=bool(assist and verdict_observe),
+        background_tab=bool(assist and background_tab),
+        auto_submit=bool(assist and verdict_observe and background_tab and auto_submit),
         lookup=False,
         receipt=False,
     )
@@ -873,6 +974,8 @@ def start(
             jar,
             assist=assist,
             verdict_observe=verdict_observe,
+            background_tab=background_tab,
+            auto_submit=auto_submit,
             extension_ids=validated_ext_ids,
             lookup=False,
             g1_auth=g1_auth_resolved,
@@ -901,6 +1004,9 @@ def start(
                     extension_ids=validated_ext_ids,
                     lab_name=name,
                     api_port=state["api"],
+                    verdict_observe=bool(assist and verdict_observe),
+                    background_tab=bool(assist and background_tab),
+                    auto_submit=bool(assist and verdict_observe and background_tab and auto_submit),
                     now=now,
                     audit_log=audit_log,
                 )
@@ -934,6 +1040,16 @@ def parse_cli(argv: list[str]) -> argparse.Namespace:
         action="store_true",
         help="Activa observación pasiva de veredicto en página (G2-A+); exige --assist y alcance G1 passive_submission_verdict",
     )
+    p_start.add_argument(
+        "--background-tab",
+        action="store_true",
+        help="Activa pestaña secundaria del juez gestionada por la extensión (G2-A++); exige --assist y alcance G1 background_submission_tab",
+    )
+    p_start.add_argument(
+        "--auto-submit",
+        action="store_true",
+        help="Activa envío único iniciado desde Algora (G2-A++); exige --assist, --verdict-observe, --background-tab y los 7 alcances G1",
+    )
     p_start.add_argument("--g1-auth", type=Path, default=None, help="Ruta al manifiesto JSON de autorización G1")
     p_start.add_argument("--extension-id", action="append", default=None, help="ID de 32 letras [a-p] autorizado")
     p_start.add_argument("--lookup", "--lookup-enabled", dest="lookup", action="store_true",
@@ -951,6 +1067,16 @@ def parse_cli(argv: list[str]) -> argparse.Namespace:
         action="store_true",
         help="Exige el alcance G1 passive_submission_verdict (G2-A+)",
     )
+    p_verify.add_argument(
+        "--background-tab",
+        action="store_true",
+        help="Exige el alcance G1 background_submission_tab (G2-A++)",
+    )
+    p_verify.add_argument(
+        "--auto-submit",
+        action="store_true",
+        help="Exige el alcance G1 user_initiated_auto_submit (G2-A++)",
+    )
 
     args = parser.parse_args(argv)
     if args.action == "start":
@@ -958,6 +1084,12 @@ def parse_cli(argv: list[str]) -> argparse.Namespace:
             raise G2ConfigError("Activación de lookup prohibida: G2-B bloqueada hasta acordar e implementar JudgeOwnership.")
         if args.verdict_observe and not args.assist:
             raise G2ConfigError("--verdict-observe exige --assist, --g1-auth y alcance G1 passive_submission_verdict.")
+        if args.background_tab and not args.assist:
+            raise G2ConfigError("--background-tab exige --assist, --g1-auth y alcance G1 background_submission_tab.")
+        if args.auto_submit and not (args.assist and args.verdict_observe and args.background_tab):
+            raise G2ConfigError(
+                "--auto-submit exige --assist, --verdict-observe, --background-tab y los 7 alcances G1 de G2-A++."
+            )
         if args.assist:
             if args.g1_auth is None:
                 raise G2ConfigError("--assist exige --g1-auth <manifiesto.json>.")
@@ -993,6 +1125,8 @@ def main(argv: list[str] | None = None) -> int:
             start(
                 assist=args.assist,
                 verdict_observe=args.verdict_observe,
+                background_tab=args.background_tab,
+                auto_submit=args.auto_submit,
                 g1_auth=args.g1_auth,
                 extension_ids=args.extension_ids,
                 lookup=args.lookup,
@@ -1004,6 +1138,8 @@ def main(argv: list[str] | None = None) -> int:
                 args.g1_auth,
                 extension_ids=args.extension_ids,
                 require_verdict_observe=args.verdict_observe,
+                require_background_tab=args.background_tab,
+                require_auto_submit=args.auto_submit,
             )
             print(json.dumps(summary, indent=2, ensure_ascii=False))
         return 0

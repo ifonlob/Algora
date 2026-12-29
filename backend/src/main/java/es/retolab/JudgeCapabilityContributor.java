@@ -26,4 +26,12 @@ interface JudgeCapabilityContributor {
     default boolean verdictObserveEnabled() {
         return false;
     }
+
+    default boolean autoSubmitEnabled() {
+        return false;
+    }
+
+    default boolean backgroundTabEnabled() {
+        return false;
+    }
 }

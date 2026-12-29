@@ -23,4 +23,12 @@ interface JudgeBridgeSessionGuard {
     default boolean isVerdictObserveEnabled() {
         return false;
     }
+
+    default boolean isBackgroundTabEnabled() {
+        return false;
+    }
+
+    default boolean isAutoSubmitEnabled() {
+        return false;
+    }
 }

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Ejecuta la suite permanente de mutantes (M1-M42) sobre una copia limpia de git archive HEAD.
+"""Ejecuta la suite permanente de mutantes (M1-M62) sobre una copia limpia de git archive HEAD.
 
 No modifica el árbol de trabajo ni el repositorio. Comprueba primero que la línea base
 pasa sin fallos y después que cada mutante es detectado por su prueba objetivo.
@@ -313,6 +313,22 @@ BACKEND_MUTANTS = [
         "        if (false) { }",
         "JudgeG2APlusVerdictObserveTest#serviceDoubleGatePortFailClosedAndObservedToCandidateNonRegression",
     ),
+    (
+        "M57-g2app-auto-submit-requires-dependencies",
+        "backend/src/main/java/es/retolab/JudgeBridgeSecurity.java",
+        "        if (!autoSubmitFlag || !backgroundTabFlag || !verdictObserveFlag || !isStaticallyConfigured()) {",
+        "        if (!autoSubmitFlag || !isStaticallyConfigured()) {",
+        "JudgeG2APlusPlusCapabilitiesTest#autoSubmitAndBackgroundTabDisabledByDefaultAndRequireDoubleGateAndDependencies",
+    ),
+    (
+        "M58-g2app-auto-submit-requires-g1-scope",
+        "backend/src/main/java/es/retolab/JudgeBridgeSecurity.java",
+        """        return scopes.contains(G1_SCOPE_PASSIVE_VERDICT)
+                && scopes.contains(G1_SCOPE_BACKGROUND_TAB)
+                && scopes.contains(G1_SCOPE_AUTO_SUBMIT);""",
+        "        return true;",
+        "JudgeG2APlusPlusCapabilitiesTest#autoSubmitAndBackgroundTabDisabledByDefaultAndRequireDoubleGateAndDependencies",
+    ),
 ]
 
 EXTENSION_MUTANTS = [
@@ -513,16 +529,16 @@ G2_MUTANTS = [
     (
         "M53-g2-verdict-observe-requires-assist",
         "scripts/g2.py",
-        """    if lookup:
+        """) -> list[str]:
+    if lookup:
         raise G2ConfigError("Activación de lookup prohibida: G2-B bloqueada hasta acordar e implementar JudgeOwnership.")
     if verdict_observe and not assist:
-        raise G2ConfigError("--verdict-observe exige --assist, --g1-auth y alcance G1 passive_submission_verdict.")
-    cmd = [""",
-        """    if lookup:
+        raise G2ConfigError("--verdict-observe exige --assist, --g1-auth y alcance G1 passive_submission_verdict.")""",
+        """) -> list[str]:
+    if lookup:
         raise G2ConfigError("Activación de lookup prohibida: G2-B bloqueada hasta acordar e implementar JudgeOwnership.")
     if False:
-        raise G2ConfigError("--verdict-observe exige --assist, --g1-auth y alcance G1 passive_submission_verdict.")
-    cmd = [""",
+        raise G2ConfigError("--verdict-observe exige --assist, --g1-auth y alcance G1 passive_submission_verdict.")""",
         ["python3", "-m", "unittest", "scripts/tests/test_g2.py"],
     ),
     (
@@ -543,6 +559,42 @@ G2_MUTANTS = [
         "M56-g2-inspect-checks-verdict-observe",
         "scripts/g2.py",
         "            or bool(judge.get(\"verdictObserve\", False)) is not expected_verdict_observe",
+        "            or False",
+        ["python3", "-m", "unittest", "scripts/tests/test_g2.py"],
+    ),
+    (
+        "M59-g2-auto-submit-requires-chain",
+        "scripts/g2.py",
+        """    if auto_submit and not (assist and verdict_observe and background_tab):
+        raise G2ConfigError(
+            "--auto-submit exige --assist, --verdict-observe, --background-tab y los 7 alcances G1 de G2-A++."
+        )
+    cmd = [""",
+        """    if False:
+        raise G2ConfigError(
+            "--auto-submit exige --assist, --verdict-observe, --background-tab y los 7 alcances G1 de G2-A++."
+        )
+    cmd = [""",
+        ["python3", "-m", "unittest", "scripts/tests/test_g2.py"],
+    ),
+    (
+        "M60-g2-auto-submit-requires-scope",
+        "scripts/g2.py",
+        "    if require_auto_submit and G1_SCOPE_AUTO_SUBMIT not in scope_set:",
+        "    if False:",
+        ["python3", "-m", "unittest", "scripts/tests/test_g2.py"],
+    ),
+    (
+        "M61-g2-auto-submit-default-false",
+        "scripts/g2.py",
+        '            else "--retolab.judge.bridge-auto-submit-enabled=false"',
+        '            else "--retolab.judge.bridge-auto-submit-enabled=true"',
+        ["python3", "-m", "unittest", "scripts/tests/test_g2.py"],
+    ),
+    (
+        "M62-g2-inspect-checks-auto-submit",
+        "scripts/g2.py",
+        "            or bool(judge.get(\"autoSubmit\", False)) is not expected_auto_submit",
         "            or False",
         ["python3", "-m", "unittest", "scripts/tests/test_g2.py"],
     ),
@@ -614,7 +666,7 @@ def main() -> int:
         backend_dir = root / "backend"
 
         # Línea base limpia (backend + extensión + lanzador G2).
-        for base_cls in ("JudgeAuditRegressionTest", "JudgeBridgeSecurityTest", "JudgeBridgeApiTest", "JudgeBridgeSessionIsolationTest", "JudgeG2BReceiptAndPollingTest", "JudgeG2APlusVerdictObserveTest"):
+        for base_cls in ("JudgeAuditRegressionTest", "JudgeBridgeSecurityTest", "JudgeBridgeApiTest", "JudgeBridgeSessionIsolationTest", "JudgeG2BReceiptAndPollingTest", "JudgeG2APlusVerdictObserveTest", "JudgeG2APlusPlusCapabilitiesTest"):
             base_failures = run_maven_test(backend_dir, base_cls, env)
             if base_failures:
                 print(f"ERROR: la línea base backend ({base_cls}) falló: {base_failures}", file=sys.stderr)

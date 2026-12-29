@@ -333,7 +333,8 @@ class V23IsolationAndLifecycleTest(unittest.TestCase):
                 mock.patch.object(g2, "local_docker"),
                 mock.patch.object(g2, "active_personal_compose_dirs", return_value=set()),
                 mock.patch.object(g2, "jdk", return_value=Path("/usr/lib/jvm/java-17")),
-                mock.patch.object(g2, "port", side_effect=[8741, 5173, 45001]),
+                mock.patch.object(g2, "preflight_loopback_ports", return_value=(8741, 5173)),
+                mock.patch.object(g2, "port", return_value=45001),
                 mock.patch.object(g2, "run", side_effect=fake_run),
                 mock.patch.object(g2, "output", return_value="127.0.0.1:49999"),
                 mock.patch.object(g2.sp, "call", return_value=0),
@@ -648,7 +649,8 @@ class V23IsolationAndLifecycleTest(unittest.TestCase):
                     mock.patch.object(g2, "local_docker"),
                     mock.patch.object(g2, "active_personal_compose_dirs", return_value=set()),
                     mock.patch.object(g2, "jdk", return_value=Path("/usr/lib/jvm/java-17")),
-                    mock.patch.object(g2, "port", side_effect=[8741, 5173, 45001]),
+                    mock.patch.object(g2, "preflight_loopback_ports", return_value=(8741, 5173)),
+                    mock.patch.object(g2, "port", return_value=45001),
                     mock.patch.object(g2, "run"),
                     mock.patch.object(g2, "output", return_value=bad_port),
                     mock.patch.object(g2, "stop", side_effect=fake_stop),
@@ -1140,6 +1142,85 @@ class G2APlusPlusLauncherTest(unittest.TestCase):
                 with mock.patch.object(g2, "fetch", side_effect=make_fetch(as_val=True)):
                     with self.assertRaises(RuntimeError):
                         g2.inspect(dict(state, auto_submit=False, background_tab=False), now=NOW_OK)
+
+
+class G1ParityAndPortPreflightTest(unittest.TestCase):
+    def test_shared_g1_parity_corpus_matches_java_contract(self):
+        corpus_path = SCRIPTS_DIR / "tests" / "fixtures" / "g1-parity-corpus.json"
+        self.assertTrue(corpus_path.is_file(), "Falta scripts/tests/fixtures/g1-parity-corpus.json")
+        corpus = json.loads(corpus_path.read_text(encoding="utf-8"))
+        now = datetime.fromisoformat(corpus["nowUtc"].replace("Z", "+00:00"))
+        ext_ids = corpus["defaultExtensionIds"]
+        base = corpus["cases"][0]["manifest"]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            for tc in corpus["cases"]:
+                cid = tc["id"]
+                expect_valid = tc["expectValid"]
+                p = Path(tmp) / f"{cid}.json"
+                expected_scopes = set()
+                if "raw" in tc:
+                    p.write_text(tc["raw"], encoding="utf-8")
+                elif "manifest" in tc:
+                    p.write_text(json.dumps(tc["manifest"]), encoding="utf-8")
+                    expected_scopes = set(tc["manifest"]["scopes"])
+                else:
+                    m = json.loads(json.dumps(base))
+                    m.update(tc["override"])
+                    p.write_text(json.dumps(m), encoding="utf-8")
+
+                if expect_valid:
+                    summary = g2.validate_g1_authorization(p, now=now, extension_ids=ext_ids)
+                    self.assertTrue(summary["digest_sha256"], cid)
+                    has_vo = "passive_submission_verdict" in expected_scopes
+                    has_bg = "background_submission_tab" in expected_scopes
+                    has_as = "user_initiated_auto_submit" in expected_scopes
+                    if has_vo:
+                        g2.validate_g1_authorization(p, now=now, extension_ids=ext_ids, require_verdict_observe=True)
+                    else:
+                        with self.assertRaises(g2.G2ConfigError, msg=cid):
+                            g2.validate_g1_authorization(p, now=now, extension_ids=ext_ids, require_verdict_observe=True)
+                    if has_bg:
+                        g2.validate_g1_authorization(p, now=now, extension_ids=ext_ids, require_background_tab=True)
+                    else:
+                        with self.assertRaises(g2.G2ConfigError, msg=cid):
+                            g2.validate_g1_authorization(p, now=now, extension_ids=ext_ids, require_background_tab=True)
+                    if has_as:
+                        g2.validate_g1_authorization(p, now=now, extension_ids=ext_ids, require_auto_submit=True)
+                    else:
+                        with self.assertRaises(g2.G2ConfigError, msg=cid):
+                            g2.validate_g1_authorization(p, now=now, extension_ids=ext_ids, require_auto_submit=True)
+                else:
+                    with self.assertRaises(g2.G2ConfigError, msg=f"Debió rechazar {cid}"):
+                        g2.validate_g1_authorization(p, now=now, extension_ids=ext_ids)
+
+    def test_r4_preflight_loopback_ports_reports_conflicts_fail_closed(self):
+        import socket
+
+        with socket.socket() as s1, socket.socket() as s2:
+            s1.bind((g2.HOST, 0))
+            s1.listen(1)
+            s2.bind((g2.HOST, 0))
+            s2.listen(1)
+            busy_api = s1.getsockname()[1]
+            busy_web = s2.getsockname()[1]
+
+            # Todos los puertos candidatos API ocupados -> G2ConfigError nombrando los puertos
+            with self.assertRaises(g2.G2ConfigError) as ctx_api:
+                g2.preflight_loopback_ports(api_options=(busy_api,), web_options=(busy_web,), strict_web=True)
+            msg = str(ctx_api.exception)
+            self.assertIn(str(busy_api), msg)
+            self.assertIn(str(busy_web), msg)
+
+            # Puerto web obligatorio ocupado con assist/nativo -> G2ConfigError nombrando puerto web
+            with self.assertRaises(g2.G2ConfigError) as ctx_web:
+                g2.preflight_loopback_ports(api_options=(0,), web_options=(busy_web,), strict_web=True)
+            self.assertIn(str(busy_web), str(ctx_web.exception))
+
+            # Puerto libre con strict_web=True -> devuelve puertos concretos
+            api_p, web_p = g2.preflight_loopback_ports(api_options=(0,), web_options=(0,), strict_web=True)
+            self.assertGreater(api_p, 0)
+            self.assertGreater(web_p, 0)
 
 
 if __name__ == "__main__":

@@ -624,9 +624,56 @@ EXTENSION_MUTANTS = [
         "    const groups = [];",
         ["node", "extension/tests/g2a-plus-verdict.spec.mjs", "--dom-only"],
     ),
+    (
+        "M85-h13-pre-submit-aborted-not-observed",
+        "extension/src/content_send.js",
+        "      return { ok: false, reason: 'SUBMIT_GATE_NOT_OBSERVED', preSubmitAborted: false };",
+        "      return { ok: false, reason: 'SUBMIT_GATE_NOT_OBSERVED', preSubmitAborted: true };",
+        ["node", "--test", "extension/tests/pairing-lock.test.mjs"],
+    ),
+    (
+        "M87-r1-pre-auth-submit-control-check",
+        "extension/src/service_worker.js",
+        "  if (fillResponse.hasUniqueSubmitControl !== true) {",
+        "  if (false) {",
+        ["node", "--test", "extension/tests/pairing-lock.test.mjs"],
+    ),
+    (
+        "M88-h12-preserve-managed-auto-submit",
+        "extension/src/service_worker.js",
+        "      managedAutoSubmit: isCorrelated && prev.managedAutoSubmit === true,",
+        "      managedAutoSubmit: false,",
+        ["node", "--test", "extension/tests/pairing-lock.test.mjs"],
+    ),
+    (
+        "M89-h12-clear-session-closes-managed-tabs",
+        "extension/src/service_worker.js",
+        """      key.startsWith('session:tab:') &&
+      isPlainObject(value) &&
+      value.managedAutoSubmit === true &&
+      isNonNegativeInt(value.tabId)""",
+        "      false",
+        ["node", "--test", "extension/tests/pairing-lock.test.mjs"],
+    ),
+    (
+        "M90-h12-verdict-observe-stopped-closes-managed",
+        "extension/src/service_worker.js",
+        """  // H-12: cerrar exclusivamente si la pestaña pertenece a un autoenvío gestionado por Algora.
+  if (tabState.managedAutoSubmit !== true) {""",
+        """  // H-12: cerrar exclusivamente si la pestaña pertenece a un autoenvío gestionado por Algora.
+  if (true) {""",
+        ["node", "--test", "extension/tests/pairing-lock.test.mjs"],
+    ),
 ]
 
 CODEMIRROR_MUTANTS = [
+    (
+        "M86-h16-is-visible-hidden-ancestor",
+        "extension/src/content_send.js",
+        "      if (style && (style.display === 'none' || style.opacity === '0' || (node === el && style.visibility === 'hidden'))) {",
+        "      if (node === el && style && (style.display === 'none' || style.opacity === '0' || style.visibility === 'hidden')) {",
+        ["node", "extension/tests/codemirror3-contract.spec.mjs", "--chromium-only"],
+    ),
     (
         "M21-cm3-wrong-field-selection",
         "extension/src/content_send.js",

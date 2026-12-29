@@ -497,3 +497,53 @@ test('G2-A++: ALGORA_WAKE (señal pura loopback) y EXECUTE_AUTO_SUBMIT validan c
   assert.equal(validateSwToContentMessage({ ...validExec, language: 'PYTHON' }).ok, false);
   assert.equal(validateSwToContentMessage({ ...validExec, deadlineMs: undefined }).ok, false);
 });
+
+test('H-12: VERDICT_OBSERVE_STOPPED aplica esquema cerrado y solo acepta submission.php', () => {
+  const valid = {
+    type: 'VERDICT_OBSERVE_STOPPED',
+    intentId: 'intent-1',
+    remoteId: '1157081',
+    navigationEpoch: 1,
+    reason: 'TIMEOUT',
+  };
+  assert.equal(validateContentMessage(valid).ok, true);
+  assert.equal(validateContentMessage({ ...valid, reason: 'MISMATCH' }).ok, true);
+  assert.equal(validateContentMessage({ ...valid, reason: 'OTHER' }).ok, false);
+  assert.equal(validateContentMessage({ ...valid, extra: true }).ok, false);
+  assert.equal(validateContentMessage({ ...valid, intentId: '' }).ok, false);
+  assert.equal(validateContentMessage({ ...valid, intentId: 'PROBADO-1' }).ok, false);
+  assert.equal(validateContentMessage({ ...valid, remoteId: '0123' }).ok, false);
+  assert.equal(validateContentMessage({ ...valid, navigationEpoch: -1 }).ok, false);
+  assert.equal(
+    validateSender({
+      sender: {
+        id: EXT_ID,
+        url: 'https://aceptaelreto.com/problem/submission.php?id=1157081',
+        tab: { id: 5 },
+        frameId: 0,
+        documentId: 'doc-1',
+      },
+      messageType: 'VERDICT_OBSERVE_STOPPED',
+      extensionId: EXT_ID,
+      popupUrl: POPUP_URL,
+    }).ok,
+    true,
+  );
+  for (const bad of [
+    { id: EXT_ID, url: 'https://aceptaelreto.com/problem/send.php?id=116', tab: { id: 5 }, frameId: 0, documentId: 'doc-1' },
+    { id: EXT_ID, url: 'https://aceptaelreto.com/problem/submission.php?id=1157081&extra=1', tab: { id: 5 }, frameId: 0, documentId: 'doc-1' },
+    { id: EXT_ID, url: 'https://aceptaelreto.com/problem/submission.php?id=1157081', tab: { id: 5 }, frameId: 1, documentId: 'doc-1' },
+    { id: EXT_ID, url: 'https://aceptaelreto.com/problem/submission.php?id=1157081', tab: { id: 5 }, frameId: 0 },
+    { id: 'z'.repeat(32), url: 'https://aceptaelreto.com/problem/submission.php?id=1157081', tab: { id: 5 }, frameId: 0, documentId: 'doc-1' },
+  ]) {
+    assert.equal(
+      validateSender({
+        sender: bad,
+        messageType: 'VERDICT_OBSERVE_STOPPED',
+        extensionId: EXT_ID,
+        popupUrl: POPUP_URL,
+      }).ok,
+      false,
+    );
+  }
+});

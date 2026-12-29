@@ -356,6 +356,9 @@ function startMockJudge() {
         '734': { id, initialCode: '' },
         '735': { id, initialCode: '' },
         '736': { id, initialCode: '' },
+        '737': { id, initialCode: '' },
+        '738': { id, initialCode: '' },
+        '739': { id, initialCode: '' },
       };
       const cfg = configs[id] || { id };
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
@@ -426,7 +429,7 @@ async function waitFor(predicate, { timeoutMs = 8000, intervalMs = 80, label = '
     if (await predicate()) return;
     await new Promise((r) => setTimeout(r, intervalMs));
   }
-  throw new Error(`Timeout esperando ${label}`);
+  assert.fail(`Timeout esperando ${label}`);
 }
 
 async function findTabEntryByProblem(serviceWorker, problemId) {
@@ -1015,6 +1018,80 @@ async function runSuiteForBrowser({ name, executablePath }) {
     }
     await rTamper.close();
     console.log(`[${name}] CM10 OK: canonicalización CRLF/CR/mixto, BOM/Unicode/tabs/$, auto-submit 60 KiB, frontera 64 KiB UTF-8, hash crudo vs normalizado y epoch`);
+
+    // CM11 (H-16 + R1): modal de login/CAPTCHA oculto por ancestros -> FORM_READY; visible -> LOGIN_REQUIRED/CHALLENGE_DETECTED; 2 botones submit -> hasUniqueSubmitControl=false.
+    const hiddenModalPage = await context.newPage();
+    await hiddenModalPage.route(`${judge.origin}/problem/send.php?id=737`, async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'text/html; charset=utf-8',
+        body: renderRealSendPage({ id: 737 }).replace(
+          '</body>',
+          '<div style="display:none"><form action="/login.php"><input type="password" name="pwd"></form></div>'
+          + '<div style="visibility:hidden"><div class="g-recaptcha" data-sitekey="x"></div></div>'
+          + '<div style="opacity:0"><div class="g-recaptcha" data-sitekey="op"></div></div>'
+          + '<div hidden><iframe src="https://www.google.com/recaptcha/api2/anchor"></iframe></div></body>',
+        ),
+      });
+    });
+    await hiddenModalPage.goto(`${judge.origin}/problem/send.php?id=737`, { waitUntil: 'load' });
+    const hiddenEntry = await waitForFormClassification(serviceWorker, 737);
+    assert.equal(hiddenEntry.pageState, 'FORM_READY', 'H-16: modales ocultos por ancestros no deben disparar LOGIN_REQUIRED/CHALLENGE');
+    await hiddenModalPage.close();
+
+    const visLoginPage = await context.newPage();
+    await visLoginPage.route(`${judge.origin}/problem/send.php?id=738`, async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'text/html; charset=utf-8',
+        body: renderRealSendPage({ id: 738 }).replace(
+          '</body>',
+          '<div><form action="/login.php"><input type="password" name="pwd"></form></div></body>',
+        ),
+      });
+    });
+    await visLoginPage.goto(`${judge.origin}/problem/send.php?id=738`, { waitUntil: 'load' });
+    await waitFor(async () => (await findTabEntryByProblem(serviceWorker, '738'))?.pageState === 'LOGIN_REQUIRED', { label: 'H-16 login visible' });
+    await visLoginPage.close();
+
+    const twoBtnPage = await context.newPage();
+    await twoBtnPage.route(`${judge.origin}/problem/send.php?id=739`, async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'text/html; charset=utf-8',
+        body: renderRealSendPage({ id: 739 }).replace(
+          '<button id="submit-btn" type="submit">Enviar</button>',
+          '<button id="submit-btn" type="submit">Enviar 1</button><button id="submit-btn-2" type="submit">Enviar 2</button>',
+        ),
+      });
+    });
+    await twoBtnPage.goto(`${judge.origin}/problem/send.php?id=739`, { waitUntil: 'load' });
+    const twoBtnEntry = await waitForFormClassification(serviceWorker, 739);
+    const twoBtnCode = 'class TwoBtn {}\n';
+    const twoBtnFill = await serviceWorker.evaluate(async (payload) => {
+      return chrome.tabs.sendMessage(payload.tabId, {
+        type: 'FILL_INTENT',
+        intentId: 'cm11-two-btn',
+        problemId: '739',
+        language: 'JAVA',
+        sourceCode: payload.code,
+        sha256: payload.sha,
+        pairEpoch: payload.pairEpoch,
+        navigationEpoch: payload.navEpoch,
+      });
+    }, {
+      tabId: twoBtnEntry.tabId,
+      code: twoBtnCode,
+      sha: sha256(twoBtnCode),
+      pairEpoch: bridge.state.pairEpoch,
+      navEpoch: twoBtnEntry.navigationEpoch ?? 1,
+    });
+    assert.equal(twoBtnFill.ok, true);
+    assert.equal(await twoBtnPage.evaluate(() => window.__cm.getValue()), twoBtnCode);
+    assert.equal(twoBtnFill.hasUniqueSubmitControl, false, 'R1: 2 botones submit deben reportar hasUniqueSubmitControl=false');
+    assert.equal(twoBtnFill.submitControlReason, 'AMBIGUOUS_SUBMIT_CONTROL');
+    await twoBtnPage.close();
+    console.log(`[${name}] CM11 OK: H-16 (ancestros ocultos vs visibles) y R1 (hasUniqueSubmitControl pre-auth)`);
   } finally {
     await context?.close().catch(() => {});
     await bridge.close();

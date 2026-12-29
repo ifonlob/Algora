@@ -191,6 +191,21 @@ function startJudgeFixture() {
             <div class="form-group"><label class="col-md-3 control-label">Resultado</label><div class="col-md-9"><p class="form-control-static">Wrong Answer (WA)</p></div></div>
           </div></div></div></div>
         `;
+      } else if (submissionMode.startsWith('bs_code_')) {
+        const label = decodeURIComponent(submissionMode.slice('bs_code_'.length));
+        bodyHtml = `
+          <div id="content"><div class="row"><div class="col-md-10"><div class="form-horizontal">
+            <div class="form-group"><label class="col-md-3 control-label">Veredicto</label><div class="col-md-9"><p class="form-control-static">${label}</p></div></div>
+          </div></div></div></div>
+          <pre>Accepted (AC)</pre>
+          <code>Accepted (AC)</code>
+          <div class="CodeMirror">Accepted (AC)</div>
+          <textarea>Accepted (AC)</textarea>
+          <div class="error-box">Accepted (AC)</div>
+          <div id="compiler-info">Accepted (AC)</div>
+          <div class="user-comment">Accepted (AC)</div>
+          <div class="private-note">Accepted (AC)</div>
+        `;
       } else {
         bodyHtml = `
           <div data-submission-id="${id}">
@@ -228,7 +243,7 @@ async function waitFor(fn, { timeoutMs = 10000, intervalMs = 100, label = 'condi
     if (await fn()) return;
     await new Promise((r) => setTimeout(r, intervalMs));
   }
-  throw new Error(`Timeout esperando ${label}`);
+  assert.fail(`Timeout esperando ${label}`);
 }
 
 function writeSyntheticG1Manifest(dir, extensionId, includeVerdictScope) {
@@ -715,8 +730,37 @@ async function runDomOnly() {
       'DOM Bootstrap ambiguo (Accepted (AC) + Wrong Answer (WA)) no debe enviar veredicto',
     );
 
+    // R3: los 11 códigos de veredicto oficiales en Bootstrap 3 (con nodos excluidos contaminados con "Accepted (AC)").
+    const allEleven = [
+      ['In Queue (IQ)', 'IQ'],
+      ['Accepted (AC)', 'AC'],
+      ['Presentation Error (PE)', 'PE'],
+      ['Wrong Answer (WA)', 'WA'],
+      ['Compilation Error (CE)', 'CE'],
+      ['Run-Time Error (RTE)', 'RTE'],
+      ['Time Limit Exceeded (TL)', 'TL'],
+      ['Memory Limit Exceeded (ML)', 'ML'],
+      ['Output Limit Exceeded (OL)', 'OL'],
+      ['Restricted Function (RF)', 'RF'],
+      ['Internal Error (IR)', 'IR'],
+    ];
+    for (const [label, expectedCode] of allEleven) {
+      const c = await submitCase(`bs_code_${encodeURIComponent(label)}`);
+      await waitFor(() => observedEvents.some((e) => e.intentId === c.id && e.verdictRaw === expectedCode), { label: `R3 ${expectedCode}` });
+      await new Promise((r) => setTimeout(r, 150));
+      const emitted = observedEvents.filter((e) => e.intentId === c.id && e.verdictRaw);
+      assert.deepEqual(
+        emitted.map((e) => e.verdictRaw),
+        [expectedCode],
+        `R3 ${expectedCode}: no debe emitirse ningún veredicto espurio desde nodos excluidos`,
+      );
+      const expectedPhase = expectedCode === 'IQ' ? 'PAGE_VERDICT_PENDING' : 'PAGE_VERDICT_OBSERVED';
+      assert.equal(emitted[0].phase, expectedPhase, `R3 ${expectedCode}: phase esperada ${expectedPhase}`);
+      await c.tab.close();
+    }
+
     assert.equal(judge.getWsHits(), 0);
-    console.log('[OK] G2-A+ --dom-only: IQ->AC, IQ->CE (sin CE privado), Bootstrap real directo/pendiente/ambiguo, ambiguo rechazado, mismatch rechazado, exclusión simétrica y 0 WS');
+    console.log('[OK] G2-A+ --dom-only: IQ->AC, IQ->CE (sin CE privado), Bootstrap 11/11 códigos (R3), ambiguo rechazado, mismatch rechazado, exclusión simétrica y 0 WS');
   } finally {
     await context?.close().catch(() => {});
     await new Promise((r) => bridgeSrv.close(r));

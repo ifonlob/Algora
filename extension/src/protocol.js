@@ -35,7 +35,10 @@ export const CONTENT_ACTIONS = Object.freeze([
   'SEND_CHANGE_REPORT',
   'SUBMISSION_CANDIDATE',
   'SUBMISSION_VERDICT',
+  'VERDICT_OBSERVE_STOPPED',
 ]);
+
+export const VERDICT_STOP_REASONS = Object.freeze(['TIMEOUT', 'MISMATCH']);
 
 export const ALGORA_ACTIONS = Object.freeze([
   'ALGORA_WAKE',
@@ -477,6 +480,24 @@ export function validateContentMessage(msg) {
       }
       return { ok: true, value: msg };
 
+    case 'VERDICT_OBSERVE_STOPPED':
+      if (!hasExactAllowedKeys(msg, ['type', 'intentId', 'remoteId', 'navigationEpoch', 'reason'])) {
+        return { ok: false, reason: 'INVALID_KEYS' };
+      }
+      if (!isSafeId(msg.intentId)) {
+        return { ok: false, reason: 'INVALID_INTENT_ID' };
+      }
+      if (!isCanonicalRemoteId(msg.remoteId)) {
+        return { ok: false, reason: 'INVALID_REMOTE_ID' };
+      }
+      if (!isNonNegativeInt(msg.navigationEpoch)) {
+        return { ok: false, reason: 'INVALID_NAVIGATION_EPOCH' };
+      }
+      if (typeof msg.reason !== 'string' || !VERDICT_STOP_REASONS.includes(msg.reason)) {
+        return { ok: false, reason: 'INVALID_STOP_REASON' };
+      }
+      return { ok: true, value: msg };
+
     default:
       return { ok: false, reason: 'UNKNOWN_CONTENT_ACTION' };
   }
@@ -620,7 +641,9 @@ export function validateSender({
       return { ok: false, reason: 'MISSING_DOCUMENT_ID' };
     }
     const parsedUrl =
-      messageType === 'SUBMISSION_CANDIDATE' || messageType === 'SUBMISSION_VERDICT'
+      messageType === 'SUBMISSION_CANDIDATE' ||
+      messageType === 'SUBMISSION_VERDICT' ||
+      messageType === 'VERDICT_OBSERVE_STOPPED'
         ? parseJudgeSubmissionUrl(sender.url, allowedJudgeOrigin)
         : parseJudgeSendUrl(sender.url, allowedJudgeOrigin);
 

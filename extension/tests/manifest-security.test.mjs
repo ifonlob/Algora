@@ -27,7 +27,6 @@ const FORBIDDEN_PERMISSIONS = [
 
 const FORBIDDEN_PATTERNS = [
   { name: '.submit(', regex: /\.submit\s*\(/ },
-  { name: '.requestSubmit(', regex: /\.requestSubmit\s*\(/ },
   { name: '.click(', regex: /\.click\s*\(/ },
   { name: 'document.cookie', regex: /\bdocument\.cookie\b/ },
   { name: 'window.postMessage', regex: /\bwindow\.postMessage\b/ },
@@ -37,6 +36,8 @@ const FORBIDDEN_PATTERNS = [
   { name: 'eval(', regex: /\beval\s*\(/ },
   { name: 'new Function', regex: /\bnew\s+Function\b/ },
 ];
+
+const REQUEST_SUBMIT_RE = /\.requestSubmit\s*\(/g;
 
 function readManifest(filename) {
   const fullPath = path.join(EXTENSION_DIR, filename);
@@ -97,9 +98,9 @@ function assertStrictManifest(manifest, expectedPort) {
 
   // Content scripts aislados, idle, solo marco principal
   assert.ok(Array.isArray(manifest.content_scripts));
-  assert.equal(manifest.content_scripts.length, 2);
+  assert.equal(manifest.content_scripts.length, 3);
 
-  const [sendScript, submissionScript] = manifest.content_scripts;
+  const [sendScript, submissionScript, algoraScript] = manifest.content_scripts;
   assert.deepEqual(sendScript, {
     matches: ['https://aceptaelreto.com/problem/send.php*'],
     js: ['src/content_send.js'],
@@ -114,10 +115,21 @@ function assertStrictManifest(manifest, expectedPort) {
     run_at: 'document_idle',
     all_frames: false,
   });
-  // Ni manifest.json ni manifest.portable.json deben contener orígenes loopback en content_scripts
-  const csJson = JSON.stringify(manifest.content_scripts);
-  assert.equal(csJson.includes('127.0.0.1'), false, 'content_scripts no debe incluir 127.0.0.1');
-  assert.equal(csJson.includes('localhost'), false, 'content_scripts no debe incluir localhost');
+  assert.deepEqual(algoraScript, {
+    matches: ['http://127.0.0.1:5173/*', `${expectedOrigin}/*`],
+    js: ['src/content_algora.js'],
+    world: 'ISOLATED',
+    run_at: 'document_idle',
+    all_frames: false,
+  });
+  // Los content scripts del juez nunca deben incluir orígenes loopback ni localhost;
+  // el content script de Algora nunca debe incluir localhost ni dominios externos.
+  const judgeCsJson = JSON.stringify([sendScript, submissionScript]);
+  assert.equal(judgeCsJson.includes('127.0.0.1'), false, 'content_scripts del juez no debe incluir 127.0.0.1');
+  assert.equal(judgeCsJson.includes('localhost'), false, 'content_scripts del juez no debe incluir localhost');
+  const algoraCsJson = JSON.stringify(algoraScript);
+  assert.equal(algoraCsJson.includes('localhost'), false, 'content_algora no debe incluir localhost');
+  assert.equal(algoraCsJson.includes('aceptaelreto.com'), false, 'content_algora no debe incluir aceptaelreto.com');
 }
 
 test('manifest.json cumple permisos mínimos, CSP estricta y puerto nativo 8741', () => {
@@ -142,12 +154,29 @@ test('escaneo estático de extension/src/ y popup.js rechaza APIs peligrosas y a
   assert.equal(fs.existsSync(popupJs), true, 'extension/popup.js no existe');
 
   for (const filePath of [...srcFiles, popupJs]) {
+    const rel = path.relative(EXTENSION_DIR, filePath);
     const content = fs.readFileSync(filePath, 'utf8');
     for (const pattern of FORBIDDEN_PATTERNS) {
       assert.equal(
         pattern.regex.test(content),
         false,
-        `Patrón prohibido "${pattern.name}" detectado en ${path.relative(EXTENSION_DIR, filePath)}`,
+        `Patrón prohibido "${pattern.name}" detectado en ${rel}`,
+      );
+    }
+    const reqSubmitMatches = content.match(REQUEST_SUBMIT_RE) || [];
+    if (rel === path.join('src', 'content_send.js')) {
+      assert.equal(
+        reqSubmitMatches.length,
+        1,
+        'content_send.js debe contener exactamente una invocación autorizada de .requestSubmit(',
+      );
+      assert.match(content, /event\.preventDefault\(\)/, 'content_send.js debe conservar compuerta bubble preventDefault()');
+      assert.match(content, /autoSubmitConsumed/, 'content_send.js debe conservar bloqueo de un solo disparo');
+    } else {
+      assert.equal(
+        reqSubmitMatches.length,
+        0,
+        `Patrón prohibido ".requestSubmit(" detectado fuera de content_send.js en ${rel}`,
       );
     }
   }

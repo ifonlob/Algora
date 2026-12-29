@@ -45,6 +45,23 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
     static final Set<String> VERDICTS = Set.of("AC", "WA", "PE", "CE", "RTE", "TLE", "MLE", "RF", "OTRO");
     static final Set<String> METRIC_VERDICTS = Set.of("AC", "PE", "WA");
     static final Set<String> LINK_EVIDENCES = Set.of("OBSERVED_ID", "WS_CONTRASTED");
+    static final String PHASE_AUTO_SUBMIT_PREPARED = "AUTO_SUBMIT_PREPARED";
+    static final String PHASE_BG_TAB_OPENING = "BG_TAB_OPENING";
+    static final String PHASE_FORM_RECOGNIZED = "FORM_RECOGNIZED";
+    static final String PHASE_INTEGRITY_VERIFIED = "INTEGRITY_VERIFIED";
+    static final String PHASE_AUTO_SUBMIT_AUTHORIZED = "AUTO_SUBMIT_AUTHORIZED";
+    static final String PHASE_AUTO_SUBMIT_DISPATCHED = "AUTO_SUBMIT_DISPATCHED";
+    static final String PHASE_AUTO_SUBMIT_UNCERTAIN = "AUTO_SUBMIT_UNCERTAIN";
+    static final String PHASE_INTERVENTION_REQUIRED = "INTERVENTION_REQUIRED";
+    static final Set<String> PRE_AUTH_AUTO_PHASES = Set.of(
+            PHASE_AUTO_SUBMIT_PREPARED, PHASE_BG_TAB_OPENING,
+            PHASE_FORM_RECOGNIZED, PHASE_INTEGRITY_VERIFIED);
+    static final Set<String> POST_AUTH_AUTO_PHASES = Set.of(
+            PHASE_AUTO_SUBMIT_AUTHORIZED, PHASE_AUTO_SUBMIT_DISPATCHED);
+    static final Set<String> ALL_AUTO_SUBMIT_PHASES = Set.of(
+            PHASE_AUTO_SUBMIT_PREPARED, PHASE_BG_TAB_OPENING, PHASE_FORM_RECOGNIZED,
+            PHASE_INTEGRITY_VERIFIED, PHASE_AUTO_SUBMIT_AUTHORIZED,
+            PHASE_AUTO_SUBMIT_DISPATCHED, PHASE_AUTO_SUBMIT_UNCERTAIN, PHASE_INTERVENTION_REQUIRED);
 
     record Profile(String judge, String accountId, long epoch, boolean lookupEnabled, OffsetDateTime updatedAt) {}
     record ProfileStatus(boolean configured, String judge, String accountId, long epoch,
@@ -67,7 +84,13 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
 
     record PrepareRequest(@NotNull UUID clientOperationId, UUID revisionId,
                           @Size(max = 65536) String code, Language language,
-                          UUID sessionId, @Size(max = 16) String channel) {}
+                          UUID sessionId, @Size(max = 16) String channel,
+                          Boolean autoSubmit) {
+        PrepareRequest(UUID clientOperationId, UUID revisionId, String code,
+                       Language language, UUID sessionId, String channel) {
+            this(clientOperationId, revisionId, code, language, sessionId, channel, null);
+        }
+    }
 
     record PrepareResult(Intent intent, boolean created) {}
 
@@ -229,6 +252,13 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
         if (!CHANNELS.contains(channel)) {
             throw Api.invalid("El canal de envío no es válido.");
         }
+        boolean autoSubmitRequested = Boolean.TRUE.equals(request.autoSubmit());
+        if (autoSubmitRequested) {
+            if (!"BRIDGE".equals(channel)) {
+                throw Api.invalid("El envío automático desde Algora requiere el canal BRIDGE.");
+            }
+            requireAutoSubmitEnabled();
+        }
         boolean hasRevision = request.revisionId() != null;
         boolean hasCode = request.code() != null;
         if (hasRevision == hasCode) {
@@ -255,6 +285,9 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
                 activePairId = bridgeSessionGuard.activePairId(effectiveGeneration)
                         .orElseThrow(() -> new Api(409, "puente_no_emparejado",
                                 "Empareja la extensión Algora Judge Bridge en Ajustes antes de preparar un envío asistido."));
+                if (autoSubmitRequested) {
+                    requireAutoSubmitEnabled();
+                }
             }
 
             UUID revisionId;
@@ -279,22 +312,26 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
             String sha256 = Db.hash(codeBytes);
             String expectedAccount = db.one("SELECT account_id FROM judge_profile WHERE id = 1",
                     (r, n) -> r.getString(1));
+            String initialPhase = autoSubmitRequested ? PHASE_AUTO_SUBMIT_PREPARED : null;
 
             Intent inserted = db.one("""
                     INSERT INTO judge_intent(generation, judge, problem_id, revision_id, language,
                         code_sha256, code_bytes, session_id, client_operation_id, channel,
-                        expected_account, state, version, prepared_at, expires_at, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PREPARED', 1,
+                        expected_account, state, observed_phase, version, prepared_at, expires_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PREPARED', ?, 1,
                         statement_timestamp(), statement_timestamp() + interval '10 minutes', statement_timestamp())
                     ON CONFLICT (generation, client_operation_id) DO NOTHING
                     RETURNING *
                     """, this::intentRow, effectiveGeneration, JUDGE, problemId, revisionId, language.name(),
                     sha256, codeBytes.length, request.sessionId(), request.clientOperationId(),
-                    channel, expectedAccount);
+                    channel, expectedAccount, initialPhase);
             if (inserted != null) {
                 if (activePairId != null && !bridgeSessionGuard.bindPreparedIntent(activePairId, inserted.id())) {
                     throw new Api(409, "puente_no_emparejado",
                             "La sesión del puente cambió durante la preparación. Vuelve a emparejar.");
+                }
+                if (autoSubmitRequested) {
+                    requireAutoSubmitEnabled();
                 }
                 return new PrepareResult(inserted, true);
             }
@@ -530,6 +567,10 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
             requireSameGeneration(intent);
             if (TERMINAL_STATES.contains(intent.state())) {
                 throw Api.conflict("El intento ya está en estado terminal (" + intent.state() + ").");
+            }
+            if ("CLAIMED".equals(intent.state()) && POST_AUTH_AUTO_PHASES.contains(intent.observedPhase())) {
+                throw new Api(409, "envio_ya_autorizado",
+                        "El envío ya fue autorizado o despachado al juez; comprueba su estado en ¡Acepta el reto! antes de volver a enviar.");
             }
             Intent canceled = db.one("""
                     UPDATE judge_intent
@@ -971,7 +1012,7 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
         }
         return db.sql.query("""
                 SELECT id, generation, problem_id, revision_id, language, code_sha256, code_bytes,
-                    channel, expected_account, state, version, prepared_at, expires_at
+                    channel, expected_account, state, version, prepared_at, expires_at, observed_phase
                 FROM judge_intent
                 WHERE generation = ? AND channel = 'BRIDGE' AND state = 'PREPARED'
                   AND expires_at > statement_timestamp()
@@ -1030,7 +1071,7 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
                     WHERE id = ? AND generation = ? AND channel = 'BRIDGE'
                       AND state = 'PREPARED' AND version = ? AND expires_at > statement_timestamp()
                     RETURNING id, generation, problem_id, revision_id, language, code_sha256, code_bytes,
-                        channel, expected_account, state, version, prepared_at, expires_at
+                        channel, expected_account, state, version, prepared_at, expires_at, observed_phase
                     """, this::pendingRow, intentId, generation, expectedVersion);
             if (claimed != null && bridgeSessionGuard != null
                     && !bridgeSessionGuard.isSessionActive(pairId, generation)) {
@@ -1076,6 +1117,9 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
         if (canonicalPhase != null && canonicalPhase.isEmpty()) canonicalPhase = null;
         if ("PAGE_VERDICT_PENDING".equals(canonicalPhase) || "PAGE_VERDICT_OBSERVED".equals(canonicalPhase)) {
             throw Api.invalid("Las fases de veredicto en página requieren un veredicto explícito.");
+        }
+        if (canonicalPhase != null && ALL_AUTO_SUBMIT_PHASES.contains(canonicalPhase)) {
+            throw Api.invalid("Las fases de autoenvío deben comunicarse mediante su endpoint dedicado.");
         }
         final String finalPhase = canonicalPhase;
 
@@ -1214,6 +1258,215 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
         }
     }
 
+    private void requireAutoSubmitEnabled() {
+        if (bridgeSessionGuard == null
+                || !bridgeSessionGuard.isAutoSubmitEnabled()
+                || !bridgeSessionGuard.isBackgroundTabEnabled()) {
+            throw new Api(403, "autoenvio_desactivado",
+                    "El envío automático iniciado desde Algora (G2-A++) está desactivado o carece de autorización G1 vigente.");
+        }
+    }
+
+    private static int autoSubmitPhaseRank(String phase) {
+        if (phase == null) return -1;
+        return switch (phase) {
+            case PHASE_AUTO_SUBMIT_PREPARED -> 1;
+            case PHASE_BG_TAB_OPENING -> 2;
+            case PHASE_FORM_RECOGNIZED -> 3;
+            case PHASE_INTEGRITY_VERIFIED -> 4;
+            case PHASE_AUTO_SUBMIT_AUTHORIZED -> 5;
+            case PHASE_AUTO_SUBMIT_DISPATCHED -> 6;
+            default -> -1;
+        };
+    }
+
+    @Override
+    public AutoSubmitAuthOutcome authorizeAutoSubmit(UUID generation, long expectedEpoch, UUID pairId,
+                                                     UUID intentId, long expectedVersion, int problemId,
+                                                     Language language, String codeSha256) {
+        requireAutoSubmitEnabled();
+        if (language == null || codeSha256 == null || !codeSha256.matches("^[0-9a-f]{64}$")) {
+            throw Api.invalid("Los datos de verificación del envío no son válidos.");
+        }
+        return db.write(generation, () -> {
+            requireAutoSubmitEnabled();
+            if (pairId == null || !bridgeSessionGuard.isSessionActive(pairId, generation)) {
+                throw new Api(401, "no_autorizado", "La sesión del puente ya no está activa.");
+            }
+            if (!bridgeSessionGuard.isIntentOwnedBySession(pairId, intentId)) {
+                throw new Api(409, "reclamo_rechazado",
+                        "El intento pertenece a otra sesión del puente.");
+            }
+            lockAdmissionParents();
+            if (currentEpoch() != expectedEpoch) {
+                throw Api.conflict("La época del perfil de Acepta el Reto cambió.");
+            }
+            if (scopeStateReadOnly(db.snapshotTime().toInstant()).stopped()) {
+                throw new Api(409, "ambito_detenido",
+                        "Las operaciones con el juez están detenidas temporalmente por HTTP 403/429.");
+            }
+            Intent intent = lockIntent(intentId).intent();
+            requireSameGeneration(intent);
+            if (!"BRIDGE".equals(intent.channel())) {
+                throw Api.conflict("Solo los intentos del canal BRIDGE admiten autoenvío autorizado.");
+            }
+            if (!intent.expiresAt().isAfter(db.snapshotTime())) {
+                throw new Api(409, "envio_expirado", "El intento ha expirado; no se ejecutará el envío.");
+            }
+            if (!"CLAIMED".equals(intent.state())
+                    || intent.observedPhase() == null
+                    || !PRE_AUTH_AUTO_PHASES.contains(intent.observedPhase())) {
+                throw new Api(409, "autoenvio_no_autorizable",
+                        "El intento ya fue autorizado, no fue preparado para autoenvío o cambió de estado.");
+            }
+            if (intent.version() != expectedVersion) {
+                throw Api.conflict("La versión del intento cambió antes de autorizar el envío.");
+            }
+            if (intent.problemId() != problemId
+                    || intent.language() != language
+                    || !intent.codeSha256().equals(codeSha256)) {
+                throw new Api(409, "discrepancia_integridad",
+                        "El problema, lenguaje o huella SHA-256 no coinciden con la revisión preparada.");
+            }
+            Intent updated = db.one("""
+                    UPDATE judge_intent
+                    SET observed_phase = ?,
+                        version = version + 1,
+                        updated_at = statement_timestamp()
+                    WHERE id = ?
+                    RETURNING *
+                    """, this::intentRow, PHASE_AUTO_SUBMIT_AUTHORIZED, intentId);
+            requireAutoSubmitEnabled();
+            if (!bridgeSessionGuard.isSessionActive(pairId, generation)) {
+                throw new Api(401, "no_autorizado", "La sesión del puente ya no está activa.");
+            }
+            return new AutoSubmitAuthOutcome(true, updated.state(), updated.version(), updated.observedPhase());
+        });
+    }
+
+    @Override
+    public ObservedOutcome recordAutoSubmitProgress(UUID generation, long expectedEpoch, UUID pairId,
+                                                    UUID intentId, String eventId, long expectedVersion,
+                                                    String phase, String errorCode, String errorMessage) {
+        if (eventId == null || eventId.isBlank() || eventId.length() > 80) {
+            throw Api.invalid("El identificador de evento no es válido.");
+        }
+        boolean isPreProgress = PHASE_BG_TAB_OPENING.equals(phase)
+                || PHASE_FORM_RECOGNIZED.equals(phase)
+                || PHASE_INTEGRITY_VERIFIED.equals(phase);
+        boolean isDispatched = PHASE_AUTO_SUBMIT_DISPATCHED.equals(phase);
+        boolean isIntervention = PHASE_INTERVENTION_REQUIRED.equals(phase);
+        boolean isUncertain = PHASE_AUTO_SUBMIT_UNCERTAIN.equals(phase);
+        if (!isPreProgress && !isDispatched && !isIntervention && !isUncertain) {
+            throw Api.invalid("La fase de progreso de autoenvío no es válida.");
+        }
+        if (isPreProgress || isDispatched) {
+            requireAutoSubmitEnabled();
+        }
+        String cleanCode = truncate(errorCode, 60);
+        if (cleanCode != null && cleanCode.isBlank()) cleanCode = null;
+        String cleanMsg = truncate(errorMessage, 300);
+        if (cleanMsg != null && cleanMsg.isBlank()) cleanMsg = null;
+        final String finalCode = cleanCode;
+        final String finalMsg = cleanMsg;
+
+        return db.write(generation, () -> {
+            if (isPreProgress || isDispatched) {
+                requireAutoSubmitEnabled();
+            }
+            if (bridgeSessionGuard != null) {
+                if (pairId == null || !bridgeSessionGuard.isSessionActive(pairId, generation)) {
+                    throw new Api(401, "no_autorizado", "La sesión del puente ya no está activa.");
+                }
+                if (!bridgeSessionGuard.isIntentOwnedBySession(pairId, intentId)) {
+                    throw new Api(409, "reclamo_rechazado",
+                            "El intento pertenece a otra sesión del puente.");
+                }
+            }
+            lockAdmissionParents();
+            if (currentEpoch() != expectedEpoch) {
+                throw Api.conflict("La época del perfil de Acepta el Reto cambió.");
+            }
+            Intent intent = lockIntent(intentId).intent();
+            requireSameGeneration(intent);
+            if (!"BRIDGE".equals(intent.channel())) {
+                throw Api.conflict("Solo los intentos del canal BRIDGE aceptan progreso de autoenvío.");
+            }
+            boolean alreadySeen = Boolean.TRUE.equals(db.sql.queryForObject("""
+                    SELECT EXISTS(SELECT 1 FROM judge_intent_event WHERE intent_id = ? AND event_id = ?)
+                    """, Boolean.class, intentId, eventId));
+            if (alreadySeen) {
+                return new ObservedOutcome(false, true, intent.state(), intent.version(),
+                        intent.observedRemoteId(), intent.observedChange(), intent.observedPhase(),
+                        intent.remoteVerdictRaw(), intent.remoteVerdict());
+            }
+            if (TERMINAL_STATES.contains(intent.state())
+                    || !"CLAIMED".equals(intent.state())
+                    || intent.version() != expectedVersion) {
+                return new ObservedOutcome(false, false, intent.state(), intent.version(),
+                        intent.observedRemoteId(), intent.observedChange(), intent.observedPhase(),
+                        intent.remoteVerdictRaw(), intent.remoteVerdict());
+            }
+
+            boolean validTransition;
+            if (isPreProgress) {
+                int currentRank = autoSubmitPhaseRank(intent.observedPhase());
+                int targetRank = autoSubmitPhaseRank(phase);
+                validTransition = intent.observedPhase() != null
+                        && PRE_AUTH_AUTO_PHASES.contains(intent.observedPhase())
+                        && targetRank > currentRank;
+            } else if (isDispatched) {
+                validTransition = PHASE_AUTO_SUBMIT_AUTHORIZED.equals(intent.observedPhase());
+            } else if (isIntervention) {
+                validTransition = intent.observedPhase() != null
+                        && PRE_AUTH_AUTO_PHASES.contains(intent.observedPhase());
+            } else {
+                // AUTO_SUBMIT_UNCERTAIN solo aplica tras autorización o despacho
+                validTransition = intent.observedPhase() != null
+                        && POST_AUTH_AUTO_PHASES.contains(intent.observedPhase());
+            }
+            if (!validTransition) {
+                return new ObservedOutcome(false, false, intent.state(), intent.version(),
+                        intent.observedRemoteId(), intent.observedChange(), intent.observedPhase(),
+                        intent.remoteVerdictRaw(), intent.remoteVerdict());
+            }
+
+            String insertedEvent = db.one("""
+                    INSERT INTO judge_intent_event(intent_id, event_id, received_at)
+                    VALUES (?, ?, statement_timestamp())
+                    ON CONFLICT (intent_id, event_id) DO NOTHING
+                    RETURNING event_id
+                    """, (r, n) -> r.getString(1), intentId, eventId);
+            if (insertedEvent == null) {
+                return new ObservedOutcome(false, true, intent.state(), intent.version(),
+                        intent.observedRemoteId(), intent.observedChange(), intent.observedPhase(),
+                        intent.remoteVerdictRaw(), intent.remoteVerdict());
+            }
+
+            String nextState = (isIntervention || isUncertain) ? "RECONCILE" : "CLAIMED";
+            Intent updated = db.one("""
+                    UPDATE judge_intent
+                    SET state = ?,
+                        observed_phase = ?,
+                        remote_error_code = COALESCE(?, remote_error_code),
+                        remote_error_message = COALESCE(?, remote_error_message),
+                        version = version + 1,
+                        updated_at = statement_timestamp()
+                    WHERE id = ?
+                    RETURNING *
+                    """, this::intentRow, nextState, phase, finalCode, finalMsg, intentId);
+            if (isPreProgress || isDispatched) {
+                requireAutoSubmitEnabled();
+            }
+            if (bridgeSessionGuard != null && !bridgeSessionGuard.isSessionActive(pairId, generation)) {
+                throw new Api(401, "no_autorizado", "La sesión del puente ya no está activa.");
+            }
+            return new ObservedOutcome(true, false, updated.state(), updated.version(),
+                    updated.observedRemoteId(), updated.observedChange(), updated.observedPhase(),
+                    updated.remoteVerdictRaw(), updated.remoteVerdict());
+        });
+    }
+
     private ObservedOutcome recordObservedPageVerdict(UUID generation, long expectedEpoch, UUID pairId,
                                                       UUID intentId, String eventId, long expectedVersion,
                                                       String remoteId, String phase, String verdictRaw) {
@@ -1323,9 +1576,13 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
     // ---- helpers ----
 
     private PrepareResult replayPrepared(Intent existing, int problemId, PrepareRequest request, String channel) {
+        boolean requestedAuto = Boolean.TRUE.equals(request.autoSubmit());
+        boolean existingAuto = existing.observedPhase() != null
+                && ALL_AUTO_SUBMIT_PHASES.contains(existing.observedPhase());
         boolean matches = existing.problemId() == problemId
                 && Objects.equals(existing.channel(), channel)
-                && Objects.equals(existing.sessionId(), request.sessionId());
+                && Objects.equals(existing.sessionId(), request.sessionId())
+                && requestedAuto == existingAuto;
         if (matches) {
             if (request.revisionId() != null) {
                 matches = Objects.equals(existing.revisionId(), request.revisionId());
@@ -1575,7 +1832,8 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
                 row.getString("state"),
                 row.getLong("version"),
                 row.getObject("prepared_at", OffsetDateTime.class),
-                row.getObject("expires_at", OffsetDateTime.class));
+                row.getObject("expires_at", OffsetDateTime.class),
+                row.getString("observed_phase"));
     }
 
     private JudgeLink judgeLinkRow(ResultSet row, int ignored) throws SQLException {

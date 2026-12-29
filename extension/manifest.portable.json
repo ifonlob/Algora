@@ -42,6 +42,18 @@
       "world": "ISOLATED",
       "run_at": "document_idle",
       "all_frames": false
+    },
+    {
+      "matches": [
+        "http://127.0.0.1:5173/*",
+        "http://127.0.0.1:18741/*"
+      ],
+      "js": [
+        "src/content_algora.js"
+      ],
+      "world": "ISOLATED",
+      "run_at": "document_idle",
+      "all_frames": false
     }
   ]
 }

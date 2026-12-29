@@ -9,7 +9,17 @@ import java.util.UUID;
 interface JudgeBridgeIntentPort {
     record PendingIntent(UUID id, UUID generation, int problemId, UUID revisionId, Language language,
                          String codeSha256, int codeBytes, String channel, String expectedAccount,
-                         String state, long version, OffsetDateTime preparedAt, OffsetDateTime expiresAt) {}
+                         String state, long version, OffsetDateTime preparedAt, OffsetDateTime expiresAt,
+                         String observedPhase) {
+        PendingIntent(UUID id, UUID generation, int problemId, UUID revisionId, Language language,
+                      String codeSha256, int codeBytes, String channel, String expectedAccount,
+                      String state, long version, OffsetDateTime preparedAt, OffsetDateTime expiresAt) {
+            this(id, generation, problemId, revisionId, language, codeSha256, codeBytes, channel,
+                    expectedAccount, state, version, preparedAt, expiresAt, null);
+        }
+    }
+
+    record AutoSubmitAuthOutcome(boolean authorized, String state, long version, String observedPhase) {}
 
     record ObservedOutcome(boolean applied, boolean duplicateEvent, String state, long version,
                            String observedRemoteId, String observedChange, String observedPhase,
@@ -54,5 +64,19 @@ interface JudgeBridgeIntentPort {
         }
         return recordObserved(generation, expectedEpoch, pairId, intentId, eventId, expectedVersion,
                 remoteId, change, phase);
+    }
+
+    default AutoSubmitAuthOutcome authorizeAutoSubmit(UUID generation, long expectedEpoch, UUID pairId,
+                                                      UUID intentId, long expectedVersion, int problemId,
+                                                      Language language, String codeSha256) {
+        throw new UnsupportedOperationException(
+                "La implementación de JudgeBridgeIntentPort no soporta autorización de envío automático.");
+    }
+
+    default ObservedOutcome recordAutoSubmitProgress(UUID generation, long expectedEpoch, UUID pairId,
+                                                     UUID intentId, String eventId, long expectedVersion,
+                                                     String phase, String errorCode, String errorMessage) {
+        throw new UnsupportedOperationException(
+                "La implementación de JudgeBridgeIntentPort no soporta progreso de envío automático.");
     }
 }

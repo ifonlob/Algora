@@ -42,18 +42,37 @@ class JudgeBridgeApi {
     record PendingSummary(UUID id, int problemId, UUID revisionId, Language language,
                           String codeSha256, int codeBytes, String expectedAccount,
                           String state, long version, OffsetDateTime preparedAt,
-                          OffsetDateTime expiresAt) {}
+                          OffsetDateTime expiresAt, boolean autoSubmitAuthorized) {}
 
     record ClaimRequest(@NotBlank String nonce, @NotNull @Min(1) Long version) {}
 
     record ClaimResponse(UUID id, int problemId, UUID revisionId, Language language,
-                         String code, int codeBytes, String codeSha256, long pairEpoch, long version) {
+                         String code, int codeBytes, String codeSha256, long pairEpoch, long version,
+                         boolean autoSubmitAuthorized) {
+        ClaimResponse(UUID id, int problemId, UUID revisionId, Language language,
+                      String code, int codeBytes, String codeSha256, long pairEpoch, long version) {
+            this(id, problemId, revisionId, language, code, codeBytes, codeSha256, pairEpoch, version, false);
+        }
         @Override public String toString() {
             return "ClaimResponse[id=" + id + ", problemId=" + problemId + ", revisionId=" + revisionId
                     + ", language=" + language + ", codeBytes=" + codeBytes + ", pairEpoch=" + pairEpoch
-                    + ", version=" + version + ", code=redacted]";
+                    + ", version=" + version + ", autoSubmitAuthorized=" + autoSubmitAuthorized
+                    + ", code=redacted]";
         }
     }
+
+    record AuthorizeSubmitRequest(@NotBlank String nonce,
+                                  @NotNull @Min(1) Long version,
+                                  @NotNull @Min(1) Integer problemId,
+                                  @NotNull Language language,
+                                  @NotBlank @Size(min = 64, max = 64) String codeSha256) {}
+
+    record ProgressRequest(@NotBlank String nonce,
+                           @NotBlank @Size(max = 80) String eventId,
+                           @NotNull @Min(1) Long version,
+                           @NotBlank @Size(max = 40) String phase,
+                           @Size(max = 60) String errorCode,
+                           @Size(max = 300) String errorMessage) {}
 
     static final String PHASE_PAGE_VERDICT_PENDING = "PAGE_VERDICT_PENDING";
     static final String PHASE_PAGE_VERDICT_OBSERVED = "PAGE_VERDICT_OBSERVED";
@@ -138,9 +157,13 @@ class JudgeBridgeApi {
             return ResponseEntity.ok().contentType(MediaType.APPLICATION_JSON).body("null");
         }
         JudgeBridgeIntentPort.PendingIntent first = pending.getFirst();
+        boolean autoSubmitAuthorized = JudgeSubmissions.PHASE_AUTO_SUBMIT_PREPARED.equals(first.observedPhase())
+                && security.isAutoSubmitEnabled()
+                && security.isBackgroundTabEnabled();
         var summary = new PendingSummary(first.id(), first.problemId(), first.revisionId(), first.language(),
                 first.codeSha256(), first.codeBytes(), first.expectedAccount(),
-                first.state(), first.version(), first.preparedAt(), first.expiresAt());
+                first.state(), first.version(), first.preparedAt(), first.expiresAt(),
+                autoSubmitAuthorized);
         return ResponseEntity.ok().contentType(MediaType.APPLICATION_JSON).body(encode(summary));
     }
 
@@ -167,8 +190,12 @@ class JudgeBridgeApi {
             throw new Api(409, "integridad_codigo",
                     "La revisión no coincide con la huella preparada.");
         }
+        boolean autoSubmitAuthorized = JudgeSubmissions.PHASE_AUTO_SUBMIT_PREPARED.equals(intent.observedPhase())
+                && security.isAutoSubmitEnabled()
+                && security.isBackgroundTabEnabled();
         var payload = new ClaimResponse(intent.id(), intent.problemId(), intent.revisionId(),
-                intent.language(), code, codeBytes.length, codeSha256, session.judgeEpoch(), intent.version());
+                intent.language(), code, codeBytes.length, codeSha256, session.judgeEpoch(), intent.version(),
+                autoSubmitAuthorized);
         byte[] serialized = encodeBytes(payload);
         if (serialized.length > MAX_CLAIM_RESPONSE_BYTES) {
             throw new Api(413, "tamano", "La respuesta supera el tamaño permitido.");
@@ -215,6 +242,34 @@ class JudgeBridgeApi {
         return intentPort.recordObserved(session.workspaceGeneration(), session.judgeEpoch(),
                 session.pairId(), id, request.eventId(), request.version(), request.remoteId(),
                 request.change(), phase);
+    }
+
+    @PostMapping("/judge-bridge/intents/{id}/authorize-submit")
+    JudgeBridgeIntentPort.AutoSubmitAuthOutcome authorizeSubmit(@PathVariable UUID id,
+                                                                @Valid @RequestBody AuthorizeSubmitRequest request,
+                                                                HttpServletRequest httpRequest) {
+        var session = requireSession(httpRequest);
+        security.consumeNonce(session, request.nonce());
+        security.requireMatchingWorkspace(session);
+        if (!security.isAutoSubmitEnabled() || !security.isBackgroundTabEnabled()) {
+            throw new Api(403, "autoenvio_desactivado",
+                    "El envío automático iniciado desde Algora (G2-A++) está desactivado o carece de autorización G1 vigente.");
+        }
+        return intentPort.authorizeAutoSubmit(session.workspaceGeneration(), session.judgeEpoch(),
+                session.pairId(), id, request.version(), request.problemId(),
+                request.language(), request.codeSha256());
+    }
+
+    @PostMapping("/judge-bridge/intents/{id}/progress")
+    JudgeBridgeIntentPort.ObservedOutcome progress(@PathVariable UUID id,
+                                                   @Valid @RequestBody ProgressRequest request,
+                                                   HttpServletRequest httpRequest) {
+        var session = requireSession(httpRequest);
+        security.consumeNonce(session, request.nonce());
+        security.requireMatchingWorkspace(session);
+        return intentPort.recordAutoSubmitProgress(session.workspaceGeneration(), session.judgeEpoch(),
+                session.pairId(), id, request.eventId(), request.version(),
+                request.phase(), request.errorCode(), request.errorMessage());
     }
 
     @PostMapping("/judge-bridge/unlink")

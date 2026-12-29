@@ -1,6 +1,7 @@
 // Content script aislado (document_idle, all_frames: false) para /problem/send.php.
 // Diseño clean-room: no importa módulos externos, no usa recursos web accesibles,
-// no escucha mensajes de la página y jamás ejecuta autoenvío.
+// no escucha mensajes de la página y solo dispara un único requestSubmit tras
+// autorización explícita del service worker y del backend (G2-A++).
 
 (() => {
   'use strict';
@@ -191,6 +192,19 @@
     return false;
   }
 
+  function locateSubmitControl(form) {
+    const candidates = Array.from(
+      form.querySelectorAll('button[type="submit"], button:not([type]), input[type="submit"]'),
+    ).filter((el) => el.form === form && !el.disabled && isVisible(el));
+    if (candidates.length === 1) {
+      return { ok: true, control: candidates[0] };
+    }
+    return {
+      ok: false,
+      reason: candidates.length === 0 ? 'SUBMIT_CONTROL_NOT_FOUND' : 'AMBIGUOUS_SUBMIT_CONTROL',
+    };
+  }
+
   function selectCodeTextarea(textareas) {
     if (textareas.length === 0) return null;
     if (textareas.length === 1) {
@@ -361,6 +375,7 @@
   let filledSnapshot = null;
   let boundForm = null;
   let fillInProgress = false;
+  let activeAutoSubmitToken = null;
   let lateMountObserver = null;
   let lateMountTimer = null;
   let lateMountRecheckTimer = null;
@@ -513,8 +528,13 @@
     form.addEventListener(
       'submit',
       (event) => {
-        if (!filledSnapshot || event.target !== form || !event.isTrusted ||
-            !navigator.userActivation.isActive || filledSnapshot.textarea.form !== form) return;
+        if (!filledSnapshot || event.target !== form || filledSnapshot.textarea.form !== form) return;
+        const humanSubmit = event.isTrusted && navigator.userActivation.isActive;
+        const authorizedAutoSubmit =
+          activeAutoSubmitToken !== null &&
+          activeAutoSubmitToken === filledSnapshot.intentId &&
+          filledSnapshot.autoSubmitConsumed === true;
+        if (!humanSubmit && !authorizedAutoSubmit) return;
         const snapshot = filledSnapshot;
         // El navegador construye el formulario tras submit (y CodeMirror 3 vuelca el código en
         // bubble submit antes de formdata). No leer ni cambiar event.formData.
@@ -539,6 +559,113 @@
     );
   }
 
+  async function executeAuthorizedAutoSubmit(msg) {
+    const allowedKeys = new Set([
+      'type',
+      'intentId',
+      'problemId',
+      'language',
+      'sha256',
+      'pairEpoch',
+      'navigationEpoch',
+    ]);
+    const keys = Object.keys(msg);
+    if (keys.length !== allowedKeys.size || keys.some((k) => !allowedKeys.has(k))) {
+      return { ok: false, reason: 'INVALID_AUTO_SUBMIT_KEYS', preSubmitAborted: true };
+    }
+    if (fillInProgress) {
+      return { ok: false, reason: 'FILL_IN_PROGRESS', preSubmitAborted: true };
+    }
+    if (!filledSnapshot) {
+      return { ok: false, reason: 'NOT_FILLED', preSubmitAborted: true };
+    }
+    if (filledSnapshot.autoSubmitConsumed) {
+      return { ok: false, reason: 'AUTO_SUBMIT_ALREADY_CONSUMED', preSubmitAborted: true };
+    }
+    if (
+      !SAFE_ID_RE.test(msg.intentId || '') ||
+      msg.intentId !== filledSnapshot.intentId ||
+      msg.problemId !== problemId ||
+      msg.navigationEpoch !== navigationEpoch ||
+      msg.pairEpoch !== filledSnapshot.pairEpoch ||
+      msg.language !== filledSnapshot.expectedLanguage ||
+      !SHA256_RE.test(msg.sha256 || '') ||
+      msg.sha256 !== filledSnapshot.expectedSha256
+    ) {
+      return { ok: false, reason: 'AUTO_SUBMIT_SNAPSHOT_MISMATCH', preSubmitAborted: true };
+    }
+    if (detectChallenge()) {
+      return { ok: false, reason: 'CHALLENGE_DETECTED', preSubmitAborted: true };
+    }
+    if (detectLoginRequired()) {
+      return { ok: false, reason: 'LOGIN_REQUIRED', preSubmitAborted: true };
+    }
+    const { form, textarea, select, codeMirror, inlineRadio, expectedCode, expectedLanguage } = filledSnapshot;
+    if (hasMismatchedProblemId(form, problemId)) {
+      return { ok: false, reason: 'PROBLEM_ID_MISMATCH', preSubmitAborted: true };
+    }
+    if (!isTargetStillValid(form, textarea, select, codeMirror, inlineRadio, navigationEpoch)) {
+      return { ok: false, reason: 'TARGET_INVALID_BEFORE_SUBMIT', preSubmitAborted: true };
+    }
+    if (detectSelectedLanguage(select) !== expectedLanguage) {
+      return { ok: false, reason: 'LANGUAGE_CHANGED_BEFORE_SUBMIT', preSubmitAborted: true };
+    }
+    const computedDigest = await sha256Hex(expectedCode);
+    if (computedDigest !== msg.sha256) {
+      return { ok: false, reason: 'DIGEST_MISMATCH', preSubmitAborted: true };
+    }
+    if (!filledSnapshot || filledSnapshot.intentId !== msg.intentId || filledSnapshot.autoSubmitConsumed) {
+      return { ok: false, reason: 'AUTO_SUBMIT_STATE_CHANGED', preSubmitAborted: true };
+    }
+    const submitControlResult = locateSubmitControl(form);
+    if (!submitControlResult.ok) {
+      return { ok: false, reason: submitControlResult.reason, preSubmitAborted: true };
+    }
+
+    // Bloqueo de un solo disparo en memoria antes de invocar requestSubmit.
+    filledSnapshot.autoSubmitConsumed = true;
+    let gateFailure = null;
+    // Compuerta bubble post-CodeMirror 3: se ejecuta DESPUÉS del listener submit de CodeMirror 3
+    // (cm.save()) y ANTES de formdata/POST. Si el textarea oculto no coincide byte a byte con
+    // expectedCode o falta alguna garantía, aborta con event.preventDefault() (0 POST enviados).
+    const integrityGate = (event) => {
+      if (event.target !== form) return;
+      if (detectChallenge()) {
+        gateFailure = 'CHALLENGE_DETECTED';
+      } else if (detectLoginRequired()) {
+        gateFailure = 'LOGIN_REQUIRED';
+      } else if (hasMismatchedProblemId(form, problemId)) {
+        gateFailure = 'PROBLEM_ID_MISMATCH';
+      } else if (hasAttachedFile(form)) {
+        gateFailure = 'FILE_INPUT_OCCUPIED';
+      } else if (inlineRadio && (!document.contains(inlineRadio) || inlineRadio.form !== form || !inlineRadio.checked)) {
+        gateFailure = 'INLINE_RADIO_UNCHECKED';
+      } else if (detectSelectedLanguage(select) !== expectedLanguage) {
+        gateFailure = 'LANGUAGE_MISMATCH_ON_SUBMIT';
+      } else if (textarea.value !== expectedCode) {
+        gateFailure = 'CODE_DESYNC_ON_SUBMIT';
+      }
+      if (gateFailure !== null) {
+        event.preventDefault();
+      }
+    };
+
+    form.addEventListener('submit', integrityGate, { once: true, capture: false });
+    activeAutoSubmitToken = msg.intentId;
+    try {
+      form.requestSubmit(submitControlResult.control);
+    } catch {
+      return { ok: false, reason: 'REQUEST_SUBMIT_FAILED', preSubmitAborted: true };
+    } finally {
+      activeAutoSubmitToken = null;
+      form.removeEventListener('submit', integrityGate, false);
+    }
+    if (gateFailure !== null) {
+      return { ok: false, reason: gateFailure, preSubmitAborted: true };
+    }
+    return { ok: true, submitted: true, intentId: msg.intentId };
+  }
+
   chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     if (!sender || sender.id !== chrome.runtime.id || sender.tab !== undefined) {
       return false;
@@ -554,6 +681,12 @@
       }
       sendResponse({ ok: false, reason: 'INVALID_PING_KEYS' });
       return false;
+    }
+    if (msg.type === 'EXECUTE_AUTO_SUBMIT') {
+      executeAuthorizedAutoSubmit(msg)
+        .then((res) => sendResponse(res))
+        .catch(() => sendResponse({ ok: false, reason: 'AUTO_SUBMIT_ERROR' }));
+      return true;
     }
     if (msg.type !== 'FILL_INTENT') {
       return false;
@@ -651,11 +784,16 @@
           entryId,
           receipts,
           intentId: msg.intentId,
+          pairEpoch: msg.pairEpoch,
+          form,
           textarea,
           select,
+          codeMirror,
           expectedCode: msg.sourceCode,
+          expectedSha256: msg.sha256,
           expectedLanguage: msg.language,
           inlineRadio,
+          autoSubmitConsumed: false,
         };
         bindSubmitObserver(form);
 

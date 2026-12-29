@@ -2314,6 +2314,207 @@ test('H-13 (elevado P2): stopImmediatePropagation sin preventDefault devuelve pr
   assert.equal(execRes.preSubmitAborted, false, 'H-13: nunca afirmar abortado pre-envío cuando !gateExecuted');
 });
 
+test('PR F (M95, M96, M98, M99): gate challenge/login, preventDefault del sitio, onRemoved post-auth y dedup AUTO_JOB_KEY', async () => {
+  const vm = await import('node:vm');
+  const src = await readFile(new URL('../src/content_send.js', import.meta.url), 'utf8');
+
+  async function runGateScenario({ injectChallenge = false, sitePreventDefault = false }) {
+    class FakeEvent {
+      constructor(type, opts = {}) {
+        this.type = type;
+        this.bubbles = Boolean(opts.bubbles);
+        this.cancelable = Boolean(opts.cancelable);
+        this.defaultPrevented = false;
+        this.target = null;
+      }
+      preventDefault() { if (this.cancelable) this.defaultPrevented = true; }
+      stopImmediatePropagation() {}
+      stopPropagation() {}
+    }
+    class FakeElement {
+      constructor(tag) { this.tagName = tag; this.disabled = false; this.listeners = []; this.attributes = {}; }
+      hasAttribute(k) { return k in this.attributes; }
+      getAttribute(k) { return this.attributes[k] ?? null; }
+      addEventListener(type, fn, opts) {
+        const capture = typeof opts === 'boolean' ? opts : Boolean(opts?.capture);
+        const once = typeof opts === 'object' ? Boolean(opts?.once) : false;
+        this.listeners.push({ type, fn, capture, once });
+      }
+      removeEventListener(type, fn, opts) {
+        const capture = typeof opts === 'boolean' ? opts : Boolean(opts?.capture);
+        this.listeners = this.listeners.filter((l) => !(l.type === type && l.fn === fn && l.capture === capture));
+      }
+      dispatchEvent(ev) {
+        ev.target = this;
+        const snapshot = this.listeners.filter((l) => l.type === ev.type);
+        for (const l of snapshot) {
+          if (l.once) this.removeEventListener(l.type, l.fn, l.capture);
+          l.fn(ev);
+        }
+        return !ev.defaultPrevented;
+      }
+    }
+    class FakeTextArea extends FakeElement {
+      constructor() { super('TEXTAREA'); this._v = ''; }
+      get value() { return this._v; }
+      set value(v) { this._v = String(v); }
+    }
+    class FakeSelect extends FakeElement {
+      constructor() { super('SELECT'); this._v = 'JAVA'; this.options = []; this.selectedIndex = 0; }
+      get value() { return this._v; }
+      set value(v) { this._v = String(v); }
+    }
+    const form = new FakeElement('FORM');
+    const textarea = new FakeTextArea();
+    textarea.name = 'immediateCode';
+    textarea.id = 'immediateCode';
+    textarea.form = form;
+    const select = new FakeSelect();
+    select.name = 'language';
+    select.id = 'language';
+    select.form = form;
+    select.options = [{ value: 'JAVA', textContent: 'Java' }];
+    const submitBtn = new FakeElement('BUTTON');
+    submitBtn.type = 'submit';
+    submitBtn.form = form;
+    form.attributes = { action: '../bin/submitproblem.php', method: 'post' };
+    form.getAttribute = (k) => form.attributes[k] ?? null;
+    form.elements = [textarea, select, submitBtn];
+    form.contains = (el) => form.elements.includes(el);
+    form.matches = (sel) => sel === 'form';
+    form.querySelectorAll = (sel) => {
+      if (sel === 'textarea') return [textarea];
+      if (sel === 'select') return [select];
+      if (sel.includes('button[type="submit"]')) return [submitBtn];
+      return [];
+    };
+    form.querySelector = () => null;
+    let challengeVisible = false;
+    form.requestSubmit = () => {
+      if (injectChallenge) challengeVisible = true;
+      const ev = new FakeEvent('submit', { bubbles: true, cancelable: true });
+      form.dispatchEvent(ev);
+      return !ev.defaultPrevented;
+    };
+    if (sitePreventDefault) {
+      form.addEventListener('submit', (ev) => ev.preventDefault(), { capture: true });
+    }
+    let onMessageHandler = null;
+    const captchaNode = new FakeElement('DIV');
+    const sandbox = {
+      URL, Set, Array, Object, String, Boolean, Number, JSON, Uint8Array, TextEncoder,
+      crypto: globalThis.crypto,
+      Promise, Date,
+      setTimeout, clearTimeout,
+      Event: FakeEvent, Element: FakeElement, HTMLTextAreaElement: FakeTextArea, HTMLSelectElement: FakeSelect,
+      navigator: { platform: 'Linux', userActivation: { isActive: false } },
+      navigation: { currentEntry: { id: 'nav-prf' } },
+      chrome: {
+        runtime: {
+          id: 'ext-id-1',
+          getManifest: () => ({ content_scripts: [{ matches: ['https://aceptaelreto.com/problem/send.php*'] }] }),
+          sendMessage: () => Promise.resolve({ ok: true }),
+          onMessage: { addListener(fn) { onMessageHandler = fn; } },
+        },
+      },
+      window: {
+        location: { href: 'https://aceptaelreto.com/problem/send.php?id=116' },
+        getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' }),
+        addEventListener() {},
+        navigation: { currentEntry: { id: 'nav-prf' } },
+      },
+      document: {
+        documentElement: new FakeElement('HTML'),
+        body: new FakeElement('BODY'),
+        contains: (el) => el === form || el === textarea || el === select || el === submitBtn,
+        querySelectorAll: (sel) => {
+          if (sel === 'form') return [form];
+          if (challengeVisible && sel.includes('g-recaptcha')) return [captchaNode];
+          return [];
+        },
+      },
+    };
+    vm.runInNewContext(src, sandbox, { filename: 'content_send.js' });
+    const callMsg = (msg) => new Promise((resolve) => onMessageHandler(msg, { id: 'ext-id-1' }, resolve));
+    const code = 'class Main {}';
+    const sha = createHash('sha256').update(code, 'utf8').digest('hex');
+    const fill = await callMsg({
+      type: 'FILL_INTENT', intentId: 'intent-prf', problemId: '116', language: 'JAVA',
+      sourceCode: code, sha256: sha, pairEpoch: 1, navigationEpoch: 1,
+    });
+    assert.equal(fill.ok, true);
+    return callMsg({
+      type: 'EXECUTE_AUTO_SUBMIT', intentId: 'intent-prf', problemId: '116', language: 'JAVA',
+      sha256: sha, pairEpoch: 1, navigationEpoch: 1, deadlineMs: Date.now() + 5000,
+    });
+  }
+
+  // M95 (audit-M79): CAPTCHA que aparece durante EXECUTE_AUTO_SUBMIT aborta pre-envío.
+  const m95Res = await runGateScenario({ injectChallenge: true });
+  assert.equal(m95Res.ok, false);
+  assert.equal(m95Res.reason, 'CHALLENGE_DETECTED');
+  assert.equal(m95Res.preSubmitAborted, true);
+
+  // M96 (audit-M80): preventDefault() del propio sitio devuelve SUBMIT_NOT_DISPATCHED.
+  const m96Res = await runGateScenario({ sitePreventDefault: true });
+  assert.equal(m96Res.ok, false);
+  assert.equal(m96Res.reason, 'SUBMIT_NOT_DISPATCHED');
+  assert.equal(m96Res.preSubmitAborted, true);
+
+  // M98 (audit-M82): cerrar la pestaña gestionada en fase POST_AUTH reporta AUTO_SUBMIT_UNCERTAIN.
+  const m98Intent = '88888888-8888-4888-8888-888888888888';
+  const m98Progress = [];
+  const m98Sw = await loadSw({
+    initialSession: {
+      'session:pairing': { ...makePairing('tok-m98', 1, 60_000), verdictObserve: true, autoSubmit: true, backgroundTab: true },
+      'session:auto-job': {
+        intentId: m98Intent, pairEpoch: 1, problemId: '116', tabId: 81, phase: 'AUTO_SUBMIT_DISPATCHED', version: 4, updatedAt: new Date().toISOString(),
+      },
+      'session:tab:81': { pairEpoch: 1, intentId: m98Intent, tabId: 81, state: 'DELIVERED', managedAutoSubmit: true },
+    },
+    fetchImpl: async (url, init) => {
+      if (url.endsWith('/progress')) {
+        m98Progress.push(JSON.parse(init.body));
+        return new Response(JSON.stringify({ applied: true, state: 'RECONCILE', version: 5 }), { status: 200 });
+      }
+      return new Response(null, { status: 204 });
+    },
+  });
+  for (const fn of m98Sw.events.onRemovedListeners) {
+    fn(81);
+  }
+  await new Promise((r) => setTimeout(r, 80));
+  assert.equal(m98Progress.at(-1)?.phase, 'AUTO_SUBMIT_UNCERTAIN', 'M98: cierre post-auth debe reportar AUTO_SUBMIT_UNCERTAIN');
+  assert.equal(m98Progress.at(-1)?.errorCode, 'BG_TAB_CLOSED_AFTER_AUTH');
+  assert.equal(m98Sw.store.get('session:auto-job').tabId, null);
+
+  // M99 (audit-M83): handleAlgoraWake deduplica si AUTO_JOB_KEY ya tiene el mismo intentId (0 /claim).
+  const m99Intent = '99999999-9999-4999-8999-999999999991';
+  let m99ClaimCalls = 0;
+  const m99Sw = await loadSw({
+    initialSession: {
+      'session:pairing': { ...makePairing('tok-m99', 1, 60_000), verdictObserve: true, autoSubmit: true, backgroundTab: true },
+      'session:auto-job': {
+        intentId: m99Intent, pairEpoch: 1, problemId: '116', tabId: 82, phase: 'BG_TAB_OPENING', version: 2, updatedAt: new Date().toISOString(),
+      },
+    },
+    fetchImpl: async (url) => {
+      if (url.endsWith('/pending')) {
+        return new Response(JSON.stringify({ id: m99Intent, problemId: 116, language: 'JAVA', state: 'PREPARED', version: 1, autoSubmitAuthorized: true }), { status: 200 });
+      }
+      if (url.endsWith('/claim')) {
+        m99ClaimCalls += 1;
+        return new Response(JSON.stringify({}), { status: 500 });
+      }
+      return new Response(null, { status: 204 });
+    },
+  });
+  const m99Res = await m99Sw.sw.handleAlgoraWake(CONFIG);
+  assert.equal(m99Res.ok, true);
+  assert.equal(m99Res.deduplicated, true, 'M99: debe deduplicar mismo intentId en AUTO_JOB_KEY');
+  assert.equal(m99ClaimCalls, 0, 'M99: no debe emitir /claim duplicado');
+});
+
 test('H-12 + ADD-SW-1/2 + R1: preservación managedAutoSubmit, limpieza sin tocar tabs usuario, VERDICT_OBSERVE_STOPPED y reinicio SW', async () => {
   const closedTabs = [];
   const reportedPhases = [];

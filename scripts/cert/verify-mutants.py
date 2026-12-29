@@ -664,6 +664,91 @@ EXTENSION_MUTANTS = [
   if (true) {""",
         ["node", "--test", "extension/tests/pairing-lock.test.mjs"],
     ),
+    # Mutantes complementarios de la auditoría forense (audit-M75..M86 -> M91..M102)
+    (
+        "M91-sw-pre-submit-check-bypass",
+        "extension/src/service_worker.js",
+        "  if (!preSubmitRes.ok || preSubmitRes.data?.valid !== true\n      || preSubmitRes.data.version !== currentVersion\n      || preSubmitRes.data.state !== 'CLAIMED'\n      || preSubmitRes.data.observedPhase !== 'AUTO_SUBMIT_AUTHORIZED'\n      || !localExecutionValid || Date.now() >= execPayload.deadlineMs) {",
+        "  if (false) {",
+        ["node", "--test", "extension/tests/pairing-lock.test.mjs"],
+    ),
+    (
+        "M92-content-send-single-shot-consumed",
+        "extension/src/content_send.js",
+        "    if (filledSnapshot.autoSubmitConsumed) {\n      return { ok: false, reason: 'AUTO_SUBMIT_ALREADY_CONSUMED', preSubmitAborted: true };\n    }",
+        "    if (false) {\n      return { ok: false, reason: 'AUTO_SUBMIT_ALREADY_CONSUMED', preSubmitAborted: true };\n    }",
+        ["node", "--test", "extension/tests/pairing-lock.test.mjs"],
+    ),
+    (
+        "M93-content-send-deadline-check",
+        "extension/src/content_send.js",
+        "    if (!Number.isSafeInteger(msg.deadlineMs) || Date.now() >= msg.deadlineMs) {",
+        "    if (false) {",
+        ["node", "--test", "extension/tests/pairing-lock.test.mjs"],
+    ),
+    (
+        "M94-content-send-code-desync-compare",
+        "extension/src/content_send.js",
+        "      } else if (textarea.value !== expectedCode) {\n        gateFailure = 'CODE_DESYNC_ON_SUBMIT';\n      }",
+        "      } else if (false) {\n        gateFailure = 'CODE_DESYNC_ON_SUBMIT';\n      }",
+        ["node", "--test", "extension/tests/pairing-lock.test.mjs"],
+    ),
+    (
+        "M95-content-send-gate-challenge-login",
+        "extension/src/content_send.js",
+        "      } else if (detectChallenge()) {\n        gateFailure = 'CHALLENGE_DETECTED';\n      } else if (detectLoginRequired()) {\n        gateFailure = 'LOGIN_REQUIRED';\n      } else if (hasMismatchedProblemId(form, problemId)) {",
+        "      } else if (false) {\n        gateFailure = 'CHALLENGE_DETECTED';\n      } else if (false) {\n        gateFailure = 'LOGIN_REQUIRED';\n      } else if (false) {",
+        ["node", "--test", "extension/tests/pairing-lock.test.mjs"],
+    ),
+    (
+        "M96-content-send-site-prevent-default",
+        "extension/src/content_send.js",
+        "      } else if (event.defaultPrevented) {\n        submitPrevented = true;\n      }",
+        "      } else if (false) {\n        submitPrevented = true;\n      }",
+        ["node", "--test", "extension/tests/pairing-lock.test.mjs"],
+    ),
+    (
+        "M97-sw-post-auth-send-reload",
+        "extension/src/service_worker.js",
+        "      if (\n        curJob &&\n        curJob.tabId === senderInfo.tabId &&\n        POST_AUTH_AUTO_JOB_PHASES.has(curJob.phase)\n      ) {",
+        "      if (false) {",
+        ["node", "--test", "extension/tests/pairing-lock.test.mjs"],
+    ),
+    (
+        "M98-sw-tab-removed-post-auth",
+        "extension/src/service_worker.js",
+        "    if (POST_AUTH_AUTO_JOB_PHASES.has(job.phase)) {",
+        "    if (false) {",
+        ["node", "--test", "extension/tests/pairing-lock.test.mjs"],
+    ),
+    (
+        "M99-sw-auto-job-dedup",
+        "extension/src/service_worker.js",
+        "    if (existing && existing.intentId === summary.intentId) {\n      return { ok: false, deduplicated: true };\n    }",
+        "    if (false) {\n      return { ok: false, deduplicated: true };\n    }",
+        ["node", "--test", "extension/tests/pairing-lock.test.mjs"],
+    ),
+    (
+        "M100-submission-bootstrap-excluded",
+        "extension/src/content_submission.js",
+        "      if (isExcludedNode(group) || !isVisibleElement(group)) continue;",
+        "      if (!isVisibleElement(group)) continue;",
+        ["node", "extension/tests/g2a-plus-verdict.spec.mjs", "--dom-only"],
+    ),
+    (
+        "M101-protocol-label-first-equality",
+        "extension/src/protocol.js",
+        "  if (labelFirstMatch) {\n    const codeA = VERDICT_LABELS[normalizeVerdictToken(labelFirstMatch[1])];\n    const codeB = VERDICT_LABELS[normalizeVerdictToken(labelFirstMatch[2])];\n    if (codeA && codeB && codeA === codeB) return codeA;\n  }",
+        "  if (labelFirstMatch) {\n    const codeA = VERDICT_LABELS[normalizeVerdictToken(labelFirstMatch[1])];\n    const codeB = VERDICT_LABELS[normalizeVerdictToken(labelFirstMatch[2])];\n    if (codeA && codeB) return codeA;\n  }",
+        ["node", "--test", "extension/tests/protocol.test.mjs"],
+    ),
+    (
+        "M102-submission-bootstrap-static-conflict",
+        "extension/src/content_submission.js",
+        "      } else if (staticNodes.length > 1) {\n        sawConflict = true;",
+        "      } else if (staticNodes.length > 1) {\n        addFromElement(staticNodes[0]);",
+        ["node", "extension/tests/g2a-plus-verdict.spec.mjs", "--dom-only"],
+    ),
 ]
 
 CODEMIRROR_MUTANTS = [
@@ -959,6 +1044,10 @@ def validate_registry(
         register_identity(name)
         if not pattern:
             raise RuntimeError(f"Mutante equivalente {name}: patrón vacío.")
+        pattern_key = (rel_path, pattern)
+        if pattern_key in seen_patterns:
+            raise RuntimeError(f"Mutante equivalente {name}: patrón duplicado en {rel_path}.")
+        seen_patterns.add(pattern_key)
         if not isinstance(justification, str) or len(justification.strip()) < MIN_EQUIVALENT_JUSTIFICATION_LEN:
             raise RuntimeError(f"Mutante equivalente {name}: justificación insuficiente.")
         count = read_source(rel_path).count(pattern)
@@ -987,7 +1076,7 @@ def classify_non_maven_result(cmd: list[str] | tuple[str, ...], returncode: int,
         return "SURVIVED"
     assertion = (
         re.search(r"^AssertionError:", output, re.MULTILINE)
-        if cmd and cmd[0] == "python3"
+        if cmd and Path(cmd[0]).name.startswith("python")
         else re.search(r"\b(?:ERR_ASSERTION|AssertionError)\b", output)
     )
     if returncode == 1 and assertion:
@@ -1043,7 +1132,11 @@ def parse_surefire_report(
         failure = tc.find("failure")
         if failure is not None:
             ftype = (failure.get("type") or "").strip()
-            if ftype and any(tok in ftype for tok in ("Error", "Exception")) and not (
+            if not ftype:
+                raise RuntimeError(
+                    f"Fallo sin tipo explícito (fail-closed) en {target}#{tc.get('name')}"
+                )
+            if any(tok in ftype for tok in ("Error", "Exception")) and not (
                 "Assertion" in ftype or "ComparisonFailure" in ftype or "MultipleFailuresError" in ftype
             ):
                 raise RuntimeError(
@@ -1086,7 +1179,7 @@ def main() -> int:
                 summary = validate_registry(root, BACKEND_MUTANTS, other_mutants, EQUIVALENT_MUTANTS)
         print(
             f"PREFLIGHT PASS: {summary['active']} active, {summary['equivalent']} equivalent, "
-            f"sequence 1..{summary['total']}, {summary['unique_patterns']}/{summary['active']} unique patterns",
+            f"sequence 1..{summary['total']}, {summary['unique_patterns']}/{summary['total']} unique patterns",
             flush=True,
         )
         return 0
@@ -1114,7 +1207,7 @@ def main() -> int:
         summary = validate_registry(root, BACKEND_MUTANTS, other_mutants, EQUIVALENT_MUTANTS)
         print(
             f"PATTERNS PASS: {summary['active']} active, {summary['equivalent']} equivalent, "
-            f"sequence 1..{summary['total']}, {summary['unique_patterns']}/{summary['active']} unique patterns",
+            f"sequence 1..{summary['total']}, {summary['unique_patterns']}/{summary['total']} unique patterns",
             flush=True,
         )
 

@@ -380,7 +380,10 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
             if (intent.version() != request.version()) {
                 throw Api.conflict("El intento cambió en otra pestaña o proceso. Recarga antes de conciliar.");
             }
-            if (!Set.of("PREPARED", "RECONCILE", "CANDIDATE").contains(intent.state())) {
+            boolean postAuthClaimed = "CLAIMED".equals(intent.state())
+                    && intent.observedPhase() != null
+                    && POST_AUTH_AUTO_PHASES.contains(intent.observedPhase());
+            if (!Set.of("PREPARED", "RECONCILE", "CANDIDATE").contains(intent.state()) && !postAuthClaimed) {
                 throw Api.conflict("El intento no admite conciliación manual en estado " + intent.state() + ".");
             }
             boolean lookupEnabled = owns(intent, remoteId)
@@ -1356,6 +1359,46 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
                 throw new Api(401, "no_autorizado", "La sesión del puente ya no está activa.");
             }
             return new AutoSubmitAuthOutcome(true, updated.state(), updated.version(), updated.observedPhase());
+        });
+    }
+
+    @Override
+    public PreSubmitCheckOutcome preSubmitCheck(UUID generation, long expectedEpoch, UUID pairId,
+                                                UUID intentId, long expectedVersion) {
+        requireAutoSubmitEnabled();
+        return db.write(generation, () -> {
+            requireAutoSubmitEnabled();
+            if (pairId == null || !bridgeSessionGuard.isSessionActive(pairId, generation)) {
+                throw new Api(401, "no_autorizado", "La sesión del puente ya no está activa.");
+            }
+            if (!bridgeSessionGuard.isIntentOwnedBySession(pairId, intentId)) {
+                throw new Api(409, "reclamo_rechazado",
+                        "El intento pertenece a otra sesión del puente.");
+            }
+            lockAdmissionParents();
+            if (currentEpoch() != expectedEpoch) {
+                throw Api.conflict("La época del perfil de Acepta el Reto cambió.");
+            }
+            if (scopeStateReadOnly(db.snapshotTime().toInstant()).stopped()) {
+                throw new Api(409, "ambito_detenido",
+                        "Las operaciones con el juez están detenidas temporalmente por HTTP 403/429.");
+            }
+            Intent intent = lockIntent(intentId).intent();
+            requireSameGeneration(intent);
+            if (!"BRIDGE".equals(intent.channel())) {
+                throw Api.conflict("Solo los intentos del canal BRIDGE admiten revalidación previa al envío.");
+            }
+            if (!intent.expiresAt().isAfter(db.snapshotTime())) {
+                throw new Api(409, "envio_expirado", "El intento ha expirado; no se ejecutará el envío.");
+            }
+            boolean valid = "CLAIMED".equals(intent.state())
+                    && PHASE_AUTO_SUBMIT_AUTHORIZED.equals(intent.observedPhase())
+                    && intent.version() == expectedVersion;
+            requireAutoSubmitEnabled();
+            if (!bridgeSessionGuard.isSessionActive(pairId, generation)) {
+                throw new Api(401, "no_autorizado", "La sesión del puente ya no está activa.");
+            }
+            return new PreSubmitCheckOutcome(valid, intent.state(), intent.version(), intent.observedPhase());
         });
     }
 

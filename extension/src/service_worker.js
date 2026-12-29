@@ -1291,6 +1291,39 @@ async function reportAutoProgress({
   return { ...res, version: nextVersion };
 }
 
+async function reportAutoProgressWithRetry({ config, pairing, intentId, version, phase, eventSuffix, errorCode = null, errorMessage = null }) {
+  let currentVersion = version;
+  const tryReport = async (v) => callBridge({
+    bridgeOrigin: config.bridgeOrigin,
+    path: `/api/v1/judge-bridge/intents/${encodeURIComponent(intentId)}/progress`,
+    body: {
+      nonce: generateNonce(),
+      eventId: buildAutoEventId(intentId, eventSuffix),
+      version: v,
+      phase,
+      errorCode,
+      errorMessage,
+    },
+    bearerToken: pairing.bearerToken,
+  });
+  let res = await tryReport(currentVersion);
+  if (res.sessionInvalidated) {
+    await clearSessionState(pairing.bearerToken);
+    return { ...res, version: currentVersion };
+  }
+  const applied = res.ok && typeof res.data?.applied === 'boolean' ? res.data.applied : false;
+  const appliedVersion = typeof res.data?.version === 'number' ? res.data.version : currentVersion;
+  if (!applied && appliedVersion > currentVersion) {
+    res = await tryReport(appliedVersion);
+    if (res.sessionInvalidated) {
+      await clearSessionState(pairing.bearerToken);
+      return { ...res, version: appliedVersion };
+    }
+    return { ...res, version: typeof res.data?.version === 'number' ? res.data.version : appliedVersion };
+  }
+  return { ...res, version: appliedVersion };
+}
+
 async function handleManagedAutoTabRemoved(tabId) {
   const transition = await withKeyLock(AUTO_JOB_KEY, async () => {
     const job = await readAutoJob();
@@ -1479,17 +1512,20 @@ async function handleAlgoraWake(config) {
   });
   if (staleJobToReport && staleJobToReport.pairEpoch === pairing.pairEpoch) {
     const wasPostAuth = POST_AUTH_AUTO_JOB_PHASES.has(staleJobToReport.phase);
-    void reportAutoProgress({
+    const phase = wasPostAuth ? 'AUTO_SUBMIT_UNCERTAIN' : 'INTERVENTION_REQUIRED';
+    const errorCode = wasPostAuth ? 'AUTO_SUBMIT_STALE_TIMEOUT' : 'AUTO_JOB_STALE_TIMEOUT';
+    const errorMessage = wasPostAuth
+      ? 'No se recibió confirmación del juez tras autorizar el envío. Comprueba tu historial antes de reintentar.'
+      : 'La operación anterior se interrumpió antes de enviar. No se realizó ningún envío.';
+    await reportAutoProgressWithRetry({
       config,
       pairing,
       intentId: staleJobToReport.intentId,
       version: staleJobToReport.version,
-      phase: wasPostAuth ? 'AUTO_SUBMIT_UNCERTAIN' : 'INTERVENTION_REQUIRED',
+      phase,
       eventSuffix: 'stale-job-timeout',
-      errorCode: wasPostAuth ? 'AUTO_SUBMIT_STALE_TIMEOUT' : 'AUTO_JOB_STALE_TIMEOUT',
-      errorMessage: wasPostAuth
-        ? 'No se recibió confirmación del juez tras autorizar el envío. Comprueba tu historial antes de reintentar.'
-        : 'La operación anterior se interrumpió antes de enviar. No se realizó ningún envío.',
+      errorCode,
+      errorMessage,
     }).catch(() => {});
   }
   if (!acquired.ok) {
@@ -1937,6 +1973,39 @@ async function handleAlgoraWake(config) {
   if (!preExecValid) {
     closeManagedTabQuietly(openedTabId);
     return { ok: false, error: 'SESSION_CLEARED' };
+  }
+
+  // Revalidación en servidor inmediatamente antes del dispatch: una revocación
+  // (unlink/desvinculación), cambio de época o parada 403/429 posterior a
+  // /authorize-submit se detecta aquí, antes de enviar nada al juez.
+  const preSubmitRes = await callBridge({
+    bridgeOrigin: config.bridgeOrigin,
+    path: `/api/v1/judge-bridge/intents/${encodeURIComponent(claimed.id)}/pre-submit-check`,
+    body: {
+      nonce: generateNonce(),
+      version: currentVersion,
+    },
+    bearerToken: pairing.bearerToken,
+  });
+  if (!preSubmitRes.ok || preSubmitRes.data?.valid !== true) {
+    closeManagedTabQuietly(openedTabId);
+    if (preSubmitRes.sessionInvalidated) {
+      await markJobTerminal('SESSION_CLEARED');
+      await clearSessionState(pairing.bearerToken);
+      return { ok: false, error: 'SESSION_CLEARED' };
+    }
+    await markJobTerminal('AUTO_SUBMIT_UNCERTAIN');
+    await reportAutoProgress({
+      config,
+      pairing,
+      intentId: claimed.id,
+      version: typeof preSubmitRes.data?.version === 'number' ? preSubmitRes.data.version : currentVersion,
+      phase: 'AUTO_SUBMIT_UNCERTAIN',
+      eventSuffix: 'pre-submit-revalidation-failed',
+      errorCode: 'PRE_SUBMIT_REVALIDATION_FAILED',
+      errorMessage: 'La revalidación previa al envío en Algora no confirmó la autorización vigente. No se realizó ningún envío; comprueba el emparejamiento antes de reintentar.',
+    });
+    return { ok: false, error: 'PRE_SUBMIT_REVALIDATION_FAILED' };
   }
 
   let execResponse;

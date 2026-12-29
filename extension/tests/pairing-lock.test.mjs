@@ -1781,6 +1781,136 @@ test('G2-A++: handleAlgoraWake exige pairing.autoSubmit y revalida sesión antes
   assert.equal(closedTabs.includes(77), true, 'debe cerrar la pestaña secundaria gestionada');
 });
 
+test('G2-A++: revalidación previa al envío (servidor) bloquea el dispatch aunque el pairing local siga presente', async () => {
+  const { createHash } = await import('node:crypto');
+  const code = 'class Main {}';
+  const sha = createHash('sha256').update(code, 'utf8').digest('hex');
+  const intentId = '66666666-6666-4666-8666-666666666666';
+  const sentToTab = [];
+  const closedTabs = [];
+  let preSubmitCalled = 0;
+
+  const sw = await loadSw({
+    initialSession: {
+      'session:pairing': {
+        ...makePairing('tok-pre-submit', 1, 60_000),
+        verdictObserve: true,
+        backgroundTab: true,
+        autoSubmit: true,
+      },
+    },
+    createTabImpl: async () => {
+      sw.store.set('session:tab:77', {
+        tabId: 77, documentId: 'doc-77', navigationEpoch: 1, problemId: '116',
+        pageState: 'FORM_READY', state: 'FORM_READY',
+      });
+      return { id: 77 };
+    },
+    removeTabImpl: async (tabId) => { closedTabs.push(tabId); },
+    sendMessageImpl: async (_tabId, payload) => {
+      sentToTab.push(payload.type);
+      if (payload.type === 'FILL_INTENT') {
+        return { ok: true, filled: true, entryId: 'entry-77',
+          receipts: { UNCHANGED: 'r1', CHANGED: 'r2', UNKNOWN: 'r3' } };
+      }
+      return { ok: true, submitted: true };
+    },
+    fetchImpl: async (url) => {
+      if (url.endsWith('/pending')) {
+        return new Response(JSON.stringify({ id: intentId, problemId: 116, language: 'JAVA',
+          version: 1, codeSha256: sha, autoSubmitAuthorized: true }), { status: 200 });
+      }
+      if (url.endsWith('/claim')) {
+        return new Response(JSON.stringify({ id: intentId, problemId: 116, language: 'JAVA',
+          version: 2, pairEpoch: 1, code, codeBytes: Buffer.byteLength(code, 'utf8'),
+          codeSha256: sha, autoSubmitAuthorized: true }), { status: 200 });
+      }
+      if (url.endsWith('/authorize-submit')) {
+        return new Response(JSON.stringify({ authorized: true, state: 'CLAIMED', version: 4,
+          observedPhase: 'AUTO_SUBMIT_AUTHORIZED' }), { status: 200 });
+      }
+      if (url.endsWith('/pre-submit-check')) {
+        preSubmitCalled += 1;
+        // Gate de servidor: pairing/época/sesión ya no vigentes aunque el store local tenga pairing.
+        return new Response(JSON.stringify({ valid: false, state: 'CLAIMED', version: 5,
+          observedPhase: 'AUTO_SUBMIT_AUTHORIZED' }), { status: 401 });
+      }
+      if (url.endsWith('/progress')) {
+        return new Response(JSON.stringify({ applied: true, version: 6, state: 'RECONCILE' }), { status: 200 });
+      }
+      return new Response(null, { status: 204 });
+    },
+  });
+
+  const res = await sw.sw.handleAlgoraWake(CONFIG);
+  assert.equal(res.ok, false, 'revalidación de servidor fallida debe rechazar el envío');
+  assert.equal(preSubmitCalled, 1, '/pre-submit-check debe consultarse justo antes del dispatch');
+  assert.equal(sentToTab.includes('EXECUTE_AUTO_SUBMIT'), false, 'jamás debe enviar EXECUTE_AUTO_SUBMIT si el servidor no revalida');
+  assert.equal(closedTabs.includes(77), true, 'debe cerrar la pestaña secundaria gestionada');
+  assert.equal(sw.store.get('session:pairing'), undefined, 'sesión limpiada tras revalidación de servidor fallida');
+});
+
+test('G2-A++: revalidación previa al envío pasa y permite el único dispatch', async () => {
+  const { createHash } = await import('node:crypto');
+  const code = 'class Main {}';
+  const sha = createHash('sha256').update(code, 'utf8').digest('hex');
+  const intentId = '77777777-7777-4777-8777-777777777777';
+  const sentToTab = [];
+
+  const sw = await loadSw({
+    initialSession: {
+      'session:pairing': {
+        ...makePairing('tok-pre-ok', 1, 60_000),
+        verdictObserve: true,
+        backgroundTab: true,
+        autoSubmit: true,
+      },
+    },
+    createTabImpl: async () => {
+      sw.store.set('session:tab:77', {
+        tabId: 77, documentId: 'doc-77', navigationEpoch: 1, problemId: '116',
+        pageState: 'FORM_READY', state: 'FORM_READY',
+      });
+      return { id: 77 };
+    },
+    sendMessageImpl: async (_tabId, payload) => {
+      sentToTab.push(payload.type);
+      if (payload.type === 'FILL_INTENT') {
+        return { ok: true, filled: true, entryId: 'entry-77',
+          receipts: { UNCHANGED: 'r1', CHANGED: 'r2', UNKNOWN: 'r3' } };
+      }
+      return { ok: true, submitted: true };
+    },
+    fetchImpl: async (url) => {
+      if (url.endsWith('/pending')) {
+        return new Response(JSON.stringify({ id: intentId, problemId: 116, language: 'JAVA',
+          version: 1, codeSha256: sha, autoSubmitAuthorized: true }), { status: 200 });
+      }
+      if (url.endsWith('/claim')) {
+        return new Response(JSON.stringify({ id: intentId, problemId: 116, language: 'JAVA',
+          version: 2, pairEpoch: 1, code, codeBytes: Buffer.byteLength(code, 'utf8'),
+          codeSha256: sha, autoSubmitAuthorized: true }), { status: 200 });
+      }
+      if (url.endsWith('/authorize-submit')) {
+        return new Response(JSON.stringify({ authorized: true, state: 'CLAIMED', version: 4,
+          observedPhase: 'AUTO_SUBMIT_AUTHORIZED' }), { status: 200 });
+      }
+      if (url.endsWith('/pre-submit-check')) {
+        return new Response(JSON.stringify({ valid: true, state: 'CLAIMED', version: 5,
+          observedPhase: 'AUTO_SUBMIT_AUTHORIZED' }), { status: 200 });
+      }
+      if (url.endsWith('/progress')) {
+        return new Response(JSON.stringify({ applied: true, version: 6, state: 'CLAIMED' }), { status: 200 });
+      }
+      return new Response(null, { status: 204 });
+    },
+  });
+
+  const res = await sw.sw.handleAlgoraWake(CONFIG);
+  assert.equal(res.ok, true, 'revalidación exitosa debe permitir el envío');
+  assert.equal(sentToTab.filter((t) => t === 'EXECUTE_AUTO_SUBMIT').length, 1, 'un único EXECUTE_AUTO_SUBMIT tras revalidación exitosa');
+});
+
 test('G2-A++ (M72): content_send.js invoca event.preventDefault() ante desincronización y bloquea segundo disparo', async () => {
   const vm = await import('node:vm');
   const { createHash } = await import('node:crypto');

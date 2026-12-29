@@ -446,4 +446,78 @@ class JudgeG2APlusPlusAutoSubmitTest {
         assertThat(dAuth.getResponse().getStatus()).isEqualTo(403);
         assertThat(dAuth.getResponse().getContentAsString()).contains("autoenvio_desactivado");
     }
+
+    @Test
+    void preSubmitCheckRevalidaSesionAntesDelDespacho() throws Exception {
+        Harness h = createHarness(true, true, true);
+        UUID opId = UUID.randomUUID();
+        var prep = h.judge().prepare(116, workspaceGen, new JudgeSubmissions.PrepareRequest(
+                opId, null, CODE_JAVA, Language.JAVA, null, "BRIDGE", true)).intent();
+        MvcResult claimRes = bridgePost(h, "/api/v1/judge-bridge/intents/" + prep.id() + "/claim",
+                new JudgeBridgeApi.ClaimRequest(nonce(), prep.version()));
+        long ver = json.readTree(claimRes.getResponse().getContentAsString()).path("version").asLong();
+        String sha = json.readTree(claimRes.getResponse().getContentAsString()).path("codeSha256").asText();
+        for (String ph : List.of("BG_TAB_OPENING", "FORM_RECOGNIZED", "INTEGRITY_VERIFIED")) {
+            MvcResult pr = bridgePost(h, "/api/v1/judge-bridge/intents/" + prep.id() + "/progress",
+                    new JudgeBridgeApi.ProgressRequest(nonce(), "ev-" + ph, ver, ph, null, null));
+            assertThat(pr.getResponse().getStatus()).isEqualTo(200);
+            ver = json.readTree(pr.getResponse().getContentAsString()).path("version").asLong();
+        }
+        MvcResult auth = bridgePost(h, "/api/v1/judge-bridge/intents/" + prep.id() + "/authorize-submit",
+                new JudgeBridgeApi.AuthorizeSubmitRequest(nonce(), ver, 116, Language.JAVA, sha));
+        assertThat(auth.getResponse().getStatus()).isEqualTo(200);
+        ver = json.readTree(auth.getResponse().getContentAsString()).path("version").asLong();
+
+        // P2-1: /pre-submit-check con sesión y época vigentes valida y devuelve valid=true
+        MvcResult checkOk = bridgePost(h, "/api/v1/judge-bridge/intents/" + prep.id() + "/pre-submit-check",
+                new JudgeBridgeApi.PreSubmitCheckRequest(nonce(), ver));
+        assertThat(checkOk.getResponse().getStatus()).isEqualTo(200);
+        JsonNode checkJson = json.readTree(checkOk.getResponse().getContentAsString());
+        assertThat(checkJson.path("valid").asBoolean()).isTrue();
+        assertThat(checkJson.path("observedPhase").asText()).isEqualTo("AUTO_SUBMIT_AUTHORIZED");
+
+        // Cambiar la época del perfil entre autorización y pre-submit-check -> 409 fail-closed
+        // El perfil puede no existir todavía (epoch implícito 0); se crea en 0 y se avanza a 1.
+        jdbc.update("""
+                INSERT INTO judge_profile(id, judge, account_id, epoch, lookup_enabled, updated_at)
+                VALUES (1, 'ACEPTA_EL_RETO', '1', 1, false, now())
+                ON CONFLICT (id) DO UPDATE SET epoch = 1, updated_at = now()""");
+        jdbc.update("UPDATE judge_profile SET epoch = epoch + 1 WHERE id = 1");
+        jdbc.update("UPDATE judge_profile SET epoch = epoch + 1 WHERE id = 1");
+        MvcResult checkBad = bridgePost(h, "/api/v1/judge-bridge/intents/" + prep.id() + "/pre-submit-check",
+                new JudgeBridgeApi.PreSubmitCheckRequest(nonce(), ver));
+        assertThat(checkBad.getResponse().getStatus()).isEqualTo(409);
+    }
+
+    @Test
+    void reconcilePermiteIntentoClaimedPostAutorizacion() throws Exception {
+        Harness h = createHarness(true, true, true);
+        UUID opId = UUID.randomUUID();
+        var prep = h.judge().prepare(116, workspaceGen, new JudgeSubmissions.PrepareRequest(
+                opId, null, CODE_JAVA, Language.JAVA, null, "BRIDGE", true)).intent();
+        MvcResult claimRes = bridgePost(h, "/api/v1/judge-bridge/intents/" + prep.id() + "/claim",
+                new JudgeBridgeApi.ClaimRequest(nonce(), prep.version()));
+        long ver = json.readTree(claimRes.getResponse().getContentAsString()).path("version").asLong();
+        String sha = json.readTree(claimRes.getResponse().getContentAsString()).path("codeSha256").asText();
+        for (String ph : List.of("BG_TAB_OPENING", "FORM_RECOGNIZED", "INTEGRITY_VERIFIED")) {
+            MvcResult pr = bridgePost(h, "/api/v1/judge-bridge/intents/" + prep.id() + "/progress",
+                    new JudgeBridgeApi.ProgressRequest(nonce(), "ev-" + ph, ver, ph, null, null));
+            assertThat(pr.getResponse().getStatus()).isEqualTo(200);
+            ver = json.readTree(pr.getResponse().getContentAsString()).path("version").asLong();
+        }
+        MvcResult auth = bridgePost(h, "/api/v1/judge-bridge/intents/" + prep.id() + "/authorize-submit",
+                new JudgeBridgeApi.AuthorizeSubmitRequest(nonce(), ver, 116, Language.JAVA, sha));
+        assertThat(auth.getResponse().getStatus()).isEqualTo(200);
+        ver = json.readTree(auth.getResponse().getContentAsString()).path("version").asLong();
+        assertThat(h.judge().get(prep.id()).observedPhase()).isEqualTo("AUTO_SUBMIT_AUTHORIZED");
+
+        // P2-3: tras autorización el intento queda CLAIMED/AUTO_SUBMIT_AUTHORIZED y admite
+        // reconciliación humana (salida al estado incierto sin reintento automático).
+        JudgeSubmissions.Intent reconciled = h.judge().reconcile(prep.id(), workspaceGen,
+                new JudgeSubmissions.ReconcileRequest(ver, "991001"));
+        // P2-3: tras autorización el intento queda CLAIMED/AUTO_SUBMIT_AUTHORIZED y admite
+        // reconciliación humana (sale a CANDIDATE, sin reintento automático).
+        assertThat(reconciled.state()).isEqualTo("CANDIDATE");
+        assertThat(reconciled.observedRemoteId()).isEqualTo("991001");
+    }
 }

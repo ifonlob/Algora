@@ -21,6 +21,8 @@ interface JudgeBridgeIntentPort {
 
     record AutoSubmitAuthOutcome(boolean authorized, String state, long version, String observedPhase) {}
 
+    record PreSubmitCheckOutcome(boolean valid, String state, long version, String observedPhase) {}
+
     record ObservedOutcome(boolean applied, boolean duplicateEvent, String state, long version,
                            String observedRemoteId, String observedChange, String observedPhase,
                            String remoteVerdictRaw, String remoteVerdict) {
@@ -71,6 +73,12 @@ interface JudgeBridgeIntentPort {
                                                       Language language, String codeSha256) {
         throw new UnsupportedOperationException(
                 "La implementación de JudgeBridgeIntentPort no soporta autorización de envío automático.");
+    }
+
+    default PreSubmitCheckOutcome preSubmitCheck(UUID generation, long expectedEpoch, UUID pairId,
+                                                 UUID intentId, long expectedVersion) {
+        throw new UnsupportedOperationException(
+                "La implementación de JudgeBridgeIntentPort no soporta revalidación previa al envío automático.");
     }
 
     default ObservedOutcome recordAutoSubmitProgress(UUID generation, long expectedEpoch, UUID pairId,

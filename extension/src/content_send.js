@@ -535,10 +535,10 @@
           activeAutoSubmitToken === filledSnapshot.intentId &&
           filledSnapshot.autoSubmitConsumed === true;
         if (!humanSubmit && !authorizedAutoSubmit) return;
-        const snapshot = filledSnapshot;
         // Si el usuario interviene en la pestaña, no reutilizar la revisión
         // preparada para disparar otro envío, aunque el formulario no navegue.
-        if (humanSubmit) snapshot.autoSubmitConsumed = true;
+        if (humanSubmit) filledSnapshot.autoSubmitConsumed = true;
+        const snapshot = filledSnapshot;
         // El navegador construye el formulario tras submit (y CodeMirror 3 vuelca el código en
         // bubble submit antes de formdata). No leer ni cambiar event.formData.
         const observe = (dataEvent) => {

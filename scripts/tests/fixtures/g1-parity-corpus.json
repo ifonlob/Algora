@@ -1,0 +1,324 @@
+{
+  "description": "Shared G1 authorization parity corpus validated identically by Python (scripts/g2.py) and Java (JudgeBridgeSecurity.java).",
+  "nowUtc": "2026-12-29T12:00:00Z",
+  "defaultExtensionIds": ["liokkefmgjlcllmdpdggpofhofifmbho"],
+  "cases": [
+    {
+      "id": "valid-g2a",
+      "expectValid": true,
+      "manifest": {
+        "schemaVersion": 1,
+        "gate": "G1",
+        "status": "ACTIVE",
+        "revoked": false,
+        "revokedAt": null,
+        "mode": "G2_A_EXPERIMENTAL",
+        "operator": "aceptaelreto.com",
+        "provenance": "https://aceptaelreto.com/doc/contact.php",
+        "manualSubmitOnly": true,
+        "lookupAllowed": false,
+        "receivedDate": "2026-12-28",
+        "validUntil": "2027-03-27T23:00:00Z",
+        "scopes": ["form_autofill", "passive_submission_id", "local_private_storage", "direct_ce_only"],
+        "browsers": ["chrome", "chromium", "brave"],
+        "languages": ["JAVA", "C", "CPP"],
+        "allowedExtensionIds": ["liokkefmgjlcllmdpdggpofhofifmbho"]
+      }
+    },
+    {
+      "id": "valid-g2a-plus",
+      "expectValid": true,
+      "manifest": {
+        "schemaVersion": 1,
+        "gate": "G1",
+        "status": "ACTIVE",
+        "revoked": false,
+        "revokedAt": null,
+        "mode": "G2_A_EXPERIMENTAL",
+        "operator": "aceptaelreto.com",
+        "provenance": "https://aceptaelreto.com/doc/contact.php",
+        "manualSubmitOnly": true,
+        "lookupAllowed": false,
+        "receivedDate": "2026-12-28",
+        "validUntil": "2027-03-27T23:00:00Z",
+        "scopes": ["form_autofill", "passive_submission_id", "local_private_storage", "direct_ce_only", "passive_submission_verdict"],
+        "browsers": ["chrome", "chromium", "brave"],
+        "languages": ["JAVA", "C", "CPP"],
+        "allowedExtensionIds": ["liokkefmgjlcllmdpdggpofhofifmbho"]
+      }
+    },
+    {
+      "id": "valid-g2a-plus-plus",
+      "expectValid": true,
+      "manifest": {
+        "schemaVersion": 1,
+        "gate": "G1",
+        "status": "ACTIVE",
+        "revoked": false,
+        "revokedAt": null,
+        "mode": "G2_A_EXPERIMENTAL",
+        "operator": "aceptaelreto.com",
+        "provenance": "https://aceptaelreto.com/doc/contact.php",
+        "manualSubmitOnly": true,
+        "lookupAllowed": false,
+        "receivedDate": "2026-12-28",
+        "validUntil": "2027-03-27T23:00:00Z",
+        "scopes": ["form_autofill", "passive_submission_id", "local_private_storage", "direct_ce_only", "passive_submission_verdict", "user_initiated_auto_submit", "background_submission_tab"],
+        "browsers": ["chrome", "chromium", "brave"],
+        "languages": ["JAVA", "C", "CPP"],
+        "allowedExtensionIds": ["liokkefmgjlcllmdpdggpofhofifmbho"]
+      }
+    },
+    {
+      "id": "valid-date-only-valid-until",
+      "expectValid": true,
+      "manifest": {
+        "schemaVersion": 1,
+        "gate": "G1",
+        "status": "ACTIVE",
+        "revoked": false,
+        "revokedAt": null,
+        "mode": "G2_A_EXPERIMENTAL",
+        "operator": "aceptaelreto.com",
+        "provenance": "https://aceptaelreto.com/doc/contact.php",
+        "manualSubmitOnly": true,
+        "lookupAllowed": false,
+        "receivedDate": "2026-12-28",
+        "validUntil": "2027-03-27",
+        "scopes": ["form_autofill", "passive_submission_id", "local_private_storage", "direct_ce_only"],
+        "browsers": ["chromium"],
+        "languages": ["JAVA"],
+        "allowedExtensionIds": ["liokkefmgjlcllmdpdggpofhofifmbho"]
+      }
+    },
+    {
+      "id": "reject-revoked-flag",
+      "expectValid": false,
+      "override": {"revoked": true}
+    },
+    {
+      "id": "reject-revoked-at-present",
+      "expectValid": false,
+      "override": {"revokedAt": "2026-12-29T00:00:00Z"}
+    },
+    {
+      "id": "reject-status-suspended",
+      "expectValid": false,
+      "override": {"status": "SUSPENDED"}
+    },
+    {
+      "id": "reject-expired",
+      "expectValid": false,
+      "override": {"receivedDate": "2026-10-01", "validUntil": "2026-12-28T23:59:59Z"}
+    },
+    {
+      "id": "reject-future-received-date",
+      "expectValid": false,
+      "override": {"receivedDate": "2026-12-30"}
+    },
+    {
+      "id": "reject-exceeds-90-days",
+      "expectValid": false,
+      "override": {"receivedDate": "2026-12-28", "validUntil": "2027-03-29T00:00:00Z"}
+    },
+    {
+      "id": "reject-valid-until-before-received",
+      "expectValid": false,
+      "override": {"receivedDate": "2026-12-28", "validUntil": "2026-12-27T23:59:59Z"}
+    },
+    {
+      "id": "reject-valid-until-no-timezone",
+      "expectValid": false,
+      "override": {"validUntil": "2027-03-27T23:00:00"}
+    },
+    {
+      "id": "reject-manual-submit-false",
+      "expectValid": false,
+      "override": {"manualSubmitOnly": false}
+    },
+    {
+      "id": "reject-lookup-allowed-true",
+      "expectValid": false,
+      "override": {"lookupAllowed": true}
+    },
+    {
+      "id": "reject-lookup-extra-true",
+      "expectValid": false,
+      "override": {"lookup": true}
+    },
+    {
+      "id": "reject-missing-core-scope",
+      "expectValid": false,
+      "override": {"scopes": ["form_autofill", "passive_submission_id", "local_private_storage"]}
+    },
+    {
+      "id": "reject-partial-g2app-scopes",
+      "expectValid": false,
+      "override": {"scopes": ["form_autofill", "passive_submission_id", "local_private_storage", "direct_ce_only", "passive_submission_verdict", "user_initiated_auto_submit"]}
+    },
+    {
+      "id": "reject-unknown-scope",
+      "expectValid": false,
+      "override": {"scopes": ["form_autofill", "passive_submission_id", "local_private_storage", "direct_ce_only", "ws_lookup"]}
+    },
+    {
+      "id": "reject-wrong-operator",
+      "expectValid": false,
+      "override": {"operator": "other.example"}
+    },
+    {
+      "id": "reject-wrong-provenance",
+      "expectValid": false,
+      "override": {"provenance": "https://other.example/contact"}
+    },
+    {
+      "id": "reject-wrong-mode",
+      "expectValid": false,
+      "override": {"mode": "PRODUCTION"}
+    },
+    {
+      "id": "reject-wrong-schema-version",
+      "expectValid": false,
+      "override": {"schemaVersion": 2}
+    },
+    {
+      "id": "reject-wrong-gate",
+      "expectValid": false,
+      "override": {"gate": "G2"}
+    },
+    {
+      "id": "reject-empty-browsers",
+      "expectValid": false,
+      "override": {"browsers": []}
+    },
+    {
+      "id": "reject-unknown-browser",
+      "expectValid": false,
+      "override": {"browsers": ["firefox"]}
+    },
+    {
+      "id": "reject-empty-languages",
+      "expectValid": false,
+      "override": {"languages": []}
+    },
+    {
+      "id": "reject-unknown-language",
+      "expectValid": false,
+      "override": {"languages": ["PYTHON"]}
+    },
+    {
+      "id": "reject-empty-allowed-extension-ids",
+      "expectValid": false,
+      "override": {"allowedExtensionIds": []}
+    },
+    {
+      "id": "reject-mismatched-extension-id",
+      "expectValid": false,
+      "override": {"allowedExtensionIds": ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]}
+    },
+    {
+      "id": "reject-pii-key-email",
+      "expectValid": false,
+      "override": {"contactEmail": "none"}
+    },
+    {
+      "id": "reject-pii-value-email",
+      "expectValid": false,
+      "override": {"note": "reach user@example.com"}
+    },
+    {
+      "id": "reject-duplicate-json-key",
+      "expectValid": false,
+      "raw": "{\"schemaVersion\":1,\"schemaVersion\":1,\"gate\":\"G1\",\"status\":\"ACTIVE\",\"revoked\":false,\"revokedAt\":null,\"mode\":\"G2_A_EXPERIMENTAL\",\"operator\":\"aceptaelreto.com\",\"provenance\":\"https://aceptaelreto.com/doc/contact.php\",\"manualSubmitOnly\":true,\"lookupAllowed\":false,\"receivedDate\":\"2026-12-28\",\"validUntil\":\"2027-03-27T23:00:00Z\",\"scopes\":[\"form_autofill\",\"passive_submission_id\",\"local_private_storage\",\"direct_ce_only\"],\"browsers\":[\"chromium\"],\"languages\":[\"JAVA\"],\"allowedExtensionIds\":[\"liokkefmgjlcllmdpdggpofhofifmbho\"]}"
+    },
+    {
+      "id": "reject-malformed-json",
+      "expectValid": false,
+      "raw": "{not valid json"
+    },
+    {
+      "id": "reject-trailing-tokens",
+      "expectValid": false,
+      "raw": "{\"schemaVersion\":1} extra"
+    },
+    {
+      "id": "reject-extension-id-comma-joined",
+      "expectValid": false,
+      "override": {"allowedExtensionIds": ["liokkefmgjlcllmdpdggpofhofifmbho,aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]}
+    },
+    {
+      "id": "reject-extension-id-whitespace",
+      "expectValid": false,
+      "override": {"allowedExtensionIds": [" liokkefmgjlcllmdpdggpofhofifmbho "]}
+    },
+    {
+      "id": "reject-valid-until-space-separator",
+      "expectValid": false,
+      "override": {"validUntil": "2027-03-27 23:00:00+00:00"}
+    },
+    {
+      "id": "reject-valid-until-lowercase-z",
+      "expectValid": false,
+      "override": {"validUntil": "2027-03-27T23:00:00z"}
+    },
+    {
+      "id": "reject-lookup-enabled-extra-true",
+      "expectValid": false,
+      "override": {"lookupEnabled": true}
+    },
+    {
+      "id": "reject-enable-lookup-extra-true",
+      "expectValid": false,
+      "override": {"enableLookup": true}
+    },
+    {
+      "id": "reject-pii-key-with-hyphen",
+      "expectValid": false,
+      "override": {"api-key": "none"}
+    },
+    {
+      "id": "valid-until-exact-now",
+      "expectValid": true,
+      "manifest": {
+        "schemaVersion": 1,
+        "gate": "G1",
+        "status": "ACTIVE",
+        "revoked": false,
+        "revokedAt": null,
+        "mode": "G2_A_EXPERIMENTAL",
+        "operator": "aceptaelreto.com",
+        "provenance": "https://aceptaelreto.com/doc/contact.php",
+        "manualSubmitOnly": true,
+        "lookupAllowed": false,
+        "receivedDate": "2026-12-28",
+        "validUntil": "2026-12-29T12:00:00Z",
+        "scopes": ["form_autofill", "passive_submission_id", "local_private_storage", "direct_ce_only"],
+        "browsers": ["chromium"],
+        "languages": ["JAVA"],
+        "allowedExtensionIds": ["liokkefmgjlcllmdpdggpofhofifmbho"]
+      }
+    },
+    {
+      "id": "valid-until-positive-offset",
+      "expectValid": true,
+      "manifest": {
+        "schemaVersion": 1,
+        "gate": "G1",
+        "status": "ACTIVE",
+        "revoked": false,
+        "revokedAt": null,
+        "mode": "G2_A_EXPERIMENTAL",
+        "operator": "aceptaelreto.com",
+        "provenance": "https://aceptaelreto.com/doc/contact.php",
+        "manualSubmitOnly": true,
+        "lookupAllowed": false,
+        "receivedDate": "2026-12-28",
+        "validUntil": "2027-03-27T23:00:00+02:00",
+        "scopes": ["form_autofill", "passive_submission_id", "local_private_storage", "direct_ce_only"],
+        "browsers": ["chrome"],
+        "languages": ["C"],
+        "allowedExtensionIds": ["liokkefmgjlcllmdpdggpofhofifmbho"]
+      }
+    }
+  ]
+}

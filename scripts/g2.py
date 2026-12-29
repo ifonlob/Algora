@@ -139,6 +139,11 @@ def _parse_valid_until(raw) -> tuple[datetime, str]:
     if ISO_DATE_RE.fullmatch(value):
         d = _parse_iso_date(value, "validUntil")
         return datetime(d.year, d.month, d.day, 23, 59, 59, tzinfo=timezone.utc), value
+    if not re.fullmatch(
+        r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})",
+        value,
+    ):
+        raise G2ConfigError(f"Timestamp validUntil inválido (exige ISO-8601 con 'T' y zona 'Z'/offset): {value!r}.")
     try:
         parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
     except ValueError as exc:
@@ -304,9 +309,20 @@ def validate_g1_authorization(
 
     allowed_ext: tuple[str, ...] | None = None
     if "allowedExtensionIds" in data and data["allowedExtensionIds"] is not None:
-        if not isinstance(data["allowedExtensionIds"], list):
-            raise G2ConfigError("Manifiesto G1: allowedExtensionIds debe ser una lista.")
-        allowed_ext = validate_extension_ids(data["allowedExtensionIds"])
+        raw_allowed = data["allowedExtensionIds"]
+        if not isinstance(raw_allowed, list) or not raw_allowed:
+            raise G2ConfigError("Manifiesto G1: allowedExtensionIds debe ser una lista no vacía.")
+        manifest_ids: list[str] = []
+        seen_manifest_ids: set[str] = set()
+        for item in raw_allowed:
+            if not isinstance(item, str) or not EXTENSION_ID_RE.fullmatch(item):
+                raise G2ConfigError(
+                    f"Manifiesto G1: elemento inválido en allowedExtensionIds ({item!r}); debe ser 32 letras [a-p] sin comas ni espacios."
+                )
+            if item not in seen_manifest_ids:
+                seen_manifest_ids.add(item)
+                manifest_ids.append(item)
+        allowed_ext = tuple(manifest_ids)
         if extension_ids is not None:
             requested = validate_extension_ids(extension_ids)
             unauthorized = [eid for eid in requested if eid not in allowed_ext]
@@ -580,6 +596,59 @@ def prepare():
         run("tar", "-xf", LAB / "local.tar", "-C", archive)
         (LAB / "local.tar").unlink()
     package()
+
+
+def preflight_loopback_ports(
+    *,
+    api_options: tuple[int, ...] = (8741, 18741),
+    web_options: tuple[int, ...] = (5173,),
+    strict_web: bool = False,
+) -> tuple[int, int]:
+    """Comprueba puertos loopback antes de iniciar Docker o modificar estado (R4)."""
+    api_port: int | None = None
+    web_port: int | None = None
+    occupied_api: list[int] = []
+    occupied_web: list[int] = []
+
+    for candidate in api_options:
+        with socket.socket() as sock:
+            try:
+                sock.bind((HOST, candidate))
+                api_port = sock.getsockname()[1]
+                break
+            except OSError:
+                occupied_api.append(candidate)
+
+    for candidate in web_options:
+        with socket.socket() as sock:
+            try:
+                sock.bind((HOST, candidate))
+                web_port = sock.getsockname()[1]
+                break
+            except OSError:
+                occupied_web.append(candidate)
+
+    if web_port is None and not strict_web:
+        with socket.socket() as sock:
+            sock.bind((HOST, 0))
+            web_port = sock.getsockname()[1]
+
+    errors: list[str] = []
+    if api_port is None:
+        errors.append(
+            f"puertos API loopback ocupados {occupied_api} (requeridos para puente MV3/nativo o portátil)"
+        )
+    if web_port is None:
+        errors.append(
+            f"puertos web loopback ocupados {occupied_web} (requerido http://127.0.0.1:5173 para origen autorizado MV3)"
+        )
+    if errors:
+        raise G2ConfigError(
+            "Preflight de puertos fallido antes de iniciar servicios: "
+            + "; ".join(errors)
+            + ". Detén el proceso previo o la instancia existente y vuelve a intentarlo."
+        )
+    return api_port, web_port
 
 
 def port(*options):
@@ -912,10 +981,22 @@ def start(
     name = "algora-g2-" + secrets.token_hex(12)
     # La vista de pruebas tiene su propia raíz, salida y puertos, separados del laboratorio activo.
     preview = [] if database == "g2" else [str(state_file.parent), "--config", str(ROOT / "frontend/vite.config.ts")]
+    if not preview:
+        api_port, web_port = preflight_loopback_ports(
+            api_options=(8741, 18741),
+            web_options=(5173,),
+            strict_web=bool(assist),
+        )
+    else:
+        api_port, web_port = preflight_loopback_ports(
+            api_options=(0,),
+            web_options=(0,),
+            strict_web=True,
+        )
     state = dict(
         name=name,
-        api=port(8741, 18741) if not preview else port(0),
-        web=port(5173, 0) if not preview else port(0),
+        api=api_port,
+        web=web_port,
         runner=port(0),
         assist=bool(assist),
         verdict_observe=bool(assist and verdict_observe),

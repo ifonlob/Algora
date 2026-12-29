@@ -947,5 +947,172 @@ class G2APlusVerdictObserveTest(unittest.TestCase):
                         g2.inspect(bad_state, now=NOW_OK)
 
 
+class G2APlusPlusLauncherTest(unittest.TestCase):
+    def _manifest_g2app(self, **overrides) -> dict:
+        base = make_g1_manifest(
+            validUntil="2027-03-27T23:00:00Z",
+            scopes=[
+                "form_autofill",
+                "passive_submission_id",
+                "passive_submission_verdict",
+                "local_private_storage",
+                "direct_ce_only",
+                "user_initiated_auto_submit",
+                "background_submission_tab",
+            ],
+            allowedExtensionIds=[VALID_EXT_1],
+        )
+        base.update(overrides)
+        return base
+
+    def test_auto_submit_and_background_tab_default_false_and_dependency_chain(self):
+        args_default = g2.parse_cli(["start"])
+        self.assertFalse(args_default.auto_submit)
+        self.assertFalse(args_default.background_tab)
+        cmd_default = g2.build_api_command(Path("backend/target/retolab-1.1.0.jar"))
+        self.assertIn("--retolab.judge.bridge-auto-submit-enabled=false", cmd_default)
+        self.assertIn("--retolab.judge.bridge-background-tab-enabled=false", cmd_default)
+        self.assertIn("--retolab.judge.lookup-enabled=false", cmd_default)
+        self.assertIn("--retolab.judge.receipt.enabled=false", cmd_default)
+
+        # --background-tab sin --assist -> error
+        with self.assertRaises(g2.G2ConfigError):
+            g2.parse_cli(["start", "--background-tab"])
+        with self.assertRaises(g2.G2ConfigError):
+            g2.build_api_command(Path("backend/target/retolab-1.1.0.jar"), assist=False, background_tab=True)
+
+        # --auto-submit exige --assist, --verdict-observe y --background-tab
+        for bad_argv in (
+            ["start", "--auto-submit"],
+            ["start", "--assist", "--auto-submit", "--g1-auth", "/tmp/g1.json", "--extension-id", VALID_EXT_1],
+            ["start", "--assist", "--verdict-observe", "--auto-submit", "--g1-auth", "/tmp/g1.json", "--extension-id", VALID_EXT_1],
+            ["start", "--assist", "--background-tab", "--auto-submit", "--g1-auth", "/tmp/g1.json", "--extension-id", VALID_EXT_1],
+        ):
+            with self.assertRaises(g2.G2ConfigError, msg=f"Debió rechazar {bad_argv}"):
+                g2.parse_cli(bad_argv)
+
+        with self.assertRaises(g2.G2ConfigError):
+            g2.build_api_command(
+                Path("backend/target/retolab-1.1.0.jar"),
+                assist=True, verdict_observe=True, background_tab=False, auto_submit=True,
+                extension_ids=(VALID_EXT_1,), g1_auth=Path("/tmp/g1.json"),
+            )
+
+    def test_g2app_manifest_7_scopes_verify_cli_and_command(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            m_g2ap = write_manifest(base, make_g1_manifest(
+                validUntil="2027-03-27T23:00:00Z",
+                scopes=[
+                    "form_autofill", "passive_submission_id", "passive_submission_verdict",
+                    "local_private_storage", "direct_ce_only",
+                ],
+                allowedExtensionIds=[VALID_EXT_1],
+            ), "g2ap.json")
+            m_g2app = write_manifest(base, self._manifest_g2app(), "g2app.json")
+            m_forbidden = write_manifest(base, self._manifest_g2app(scopes=[
+                "form_autofill", "passive_submission_id", "passive_submission_verdict",
+                "local_private_storage", "direct_ce_only", "auto_submit", "background_submission_tab",
+            ]), "g2app_bad.json")
+            m_over90 = write_manifest(base, self._manifest_g2app(validUntil="2027-04-15T23:00:00Z"), "g2app_90.json")
+
+            # Manifiesto de 5 alcances falla con require_auto_submit o require_background_tab
+            with self.assertRaises(g2.G2ConfigError):
+                g2.validate_g1_authorization(m_g2ap, now=NOW_OK, require_background_tab=True)
+            with self.assertRaises(g2.G2ConfigError):
+                g2.validate_g1_authorization(m_g2ap, now=NOW_OK, require_verdict_observe=True,
+                                             require_background_tab=True, require_auto_submit=True)
+
+            # Manifiesto de 7 alcances pasa y mantiene lookup=false y receipt=false
+            s = g2.validate_g1_authorization(
+                m_g2app, now=NOW_OK, extension_ids=(VALID_EXT_1,),
+                require_verdict_observe=True, require_background_tab=True, require_auto_submit=True,
+            )
+            self.assertTrue(s["verdict_observe_allowed"])
+            self.assertTrue(s["background_tab_allowed"])
+            self.assertTrue(s["auto_submit_allowed"])
+
+            # Prohibido auto_submit genérico y > 90 días
+            with self.assertRaises(g2.G2ConfigError):
+                g2.validate_g1_authorization(m_forbidden, now=NOW_OK, require_auto_submit=True)
+            with self.assertRaises(g2.G2ConfigError):
+                g2.validate_g1_authorization(m_over90, now=NOW_OK, require_auto_submit=True)
+
+            cmd = g2.build_api_command(
+                Path("backend/target/retolab-1.1.0.jar"),
+                assist=True, verdict_observe=True, background_tab=True, auto_submit=True,
+                extension_ids=(VALID_EXT_1,), g1_auth=m_g2app,
+            )
+            self.assertIn("--retolab.judge.bridge-enabled=true", cmd)
+            self.assertIn("--retolab.judge.bridge-verdict-observe-enabled=true", cmd)
+            self.assertIn("--retolab.judge.bridge-background-tab-enabled=true", cmd)
+            self.assertIn("--retolab.judge.bridge-auto-submit-enabled=true", cmd)
+            self.assertIn("--retolab.judge.lookup-enabled=false", cmd)
+            self.assertIn("--retolab.judge.receipt.enabled=false", cmd)
+
+            p_ok = subprocess.run(
+                [sys.executable, str(SCRIPTS_DIR / "g2.py"), "verify-g1",
+                 "--verdict-observe", "--background-tab", "--auto-submit",
+                 "--g1-auth", str(m_g2app), "--extension-id", VALID_EXT_1],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(p_ok.returncode, 0, p_ok.stderr)
+            self.assertIn('"auto_submit_allowed": true', p_ok.stdout)
+
+            p_fail = subprocess.run(
+                [sys.executable, str(SCRIPTS_DIR / "g2.py"), "verify-g1",
+                 "--verdict-observe", "--background-tab", "--auto-submit",
+                 "--g1-auth", str(m_g2ap), "--extension-id", VALID_EXT_1],
+                capture_output=True, text=True,
+            )
+            self.assertNotEqual(p_fail.returncode, 0)
+            self.assertIn("BLOQUEADO", p_fail.stderr)
+
+    def test_inspect_enforces_auto_submit_and_background_tab_consistency(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            lab = Path(tmp)
+            manifest = write_manifest(lab, self._manifest_g2app())
+            digest = g2.validate_g1_authorization(
+                manifest, now=NOW_OK, extension_ids=(VALID_EXT_1,),
+                require_verdict_observe=True, require_background_tab=True, require_auto_submit=True,
+            )["digest_sha256"]
+            state = {
+                "name": "algora-g2-" + "a7" * 12,
+                "api": 8741, "web": 5173, "runner": 45000,
+                "assist": True, "verdict_observe": True, "background_tab": True, "auto_submit": True,
+                "g1_auth": str(manifest), "g1_digest": digest, "extension_ids": [VALID_EXT_1],
+            }
+
+            def make_fetch(as_val=True, bg_val=True, vo_val=True, lookup_val=False, receipt_val=False):
+                def _fetch(url):
+                    if url.endswith("/services"):
+                        return json.dumps({
+                            "judge": {
+                                "manual": True, "lookup": lookup_val, "assist": True,
+                                "receipt": receipt_val, "verdictObserve": vo_val,
+                                "autoSubmit": as_val, "backgroundTab": bg_val,
+                            },
+                            "runner": {"profiles": ["C", "CPP", "JAVA"]},
+                        }).encode()
+                    if url.endswith(g2.BRIDGE_STATUS_PATH):
+                        return json.dumps({"enabled": True, "allowedExtensionIds": [VALID_EXT_1]}).encode()
+                    return b"{}"
+                return _fetch
+
+            with mock.patch.object(g2.sp, "call", return_value=0):
+                with mock.patch.object(g2, "fetch", side_effect=make_fetch()):
+                    g2.inspect(state, now=NOW_OK)
+                with mock.patch.object(g2, "fetch", side_effect=make_fetch(as_val=False)):
+                    with self.assertRaises(RuntimeError):
+                        g2.inspect(state, now=NOW_OK)
+                with mock.patch.object(g2, "fetch", side_effect=make_fetch(bg_val=False)):
+                    with self.assertRaises(RuntimeError):
+                        g2.inspect(state, now=NOW_OK)
+                # Si state espera G2-A+ (auto_submit=False) pero backend reporta autoSubmit=True -> fallo fail-closed
+                with mock.patch.object(g2, "fetch", side_effect=make_fetch(as_val=True)):
+                    with self.assertRaises(RuntimeError):
+                        g2.inspect(dict(state, auto_submit=False, background_tab=False), now=NOW_OK)
+
+
 if __name__ == "__main__":
     unittest.main()

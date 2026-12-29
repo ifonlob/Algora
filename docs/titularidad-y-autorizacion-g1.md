@@ -1,7 +1,7 @@
 # Fuentes legítimas de titularidad (`JudgeOwnership`) y autorización adicional requerida (G1)
 
-> **Estado actual (28-12-2026):** **G0 ratificada** (26-12-2026) · **G1 acreditada experimentalmente solo para G2-A (`lookup=false`, 90 días)** · **G1 para WS / G2-B: CONDICIONADA Y BLOQUEADA hasta acordar mecanismo de titularidad** · **Fuente de titularidad en producción (`JudgeOwnership`): AUSENTE (`hasOwnershipSource() == false`)** · **`NO-GO` para WS real ni publicación de `v1.2.0`.**
-> Este documento evalúa las alternativas legítimas compatibles con la respuesta oficial del operador del 28-12-2026 (`https://aceptaelreto.com/doc/contact.php`), sin presuponer capacidades no ofrecidas ni debilitar el comportamiento fail-closed.
+> **Estado actual (28-12-2026):** **G0 ratificada** (26-12-2026) · **G1 acreditada experimentalmente solo para G2-A (`lookup=false`, `28-12-2026` → `2027-03-27T23:00:00Z`)** · **G1 para WS / G2-B: DISEÑO Ed25519 ACEPTADO EN PRINCIPIO (28-12-2026), OPERACIÓN BLOQUEADA (`lookup=false`, `receipt=false`, sin claves públicas oficiales ni autorización expresa de fase experimental)** · **Fuente de titularidad en producción (`JudgeOwnership`): AUSENTE (`hasOwnershipSource() == false`)** · **Issue `#136` abierta** · **`NO-GO` para WS real ni publicación de `v1.2.0`.**
+> Este documento evalúa las alternativas legítimas compatibles con las respuestas oficiales del operador del 28-12-2026 (`https://aceptaelreto.com/doc/contact.php`), diferenciando expresamente la aceptación técnica del diseño de la autorización efectiva para operar.
 
 ---
 
@@ -68,16 +68,29 @@ En su respuesta del **28-12-2026**, el operador de ¡Acepta el reto!:
 - **Uso de cookies de sesión o credenciales del usuario:** prohibido expresamente en el punto 5 de la respuesta del operador.
 - **Consulta exploratoria previa (`/ws/user/...` o primer `GET /ws/submission/{id}` sin prueba):** prohibida por el punto 3 de la respuesta del operador.
 
+### Acuerdo técnico de principio sobre Opción A — Recibos Ed25519 (28-12-2026)
+
+El **28-12-2026** se recibió una respuesta auténtica del **Equipo de ¡Acepta el reto!** vía `https://aceptaelreto.com/doc/contact.php` (evidencia original íntegra conservada en privado fuera del repositorio Git por contener saludo personal). En ella **aceptan en principio** el diseño de **Opción A** —acreditación de titularidad mediante recibos criptográficos **JWS compactos firmados con Ed25519**— bajo estas propiedades:
+
+- **Obtención y privacidad:** tras un envío manual, solo el usuario autenticado propietario del envío puede obtener el recibo desde la página de su envío, sin facilitar credenciales ni cookies de sesión a Algora.
+- **Formato y claims:** JWS compacto firmado con Ed25519, validez máxima de **5 minutos** y los 9 campos (`iss`, `aud`: `algora-judge-ownership`, `sub`, `submission_id`, `problem_id`, `language`, `jti`, `iat`, `exp`).
+- **Verificación:** claves públicas oficiales identificadas mediante `kid`, con procedimiento documentado de rotación y revocación; rechazo obligatorio de recibos caducados, manipulados, reutilizados, firmados con clave desconocida o discordantes en envío, problema, lenguaje o contexto autorizado.
+- **Consulta y límites:** disposición condicional a autorizar experimentalmente `GET /ws/submission/{id}` para estado, veredicto y métricas disponibles, respetando límites acordados, `HTTP 429`/`Retry-After` y parada ante `HTTP 403`.
+- **Envío manual y honestidad epistémica:** el envío continúa siendo exclusivamente manual; acreditar titularidad del envío **no** certifica que el código almacenado en Algora sea idéntico al recibido por el juez.
+
+> **Diferencia entre aceptación del diseño y autorización efectiva para operar:** la respuesta emplea lenguaje condicional (*«Proporcionaríamos las claves públicas…»*, *«contemplaríamos autorizar experimentalmente…»*, *«acordaríamos una fase experimental controlada…»*). Por tanto, **NO autoriza todavía activar ni operar G2-B**: permanecen obligatoriamente **`lookup=false`**, **`receipt=false`**, `hasOwnershipSource() == false` y la issue **`#136` abierta**.
+
 ### Qué falta exactamente para desbloquear `JudgeOwnership` y G2-B
 
-Para pasar del bloqueo actual a una implementación auditable de `JudgeOwnership` (y avanzar en `#136`) es necesario acordar por escrito con el Equipo de ¡Acepta el reto! **una de las dos opciones recomendadas** (por orden de simplicidad y mínima superficie):
+Habiéndose aceptado en principio la **Opción A (recibos JWS compactos Ed25519)**, ya no se necesita elegir el modelo conceptual (aunque la Opción B permanece documentada como alternativa de respaldo si el operador la prefiere en el futuro). Para pasar del acuerdo de diseño a una fase experimental controlada faltan **tres requisitos externos verificables**:
 
-1. **Opción recomendada A (Recibo firmado efímero JWS/Ed25519):** especificar el formato de entrega del recibo tras el envío manual (p. ej. metadato/cabecera oficial o parámetro verificado), los campos firmados (`sub`/usuario, `submission_id`, `problem_id`, `language`, `iat`, `exp`, `jti`), la clave pública (`JWKS`) y la política de rotación. Encaja directamente en la interfaz existente `JudgeOwnership.find(intentId)` sin tráfico de red previo.
-2. **Opción recomendada B (Token personal de solo lectura / API autenticada por cuenta):** especificar endpoint autenticado, método de emisión/revocación del token de solo lectura por el usuario, caducidad y respuesta `403`/`404` ante envíos ajenos. Exigirá una PR dedicada sobre `JudgeWsClient` y almacenamiento operativo aislado (excluido de Backup v6).
+1. **Claves públicas oficiales y ciclo de vida:** entrega del conjunto inicial de claves públicas Ed25519 (`kid`, material en JWK/SPKI/raw Base64URL) y procedimiento documentado de rotación y revocación.
+2. **Detalles definitivos de interoperabilidad:** valor literal de `iss`, formato y visibilidad de `sub` para el usuario (actualmente el perfil web no muestra un ID numérico), tipos exactos de claims y uso opcional de `typ` en la cabecera JWS, y mecanismo oficial de entrega del recibo en `submission.php` (copia manual por el usuario o elemento documentado).
+3. **Autorización expresa de la fase experimental controlada:** confirmación escrita de los límites aplicables, fecha de inicio, vigencia y cuentas autorizadas para habilitar `GET /ws/submission/{id}`.
 
-Mientras ese acuerdo no exista, **G2-A progresa de forma independiente con `lookup=false`**, `#136` permanece abierta y `hasOwnershipSource()` permanece en `false`.
+Mientras estos tres puntos no estén cerrados, **G2-A progresa de forma independiente con `lookup=false`**, `#136` permanece abierta y `hasOwnershipSource()` permanece en `false`.
 
-> **Especificación offline lista para estudio conjunto:** Algora incluye el verificador offline de recibos Ed25519 y el almacén en memoria (desactivados por defecto: `retolab.judge.receipt.enabled=false`, `retolab.judge.lookup-enabled=false`) documentados en [`docs/contrato-recibos-g2b-judge-ownership.md`](contrato-recibos-g2b-judge-ownership.md) y el dossier listo para remitir al operador (con solicitud de autorización) en [`docs/dossier-operador-g2b.md`](dossier-operador-g2b.md).
+> **Especificación offline lista para la interoperabilidad:** Algora incluye el verificador offline de recibos Ed25519 y el almacén en memoria (desactivados por defecto: `retolab.judge.receipt.enabled=false`, `retolab.judge.lookup-enabled=false`) documentados en [`docs/contrato-recibos-g2b-judge-ownership.md`](contrato-recibos-g2b-judge-ownership.md) y el dossier actualizado (con solicitud de concreción de los puntos pendientes) en [`docs/dossier-operador-g2b.md`](dossier-operador-g2b.md).
 
 ---
 

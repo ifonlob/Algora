@@ -233,7 +233,7 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
   };
 
   const [last, setLast] = useState<Submission | null>(loadInitialSubmission);
-  const [lastCode, setLastCode] = useState<string | null>(null);
+  const lastSnapshotRef = useRef<{ revisionId: string; code: string } | null>(null);
   const [selected, setSelected] = useState<{ submission: Submission | null; code: string }>();
   const [verdict, setVerdict] = useState<Verdict>('AC');
   const [date, setDate] = useState(dateInput);
@@ -448,10 +448,11 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
   }
 
   async function resolveSnapshotCode(submission: Submission): Promise<string | null> {
-    if (last && last.revisionId === submission.revisionId && lastCode != null) return lastCode;
+    const snapshot = lastSnapshotRef.current;
+    if (snapshot?.revisionId === submission.revisionId) return snapshot.code;
     const rev = await api<Revision>(`${base}/revisions/${encodeURIComponent(submission.revisionId)}`);
-    if (!rev || rev.code == null) return null;
-    setLastCode(rev.code);
+    if (!rev || rev.id !== submission.revisionId || rev.code == null) return null;
+    lastSnapshotRef.current = { revisionId: rev.id, code: rev.code };
     return rev.code;
   }
 
@@ -521,7 +522,7 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
       const submission = submissionFromIntent(intent);
       lastPolledVersionRef.current = `${intent.id}:${intent.version}`;
       setLast(submission);
-      setLastCode(snapshot);
+      lastSnapshotRef.current = snapshot === null ? null : { revisionId: submission.revisionId, code: snapshot };
       return persistOperation(submission);
     };
     try {
@@ -586,7 +587,7 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
       });
       clearOperation(submission);
       setLast(null);
-      setLastCode(null);
+      lastSnapshotRef.current = null;
       setWakeSlowHint(false);
       setStatus(`Seguimiento cancelado (${INTENT_STATE_LABEL[canceled.state]}). No se realizó ningún envío ni se borró la revisión ${intent.revisionId.slice(0, 8)}.`);
     } catch (issue) {
@@ -651,7 +652,7 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
       pendingPrepareRef.current = null;
       lastPolledVersionRef.current = submission.intent ? `${submission.intent.id}:${submission.intent.version}` : null;
       setLast(submission);
-      setLastCode(source);
+      lastSnapshotRef.current = { revisionId: submission.revisionId, code: source };
       if (!persistOperation(submission)) {
         setError('No se pudo recordar el envío al recargar. La revisión está en Historial.');
       }
@@ -784,7 +785,7 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
       });
       clearOperation(submission);
       setLast(null);
-      setLastCode(null);
+      lastSnapshotRef.current = null;
       setSelected(undefined);
       dialog.current?.close();
       setStatus(`Seguimiento cancelado (${INTENT_STATE_LABEL[canceled.state]}). No se borró el envío en Acepta el Reto ni la revisión ${intent.revisionId.slice(0, 8)}.`);
@@ -874,7 +875,7 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
         clearOperation(selected.submission);
         confirmOpRef.current = null;
         setLast(null);
-        setLastCode(null);
+        lastSnapshotRef.current = null;
         const closeText = describeCloseStatus(result.closedSessionId, result.closeReason);
         const remoteText = result.judgeLink ? ` Envío #${result.judgeLink.remoteId} vinculado (código sin confirmar).` : '';
         const verdictText = result.official.verdict === 'AC'
@@ -920,7 +921,7 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
       const closeText = await verifyManualCloseStatus(effectiveSessionId, closesSession);
       clearOperation(submission);
       setLast(null);
-      setLastCode(null);
+      lastSnapshotRef.current = null;
       setStatus(`Aceptación del juez (${result.verdict}) registrada para la revisión ${result.revisionId.slice(0, 8)}. ${closeText}`);
       dialog.current?.close();
       setSelected(undefined);

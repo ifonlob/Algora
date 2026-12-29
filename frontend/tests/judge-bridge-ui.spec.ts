@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises';
 import { expect, test } from '@playwright/test';
 import type { Page, Route } from '@playwright/test';
 
@@ -752,10 +753,17 @@ test('G2-A++ UI: cancelación pre-autorización, intervención requerida, envío
   await page.unroute('**/api/v1/**');
   await installBridgeMocks(page, state, { autoSubmit: false, backgroundTab: false, lookup: false });
   await page.reload();
+  await page.getByRole('textbox', { name: 'Código Java' }).fill('class NuevaRevisionManual {}');
+  await page.getByRole('button', { name: 'Enviar al juez', exact: true }).click();
+  await expect.poll(() => state.intents.size).toBe(5);
   await page.getByRole('button', { name: 'Conciliar envío anterior' }).click();
   await expect(page.getByRole('dialog').getByRole('textbox', { name: /ID de envío/ }))
     .toHaveAttribute('id', `remote-id-${intent2.id}`);
   await page.getByRole('dialog').getByRole('button', { name: 'Cancelar', exact: true }).click();
+  const download = page.waitForEvent('download');
+  await page.getByRole('button', { name: /Descargar .*\.java/ }).click();
+  expect(await readFile(await (await download).path(), 'utf8'))
+    .toBe(state.revisions.get(intent2.revisionId)!.code);
 
   // Ajustes refleja las capacidades reales G2-A+ / G2-A++ y lookup=false
   await page.unroute('**/api/v1/**');

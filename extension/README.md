@@ -1,14 +1,17 @@
-# Algora Judge Bridge (Extensión MV3 — Incremento J-07)
+# Algora Judge Bridge (Extensión MV3)
 
-> **G0 ratificada el 26-12-2026. Ensayo aislado G2 tras acreditar G1. `NO-GO` para producción hasta acreditar G1, G2 y G3.**
-> Esta implementación es *clean-room* y se verifica exclusivamente contra un juez simulado y un puente simulado en `127.0.0.1`.
+> **G0 ratificada el 26-12-2026. G1 experimental acreditada (G2-A / G2-A+ / G2-A++). `NO-GO` para producción hasta completar G2 y G3; G2-B (`lookup` / `receipt`) permanece desactivada.**
+> Esta implementación es *clean-room* y todos los modos avanzados permanecen apagados por defecto (`false`) salvo activación explícita con autorización G1 vigente.
 
 ## Alcance y principios
 
 - **Clean-room:** sin código, selectores, recursos ni texto copiado de terceros.
-- **Asistencia manual, nunca autoenvío:** la extensión únicamente prepara el `textarea` de código y el `select` de lenguaje tras una acción humana explícita en el popup. Nunca invoca envíos automáticos ni pulsa botones de la página.
-- **Flujo manual `D+` intacto:** ante páginas de inicio de sesión, retos anti-bot o formularios no reconocidos, la extensión informa y remite siempre al flujo manual `D+` en Algora.
-- **Honestidad epistémica:** el informe local `UNCHANGED`/`CHANGED`/`UNKNOWN` es solo diagnóstico y nunca prueba autoría ni veredicto. La extensión no lee ni envía veredictos ni errores de compilación privados desde el DOM, y jamás afirma `PROBADO` ni `JUEZ_OFICIAL`.
+- **Modos progresivos bajo autorización G1 (todos `false` por defecto):**
+  - **G2-A:** autorrelleno manual del código (incluido CodeMirror 3.18.1) y lenguaje tras acción expresa en el popup + captura pasiva del `id` tras envío manual.
+  - **G2-A+ (`passive_submission_verdict`):** observación pasiva de la etiqueta visible del veredicto en `submission.php?id=<n>` mediante `MutationObserver`, sin consultas WS ni recargas.
+  - **G2-A++ (`user_initiated_auto_submit` + `background_submission_tab`):** tras un único clic expreso en «Enviar al juez» desde Algora, recibe una señal pura sin payload (`algora:judge-bridge-wake`), gestiona una pestaña secundaria (`active: false`), verifica formulario/lenguaje/`SHA-256`, solicita autorización atómica de un solo uso (`/authorize-submit`), ejecuta como máximo un `form.requestSubmit(control)` con compuerta post-CodeMirror (`event.preventDefault()`), observa `IQ → veredicto terminal` y cierra la pestaña secundaria. Jamás reintenta automáticamente tras autorizar.
+- **Flujo manual `D+` intacto:** ante inicio de sesión, retos anti-bot, formularios no reconocidos o incertidumbre, la extensión no envía nada (o bloquea reintentos) y remite al flujo manual `D+` en Algora.
+- **Honestidad epistémica:** el informe local `UNCHANGED`/`CHANGED`/`UNKNOWN` y la observación en página (`OBSERVED_ID`) nunca prueban criptográficamente qué código recibió el juez ni activan `WS_CONTRASTED`; la extensión nunca lee errores privados de compilación (`CE`), cookies ni credenciales, y jamás afirma `PROBADO` ni `JUEZ_OFICIAL`.
 
 ## Permisos y superficie mínima
 
@@ -17,7 +20,7 @@
 - **Único permiso declarado:** `storage`.
 - **Sin superficies ampliadas:** no declara `cookies`, `tabs`, `webRequest`, `debugger`, `nativeMessaging`, `clipboardRead`, `scripting`, `externally_connectable`, `web_accessible_resources` ni permisos sobre `aceptaelreto.com` o `localhost`.
 - **CSP estricta:** `default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src http://127.0.0.1:<puerto>; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'`.
-- **Content scripts aislados:** `world: "ISOLATED"`, `run_at: "document_idle"`, `all_frames: false`, limitados a `/problem/send.php*` y `/problem/submission.php*`.
+- **Content scripts aislados:** `world: "ISOLATED"`, `run_at: "document_idle"`, `all_frames: false`, limitados a `/problem/send.php*`, `/problem/submission.php*` y `src/content_algora.js` (señal pura sin payload en loopback estricto `127.0.0.1`).
 
 ## Límites de seguridad
 

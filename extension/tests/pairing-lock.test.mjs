@@ -1780,3 +1780,200 @@ test('G2-A++: handleAlgoraWake exige pairing.autoSubmit y revalida sesión antes
   assert.equal(sentToTab.includes('EXECUTE_AUTO_SUBMIT'), false, 'jamás debe enviar EXECUTE_AUTO_SUBMIT tras perder sesión');
   assert.equal(closedTabs.includes(77), true, 'debe cerrar la pestaña secundaria gestionada');
 });
+
+test('G2-A++ (M72): content_send.js invoca event.preventDefault() ante desincronización y bloquea segundo disparo', async () => {
+  const vm = await import('node:vm');
+  const { createHash } = await import('node:crypto');
+  const contentUrl = new URL('../src/content_send.js', import.meta.url);
+  const src = await readFile(contentUrl, 'utf8');
+
+  class FakeEvent {
+    constructor(type, opts = {}) {
+      this.type = type;
+      this.bubbles = Boolean(opts.bubbles);
+      this.cancelable = Boolean(opts.cancelable);
+      this.defaultPrevented = false;
+      this.isTrusted = false;
+      this.eventPhase = 0;
+    }
+    preventDefault() {
+      this.defaultPrevented = true;
+    }
+  }
+  class FakeElement {
+    constructor(tag) {
+      this.tagName = tag;
+      this.attrs = new Map();
+      this.disabled = false;
+      this.readOnly = false;
+      this.listeners = [];
+      this.children = [];
+      this.classList = { contains: () => false };
+    }
+    hasAttribute(k) { return this.attrs.has(k); }
+    getAttribute(k) { return this.attrs.has(k) ? this.attrs.get(k) : null; }
+    addEventListener(type, fn, opts) {
+      const capture = typeof opts === 'boolean' ? opts : Boolean(opts?.capture);
+      const once = typeof opts === 'object' && Boolean(opts?.once);
+      this.listeners.push({ type, fn, capture, once });
+    }
+    removeEventListener(type, fn, opts) {
+      const capture = typeof opts === 'boolean' ? opts : Boolean(opts?.capture);
+      this.listeners = this.listeners.filter((l) => !(l.type === type && l.fn === fn && l.capture === capture));
+    }
+    dispatchEvent(ev) {
+      ev.target = this;
+      const snapshot = this.listeners.filter((l) => l.type === ev.type);
+      for (const l of snapshot) {
+        if (l.once) this.removeEventListener(l.type, l.fn, l.capture);
+        l.fn(ev);
+      }
+      return !ev.defaultPrevented;
+    }
+  }
+  class FakeTextArea extends FakeElement {
+    constructor() { super('TEXTAREA'); this._v = ''; }
+    get value() { return this._v; }
+    set value(v) { this._v = String(v); }
+  }
+  class FakeSelect extends FakeElement {
+    constructor() { super('SELECT'); this._v = 'JAVA'; this.options = []; this.selectedIndex = 0; }
+    get value() { return this._v; }
+    set value(v) {
+      this._v = String(v);
+      const idx = this.options.findIndex((o) => o.value === this._v);
+      if (idx >= 0) this.selectedIndex = idx;
+    }
+  }
+
+  const form = new FakeElement('FORM');
+  const textarea = new FakeTextArea();
+  textarea.name = 'immediateCode';
+  textarea.id = 'immediateCode';
+  textarea.form = form;
+  const select = new FakeSelect();
+  select.name = 'language';
+  select.id = 'language';
+  select.form = form;
+  select.options = [{ value: 'JAVA', textContent: 'Java' }];
+  const submitBtn = new FakeElement('BUTTON');
+  submitBtn.form = form;
+
+  let lastSubmitEvent = null;
+  // Listener previo que simula desincronización de CodeMirror 3 antes de integrityGate
+  form.addEventListener('submit', () => {
+    textarea.value = '// TAMPERED_BEFORE_SEND';
+  }, { capture: false });
+
+  form.querySelectorAll = (sel) => {
+    if (sel === 'select') return [select];
+    if (sel === 'textarea') return [textarea];
+    if (sel.includes('button[type="submit"]')) return [submitBtn];
+    return [];
+  };
+  form.requestSubmit = () => {
+    const ev = new FakeEvent('submit', { bubbles: true, cancelable: true });
+    lastSubmitEvent = ev;
+    form.dispatchEvent(ev);
+  };
+
+  let onMessageHandler = null;
+  const sandbox = {
+    URL,
+    Set,
+    Array,
+    Object,
+    String,
+    Boolean,
+    Number,
+    JSON,
+    Uint8Array,
+    TextEncoder,
+    Promise,
+    console,
+    setTimeout,
+    clearTimeout,
+    Event: FakeEvent,
+    KeyboardEvent: FakeEvent,
+    Element: FakeElement,
+    HTMLTextAreaElement: FakeTextArea,
+    HTMLSelectElement: FakeSelect,
+    crypto: globalThis.crypto,
+    navigator: { platform: 'Linux', userActivation: { isActive: false } },
+    navigation: { currentEntry: { id: 'nav-entry-1' } },
+    chrome: {
+      runtime: {
+        id: 'ext-id-1',
+        getManifest: () => ({ content_scripts: [{ matches: ['https://aceptaelreto.com/problem/send.php*'] }] }),
+        sendMessage: () => Promise.resolve({ ok: true }),
+        onMessage: { addListener: (fn) => { onMessageHandler = fn; } },
+      },
+    },
+    window: {
+      location: { href: 'https://aceptaelreto.com/problem/send.php?id=116' },
+      getComputedStyle: () => ({ display: 'block', visibility: 'visible' }),
+      addEventListener() {},
+      navigation: { currentEntry: { id: 'nav-entry-1' } },
+    },
+    document: {
+      documentElement: new FakeElement('HTML'),
+      body: new FakeElement('BODY'),
+      contains: (el) => el === form || el === textarea || el === select || el === submitBtn,
+      querySelectorAll(sel) {
+        if (sel === 'form') return [form];
+        return [];
+      },
+    },
+  };
+
+  vm.runInNewContext(src, sandbox, { filename: 'content_send.js' });
+  assert.equal(typeof onMessageHandler, 'function');
+
+  const callMsg = (msg) =>
+    new Promise((resolve) => {
+      onMessageHandler(msg, { id: 'ext-id-1' }, resolve);
+    });
+
+  const code = 'class Main { public static void main(String[] a) {} }';
+  const sha = createHash('sha256').update(code, 'utf8').digest('hex');
+
+  const fillRes = await callMsg({
+    type: 'FILL_INTENT',
+    intentId: 'intent-m72',
+    problemId: '116',
+    language: 'JAVA',
+    sourceCode: code,
+    sha256: sha,
+    pairEpoch: 1,
+    navigationEpoch: 1,
+  });
+  assert.equal(fillRes.ok, true);
+
+  const execRes = await callMsg({
+    type: 'EXECUTE_AUTO_SUBMIT',
+    intentId: 'intent-m72',
+    problemId: '116',
+    language: 'JAVA',
+    sha256: sha,
+    pairEpoch: 1,
+    navigationEpoch: 1,
+  });
+  assert.equal(execRes.ok, false);
+  assert.equal(execRes.reason, 'CODE_DESYNC_ON_SUBMIT');
+  assert.equal(execRes.preSubmitAborted, true);
+  assert.ok(lastSubmitEvent, 'requestSubmit debe haber emitido evento submit');
+  assert.equal(lastSubmitEvent.defaultPrevented, true, 'integrityGate debe invocar event.preventDefault() ante desincronización');
+
+  // Segundo disparo sobre el mismo snapshot queda bloqueado en memoria
+  const secondRes = await callMsg({
+    type: 'EXECUTE_AUTO_SUBMIT',
+    intentId: 'intent-m72',
+    problemId: '116',
+    language: 'JAVA',
+    sha256: sha,
+    pairEpoch: 1,
+    navigationEpoch: 1,
+  });
+  assert.equal(secondRes.ok, false);
+  assert.equal(secondRes.reason, 'AUTO_SUBMIT_ALREADY_CONSUMED');
+});

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Ejecuta la suite permanente de mutantes (M1-M62) sobre una copia limpia de git archive HEAD.
+"""Ejecuta la suite permanente de mutantes (M1-M72) sobre una copia limpia de git archive HEAD.
 
 No modifica el árbol de trabajo ni el repositorio. Comprueba primero que la línea base
 pasa sin fallos y después que cada mutante es detectado por su prueba objetivo.
@@ -515,7 +515,7 @@ EXTENSION_MUTANTS = [
         "extension/src/content_send.js",
         "      if (gateFailure !== null) {\n        event.preventDefault();\n      } else if (event.defaultPrevented) {",
         "      if (gateFailure !== null) {\n      } else if (event.defaultPrevented) {",
-        ["node", "--test", "extension/tests/manifest-security.test.mjs"],
+        ["node", "--test", "extension/tests/pairing-lock.test.mjs"],
     ),
 ]
 
@@ -760,48 +760,41 @@ def main() -> int:
         backend_dir = root / "backend"
 
         # Línea base limpia (backend + extensión + lanzador G2).
-        for base_cls in ("JudgeAuditRegressionTest", "JudgeBridgeSecurityTest", "JudgeBridgeApiTest", "JudgeBridgeSessionIsolationTest", "JudgeG2BReceiptAndPollingTest", "JudgeG2APlusVerdictObserveTest", "JudgeG2APlusPlusCapabilitiesTest", "JudgeG2APlusPlusAutoSubmitTest"):
+        for base_cls in (
+            "JudgeAuditRegressionTest",
+            "ImporterSourceLimitTest",
+            "JudgeBridgeSecurityTest",
+            "JudgeBridgeApiTest",
+            "JudgeBridgeSessionIsolationTest",
+            "JudgeG2BReceiptAndPollingTest",
+            "JudgeG2APlusVerdictObserveTest",
+            "JudgeG2APlusPlusCapabilitiesTest",
+            "JudgeG2APlusPlusAutoSubmitTest",
+        ):
             base_failures = run_maven_test(backend_dir, base_cls, env)
             if base_failures:
                 print(f"ERROR: la línea base backend ({base_cls}) falló: {base_failures}", file=sys.stderr)
                 return 1
-        ext_base = subprocess.run(
-            ["node", "--test", "extension/tests/pairing-lock.test.mjs"],
-            cwd=root,
-            env=env,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-        )
-        if ext_base.returncode != 0:
-            print(ext_base.stdout[-2000:], file=sys.stderr)
-            print("ERROR: la línea base de extensión falló.", file=sys.stderr)
-            return 1
-        g2_base = subprocess.run(
-            ["python3", "-m", "unittest", "scripts/tests/test_g2.py"],
-            cwd=root,
-            env=env,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-        )
-        if g2_base.returncode != 0:
-            print(g2_base.stdout[-2000:], file=sys.stderr)
-            print("ERROR: la línea base de scripts/g2.py falló.", file=sys.stderr)
-            return 1
-        cm3_base = subprocess.run(
-            ["node", "extension/tests/codemirror3-contract.spec.mjs", "--chromium-only"],
-            cwd=root,
-            env=env,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-        )
-        if cm3_base.returncode != 0:
-            print(cm3_base.stdout[-2000:], file=sys.stderr)
-            print("ERROR: la línea base de CodeMirror 3.18.1 falló.", file=sys.stderr)
-            return 1
-        print("BASELINE PASS: JudgeAuditRegressionTest, JudgeBridgeSecurityTest, JudgeBridgeApiTest, JudgeBridgeSessionIsolationTest, pairing-lock.test.mjs, test_g2.py y codemirror3-contract.spec.mjs")
+        for label, base_cmd in (
+            ("pairing-lock.test.mjs", ["node", "--test", "extension/tests/pairing-lock.test.mjs"]),
+            ("protocol.test.mjs", ["node", "--test", "extension/tests/protocol.test.mjs"]),
+            ("g2a-plus-verdict.spec.mjs --dom-only", ["node", "extension/tests/g2a-plus-verdict.spec.mjs", "--dom-only"]),
+            ("test_g2.py", ["python3", "-m", "unittest", "scripts/tests/test_g2.py"]),
+            ("codemirror3-contract.spec.mjs --chromium-only", ["node", "extension/tests/codemirror3-contract.spec.mjs", "--chromium-only"]),
+        ):
+            base_proc = subprocess.run(
+                base_cmd,
+                cwd=root,
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+            )
+            if base_proc.returncode != 0:
+                print(base_proc.stdout[-2000:], file=sys.stderr)
+                print(f"ERROR: la línea base ({label}) falló.", file=sys.stderr)
+                return 1
+        print("BASELINE PASS: 9 suites Maven + pairing-lock + protocol + g2a-plus-verdict(--dom-only) + test_g2 + codemirror3-contract")
 
         detected = 0
         total = len(BACKEND_MUTANTS) + len(EXTENSION_MUTANTS) + len(CODEMIRROR_MUTANTS) + len(G2_MUTANTS)

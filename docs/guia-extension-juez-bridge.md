@@ -1,7 +1,7 @@
 # Guía de instalación y uso de Algora Judge Bridge (Chrome y Brave)
 
-> **G0 ratificada el 26-12-2026. `NO-GO` para producción hasta acreditar G1, G2 y G3.**
-> Por defecto, Algora arranca con `retolab.judge.bridge-enabled=false` y `retolab.judge.lookup-enabled=false`. El flujo manual **`D+`** funciona siempre sin extensión, sin cuenta vinculada y sin conexión externa.
+> **G0 ratificada el 26-12-2026. G1 experimental acreditada (G2-A / G2-A+ / G2-A++). `NO-GO` para producción hasta completar G2 y G3; G2-B (`lookup` / `receipt`) sigue bloqueada.**
+> Por defecto, Algora arranca con `retolab.judge.bridge-enabled=false`, `bridge-verdict-observe-enabled=false`, `bridge-background-tab-enabled=false`, `bridge-auto-submit-enabled=false`, `lookup-enabled=false` y `receipt.enabled=false`. El flujo manual **`D+`** funciona siempre sin extensión, sin cuenta vinculada y sin conexión externa.
 
 ---
 

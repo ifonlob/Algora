@@ -802,7 +802,6 @@ test('H-03 (WCAG 2.1.2): conciliar sin envío cierra <dialog>, limpia operación
     await route.fallback();
   });
   await page.addInitScript(() => { window.open = () => null; });
-  page.on('dialog', async (d) => { await d.accept(); });
 
   await page.goto(`/#/reto/${problemId}`);
   await page.getByRole('button', { name: 'Enviar al juez' }).click();
@@ -822,8 +821,14 @@ test('H-03 (WCAG 2.1.2): conciliar sin envío cierra <dialog>, limpia operación
   await expect(dialog).toBeVisible();
   const noSubBtn = dialog.getByRole('button', { name: 'He comprobado que no se envió' });
   await expect(noSubBtn).toBeVisible();
+  await noSubBtn.click();
+  const confirmNoSubBtn = dialog.getByRole('button', { name: 'Confirmar que no se envió' });
+  await expect(confirmNoSubBtn).toBeVisible();
   // Activar dos veces rápidamente para verificar protección contra duplicados.
-  await noSubBtn.dblclick();
+  await confirmNoSubBtn.evaluate((el) => {
+    (el as HTMLButtonElement).click();
+    (el as HTMLButtonElement).click();
+  });
 
   await expect.poll(() => reconcileCalls).toBe(1);
   const statusAnnouncement = page.getByRole('status').filter({ hasText: /Conciliación cerrada: confirmaste que el envío no figura/ });

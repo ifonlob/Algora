@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { setImmediate as tick } from 'node:timers/promises';
@@ -31,7 +32,7 @@ async function loadSw({
       store.set(key, structuredClone(value));
     }
   }
-  const events = { clears: 0, sets: 0, removes: 0, requests: [], onUpdatedListeners: [] };
+  const events = { clears: 0, sets: 0, removes: 0, requests: [], onUpdatedListeners: [], onRemovedListeners: [] };
 
   const area = {
     async setAccessLevel() {},
@@ -63,7 +64,11 @@ async function loadSw({
   globalThis.chrome = {
     storage: { local: area, session: area },
     tabs: {
-      onRemoved: LISTENER,
+      onRemoved: {
+        addListener(fn) {
+          events.onRemovedListeners.push(fn);
+        },
+      },
       onUpdated: {
         addListener(fn) {
           events.onUpdatedListeners.push(fn);
@@ -80,6 +85,20 @@ async function loadSw({
       },
     },
     runtime: {
+      id: 'liokkefmgjlcllmdpdggpofhofifmbho',
+      getURL: (p) => `chrome-extension://liokkefmgjlcllmdpdggpofhofifmbho/${p}`,
+      getManifest: () => ({
+        host_permissions: ['http://127.0.0.1:8741/*'],
+        content_scripts: [
+          { matches: ['https://aceptaelreto.com/problem/send.php*'] },
+          { matches: ['https://aceptaelreto.com/problem/submission.php*'] },
+          {
+            matches: ['http://127.0.0.1:5173/*'],
+            js: ['src/content_algora.js'],
+            all_frames: false,
+          },
+        ],
+      }),
       onInstalled: LISTENER,
       onStartup: LISTENER,
       onMessage: LISTENER,
@@ -91,7 +110,7 @@ async function loadSw({
   };
 
   const body =
-    `${source}\nexport { handlePair, handleUnlink, handleFetchPending, handleStatus, handleDeliverIntent, handleSendPageReady, handleSubmissionCandidate, handleSubmissionVerdict, handleAlgoraWake };\n// instance-${serial++}`;
+    `${source}\nexport { handlePair, handleUnlink, handleFetchPending, handleStatus, handleDeliverIntent, handleSendPageReady, handleSubmissionCandidate, handleSubmissionVerdict, handleVerdictObserveStopped, handleAlgoraWake, clearSessionState };\n// instance-${serial++}`;
   const sw = await import(`data:text/javascript;base64,${Buffer.from(body).toString('base64')}`);
   return { sw, store, events };
 }
@@ -1594,7 +1613,9 @@ test('content_submission.js ignora respuestas tardías de SUBMISSION_VERDICT de 
     },
     chrome: {
       runtime: {
+        id: 'liokkefmgjlcllmdpdggpofhofifmbho',
         getManifest: () => ({ content_scripts: [{}, { matches: ['https://aceptaelreto.com/*'] }] }),
+        onMessage: { addListener() {} },
         sendMessage(msg) {
           sentMessages.push(msg);
           if (msg.type === 'SUBMISSION_CANDIDATE') {
@@ -1722,6 +1743,7 @@ test('G2-A++: handleAlgoraWake exige pairing.autoSubmit y revalida sesión antes
         return {
           ok: true,
           filled: true,
+          hasUniqueSubmitControl: true,
           entryId: 'entry-77',
           receipts: { UNCHANGED: 'r1', CHANGED: 'r2', UNKNOWN: 'r3' },
         };
@@ -1812,7 +1834,7 @@ test('G2-A++: revalidación previa al envío (servidor) bloquea el dispatch aunq
     sendMessageImpl: async (_tabId, payload) => {
       sentToTab.push(payload.type);
       if (payload.type === 'FILL_INTENT') {
-        return { ok: true, filled: true, entryId: 'entry-77',
+        return { ok: true, filled: true, hasUniqueSubmitControl: true, entryId: 'entry-77',
           receipts: { UNCHANGED: 'r1', CHANGED: 'r2', UNKNOWN: 'r3' } };
       }
       return { ok: true, submitted: true };
@@ -1879,7 +1901,7 @@ test(`G2-A++: resultado de revalidación del servidor: ${outcome}`, async () => 
     sendMessageImpl: async (_tabId, payload) => {
       sentToTab.push(payload.type);
       if (payload.type === 'FILL_INTENT') {
-        return { ok: true, filled: true, entryId: 'entry-77',
+        return { ok: true, filled: true, hasUniqueSubmitControl: true, entryId: 'entry-77',
           receipts: { UNCHANGED: 'r1', CHANGED: 'r2', UNKNOWN: 'r3' } };
       }
       return { ok: true, submitted: true };
@@ -2152,4 +2174,522 @@ test('G2-A++ (M72): content_send.js invoca event.preventDefault() ante desincron
   });
   assert.equal(secondRes.ok, false);
   assert.equal(secondRes.reason, 'AUTO_SUBMIT_ALREADY_CONSUMED');
+});
+
+test('H-13 (elevado P2): stopImmediatePropagation sin preventDefault devuelve preSubmitAborted=false (conservador)', async () => {
+  const vm = await import('node:vm');
+  const { createHash } = await import('node:crypto');
+  const src = await readFile(new URL('../src/content_send.js', import.meta.url), 'utf8');
+
+  class FakeEvent {
+    constructor(type, opts = {}) {
+      this.type = type;
+      this.bubbles = Boolean(opts.bubbles);
+      this.cancelable = Boolean(opts.cancelable);
+      this.defaultPrevented = false;
+      this.target = null;
+      this._stopImmediate = false;
+    }
+    preventDefault() { if (this.cancelable) this.defaultPrevented = true; }
+    stopImmediatePropagation() { this._stopImmediate = true; }
+    stopPropagation() {}
+  }
+  class FakeElement {
+    constructor(tag) { this.tagName = tag; this.disabled = false; this.listeners = []; this.attributes = {}; }
+    hasAttribute(k) { return k in this.attributes; }
+    getAttribute(k) { return this.attributes[k] ?? null; }
+    addEventListener(type, fn, opts) {
+      const capture = typeof opts === 'boolean' ? opts : Boolean(opts?.capture);
+      const once = typeof opts === 'object' ? Boolean(opts?.once) : false;
+      this.listeners.push({ type, fn, capture, once });
+    }
+    removeEventListener(type, fn, opts) {
+      const capture = typeof opts === 'boolean' ? opts : Boolean(opts?.capture);
+      this.listeners = this.listeners.filter((l) => !(l.type === type && l.fn === fn && l.capture === capture));
+    }
+    dispatchEvent(ev) {
+      ev.target = this;
+      const snapshot = this.listeners.filter((l) => l.type === ev.type);
+      for (const l of snapshot) {
+        if (l.once) this.removeEventListener(l.type, l.fn, l.capture);
+        l.fn(ev);
+        if (ev._stopImmediate) break;
+      }
+      return !ev.defaultPrevented;
+    }
+  }
+  class FakeTextArea extends FakeElement {
+    constructor() { super('TEXTAREA'); this._v = ''; }
+    get value() { return this._v; }
+    set value(v) { this._v = String(v); }
+  }
+  class FakeSelect extends FakeElement {
+    constructor() { super('SELECT'); this._v = 'JAVA'; this.options = []; this.selectedIndex = 0; }
+    get value() { return this._v; }
+    set value(v) { this._v = String(v); }
+  }
+
+  const form = new FakeElement('FORM');
+  const textarea = new FakeTextArea();
+  textarea.name = 'immediateCode';
+  textarea.id = 'immediateCode';
+  textarea.form = form;
+  const select = new FakeSelect();
+  select.name = 'language';
+  select.id = 'language';
+  select.form = form;
+  select.options = [{ value: 'JAVA', textContent: 'Java' }];
+  const submitBtn = new FakeElement('BUTTON');
+  submitBtn.form = form;
+
+  let dispatchedPost = false;
+  form.addEventListener('submit', (ev) => {
+    // Listener del sitio corta propagación SIN preventDefault -> el navegador SÍ envía el POST.
+    ev.stopImmediatePropagation();
+  }, { capture: false });
+  form.querySelectorAll = (sel) => {
+    if (sel === 'select') return [select];
+    if (sel === 'textarea') return [textarea];
+    if (sel.includes('button[type="submit"]')) return [submitBtn];
+    return [];
+  };
+  form.requestSubmit = () => {
+    const ev = new FakeEvent('submit', { bubbles: true, cancelable: true });
+    dispatchedPost = form.dispatchEvent(ev);
+  };
+
+  let onMessageHandler = null;
+  const sandbox = {
+    URL, Set, Array, Object, String, Boolean, Number, JSON, Uint8Array, TextEncoder,
+    crypto: globalThis.crypto,
+    Promise, Date,
+    setTimeout, clearTimeout,
+    Event: FakeEvent,
+    Element: FakeElement,
+    HTMLTextAreaElement: FakeTextArea,
+    HTMLSelectElement: FakeSelect,
+    navigator: { platform: 'Linux', userActivation: { isActive: false } },
+    navigation: { currentEntry: { id: 'nav-h13' } },
+    chrome: {
+      runtime: {
+        id: 'ext-id-1',
+        getManifest: () => ({ content_scripts: [{ matches: ['https://aceptaelreto.com/problem/send.php*'] }] }),
+        sendMessage: () => Promise.resolve({ ok: true }),
+        onMessage: { addListener: (fn) => { onMessageHandler = fn; } },
+      },
+    },
+    window: {
+      location: { href: 'https://aceptaelreto.com/problem/send.php?id=116' },
+      getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' }),
+      addEventListener() {},
+      navigation: { currentEntry: { id: 'nav-h13' } },
+    },
+    document: {
+      documentElement: new FakeElement('HTML'),
+      body: new FakeElement('BODY'),
+      contains: (el) => el === form || el === textarea || el === select || el === submitBtn,
+      querySelectorAll: (sel) => (sel === 'form' ? [form] : []),
+    },
+  };
+
+  vm.runInNewContext(src, sandbox, { filename: 'content_send.js' });
+  const callMsg = (msg) => new Promise((resolve) => onMessageHandler(msg, { id: 'ext-id-1' }, resolve));
+  const code = 'class Main { public static void main(String[] a) {} }';
+  const sha = createHash('sha256').update(code, 'utf8').digest('hex');
+
+  const fillRes = await callMsg({
+    type: 'FILL_INTENT', intentId: 'intent-h13', problemId: '116', language: 'JAVA',
+    sourceCode: code, sha256: sha, pairEpoch: 1, navigationEpoch: 1,
+  });
+  assert.equal(fillRes.ok, true);
+  assert.equal(fillRes.hasUniqueSubmitControl, true);
+
+  const execRes = await callMsg({
+    type: 'EXECUTE_AUTO_SUBMIT', intentId: 'intent-h13', problemId: '116', language: 'JAVA',
+    sha256: sha, pairEpoch: 1, navigationEpoch: 1, deadlineMs: Date.now() + 5000,
+  });
+  assert.equal(dispatchedPost, true, 'El POST sí se despachó en el navegador');
+  assert.equal(execRes.ok, false);
+  assert.equal(execRes.reason, 'SUBMIT_GATE_NOT_OBSERVED');
+  assert.equal(execRes.preSubmitAborted, false, 'H-13: nunca afirmar abortado pre-envío cuando !gateExecuted');
+});
+
+test('H-12 + ADD-SW-1/2 + R1: preservación managedAutoSubmit, limpieza sin tocar tabs usuario, VERDICT_OBSERVE_STOPPED y reinicio SW', async () => {
+  const closedTabs = [];
+  const reportedPhases = [];
+  const intentId = '33333333-3333-4333-8333-333333333333';
+
+  // (a) SUBMISSION_CANDIDATE preserva managedAutoSubmit=true y NO lo pone en tabs normales del usuario.
+  const h12 = await loadSw({
+    initialSession: {
+      'session:pairing': { ...makePairing('tok-h12', 1, 60_000), verdictObserve: true, autoSubmit: true, backgroundTab: true },
+      'session:auto-job': { intentId, pairEpoch: 1, problemId: '116', tabId: 77, phase: 'AUTO_SUBMIT_DISPATCHED', version: 4, updatedAt: new Date().toISOString() },
+      'session:tab:77': {
+        pairEpoch: 1, intentId, intentVersion: 4, tabId: 77, documentId: 'doc-send-77',
+        navigationEpoch: 1, problemId: '116', state: 'DELIVERED', managedAutoSubmit: true,
+        changeReport: 'UNCHANGED', submitObservedAt: new Date().toISOString(),
+      },
+      'session:tab:88': {
+        pairEpoch: 1, intentId: '44444444-4444-4444-8444-444444444444', intentVersion: 2, tabId: 88,
+        documentId: 'doc-send-88', navigationEpoch: 1, problemId: '116', state: 'DELIVERED',
+        managedAutoSubmit: false, changeReport: 'UNCHANGED', submitObservedAt: new Date().toISOString(),
+      },
+    },
+    removeTabImpl: async (id) => { closedTabs.push(id); },
+    fetchImpl: async (url, init) => {
+      if (url.endsWith('/observed')) {
+        return new Response(JSON.stringify({ applied: true, state: 'CANDIDATE', version: 5 }), { status: 200 });
+      }
+      if (url.endsWith('/progress')) {
+        reportedPhases.push(JSON.parse(init.body));
+        return new Response(JSON.stringify({ applied: true, state: 'RECONCILE', version: 6 }), { status: 200 });
+      }
+      return new Response(null, { status: 204 });
+    },
+  });
+
+  await h12.sw.handleSubmissionCandidate(
+    CONFIG,
+    { tabId: 77, documentId: 'doc-sub-77', parsedUrl: { remoteId: '95001' } },
+    { type: 'SUBMISSION_CANDIDATE', remoteId: '95001', navigationEpoch: 1 },
+  );
+  await h12.sw.handleSubmissionCandidate(
+    CONFIG,
+    { tabId: 88, documentId: 'doc-sub-88', parsedUrl: { remoteId: '95002' } },
+    { type: 'SUBMISSION_CANDIDATE', remoteId: '95002', navigationEpoch: 1 },
+  );
+  assert.equal(h12.store.get('session:tab:77').managedAutoSubmit, true, 'H-12: debe preservar managedAutoSubmit=true');
+  assert.equal(h12.store.get('session:tab:88').managedAutoSubmit, false, 'H-12: no marcar tab de usuario como gestionada');
+
+  // VERDICT_OBSERVE_STOPPED solo cierra pestaña gestionada (77), jamás tab de usuario (88).
+  await h12.sw.handleVerdictObserveStopped(
+    { tabId: 88, documentId: 'doc-sub-88', parsedUrl: { remoteId: '95002' } },
+    { type: 'VERDICT_OBSERVE_STOPPED', intentId: '44444444-4444-4444-8444-444444444444', remoteId: '95002', navigationEpoch: 1, reason: 'TIMEOUT' },
+  );
+  assert.equal(closedTabs.includes(88), false, 'Jamás cerrar pestaña normal del usuario');
+  await h12.sw.handleVerdictObserveStopped(
+    { tabId: 77, documentId: 'doc-sub-77', parsedUrl: { remoteId: '95001' } },
+    { type: 'VERDICT_OBSERVE_STOPPED', intentId, remoteId: '95001', navigationEpoch: 1, reason: 'TIMEOUT' },
+  );
+  assert.equal(closedTabs.includes(77), true, 'Debe cerrar pestaña gestionada en VERDICT_OBSERVE_STOPPED');
+  assert.equal(h12.store.get('session:tab:77').verdictObserveActive, false);
+  assert.equal(h12.store.get('session:auto-job').phase, 'COMPLETED');
+  assert.equal(h12.store.get('session:auto-job').tabId, null);
+
+  // (b) clearSessionState cierra tabs gestionadas desde session:tab:* Y desde AUTO_JOB_KEY por separado, nunca tabs usuario.
+  closedTabs.length = 0;
+  h12.store.set('session:tab:77', {
+    pairEpoch: 1, intentId, tabId: 77, state: 'SUBMISSION_CANDIDATE', managedAutoSubmit: true,
+  });
+  h12.store.set('session:tab:88', {
+    pairEpoch: 1, intentId: '44444444-4444-4444-8444-444444444444', tabId: 88, state: 'SUBMISSION_CANDIDATE', managedAutoSubmit: false,
+  });
+  h12.store.set('session:auto-job', {
+    intentId, pairEpoch: 1, problemId: '116', tabId: 91, phase: 'AUTO_SUBMIT_DISPATCHED', version: 4, updatedAt: new Date().toISOString(),
+  });
+  await h12.sw.clearSessionState();
+  assert.deepEqual(closedTabs.sort((a, b) => a - b), [77, 91], 'clearSessionState debe cerrar managed session:tab:* y AUTO_JOB_KEY sin tocar tab usuario');
+  assert.equal(reportedPhases.length, 0);
+
+  // (b2) ADD-SW-1: recarga post-auth en handleSendPageReady reintenta versión ante carrera (reportAutoProgressWithRetry).
+  let reloadCalls = 0;
+  const reloadClosed = [];
+  const reloadSw = await loadSw({
+    initialSession: {
+      'session:pairing': { ...makePairing('tok-rel', 1, 60_000), verdictObserve: true, autoSubmit: true, backgroundTab: true },
+      'session:auto-job': {
+        intentId, pairEpoch: 1, problemId: '116', tabId: 65, phase: 'AUTO_SUBMIT_AUTHORIZED', version: 3, updatedAt: new Date().toISOString(),
+      },
+    },
+    removeTabImpl: async (id) => { reloadClosed.push(id); },
+    fetchImpl: async (url, init) => {
+      if (url.endsWith('/progress')) {
+        reloadCalls += 1;
+        const b = JSON.parse(init.body);
+        if (reloadCalls === 1) {
+          return new Response(JSON.stringify({ applied: false, duplicateEvent: false, state: 'CLAIMED', version: b.version + 1 }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ applied: true, state: 'RECONCILE', version: b.version + 1 }), { status: 200 });
+      }
+      return new Response(null, { status: 204 });
+    },
+  });
+  await reloadSw.sw.handleSendPageReady(
+    { tabId: 65, documentId: 'doc-send-65', parsedUrl: { remoteId: '116' } },
+    { type: 'SEND_PAGE_READY', problemId: '116', pageState: 'FORM_READY', navigationEpoch: 2, detectedLanguage: 'JAVA' },
+  );
+  assert.equal(reloadCalls, 2, 'ADD-SW-1: debe reintentar versión una vez en recarga post-auth');
+  assert.equal(reloadClosed.includes(65), true);
+
+  // (c) ADD-SW-2: reinicio SW con BG_TAB_OPENING y sin waiter -> cierra pestaña gestionada y reporta SW_RESTARTED_PRE_AUTH.
+  const restartClosed = [];
+  const restartReports = [];
+  const restarted = await loadSw({
+    initialSession: {
+      'session:pairing': { ...makePairing('tok-rs', 1, 60_000), verdictObserve: true, autoSubmit: true, backgroundTab: true },
+      'session:auto-job': {
+        intentId, pairEpoch: 1, problemId: '116', tabId: 66, phase: 'BG_TAB_OPENING', version: 2, updatedAt: new Date().toISOString(),
+      },
+    },
+    removeTabImpl: async (id) => { restartClosed.push(id); },
+    fetchImpl: async (url, init) => {
+      if (url.endsWith('/progress')) {
+        restartReports.push(JSON.parse(init.body));
+        return new Response(JSON.stringify({ applied: true, state: 'RECONCILE', version: 3 }), { status: 200 });
+      }
+      return new Response(null, { status: 204 });
+    },
+  });
+  await restarted.sw.handleSendPageReady(
+    { tabId: 66, documentId: 'doc-send-66', parsedUrl: { remoteId: '116' } },
+    { type: 'SEND_PAGE_READY', problemId: '116', pageState: 'FORM_READY', navigationEpoch: 1, detectedLanguage: 'JAVA' },
+  );
+  assert.equal(restartClosed.includes(66), true, 'ADD-SW-2: debe cerrar pestaña huérfana tras reinicio SW');
+  assert.equal(restartReports.at(-1)?.phase, 'INTERVENTION_REQUIRED');
+  assert.equal(restartReports.at(-1)?.errorCode, 'SW_RESTARTED_PRE_AUTH');
+
+  // (d) R1: FILL_INTENT con hasUniqueSubmitControl=false aborta pre-auth (INTERVENTION_REQUIRED, 0 /authorize-submit).
+  const r1Calls = [];
+  const r1Closed = [];
+  const r1Progress = [];
+  let notifyCreated;
+  const tabCreatedPromise = new Promise((res) => { notifyCreated = res; });
+  const r1Sw = await loadSw({
+    initialSession: {
+      'session:pairing': { ...makePairing('tok-r1', 1, 60_000), verdictObserve: true, autoSubmit: true, backgroundTab: true },
+    },
+    createTabImpl: async () => {
+      notifyCreated();
+      return { id: 55 };
+    },
+    removeTabImpl: async (id) => { r1Closed.push(id); },
+    sendMessageImpl: async (_tabId, payload) => {
+      if (payload.type === 'FILL_INTENT') {
+        return { ok: true, filled: true, hasUniqueSubmitControl: false, submitControlReason: 'AMBIGUOUS_SUBMIT_CONTROL', entryId: 'e1', receipts: {} };
+      }
+      return { ok: true };
+    },
+    fetchImpl: async (url, init) => {
+      r1Calls.push(url);
+      if (url.endsWith('/pending')) {
+        return new Response(JSON.stringify({ id: intentId, problemId: 116, language: 'JAVA', state: 'PREPARED', version: 1, autoSubmitAuthorized: true }), { status: 200 });
+      }
+      if (url.endsWith('/claim')) {
+        const code = 'class Main {}';
+        const sha = createHash('sha256').update(code, 'utf8').digest('hex');
+        return new Response(JSON.stringify({ id: intentId, problemId: 116, revisionId: 'rev-1', language: 'JAVA', code, codeBytes: code.length, codeSha256: sha, pairEpoch: 1, version: 2, autoSubmitAuthorized: true }), { status: 200 });
+      }
+      if (url.endsWith('/progress')) {
+        const b = JSON.parse(init.body);
+        r1Progress.push(b);
+        return new Response(JSON.stringify({ applied: true, state: b.phase === 'INTERVENTION_REQUIRED' ? 'RECONCILE' : 'CLAIMED', version: b.version + 1 }), { status: 200 });
+      }
+      return new Response(null, { status: 204 });
+    },
+  });
+  const wakeProm = r1Sw.sw.handleAlgoraWake(CONFIG);
+  await tabCreatedPromise;
+  await tick(); await tick(); await tick();
+  await r1Sw.sw.handleSendPageReady(
+    { tabId: 55, documentId: 'doc-55', parsedUrl: { remoteId: '116' } },
+    { type: 'SEND_PAGE_READY', problemId: '116', pageState: 'FORM_READY', navigationEpoch: 1, detectedLanguage: 'JAVA' },
+  );
+  const wakeRes = await wakeProm;
+  assert.equal(wakeRes.ok, false);
+  assert.equal(wakeRes.error, 'AMBIGUOUS_SUBMIT_CONTROL');
+  assert.equal(r1Calls.some((u) => u.endsWith('/authorize-submit')), false, 'R1: no debe llamar /authorize-submit ante botones ambiguos');
+  assert.equal(r1Closed.includes(55), true, 'R1: debe cerrar pestaña gestionada');
+  assert.equal(r1Progress.at(-1)?.phase, 'INTERVENTION_REQUIRED');
+  assert.equal(r1Progress.at(-1)?.errorCode, 'AMBIGUOUS_SUBMIT_CONTROL');
+  assert.equal(r1Sw.store.get('session:auto-job').phase, 'INTERVENTION_REQUIRED');
+  assert.equal(r1Sw.store.get('session:auto-job').tabId, null);
+});
+
+test('PR C auditoría: P1 PING_DOCUMENT/grace S8, P2 SUBMISSION_PAGE activa al lanzar B y P3 replay de VERDICT_OBSERVE_STOPPED', async () => {
+  const intentA = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  const intentB = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+  const code = 'class Main {}';
+  const sha = createHash('sha256').update(code, 'utf8').digest('hex');
+
+  // (1) P1: status=complete antes de document_idle no cierra la pestaña si PING_DOCUMENT responde en el reintento.
+  let pingCount = 0;
+  const closedAlive = [];
+  const p1Alive = await loadSw({
+    initialSession: {
+      'session:pairing': { ...makePairing('tok-p1', 1, 60_000), verdictObserve: true, autoSubmit: true, backgroundTab: true },
+      'session:auto-job': {
+        intentId: intentA, pairEpoch: 1, problemId: '116', tabId: 61, phase: 'AUTO_SUBMIT_DISPATCHED', version: 4, updatedAt: new Date().toISOString(),
+      },
+      'session:tab:61': {
+        pairEpoch: 1, intentId: intentA, tabId: 61, state: 'DELIVERED', managedAutoSubmit: true,
+      },
+    },
+    removeTabImpl: async (id) => { closedAlive.push(id); },
+    sendMessageImpl: async (_tabId, payload) => {
+      if (payload.type === 'PING_DOCUMENT') {
+        pingCount += 1;
+        if (pingCount === 1) throw new Error('Receiving end does not exist.');
+        return { ok: true, alive: true };
+      }
+      return { ok: true };
+    },
+  });
+  for (const fn of p1Alive.events.onUpdatedListeners) {
+    fn(61, { status: 'complete' });
+  }
+  await new Promise((r) => setTimeout(r, 550));
+  assert.equal(pingCount >= 2, true, 'P1: debe reintentar PING_DOCUMENT antes de declarar redirección');
+  assert.equal(closedAlive.includes(61), false, 'P1: no debe cerrar pestaña legítima cuya inyección document_idle responde');
+  assert.equal(p1Alive.store.get('session:auto-job').phase, 'AUTO_SUBMIT_DISPATCHED');
+
+  // (2) P1: si SUBMISSION_CANDIDATE llega durante la ventana de gracia, no se cierra ni se pierde S8.
+  const closedCand = [];
+  const p1Cand = await loadSw({
+    initialSession: {
+      'session:pairing': { ...makePairing('tok-p1c', 1, 60_000), verdictObserve: true, autoSubmit: true, backgroundTab: true },
+      'session:auto-job': {
+        intentId: intentA, pairEpoch: 1, problemId: '116', tabId: 62, phase: 'AUTO_SUBMIT_DISPATCHED', version: 4, updatedAt: new Date().toISOString(),
+      },
+      'session:tab:62': {
+        pairEpoch: 1, intentId: intentA, tabId: 62, state: 'DELIVERED', managedAutoSubmit: true,
+      },
+    },
+    removeTabImpl: async (id) => { closedCand.push(id); },
+    sendMessageImpl: async () => { throw new Error('Receiving end does not exist.'); },
+  });
+  for (const fn of p1Cand.events.onUpdatedListeners) {
+    fn(62, { status: 'complete' });
+  }
+  await new Promise((r) => setTimeout(r, 150));
+  p1Cand.store.set('session:tab:62', {
+    pairEpoch: 1, intentId: intentA, tabId: 62, state: 'SUBMISSION_CANDIDATE', managedAutoSubmit: true, remoteId: '99111',
+  });
+  await new Promise((r) => setTimeout(r, 500));
+  assert.equal(closedCand.includes(62), false, 'P1: SUBMISSION_CANDIDATE durante la gracia debe preservar la pestaña S8');
+
+  // (3) P1: redirección inesperada real (4 intentos fallidos) sí cierra y reporta AUTO_SUBMIT_UNCERTAIN.
+  const closedRedir = [];
+  const redirProgress = [];
+  const p1Redir = await loadSw({
+    initialSession: {
+      'session:pairing': { ...makePairing('tok-p1r', 1, 60_000), verdictObserve: true, autoSubmit: true, backgroundTab: true },
+      'session:auto-job': {
+        intentId: intentA, pairEpoch: 1, problemId: '116', tabId: 63, phase: 'AUTO_SUBMIT_DISPATCHED', version: 4, updatedAt: new Date().toISOString(),
+      },
+      'session:tab:63': {
+        pairEpoch: 1, intentId: intentA, tabId: 63, state: 'DELIVERED', managedAutoSubmit: true,
+      },
+    },
+    removeTabImpl: async (id) => { closedRedir.push(id); },
+    sendMessageImpl: async () => { throw new Error('Receiving end does not exist.'); },
+    fetchImpl: async (url, init) => {
+      if (url.endsWith('/progress')) {
+        redirProgress.push(JSON.parse(init.body));
+        return new Response(JSON.stringify({ applied: true, state: 'RECONCILE', version: 5 }), { status: 200 });
+      }
+      return new Response(null, { status: 204 });
+    },
+  });
+  for (const fn of p1Redir.events.onUpdatedListeners) {
+    fn(63, { status: 'complete' });
+  }
+  await new Promise((r) => setTimeout(r, 1500));
+  assert.equal(closedRedir.includes(63), true, 'P1: redirección real persistente debe cerrar pestaña gestionada');
+  assert.equal(redirProgress.at(-1)?.phase, 'AUTO_SUBMIT_UNCERTAIN');
+  assert.equal(redirProgress.at(-1)?.errorCode, 'UNEXPECTED_REDIRECT_AFTER_AUTH');
+
+  // (4) P2: lanzar trabajo B con A en SUBMISSION_PAGE no cierra tab A; veredicto terminal de A cierra tab A sin tocar AUTO_JOB_KEY de B.
+  const closedP2 = [];
+  const p2Sw = await loadSw({
+    initialSession: {
+      'session:pairing': { ...makePairing('tok-p2', 1, 60_000), verdictObserve: true, autoSubmit: true, backgroundTab: true },
+      'session:auto-job': {
+        intentId: intentA, pairEpoch: 1, problemId: '116', tabId: 71, phase: 'SUBMISSION_PAGE', version: 5, updatedAt: new Date().toISOString(),
+      },
+      'session:tab:71': {
+        pairEpoch: 1, intentId: intentA, tabId: 71, documentId: 'doc-a', navigationEpoch: 1,
+        state: 'SUBMISSION_CANDIDATE', remoteId: '95101', intentVersion: 5,
+        changeReport: 'UNCHANGED', verdictObserveActive: true, managedAutoSubmit: true,
+      },
+    },
+    createTabImpl: async () => {
+      p2Sw.store.set('session:tab:72', {
+        tabId: 72, documentId: 'doc-b', navigationEpoch: 1, problemId: '116',
+        pageState: 'FORM_READY', state: 'FORM_READY',
+      });
+      return { id: 72 };
+    },
+    removeTabImpl: async (id) => { closedP2.push(id); },
+    sendMessageImpl: async (_tabId, payload) => {
+      if (payload.type === 'FILL_INTENT') {
+        return { ok: true, filled: true, hasUniqueSubmitControl: true, entryId: 'e-b', receipts: { UNCHANGED: 'r1', CHANGED: 'r2', UNKNOWN: 'r3' } };
+      }
+      return { ok: true, submitted: true };
+    },
+    fetchImpl: async (url) => {
+      if (url.endsWith('/pending')) {
+        return new Response(JSON.stringify({ id: intentB, problemId: 116, language: 'JAVA', version: 1, codeSha256: sha, autoSubmitAuthorized: true }), { status: 200 });
+      }
+      if (url.endsWith('/claim')) {
+        return new Response(JSON.stringify({ id: intentB, problemId: 116, language: 'JAVA', version: 2, pairEpoch: 1, code, codeBytes: code.length, codeSha256: sha, autoSubmitAuthorized: true }), { status: 200 });
+      }
+      if (url.endsWith('/progress')) {
+        return new Response(JSON.stringify({ applied: true, state: 'CLAIMED', version: 3 }), { status: 200 });
+      }
+      if (url.endsWith('/authorize-submit')) {
+        return new Response(JSON.stringify({ authorized: true, state: 'CLAIMED', version: 4, observedPhase: 'AUTO_SUBMIT_AUTHORIZED' }), { status: 200 });
+      }
+      if (url.endsWith('/pre-submit-check')) {
+        return new Response(JSON.stringify({ valid: true, state: 'CLAIMED', version: 4, deadlineMs: Date.now() + 5000, observedPhase: 'AUTO_SUBMIT_AUTHORIZED' }), { status: 200 });
+      }
+      if (url.endsWith('/observed')) {
+        return new Response(JSON.stringify({ applied: true, duplicateEvent: false, version: 6, observedRemoteId: '95101' }), { status: 200 });
+      }
+      return new Response(null, { status: 204 });
+    },
+  });
+  const wakeB = await p2Sw.sw.handleAlgoraWake(CONFIG);
+  assert.equal(wakeB.ok, true);
+  assert.equal(closedP2.includes(71), false, 'P2: lanzar B no debe cerrar tab A que sigue en SUBMISSION_PAGE');
+  assert.equal(p2Sw.store.get('session:auto-job').intentId, intentB);
+
+  const verdictA = await p2Sw.sw.handleSubmissionVerdict(
+    CONFIG,
+    { tabId: 71, documentId: 'doc-a', parsedUrl: { remoteId: '95101' } },
+    { type: 'SUBMISSION_VERDICT', intentId: intentA, remoteId: '95101', verdictRaw: 'AC', navigationEpoch: 1 },
+  );
+  assert.equal(verdictA.ok, true);
+  assert.equal(closedP2.includes(71), true, 'P2: veredicto terminal de A debe cerrar su pestaña gestionada aunque AUTO_JOB_KEY sea B');
+  assert.equal(p2Sw.store.get('session:auto-job').intentId, intentB, 'P2: no debe sobrescribir AUTO_JOB_KEY de B');
+  assert.equal(p2Sw.store.get('session:auto-job').tabId, 72);
+
+  // (5) P3: replay y pairEpoch antiguo en VERDICT_OBSERVE_STOPPED se rechazan sin re-cerrar.
+  const closedReplay = [];
+  const p3Sw = await loadSw({
+    initialSession: {
+      'session:pairing': { ...makePairing('tok-p3', 2, 60_000), verdictObserve: true, autoSubmit: true, backgroundTab: true },
+      'session:tab:73': {
+        pairEpoch: 1, intentId: intentA, tabId: 73, documentId: 'doc-73', navigationEpoch: 1,
+        state: 'SUBMISSION_CANDIDATE', remoteId: '95201', verdictObserveActive: true, managedAutoSubmit: true,
+      },
+      'session:tab:74': {
+        pairEpoch: 2, intentId: intentB, tabId: 74, documentId: 'doc-74', navigationEpoch: 1,
+        state: 'SUBMISSION_CANDIDATE', remoteId: '95202', verdictObserveActive: false, managedAutoSubmit: true,
+      },
+    },
+    removeTabImpl: async (id) => { closedReplay.push(id); },
+  });
+  const staleRes = await p3Sw.sw.handleVerdictObserveStopped(
+    { tabId: 73, documentId: 'doc-73', parsedUrl: { remoteId: '95201' } },
+    { type: 'VERDICT_OBSERVE_STOPPED', intentId: intentA, remoteId: '95201', navigationEpoch: 1, reason: 'TIMEOUT' },
+  );
+  const replayRes = await p3Sw.sw.handleVerdictObserveStopped(
+    { tabId: 74, documentId: 'doc-74', parsedUrl: { remoteId: '95202' } },
+    { type: 'VERDICT_OBSERVE_STOPPED', intentId: intentB, remoteId: '95202', navigationEpoch: 1, reason: 'TIMEOUT' },
+  );
+  assert.equal(staleRes.ok, false);
+  assert.equal(staleRes.error, 'DOCUMENT_CORRELATION_NOT_FOUND');
+  assert.equal(replayRes.ok, false);
+  assert.equal(replayRes.error, 'DOCUMENT_CORRELATION_NOT_FOUND');
+  assert.deepEqual(closedReplay, [], 'P3: replay y epoch obsoleto no deben cerrar pestañas');
 });

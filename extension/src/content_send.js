@@ -70,16 +70,26 @@
 
   function isVisible(el) {
     if (!(el instanceof Element)) return false;
-    if (el.hasAttribute('hidden')) return false;
-    const style = window.getComputedStyle(el);
-    if (style.display === 'none' || style.visibility === 'hidden') return false;
+    let node = el;
+    while (node instanceof Element) {
+      if (node.hasAttribute('hidden')) return false;
+      const style = window.getComputedStyle(node);
+      if (style && (style.display === 'none' || style.opacity === '0' || (node === el && style.visibility === 'hidden'))) {
+        return false;
+      }
+      node = node.parentElement;
+    }
+    const rootRect = document.documentElement?.getBoundingClientRect?.();
+    if (typeof el.getClientRects === 'function' && rootRect && rootRect.width > 0) {
+      return el.getClientRects().length > 0;
+    }
     return true;
   }
 
   function detectChallenge() {
     const iframes = document.querySelectorAll('iframe[src]');
     for (const frame of iframes) {
-      if (CHALLENGE_SRC_RE.test(frame.getAttribute('src') || '')) {
+      if (CHALLENGE_SRC_RE.test(frame.getAttribute('src') || '') && isVisible(frame)) {
         return true;
       }
     }
@@ -507,6 +517,26 @@
     if (!validateStillValid()) {
       return { ok: false, reason: 'FILL_ABORTED' };
     }
+    // R2: en pestañas en segundo plano con throttling, esperar confirmación de absorción
+    // mediante polling acotado antes de aceptar la entrega.
+    const cmLines = cm.cmContainer?.querySelector?.('.CodeMirror-code');
+    if (cmLines && sourceCode.length > 0) {
+      const deadline = Date.now() + 1050;
+      const expectedFirstLine = sourceCode
+        .split('\n')
+        .map((line) => line.trim())
+        .find((line) => line.length > 0) || '';
+      const isAbsorbed = () => {
+        const text = cmLines.textContent || '';
+        return expectedFirstLine.length === 0 || text.includes(expectedFirstLine.slice(0, 16));
+      };
+      while (!isAbsorbed() && Date.now() < deadline) {
+        await delay(50);
+        if (!validateStillValid()) {
+          return { ok: false, reason: 'FILL_ABORTED' };
+        }
+      }
+    }
     return { ok: true };
   }
 
@@ -689,8 +719,13 @@
     if (gateFailure !== null) {
       return { ok: false, reason: gateFailure, preSubmitAborted: true };
     }
-    if (!gateExecuted || submitPrevented) {
+    if (submitPrevented) {
       return { ok: false, reason: 'SUBMIT_NOT_DISPATCHED', preSubmitAborted: true };
+    }
+    if (!gateExecuted) {
+      // H-13: si un listener cortó la propagación (stopImmediatePropagation / stopPropagation)
+      // sin preventDefault(), el POST puede haber salido; nunca afirmar abortado pre-envío.
+      return { ok: false, reason: 'SUBMIT_GATE_NOT_OBSERVED', preSubmitAborted: false };
     }
     return { ok: true, submitted: true, intentId: msg.intentId };
   }
@@ -829,8 +864,19 @@
           autoSubmitConsumed: false,
         };
         bindSubmitObserver(form);
+        // R1: informar al SW antes de /authorize-submit si el control de envío es inequívoco.
+        const submitControlCheck = locateSubmitControl(form);
 
-        return { ok: true, filled: true, problemId, language: msg.language, entryId, receipts };
+        return {
+          ok: true,
+          filled: true,
+          problemId,
+          language: msg.language,
+          entryId,
+          receipts,
+          hasUniqueSubmitControl: submitControlCheck.ok,
+          submitControlReason: submitControlCheck.ok ? null : submitControlCheck.reason,
+        };
       } finally {
         fillInProgress = false;
       }

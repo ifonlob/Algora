@@ -232,8 +232,27 @@ chrome.runtime.onStartup.addListener(() => {
   storageAccessPromise = null;
   void ensureTrustedContexts();
 });
+const recentlyRemovedTabs = new Map();
+const activeAutoJobsInMemory = new Set();
+
+function markTabRecentlyRemoved(tabId) {
+  const now = Date.now();
+  recentlyRemovedTabs.set(tabId, now);
+  for (const [id, ts] of recentlyRemovedTabs.entries()) {
+    if (now - ts > 30_000) recentlyRemovedTabs.delete(id);
+  }
+}
+
+function consumeRecentlyRemoved(tabId) {
+  const ts = recentlyRemovedTabs.get(tabId);
+  if (ts === undefined) return false;
+  recentlyRemovedTabs.delete(tabId);
+  return Date.now() - ts <= 30_000;
+}
+
 chrome.tabs.onRemoved.addListener((tabId) => {
   if (!isNonNegativeInt(tabId)) return;
+  markTabRecentlyRemoved(tabId);
   resolveTabReadyWaiter(tabId, { closed: true });
   void (async () => {
     const ready = await ensureTrustedContexts();
@@ -247,19 +266,98 @@ chrome.tabs.onRemoved.addListener((tabId) => {
 // E-04: limpiar estado obsoleto al navegar fuera de send.php (sin añadir permiso "tabs"),
 // preservando siempre CLAIMING y DELIVERED para no romper la correlación send.php -> submission.php (S8).
 chrome.tabs?.onUpdated?.addListener?.((tabId, changeInfo) => {
-  if (!isNonNegativeInt(tabId) || changeInfo?.status !== 'loading') return;
-  void (async () => {
-    const ready = await ensureTrustedContexts();
-    if (!ready) return;
-    await withKeyLock(tabStorageKey(tabId), async () => {
-      const existing = await readTabState(tabId);
-      if (!existing || existing.state === 'CLAIMING' || existing.state === 'DELIVERED') {
+  if (!isNonNegativeInt(tabId)) return;
+  if (changeInfo?.status === 'loading') {
+    void (async () => {
+      const ready = await ensureTrustedContexts();
+      if (!ready) return;
+      await withKeyLock(tabStorageKey(tabId), async () => {
+        const existing = await readTabState(tabId);
+        if (!existing || existing.state === 'CLAIMING' || existing.state === 'DELIVERED') {
+          return;
+        }
+        await chrome.storage.session.remove(tabStorageKey(tabId));
+      });
+    })();
+    return;
+  }
+  if (changeInfo?.status === 'complete') {
+    void handleManagedTabLoadComplete(tabId);
+  }
+});
+
+async function handleManagedTabLoadComplete(tabId) {
+  const ready = await ensureTrustedContexts();
+  if (!ready) return;
+  const job = await readAutoJob();
+  if (
+    !job ||
+    job.tabId !== tabId ||
+    !(POST_AUTH_AUTO_JOB_PHASES.has(job.phase) || job.phase === 'BG_TAB_OPENING')
+  ) {
+    return;
+  }
+  const initialTabState = await readTabState(tabId);
+  if (initialTabState?.state === 'SUBMISSION_CANDIDATE' && initialTabState.intentId === job.intentId) {
+    return;
+  }
+  // Grace acotada para permitir inyección document_idle (send.php/submission.php) y transición S8
+  // antes de interpretar un fallo de PING_DOCUMENT como redirección inesperada.
+  const MAX_PING_ATTEMPTS = 4;
+  const PING_RETRY_MS = 400;
+  for (let attempt = 0; attempt < MAX_PING_ATTEMPTS; attempt += 1) {
+    const curJob = await readAutoJob();
+    if (!curJob || curJob.intentId !== job.intentId || curJob.tabId !== tabId || curJob.phase !== job.phase) {
+      return;
+    }
+    const curTabState = await readTabState(tabId);
+    if (curTabState?.state === 'SUBMISSION_CANDIDATE' && curTabState.intentId === job.intentId) {
+      return;
+    }
+    try {
+      const ping = await chrome.tabs.sendMessage(tabId, { type: 'PING_DOCUMENT' }, { frameId: 0 });
+      if (ping?.ok === true && ping?.alive === true) {
         return;
       }
-      await chrome.storage.session.remove(tabStorageKey(tabId));
-    });
-  })();
-});
+    } catch {
+      // Puede estar esperando document_idle o haber redirigido fuera del juez.
+    }
+    if (attempt < MAX_PING_ATTEMPTS - 1) {
+      await new Promise((r) => setTimeout(r, PING_RETRY_MS));
+    }
+  }
+  const latestState = await readTabState(tabId);
+  if (latestState?.state === 'SUBMISSION_CANDIDATE' && latestState.intentId === job.intentId) {
+    return;
+  }
+  const wasPostAuth = POST_AUTH_AUTO_JOB_PHASES.has(job.phase);
+  const terminalPhase = wasPostAuth ? 'AUTO_SUBMIT_UNCERTAIN' : 'INTERVENTION_REQUIRED';
+  const claimedToClose = await withKeyLock(AUTO_JOB_KEY, async () => {
+    const cur = await readAutoJob();
+    if (!cur || cur.intentId !== job.intentId || cur.tabId !== tabId) return null;
+    if (cur.phase !== job.phase) return null;
+    await writeAutoJob({ ...cur, phase: terminalPhase, tabId: null, updatedAt: new Date().toISOString() });
+    return cur;
+  });
+  if (!claimedToClose) return;
+  closeManagedTabQuietly(tabId);
+  const cfg = resolveRuntimeConfig();
+  if (!cfg.ok) return;
+  const pairNow = await readMatchingPairing(cfg);
+  if (!pairNow.ok || !pairNow.pairing || pairNow.pairing.pairEpoch !== claimedToClose.pairEpoch) return;
+  await reportAutoProgressWithRetry({
+    config: cfg,
+    pairing: pairNow.pairing,
+    intentId: claimedToClose.intentId,
+    version: claimedToClose.version,
+    phase: terminalPhase,
+    eventSuffix: wasPostAuth ? 'unexpected-redirect-post-auth' : 'unexpected-redirect-pre-auth',
+    errorCode: wasPostAuth ? 'UNEXPECTED_REDIRECT_AFTER_AUTH' : 'UNEXPECTED_REDIRECT_PRE_AUTH',
+    errorMessage: wasPostAuth
+      ? 'La pestaña del juez redirigió a una página inesperada tras autorizar el envío. Comprueba tu historial antes de volver a enviar.'
+      : 'La pestaña del juez redirigió a una página inesperada antes de enviar. No se realizó ningún envío.',
+  }).catch(() => {});
+}
 
 async function readAutoJob() {
   const data = await chrome.storage.session.get(AUTO_JOB_KEY);
@@ -356,13 +454,24 @@ async function waitForTabReady(tabId, expectedProblemId) {
 }
 
 async function clearSessionStateUnlocked() {
-  const existingJob = await readAutoJob();
-  if (
-    existingJob &&
-    (PRE_AUTH_AUTO_JOB_PHASES.has(existingJob.phase) || existingJob.phase === 'AUTO_SUBMIT_AUTHORIZED') &&
-    isNonNegativeInt(existingJob.tabId)
-  ) {
-    closeManagedTabQuietly(existingJob.tabId);
+  const all = await chrome.storage.session.get(null);
+  const tabIdsToClose = new Set();
+  const existingJob = all?.[AUTO_JOB_KEY];
+  if (isPlainObject(existingJob) && isNonNegativeInt(existingJob.tabId)) {
+    tabIdsToClose.add(existingJob.tabId);
+  }
+  for (const [key, value] of Object.entries(all || {})) {
+    if (
+      key.startsWith('session:tab:') &&
+      isPlainObject(value) &&
+      value.managedAutoSubmit === true &&
+      isNonNegativeInt(value.tabId)
+    ) {
+      tabIdsToClose.add(value.tabId);
+    }
+  }
+  for (const tabId of tabIdsToClose) {
+    closeManagedTabQuietly(tabId);
   }
   await chrome.storage.session.clear();
 }
@@ -1387,6 +1496,10 @@ function interventionMessageForPageState(reason) {
       return 'La pestaña secundaria del juez tardó demasiado en responder. No se realizó ningún envío.';
     case 'BG_TAB_CLOSED':
       return 'La pestaña secundaria del juez se cerró antes de completar la verificación. No se realizó ningún envío.';
+    case 'AMBIGUOUS_SUBMIT_CONTROL':
+      return 'Se detectaron varios botones de envío en el formulario del juez; el envío automático se canceló por seguridad.';
+    case 'SUBMIT_CONTROL_NOT_FOUND':
+      return 'No se encontró un botón de envío inequívoco en el formulario del juez; usa el flujo manual en Algora.';
     default:
       return 'No se pudo verificar de forma segura el formulario del juez. No se realizó ningún envío.';
   }
@@ -1460,6 +1573,12 @@ async function handleAlgoraWake(config) {
         closeManagedTabQuietly(existing.tabId);
       }
       staleJobToReport = existing;
+    } else if (
+      existing &&
+      existing.phase !== 'SUBMISSION_PAGE' &&
+      isNonNegativeInt(existing.tabId)
+    ) {
+      closeManagedTabQuietly(existing.tabId);
     }
     const nowIso = new Date().toISOString();
     await writeAutoJob({
@@ -1501,6 +1620,8 @@ async function handleAlgoraWake(config) {
     return { ok: false, error: acquired.error };
   }
 
+  activeAutoJobsInMemory.add(summary.intentId);
+  try {
   const markJobTerminal = async (phase) => {
     await withKeyLock(AUTO_JOB_KEY, async () => {
       const cur = await readAutoJob();
@@ -1614,6 +1735,10 @@ async function handleAlgoraWake(config) {
     return abortPreAuth(currentVersion, 'BG_TAB_CREATE_FAILED');
   }
   openedTabId = createdTab.id;
+  if (consumeRecentlyRemoved(openedTabId)) {
+    openedTabId = null;
+    return abortPreAuth(currentVersion, 'BG_TAB_CLOSED', { report: true });
+  }
 
   await withKeyLock(AUTO_JOB_KEY, async () => {
     const cur = await readAutoJob();
@@ -1756,19 +1881,32 @@ async function handleAlgoraWake(config) {
     return abortPreAuth(currentVersion, 'DOCUMENT_CHANGED_BEFORE_FILL');
   }
 
-  let fillResponse;
-  try {
-    fillResponse = await chrome.tabs.sendMessage(openedTabId, fillPayload, {
-      frameId: 0,
-      documentId: expectedDocumentId,
-    });
-  } catch {
+  const fillResponse = await (async () => {
+    try {
+      return await chrome.tabs.sendMessage(openedTabId, fillPayload, {
+        frameId: 0,
+        documentId: expectedDocumentId,
+      });
+    } catch {
+      return null;
+    }
+  })();
+  if (fillResponse === null) {
     return abortPreAuth(currentVersion, 'FILL_COMMUNICATION_FAILED');
   }
   if (!fillResponse?.ok) {
     return abortPreAuth(
       currentVersion,
       typeof fillResponse?.reason === 'string' ? fillResponse.reason : 'FILL_REJECTED',
+    );
+  }
+  // R1: validar unicidad del botón submit antes de solicitar /authorize-submit.
+  if (fillResponse.hasUniqueSubmitControl !== true) {
+    return abortPreAuth(
+      currentVersion,
+      typeof fillResponse.submitControlReason === 'string'
+        ? fillResponse.submitControlReason
+        : 'AMBIGUOUS_SUBMIT_CONTROL',
     );
   }
 
@@ -2052,6 +2190,9 @@ async function handleAlgoraWake(config) {
     intentId: claimed.id,
     tabId: openedTabId,
   };
+  } finally {
+    activeAutoJobsInMemory.delete(summary.intentId);
+  }
 }
 
 async function handleSendPageReady(senderInfo, msg) {
@@ -2116,7 +2257,7 @@ async function handleSendPageReady(senderInfo, msg) {
       if (cfg.ok) {
         const pairNow = await readMatchingPairing(cfg);
         if (pairNow.ok && pairNow.pairing && pairNow.pairing.pairEpoch === postAuthReload.pairEpoch) {
-          void reportAutoProgress({
+          await reportAutoProgressWithRetry({
             config: cfg,
             pairing: pairNow.pairing,
             intentId: postAuthReload.intentId,
@@ -2130,6 +2271,50 @@ async function handleSendPageReady(senderInfo, msg) {
         }
       }
       return result;
+    }
+    // ADD-SW-2: si el SW se suspendió y reinició perdiendo pendingTabReadyWaiters en RAM
+    // mientras AUTO_JOB_KEY seguía en fase pre-auth (BG_TAB_OPENING, FORM_RECOGNIZED o INTEGRITY_VERIFIED),
+    // cerrar la pestaña gestionada y reportar.
+    if (!pendingTabReadyWaiters.has(senderInfo.tabId)) {
+      const orphanedPreAuth = await withKeyLock(AUTO_JOB_KEY, async () => {
+        const curJob = await readAutoJob();
+        if (
+          curJob &&
+          curJob.tabId === senderInfo.tabId &&
+          !activeAutoJobsInMemory.has(curJob.intentId) &&
+          (curJob.phase === 'BG_TAB_OPENING' || curJob.phase === 'FORM_RECOGNIZED' || curJob.phase === 'INTEGRITY_VERIFIED')
+        ) {
+          await writeAutoJob({
+            ...curJob,
+            phase: 'INTERVENTION_REQUIRED',
+            tabId: null,
+            updatedAt: new Date().toISOString(),
+          });
+          return curJob;
+        }
+        return null;
+      });
+      if (orphanedPreAuth) {
+        closeManagedTabQuietly(senderInfo.tabId);
+        const cfg = resolveRuntimeConfig();
+        if (cfg.ok) {
+          const pairNow = await readMatchingPairing(cfg);
+          if (pairNow.ok && pairNow.pairing && pairNow.pairing.pairEpoch === orphanedPreAuth.pairEpoch) {
+            await reportAutoProgressWithRetry({
+              config: cfg,
+              pairing: pairNow.pairing,
+              intentId: orphanedPreAuth.intentId,
+              version: orphanedPreAuth.version,
+              phase: 'INTERVENTION_REQUIRED',
+              eventSuffix: 'sw-restarted-pre-auth',
+              errorCode: 'SW_RESTARTED_PRE_AUTH',
+              errorMessage:
+                'La extensión se reinició antes de completar la preparación. No se realizó ningún envío.',
+            }).catch(() => {});
+          }
+        }
+        return result;
+      }
     }
     notifyTabReadyWaiter(senderInfo.tabId, {
       pageState: msg.pageState,
@@ -2213,6 +2398,7 @@ async function handleSubmissionCandidate(config, senderInfo, msg) {
       expectedLanguage: isCorrelated ? (prev.expectedLanguage ?? null) : null,
       pageState: 'SUBMISSION_CANDIDATE',
       state: 'SUBMISSION_CANDIDATE',
+      managedAutoSubmit: isCorrelated && prev.managedAutoSubmit === true,
       changeReport: isCorrelated ? prev.changeReport : null,
       submitObservedAt: isCorrelated ? prev.submitObservedAt : null,
       observedError: null,
@@ -2483,11 +2669,13 @@ async function handleSubmissionVerdict(config, senderInfo, msg) {
 
   // Fase 3: revalidar correlación exacta bajo tabStorageKey antes de persistir el resultado.
   let touchIdle = false;
+  let managedAutoSubmitToClose = false;
   const outcome = await withKeyLock(tabStorageKey(senderInfo.tabId), async () => {
     const current = await readTabState(senderInfo.tabId);
     if (!matchesCorrelation(current)) {
       return { ok: false, error: 'SUBMISSION_CORRELATION_MISMATCH', stopObserving: true };
     }
+    managedAutoSubmitToClose = current.managedAutoSubmit === true;
 
     if (obsResult.ok) {
       const remoteMatches =
@@ -2540,9 +2728,9 @@ async function handleSubmissionVerdict(config, senderInfo, msg) {
   }
 
   // En G2-A++, cerrar automáticamente la pestaña secundaria al llegar a un veredicto terminal
-  // o detenerse la observación de forma definitiva.
-  if (outcome.stopObserving === true) {
-    const closeTabId = await withKeyLock(AUTO_JOB_KEY, async () => {
+  // o detenerse la observación de forma definitiva (incluso si AUTO_JOB_KEY ya pasó a otro envío).
+  if (outcome.stopObserving === true && managedAutoSubmitToClose) {
+    await withKeyLock(AUTO_JOB_KEY, async () => {
       const curJob = await readAutoJob();
       if (curJob && curJob.intentId === msg.intentId && curJob.tabId === senderInfo.tabId) {
         await writeAutoJob({
@@ -2551,16 +2739,69 @@ async function handleSubmissionVerdict(config, senderInfo, msg) {
           tabId: null,
           updatedAt: new Date().toISOString(),
         });
-        return senderInfo.tabId;
       }
-      return null;
     });
-    if (closeTabId !== null) {
-      closeManagedTabQuietly(closeTabId);
-    }
+    closeManagedTabQuietly(senderInfo.tabId);
   }
 
   return outcome;
+}
+
+async function handleVerdictObserveStopped(senderInfo, msg) {
+  if (senderInfo.parsedUrl.remoteId !== msg.remoteId) {
+    return { ok: false, error: 'REMOTE_ID_URL_MISMATCH' };
+  }
+  const config = resolveRuntimeConfig();
+  if (!config.ok) {
+    return { ok: false, error: config.reason };
+  }
+  const pairCheck = await readMatchingPairing(config);
+  if (!pairCheck.ok || !pairCheck.pairing) {
+    return { ok: false, error: pairCheck.error || 'NOT_PAIRED' };
+  }
+  const { pairing } = pairCheck;
+  const tabState = await withKeyLock(tabStorageKey(senderInfo.tabId), async () => {
+    const cur = await readTabState(senderInfo.tabId);
+    if (
+      !cur ||
+      cur.state !== 'SUBMISSION_CANDIDATE' ||
+      cur.pairEpoch !== pairing.pairEpoch ||
+      cur.verdictObserveActive !== true ||
+      cur.intentId !== msg.intentId ||
+      cur.remoteId !== msg.remoteId ||
+      cur.documentId !== senderInfo.documentId ||
+      cur.navigationEpoch !== msg.navigationEpoch
+    ) {
+      return null;
+    }
+    await writeTabState(senderInfo.tabId, {
+      ...cur,
+      verdictObserveActive: false,
+      updatedAt: new Date().toISOString(),
+    });
+    return cur;
+  });
+  if (!tabState) {
+    return { ok: false, error: 'DOCUMENT_CORRELATION_NOT_FOUND' };
+  }
+  // H-12: cerrar exclusivamente si la pestaña pertenece a un autoenvío gestionado por Algora.
+  if (tabState.managedAutoSubmit !== true) {
+    return { ok: true, closed: false };
+  }
+  const closeTabId = await withKeyLock(AUTO_JOB_KEY, async () => {
+    const curJob = await readAutoJob();
+    if (curJob && curJob.intentId === msg.intentId && curJob.tabId === senderInfo.tabId) {
+      await writeAutoJob({
+        ...curJob,
+        phase: 'COMPLETED',
+        tabId: null,
+        updatedAt: new Date().toISOString(),
+      });
+    }
+    return senderInfo.tabId;
+  });
+  closeManagedTabQuietly(closeTabId);
+  return { ok: true, closed: true };
 }
 
 async function dispatchMessage(msg, sender) {
@@ -2627,6 +2868,8 @@ async function dispatchMessage(msg, sender) {
         return handleSubmissionCandidate(config, senderCheck, validated.value);
       case 'SUBMISSION_VERDICT':
         return handleSubmissionVerdict(config, senderCheck, validated.value);
+      case 'VERDICT_OBSERVE_STOPPED':
+        return handleVerdictObserveStopped(senderCheck, validated.value);
       default:
         return { ok: false, error: 'UNKNOWN_CONTENT_ACTION' };
     }

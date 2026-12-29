@@ -376,6 +376,18 @@
     });
   }
 
+  function notifyObserveStopped(reason) {
+    if (!observing || sentTerminal || !activeIntentId) return;
+    if (reason !== 'TIMEOUT' && reason !== 'MISMATCH') return;
+    void chrome.runtime.sendMessage({
+      type: 'VERDICT_OBSERVE_STOPPED',
+      intentId: activeIntentId,
+      remoteId,
+      navigationEpoch: activeEpoch,
+      reason,
+    }).catch(() => {});
+  }
+
   function scanOnce() {
     if (!observing || sentTerminal) return;
     if (parseAllowedSubmissionUrl(window.location.href) !== remoteId) {
@@ -388,6 +400,7 @@
     }
     const result = extractVisibleVerdict(remoteId);
     if (result.kind === 'MISMATCH') {
+      notifyObserveStopped('MISMATCH');
       stopVerdictObserver();
       return;
     }
@@ -428,6 +441,7 @@
       attributeFilter: ['data-verdict', 'data-submission-verdict', 'data-submission-id', 'hidden', 'class', 'style'],
     });
     maxTimer = setTimeout(() => {
+      notifyObserveStopped('TIMEOUT');
       stopVerdictObserver();
     }, VERDICT_OBSERVE_MAX_MS);
 
@@ -478,6 +492,20 @@
       notified = false;
       reportCandidate();
     }
+  });
+
+  chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+    if (
+      msg &&
+      typeof msg === 'object' &&
+      msg.type === 'PING_DOCUMENT' &&
+      !sender?.tab &&
+      sender?.id === chrome.runtime.id
+    ) {
+      sendResponse({ ok: true, alive: true });
+      return false;
+    }
+    return false;
   });
 
   reportCandidate();

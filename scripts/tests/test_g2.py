@@ -741,5 +741,211 @@ class V23IsolationAndLifecycleTest(unittest.TestCase):
             self.assertIn("lookup", p_lookup.stderr.lower())
 
 
+class G2APlusVerdictObserveTest(unittest.TestCase):
+    def _manifest_g2a_plus(self, **overrides) -> dict:
+        base = make_g1_manifest(
+            validUntil="2027-03-27T23:00:00Z",
+            scopes=[
+                "form_autofill",
+                "passive_submission_id",
+                "passive_submission_verdict",
+                "local_private_storage",
+                "direct_ce_only",
+            ],
+            allowedExtensionIds=[VALID_EXT_1],
+        )
+        base.update(overrides)
+        return base
+
+    def test_verdict_observe_disabled_by_default_and_requires_assist(self):
+        # Por defecto y con --assist solo, verdictObserve permanece en false
+        args_default = g2.parse_cli(["start"])
+        self.assertFalse(args_default.verdict_observe)
+        cmd_default = g2.build_api_command(Path("backend/target/retolab-1.1.0.jar"))
+        self.assertIn("--retolab.judge.bridge-verdict-observe-enabled=false", cmd_default)
+        self.assertIn("--retolab.judge.lookup-enabled=false", cmd_default)
+        self.assertIn("--retolab.judge.receipt.enabled=false", cmd_default)
+
+        args_assist = g2.parse_cli([
+            "start", "--assist", "--g1-auth", "/tmp/g1.json", "--extension-id", VALID_EXT_1,
+        ])
+        self.assertFalse(args_assist.verdict_observe)
+        cmd_assist = g2.build_api_command(
+            Path("backend/target/retolab-1.1.0.jar"),
+            assist=True,
+            extension_ids=(VALID_EXT_1,),
+            g1_auth=Path("/tmp/g1.json"),
+        )
+        self.assertIn("--retolab.judge.bridge-verdict-observe-enabled=false", cmd_assist)
+        self.assertNotIn("--retolab.judge.bridge-verdict-observe-enabled=true", cmd_assist)
+
+        # --verdict-observe sin --assist se rechaza fail-closed en CLI, build_api_command y start
+        with self.assertRaises(g2.G2ConfigError):
+            g2.parse_cli(["start", "--verdict-observe"])
+        with self.assertRaises(g2.G2ConfigError):
+            g2.build_api_command(Path("backend/target/retolab-1.1.0.jar"), assist=False, verdict_observe=True)
+        with self.assertRaises(g2.G2ConfigError):
+            g2.start(assist=False, verdict_observe=True)
+
+    def test_verdict_observe_manifest_scope_90d_cap_and_g2a_compatibility(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            m_g2a = write_manifest(base, make_g1_manifest(validUntil="2027-03-27T23:00:00Z"), "g2a.json")
+            m_g2ap = write_manifest(base, self._manifest_g2a_plus(), "g2ap.json")
+            m_too_long = write_manifest(
+                base,
+                self._manifest_g2a_plus(validUntil="2027-12-31T23:00:00Z"),
+                "g2ap_long.json",
+            )
+            m_unknown = write_manifest(
+                base,
+                self._manifest_g2a_plus(scopes=[
+                    "form_autofill",
+                    "passive_submission_id",
+                    "passive_submission_verdict",
+                    "local_private_storage",
+                    "direct_ce_only",
+                    "extra_unapproved",
+                ]),
+                "g2ap_unknown.json",
+            )
+            m_revoked = write_manifest(
+                base,
+                self._manifest_g2a_plus(status="REVOKED", revoked=True),
+                "g2ap_revoked.json",
+            )
+            m_expired = write_manifest(
+                base,
+                self._manifest_g2a_plus(validUntil="2026-12-28T23:00:00Z"),
+                "g2ap_expired.json",
+            )
+            m_lookup = write_manifest(
+                base,
+                self._manifest_g2a_plus(lookupAllowed=True),
+                "g2ap_lookup.json",
+            )
+
+            # G2-A (4 alcances) sigue funcionando sin --verdict-observe, pero se rechaza con require_verdict_observe=True
+            s_g2a = g2.validate_g1_authorization(m_g2a, now=NOW_OK)
+            self.assertFalse(s_g2a["verdict_observe_allowed"])
+            with self.assertRaises(g2.G2ConfigError):
+                g2.validate_g1_authorization(m_g2a, now=NOW_OK, require_verdict_observe=True)
+
+            # G2-A+ (5 alcances, cota conservadora <= 90 días) pasa tanto en G2-A como con require_verdict_observe=True
+            s_g2ap = g2.validate_g1_authorization(
+                m_g2ap, now=NOW_OK, extension_ids=(VALID_EXT_1,), require_verdict_observe=True,
+            )
+            self.assertTrue(s_g2ap["verdict_observe_allowed"])
+            self.assertIn("passive_submission_verdict", s_g2ap["scopes"])
+
+            # Tope estricto de 90 días intacto (2027-12-31 rechazado), scopes desconocidos, revocado, expirado y lookup=true rechazados
+            for bad in (m_too_long, m_unknown, m_revoked, m_expired, m_lookup):
+                with self.assertRaises(g2.G2ConfigError, msg=f"Debió rechazar {bad.name}"):
+                    g2.validate_g1_authorization(bad, now=NOW_OK, require_verdict_observe=True)
+
+            # Comando con --assist --verdict-observe mantiene lookup=false y receipt=false
+            args = g2.parse_cli([
+                "start", "--assist", "--verdict-observe",
+                "--g1-auth", str(m_g2ap), "--extension-id", VALID_EXT_1,
+            ])
+            self.assertTrue(args.assist)
+            self.assertTrue(args.verdict_observe)
+            cmd = g2.build_api_command(
+                Path("backend/target/retolab-1.1.0.jar"),
+                assist=True,
+                verdict_observe=True,
+                extension_ids=(VALID_EXT_1,),
+                g1_auth=m_g2ap,
+            )
+            self.assertIn("--retolab.judge.bridge-enabled=true", cmd)
+            self.assertIn("--retolab.judge.bridge-verdict-observe-enabled=true", cmd)
+            self.assertIn("--retolab.judge.lookup-enabled=false", cmd)
+            self.assertIn("--retolab.judge.receipt.enabled=false", cmd)
+
+            # CLI verify-g1 --verdict-observe pasa en 5 alcances y bloquea en 4 alcances
+            p_ok = subprocess.run(
+                [sys.executable, str(SCRIPTS_DIR / "g2.py"), "verify-g1", "--verdict-observe",
+                 "--g1-auth", str(m_g2ap), "--extension-id", VALID_EXT_1],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(p_ok.returncode, 0, p_ok.stderr)
+            self.assertIn('"verdict_observe_allowed": true', p_ok.stdout)
+
+            p_missing = subprocess.run(
+                [sys.executable, str(SCRIPTS_DIR / "g2.py"), "verify-g1", "--verdict-observe",
+                 "--g1-auth", str(m_g2a)],
+                capture_output=True, text=True,
+            )
+            self.assertNotEqual(p_missing.returncode, 0)
+            self.assertIn("passive_submission_verdict", p_missing.stderr)
+
+    def test_inspect_validates_verdict_observe_receipt_and_scope_consistency(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            lab = Path(tmp)
+            manifest = write_manifest(lab, self._manifest_g2a_plus())
+            digest = g2.validate_g1_authorization(
+                manifest, now=NOW_OK, extension_ids=(VALID_EXT_1,), require_verdict_observe=True,
+            )["digest_sha256"]
+            state = {
+                "name": "algora-g2-" + "f6" * 12,
+                "api": 8741,
+                "web": 5173,
+                "runner": 45000,
+                "assist": True,
+                "verdict_observe": True,
+                "g1_auth": str(manifest),
+                "g1_digest": digest,
+                "extension_ids": [VALID_EXT_1],
+            }
+
+            def make_fetch(vo_val=True, receipt_val=False, lookup_val=False, assist_val=True):
+                def _fetch(url):
+                    if url.endswith("/services"):
+                        return json.dumps({
+                            "judge": {
+                                "manual": True,
+                                "lookup": lookup_val,
+                                "assist": assist_val,
+                                "receipt": receipt_val,
+                                "verdictObserve": vo_val,
+                            },
+                            "runner": {"profiles": ["C", "CPP", "JAVA"]},
+                        }).encode()
+                    if url.endswith(g2.BRIDGE_STATUS_PATH):
+                        return json.dumps({
+                            "enabled": assist_val,
+                            "allowedExtensionIds": [VALID_EXT_1],
+                        }).encode()
+                    return b"{}"
+                return _fetch
+
+            with mock.patch.object(g2.sp, "call", return_value=0):
+                # Coherente: assist=True, verdictObserve=True, lookup=False, receipt=False
+                with mock.patch.object(g2, "fetch", side_effect=make_fetch(vo_val=True)):
+                    g2.inspect(state, now=NOW_OK)
+
+                # Si backend devuelve verdictObserve=False cuando state espera True -> fallo fail-closed
+                with mock.patch.object(g2, "fetch", side_effect=make_fetch(vo_val=False)):
+                    with self.assertRaises(RuntimeError):
+                        g2.inspect(state, now=NOW_OK)
+
+                # Si backend devuelve verdictObserve=True cuando state espera False (G2-A) -> fallo fail-closed
+                state_g2a = dict(state, verdict_observe=False)
+                with mock.patch.object(g2, "fetch", side_effect=make_fetch(vo_val=True)):
+                    with self.assertRaises(RuntimeError):
+                        g2.inspect(state_g2a, now=NOW_OK)
+
+                # Si backend devuelve receipt=True -> fallo fail-closed
+                with mock.patch.object(g2, "fetch", side_effect=make_fetch(vo_val=True, receipt_val=True)):
+                    with self.assertRaises(RuntimeError):
+                        g2.inspect(state, now=NOW_OK)
+
+                # Estado incoherente verdict_observe=True con assist=False -> G2ConfigError
+                bad_state = dict(state, assist=False, verdict_observe=True)
+                with mock.patch.object(g2, "fetch", side_effect=make_fetch(vo_val=True, assist_val=False)):
+                    with self.assertRaises(g2.G2ConfigError):
+                        g2.inspect(bad_state, now=NOW_OK)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -510,6 +510,42 @@ G2_MUTANTS = [
         "    if False:\n        raise G2ConfigError(\"Entorno fuera de V23: falta la migración V23__judge_request_budget.sql.\")",
         ["python3", "-m", "unittest", "scripts/tests/test_g2.py"],
     ),
+    (
+        "M53-g2-verdict-observe-requires-assist",
+        "scripts/g2.py",
+        """    if lookup:
+        raise G2ConfigError("Activación de lookup prohibida: G2-B bloqueada hasta acordar e implementar JudgeOwnership.")
+    if verdict_observe and not assist:
+        raise G2ConfigError("--verdict-observe exige --assist, --g1-auth y alcance G1 passive_submission_verdict.")
+    cmd = [""",
+        """    if lookup:
+        raise G2ConfigError("Activación de lookup prohibida: G2-B bloqueada hasta acordar e implementar JudgeOwnership.")
+    if False:
+        raise G2ConfigError("--verdict-observe exige --assist, --g1-auth y alcance G1 passive_submission_verdict.")
+    cmd = [""",
+        ["python3", "-m", "unittest", "scripts/tests/test_g2.py"],
+    ),
+    (
+        "M54-g2-verdict-observe-requires-scope",
+        "scripts/g2.py",
+        "    if require_verdict_observe and G1_SCOPE_PASSIVE_VERDICT not in scope_set:",
+        "    if False:",
+        ["python3", "-m", "unittest", "scripts/tests/test_g2.py"],
+    ),
+    (
+        "M55-g2-verdict-observe-default-false",
+        "scripts/g2.py",
+        '            else "--retolab.judge.bridge-verdict-observe-enabled=false"',
+        '            else "--retolab.judge.bridge-verdict-observe-enabled=true"',
+        ["python3", "-m", "unittest", "scripts/tests/test_g2.py"],
+    ),
+    (
+        "M56-g2-inspect-checks-verdict-observe",
+        "scripts/g2.py",
+        "            or bool(judge.get(\"verdictObserve\", False)) is not expected_verdict_observe",
+        "            or False",
+        ["python3", "-m", "unittest", "scripts/tests/test_g2.py"],
+    ),
 ]
 
 

@@ -48,6 +48,10 @@ interface JudgeBridgeIntentPort {
                                            UUID intentId, String eventId, long expectedVersion,
                                            String remoteId, String change, String phase,
                                            String verdictRaw) {
+        if (verdictRaw != null) {
+            throw new UnsupportedOperationException(
+                    "La implementación de JudgeBridgeIntentPort no soporta observación pasiva de veredicto.");
+        }
         return recordObserved(generation, expectedEpoch, pairId, intentId, eventId, expectedVersion,
                 remoteId, change, phase);
     }

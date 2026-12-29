@@ -316,7 +316,8 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
         return true;
     }
 
-    boolean isVerdictObserveEnabled() {
+    @Override
+    public boolean isVerdictObserveEnabled() {
         if (!verdictObserveFlag || !isStaticallyConfigured()) {
             return false;
         }

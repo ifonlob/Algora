@@ -156,6 +156,19 @@ function startJudgeFixture() {
           <pre id="compiler-error">ERROR_CE_PRIVADO_NO_LEER_${id}</pre>
           <div class="source-code">AC WA</div>
         `;
+      } else if (submissionMode === 'excluded_symmetric') {
+        bodyHtml = `
+          <div data-submission-id="${id}">
+            <div id="compiler-output"><span data-verdict="AC">AC</span></div>
+            <div id="compilation-details"><span class="submission-verdict">AC</span></div>
+            <div id="private-info"><span id="verdict">AC</span></div>
+            <div class="error-box"><span data-verdict="AC">AC</span></div>
+            <div class="private-note"><span class="verdict-badge">AC</span></div>
+            <div id="source-view"><span data-verdict="AC">AC</span></div>
+            <div id="code-container"><span data-verdict="AC">AC</span></div>
+            <div id="user-comment"><span data-verdict="AC">AC</span></div>
+          </div>
+        `;
       } else {
         bodyHtml = `
           <div data-submission-id="${id}">
@@ -656,8 +669,16 @@ async function runDomOnly() {
       'data-submission-id distinto no debe enviar veredicto',
     );
 
+    const ex = await submitCase('excluded_symmetric');
+    await new Promise((r) => setTimeout(r, 400));
+    assert.deepEqual(
+      observedEvents.filter((e) => e.intentId === ex.id && e.verdictRaw),
+      [],
+      'nodos excluidos simétricamente por id/class no deben enviar veredicto',
+    );
+
     assert.equal(judge.getWsHits(), 0);
-    console.log('[OK] G2-A+ --dom-only: IQ->AC, IQ->CE (sin CE privado), ambiguo rechazado, mismatch rechazado y 0 WS');
+    console.log('[OK] G2-A+ --dom-only: IQ->AC, IQ->CE (sin CE privado), ambiguo rechazado, mismatch rechazado, exclusión simétrica y 0 WS');
   } finally {
     await context?.close().catch(() => {});
     await new Promise((r) => bridgeSrv.close(r));

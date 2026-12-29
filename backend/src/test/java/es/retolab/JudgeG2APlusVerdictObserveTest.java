@@ -254,6 +254,48 @@ class JudgeG2APlusVerdictObserveTest {
                 "9001002", "UNCHANGED", "PAGE_VERDICT_OBSERVED", "AC");
         assertThat(r2.getResponse().getStatus()).isEqualTo(403);
         assertThat(r2.getResponse().getContentAsString()).contains("observacion_veredicto_desactivada");
+
+        // 3) La compuerta HTTP de JudgeBridgeApi rechaza ANTES de invocar intentPort
+        var portCalled = new java.util.concurrent.atomic.AtomicBoolean(false);
+        JudgeBridgeIntentPort spyPort = new JudgeBridgeIntentPort() {
+            @Override public List<PendingIntent> findPending(UUID g, long e) { return List.of(); }
+            @Override public java.util.Optional<PendingIntent> claimOne(UUID g, long e, UUID id, long v) {
+                return java.util.Optional.empty();
+            }
+            @Override public ObservedOutcome recordObserved(UUID g, long e, UUID id, String ev, long v,
+                                                            String r, String c, String p) {
+                portCalled.set(true);
+                return new ObservedOutcome(false, false, "CANDIDATE", v, r, c, p);
+            }
+            @Override public ObservedOutcome recordObserved(UUID g, long e, UUID pairId, UUID id, String ev,
+                                                            long v, String r, String c, String p, String vr) {
+                portCalled.set(true);
+                return new ObservedOutcome(false, false, "OBSERVED", v, r, c, p, vr, vr);
+            }
+        };
+        var spyApi = new JudgeBridgeApi(flagOff.security(), spyPort, practice, json);
+        var spyMvc = MockMvcBuilders.standaloneSetup(spyApi)
+                .setControllerAdvice(new ApiErrors())
+                .addFilters(new JudgeBridgeFilter(flagOff.security(), json))
+                .build();
+        String spyBody = json.writeValueAsString(new JudgeBridgeApi.ObservedRequest(
+                "nonce-spy-" + UUID.randomUUID().toString().substring(0, 8),
+                "ev-spy-api", flagOff.candidateVersion(), "9001001", "UNCHANGED", "PAGE_VERDICT_OBSERVED", "AC"));
+        spyMvc.perform(post("/api/v1/judge-bridge/intents/" + flagOff.intentId() + "/observed")
+                        .with(req -> { req.setLocalPort(API_PORT); return req; })
+                        .header("Host", HOST)
+                        .header("Origin", ORIGIN_A)
+                        .header("Sec-Fetch-Site", "none")
+                        .header("Sec-Fetch-Mode", "cors")
+                        .header("Sec-Fetch-Dest", "empty")
+                        .header("X-RetoLab-Bridge", "1")
+                        .header("Authorization", "Bearer " + flagOff.token())
+                        .header("Content-Length", String.valueOf(spyBody.getBytes(StandardCharsets.UTF_8).length))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(spyBody))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("observacion_veredicto_desactivada"));
+        assertThat(portCalled.get()).isFalse();
     }
 
     @Test
@@ -418,5 +460,128 @@ class JudgeG2APlusVerdictObserveTest {
                 .isInstanceOf(Api.class)
                 .satisfies(e -> assertThat(((Api) e).status).isEqualTo(409));
         assertThat(sessionB.verdictObserve()).isTrue();
+    }
+
+    @Test
+    void serviceDoubleGatePortFailClosedAndObservedToCandidateNonRegression() throws Exception {
+        // P2-1a: llamada directa a JudgeSubmissions.recordObserved con verdictRaw != null
+        // cuando flag=false o sin scope G1 o con bridgeSessionGuard=null -> 403 fail-closed.
+        Harness flagOff = setupHarness(false, true, "9005001", "UNCHANGED");
+        UUID pairOff = flagOff.security().activePairId(workspaceGen).orElseThrow();
+        assertThatThrownBy(() -> flagOff.judge().recordObserved(
+                workspaceGen, 0L, pairOff, flagOff.intentId(), "ev-svc-off",
+                flagOff.candidateVersion(), "9005001", "UNCHANGED", "PAGE_VERDICT_OBSERVED", "AC"))
+                .isInstanceOf(Api.class)
+                .satisfies(e -> {
+                    assertThat(((Api) e).status).isEqualTo(403);
+                    assertThat(((Api) e).code).isEqualTo("observacion_veredicto_desactivada");
+                });
+        assertThat(flagOff.judge().get(flagOff.intentId()).remoteVerdict()).isNull();
+
+        Harness noScope = setupHarness(true, false, "9005002", "UNCHANGED");
+        UUID pairNoScope = noScope.security().activePairId(workspaceGen).orElseThrow();
+        assertThatThrownBy(() -> noScope.judge().recordObserved(
+                workspaceGen, 0L, pairNoScope, noScope.intentId(), "ev-svc-noscope",
+                noScope.candidateVersion(), "9005002", "UNCHANGED", "PAGE_VERDICT_OBSERVED", "AC"))
+                .isInstanceOf(Api.class)
+                .satisfies(e -> {
+                    assertThat(((Api) e).status).isEqualTo(403);
+                    assertThat(((Api) e).code).isEqualTo("observacion_veredicto_desactivada");
+                });
+        assertThat(noScope.judge().get(noScope.intentId()).remoteVerdict()).isNull();
+
+        // Guard nulo (sin JudgeBridgeSessionGuard) también falla cerrado en servicio
+        var unguarded = new JudgeSubmissions(db, practice, learning, List.of(), false, null, null, null);
+        assertThatThrownBy(() -> unguarded.recordObserved(
+                workspaceGen, 0L, pairOff, flagOff.intentId(), "ev-svc-noguard",
+                flagOff.candidateVersion(), "9005001", "UNCHANGED", "PAGE_VERDICT_OBSERVED", "AC"))
+                .isInstanceOf(Api.class)
+                .satisfies(e -> {
+                    assertThat(((Api) e).status).isEqualTo(403);
+                    assertThat(((Api) e).code).isEqualTo("observacion_veredicto_desactivada");
+                });
+
+        // Degradación en caliente del manifiesto G1 antes de llamar directamente al servicio -> 403 sin escritura
+        Harness downgrade = setupHarness(true, true, "9005003", "UNCHANGED");
+        UUID pairDown = downgrade.security().activePairId(workspaceGen).orElseThrow();
+        writeG1(false);
+        assertThatThrownBy(() -> downgrade.judge().recordObserved(
+                workspaceGen, 0L, pairDown, downgrade.intentId(), "ev-svc-down",
+                downgrade.candidateVersion(), "9005003", "UNCHANGED", "PAGE_VERDICT_OBSERVED", "AC"))
+                .isInstanceOf(Api.class)
+                .satisfies(e -> {
+                    assertThat(((Api) e).status).isEqualTo(403);
+                    assertThat(((Api) e).code).isEqualTo("observacion_veredicto_desactivada");
+                });
+        assertThat(downgrade.judge().get(downgrade.intentId()).remoteVerdict()).isNull();
+
+        // P2-1b: fases PAGE_VERDICT_* sin verdictRaw rechazadas en servicio con 400
+        Harness active = setupHarness(true, true, "9005004", "UNCHANGED");
+        UUID pairActive = active.security().activePairId(workspaceGen).orElseThrow();
+        assertThatThrownBy(() -> active.judge().recordObserved(
+                workspaceGen, 0L, pairActive, active.intentId(), "ev-phase-no-verdict-1",
+                active.candidateVersion(), "9005004", "UNCHANGED", "PAGE_VERDICT_OBSERVED", null))
+                .isInstanceOf(Api.class)
+                .satisfies(e -> assertThat(((Api) e).status).isEqualTo(400));
+        assertThatThrownBy(() -> active.judge().recordObserved(
+                workspaceGen, 0L, pairActive, active.intentId(), "ev-phase-no-verdict-2",
+                active.candidateVersion(), "9005004", "UNCHANGED", "PAGE_VERDICT_PENDING", null))
+                .isInstanceOf(Api.class)
+                .satisfies(e -> assertThat(((Api) e).status).isEqualTo(400));
+
+        // P2-1c: default recordObserved de 10 args en JudgeBridgeIntentPort no descarta verdictRaw silenciosamente
+        var delegated = new java.util.concurrent.atomic.AtomicBoolean(false);
+        JudgeBridgeIntentPort legacyStub = new JudgeBridgeIntentPort() {
+            @Override
+            public List<PendingIntent> findPending(UUID generation, long expectedEpoch) {
+                return List.of();
+            }
+
+            @Override
+            public java.util.Optional<PendingIntent> claimOne(UUID generation, long expectedEpoch,
+                                                              UUID intentId, long expectedVersion) {
+                return java.util.Optional.empty();
+            }
+
+            @Override
+            public ObservedOutcome recordObserved(UUID generation, long expectedEpoch, UUID intentId,
+                                                  String eventId, long expectedVersion, String remoteId,
+                                                  String change, String phase) {
+                delegated.set(true);
+                return new ObservedOutcome(false, false, "CANDIDATE", expectedVersion, remoteId, change, phase);
+            }
+        };
+        assertThatThrownBy(() -> legacyStub.recordObserved(
+                workspaceGen, 0L, pairActive, active.intentId(), "ev-stub-verdict",
+                1L, "9005004", "UNCHANGED", "PAGE_VERDICT_OBSERVED", "AC"))
+                .isInstanceOf(UnsupportedOperationException.class);
+        assertThat(delegated.get()).isFalse();
+        legacyStub.recordObserved(
+                workspaceGen, 0L, pairActive, active.intentId(), "ev-stub-null",
+                1L, "9005004", "UNCHANGED", "SUBMISSION_PAGE", null);
+        assertThat(delegated.get()).isTrue();
+
+        // P2-2: tras PAGE_VERDICT_OBSERVED (OBSERVED + AC), un recordObserved con verdictRaw=null NO regresa a CANDIDATE
+        MvcResult acRes = postObserved(active, "ev-mono-ac", active.candidateVersion(),
+                "9005004", "UNCHANGED", "PAGE_VERDICT_OBSERVED", "AC");
+        assertThat(acRes.getResponse().getStatus()).isEqualTo(200);
+        long vObserved = json.readTree(acRes.getResponse().getContentAsString()).path("version").asLong();
+
+        var regression = active.judge().recordObserved(
+                workspaceGen, 0L, pairActive, active.intentId(), "ev-regress-candidate",
+                vObserved, "9005004", "UNCHANGED", "SUBMISSION_PAGE", null);
+        assertThat(regression.applied()).isFalse();
+        assertThat(regression.state()).isEqualTo("OBSERVED");
+        assertThat(regression.version()).isEqualTo(vObserved);
+        assertThat(regression.observedPhase()).isEqualTo("PAGE_VERDICT_OBSERVED");
+        assertThat(regression.remoteVerdictRaw()).isEqualTo("AC");
+        assertThat(regression.remoteVerdict()).isEqualTo("AC");
+
+        JudgeSubmissions.Intent after = active.judge().get(active.intentId());
+        assertThat(after.state()).isEqualTo("OBSERVED");
+        assertThat(after.version()).isEqualTo(vObserved);
+        assertThat(after.observedPhase()).isEqualTo("PAGE_VERDICT_OBSERVED");
+        assertThat(after.remoteVerdictRaw()).isEqualTo("AC");
+        assertThat(after.remoteVerdict()).isEqualTo("AC");
     }
 }

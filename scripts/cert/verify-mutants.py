@@ -281,6 +281,38 @@ BACKEND_MUTANTS = [
         "                        remote_evidence = 'WS_CONTRASTED',",
         "JudgeG2APlusVerdictObserveTest#pendingToAcFlowPreservesObservedIdNoMetricsNoWsAndExportsCleanBackupV6",
     ),
+    (
+        "M49-g2aplus-service-g1-gate",
+        "backend/src/main/java/es/retolab/JudgeSubmissions.java",
+        """    private void requireVerdictObserveEnabled() {
+        if (bridgeSessionGuard == null || !bridgeSessionGuard.isVerdictObserveEnabled()) {""",
+        """    private void requireVerdictObserveEnabled() {
+        if (false) {""",
+        "JudgeG2APlusVerdictObserveTest#serviceDoubleGatePortFailClosedAndObservedToCandidateNonRegression",
+    ),
+    (
+        "M50-g2aplus-no-observed-to-candidate-regression",
+        "backend/src/main/java/es/retolab/JudgeSubmissions.java",
+        """            if (intent.version() != expectedVersion || TERMINAL_STATES.contains(intent.state())
+                    || "PREPARED".equals(intent.state()) || "POLLING".equals(intent.state())
+                    || "OBSERVED".equals(intent.state())
+                    || "PAGE_VERDICT_OBSERVED".equals(intent.observedPhase())
+                    || (intent.remoteVerdict() != null
+                        && Objects.equals(intent.observedRemoteId(), canonicalRemoteId))) {""",
+        """            if (intent.version() != expectedVersion || TERMINAL_STATES.contains(intent.state())
+                    || "PREPARED".equals(intent.state()) || "POLLING".equals(intent.state())) {""",
+        "JudgeG2APlusVerdictObserveTest#serviceDoubleGatePortFailClosedAndObservedToCandidateNonRegression",
+    ),
+    (
+        "M51-g2aplus-port-no-silent-verdict-drop",
+        "backend/src/main/java/es/retolab/JudgeBridgeIntentPort.java",
+        """        if (verdictRaw != null) {
+            throw new UnsupportedOperationException(
+                    "La implementación de JudgeBridgeIntentPort no soporta observación pasiva de veredicto.");
+        }""",
+        "        if (false) { }",
+        "JudgeG2APlusVerdictObserveTest#serviceDoubleGatePortFailClosedAndObservedToCandidateNonRegression",
+    ),
 ]
 
 EXTENSION_MUTANTS = [
@@ -369,6 +401,13 @@ EXTENSION_MUTANTS = [
       return { kind: 'VERDICT', verdictRaw: Array.from(found)[0] };
     }""",
         ["node", "extension/tests/g2a-plus-verdict.spec.mjs", "--dom-only"],
+    ),
+    (
+        "M52-g2aplus-sw-single-version-retry",
+        "extension/src/service_worker.js",
+        "    if (\n      retryPair.ok &&",
+        "    if (\n      false && retryPair.ok &&",
+        ["node", "--test", "extension/tests/pairing-lock.test.mjs"],
     ),
 ]
 
@@ -539,7 +578,7 @@ def main() -> int:
         backend_dir = root / "backend"
 
         # Línea base limpia (backend + extensión + lanzador G2).
-        for base_cls in ("JudgeAuditRegressionTest", "JudgeBridgeSecurityTest", "JudgeBridgeApiTest", "JudgeBridgeSessionIsolationTest", "JudgeG2BReceiptAndPollingTest"):
+        for base_cls in ("JudgeAuditRegressionTest", "JudgeBridgeSecurityTest", "JudgeBridgeApiTest", "JudgeBridgeSessionIsolationTest", "JudgeG2BReceiptAndPollingTest", "JudgeG2APlusVerdictObserveTest"):
             base_failures = run_maven_test(backend_dir, base_cls, env)
             if base_failures:
                 print(f"ERROR: la línea base backend ({base_cls}) falló: {base_failures}", file=sys.stderr)

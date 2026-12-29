@@ -733,7 +733,7 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
         </p>
         {isPageObservedVerdict(lastIntent) && lastIntent?.remoteVerdict && (
           <div className="actions wrap" role="status" aria-live="polite">
-            <Chip tone={lastIntent.remoteVerdict === 'AC' ? 'ok' : 'blue'}>
+            <Chip tone="neutral">
               <Hash size={13} aria-hidden="true"/> {lastRawVerdictLabel ?? lastIntent.remoteVerdict} · Veredicto observado en la página (sin verificación WS ni criptográfica)
             </Chip>
             {lastIntent.observedRemoteId && <span className="mono">Envío #{lastIntent.observedRemoteId}</span>}
@@ -850,7 +850,7 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
                 <span>Puesto #{activeIntent.remoteRanking}</span>
               )}
             </> : isPageObservedVerdict(activeIntent) ? <>
-              <Chip tone={activeIntent.remoteVerdict === 'AC' ? 'ok' : 'blue'}>
+              <Chip tone="neutral">
                 <Hash size={13} aria-hidden="true"/> Veredicto observado en la página · sin verificación WS ni criptográfica
               </Chip>
               <span className="mono">Envío #{activeIntent.observedRemoteId}</span>

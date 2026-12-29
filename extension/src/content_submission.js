@@ -27,12 +27,21 @@
     'footer',
     'aside',
     '[id*="error" i]',
+    '[class*="error" i]',
+    '[id*="compiler" i]',
     '[class*="compiler" i]',
+    '[id*="compilation" i]',
     '[class*="compilation" i]',
+    '[id*="source" i]',
     '[class*="source" i]',
+    '[id*="code" i]',
     '[class*="code" i]',
+    '[id*="comment" i]',
     '[class*="comment" i]',
+    '[id*="user" i]',
     '[class*="user" i]',
+    '[id*="private" i]',
+    '[class*="private" i]',
   ].join(',');
   const EXPLICIT_VERDICT_SELECTOR = [
     '#verdict',
@@ -313,6 +322,7 @@
       navigationEpoch: epoch,
       verdictRaw,
     }).then((resp) => {
+      if (epoch !== activeEpoch) return;
       sendingVerdict = false;
       if (resp?.ok === true && isTerminal) {
         sentTerminal = true;
@@ -331,6 +341,7 @@
         scheduleScan();
       }
     }).catch(() => {
+      if (epoch !== activeEpoch) return;
       sendingVerdict = false;
       if (lastSentVerdictRaw === verdictRaw) {
         lastSentVerdictRaw = null;

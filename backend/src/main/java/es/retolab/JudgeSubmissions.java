@@ -1074,6 +1074,9 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
         }
         String canonicalPhase = truncate(phase, 40);
         if (canonicalPhase != null && canonicalPhase.isEmpty()) canonicalPhase = null;
+        if ("PAGE_VERDICT_PENDING".equals(canonicalPhase) || "PAGE_VERDICT_OBSERVED".equals(canonicalPhase)) {
+            throw Api.invalid("Las fases de veredicto en página requieren un veredicto explícito.");
+        }
         final String finalPhase = canonicalPhase;
 
         return db.write(generation, () -> {
@@ -1101,7 +1104,8 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
                     """, Boolean.class, intentId, eventId));
             if (alreadySeen) {
                 return new ObservedOutcome(false, true, intent.state(), intent.version(),
-                        intent.observedRemoteId(), intent.observedChange(), intent.observedPhase());
+                        intent.observedRemoteId(), intent.observedChange(), intent.observedPhase(),
+                        intent.remoteVerdictRaw(), intent.remoteVerdict());
             }
             if ((intent.state().equals("PREPARED") || intent.state().equals("CLAIMED"))
                     && !intent.expiresAt().isAfter(db.snapshotTime())) {
@@ -1113,9 +1117,14 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
                         expired.observedRemoteId(), expired.observedChange(), expired.observedPhase());
             }
             if (intent.version() != expectedVersion || TERMINAL_STATES.contains(intent.state())
-                    || "PREPARED".equals(intent.state()) || "POLLING".equals(intent.state())) {
+                    || "PREPARED".equals(intent.state()) || "POLLING".equals(intent.state())
+                    || "OBSERVED".equals(intent.state())
+                    || "PAGE_VERDICT_OBSERVED".equals(intent.observedPhase())
+                    || (intent.remoteVerdict() != null
+                        && Objects.equals(intent.observedRemoteId(), canonicalRemoteId))) {
                 return new ObservedOutcome(false, false, intent.state(), intent.version(),
-                        intent.observedRemoteId(), intent.observedChange(), intent.observedPhase());
+                        intent.observedRemoteId(), intent.observedChange(), intent.observedPhase(),
+                        intent.remoteVerdictRaw(), intent.remoteVerdict());
             }
 
             String nextState;
@@ -1145,7 +1154,8 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
                     """, (r, n) -> r.getString(1), intentId, eventId);
             if (insertedEvent == null) {
                 return new ObservedOutcome(false, true, intent.state(), intent.version(),
-                        intent.observedRemoteId(), intent.observedChange(), intent.observedPhase());
+                        intent.observedRemoteId(), intent.observedChange(), intent.observedPhase(),
+                        intent.remoteVerdictRaw(), intent.remoteVerdict());
             }
 
             Intent updated = db.one("""
@@ -1197,9 +1207,17 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
         });
     }
 
+    private void requireVerdictObserveEnabled() {
+        if (bridgeSessionGuard == null || !bridgeSessionGuard.isVerdictObserveEnabled()) {
+            throw new Api(403, "observacion_veredicto_desactivada",
+                    "La observación pasiva de veredictos en página está desactivada hasta ampliación de G1.");
+        }
+    }
+
     private ObservedOutcome recordObservedPageVerdict(UUID generation, long expectedEpoch, UUID pairId,
                                                       UUID intentId, String eventId, long expectedVersion,
                                                       String remoteId, String phase, String verdictRaw) {
+        requireVerdictObserveEnabled();
         if (eventId == null || eventId.isBlank() || eventId.length() > 80) {
             throw Api.invalid("El identificador de evento no es válido.");
         }
@@ -1215,14 +1233,13 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
         String mappedVerdict = pending ? null : JudgeVerdictMapper.mapTerminalVerdict(verdictRaw);
 
         return db.write(generation, () -> {
-            if (bridgeSessionGuard != null) {
-                if (pairId == null || !bridgeSessionGuard.isSessionActive(pairId, generation)) {
-                    throw new Api(401, "no_autorizado", "La sesión del puente ya no está activa.");
-                }
-                if (!bridgeSessionGuard.isIntentOwnedBySession(pairId, intentId)) {
-                    throw new Api(409, "reclamo_rechazado",
-                            "El intento pertenece a otra sesión del puente.");
-                }
+            requireVerdictObserveEnabled();
+            if (pairId == null || !bridgeSessionGuard.isSessionActive(pairId, generation)) {
+                throw new Api(401, "no_autorizado", "La sesión del puente ya no está activa.");
+            }
+            if (!bridgeSessionGuard.isIntentOwnedBySession(pairId, intentId)) {
+                throw new Api(409, "reclamo_rechazado",
+                        "El intento pertenece a otra sesión del puente.");
             }
             lockAdmissionParents();
             if (currentEpoch() != expectedEpoch) {
@@ -1293,7 +1310,8 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
                     WHERE id = ?
                     RETURNING *
                     """, this::intentRow, nextState, expectedPhase, verdictRaw, mappedVerdict, intentId);
-            if (bridgeSessionGuard != null && !bridgeSessionGuard.isSessionActive(pairId, generation)) {
+            requireVerdictObserveEnabled();
+            if (!bridgeSessionGuard.isSessionActive(pairId, generation)) {
                 throw new Api(401, "no_autorizado", "La sesión del puente ya no está activa.");
             }
             return new ObservedOutcome(true, false, updated.state(), updated.version(),

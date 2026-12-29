@@ -543,18 +543,30 @@ test('G2-A+ UI: observación pasiva en página (IQ -> WA -> CE -> AC) diferencia
   await expect(page.getByText(/Veredicto observado en la página \(sin verificación WS ni criptográfica\)/)).toBeVisible({ timeout: 6000 });
   await expect(page.getByText(/Resultado consultado · código sin confirmar/)).toHaveCount(0);
 
-  // Diálogo precarga WA, mantiene attested desmarcado y aviso manual
+  // Transición en vivo a AC observado en página debe usar chip neutral (NO chip ok verde reservado a WS/confirmado)
+  intent.version = 4;
+  intent.remoteVerdictRaw = 'AC';
+  intent.remoteVerdict = 'AC';
+  const pageObservedChip = page.locator('.chip', { hasText: /Veredicto observado en la página \(sin verificación WS ni criptográfica\)/ });
+  await expect(pageObservedChip).toBeVisible({ timeout: 6000 });
+  await expect(pageObservedChip).toHaveClass(/\bneutral\b/);
+  await expect(pageObservedChip).not.toHaveClass(/\bok\b/);
+
+  // Diálogo precarga AC, mantiene attested desmarcado, chip neutral y aviso manual
   await page.getByRole('button', { name: 'Confirmar AC' }).click();
   const dialog = page.getByRole('dialog', { name: 'Declarar veredicto del juez' });
-  await expect(dialog.getByText(/sin verificación WS ni criptográfica/)).toBeVisible();
-  await expect(dialog.getByRole('combobox', { name: 'Veredicto' })).toHaveValue('WA');
+  const dialogObservedChip = dialog.locator('.chip', { hasText: /sin verificación WS ni criptográfica/ });
+  await expect(dialogObservedChip).toBeVisible();
+  await expect(dialogObservedChip).toHaveClass(/\bneutral\b/);
+  await expect(dialogObservedChip).not.toHaveClass(/\bok\b/);
+  await expect(dialog.getByRole('combobox', { name: 'Veredicto' })).toHaveValue('AC');
   await expect(dialog.getByRole('checkbox', { name: /Confirmo que revisé el veredicto/ })).not.toBeChecked();
 
   // Confirmar manualmente guarda binding=DECLARADO y remoteEvidence=OBSERVED_ID
   await dialog.getByRole('checkbox', { name: /Confirmo que revisé el veredicto/ }).check();
-  await dialog.getByRole('button', { name: 'Confirmar WA' }).click();
+  await dialog.getByRole('button', { name: 'Sí, registrar AC de hoy' }).click();
   await expect(dialog).not.toBeVisible();
   expect(state.confirmPayloads).toHaveLength(1);
-  expect(state.confirmPayloads[0]!.body.verdict).toBe('WA');
+  expect(state.confirmPayloads[0]!.body.verdict).toBe('AC');
   expect(state.confirmPayloads[0]!.body.attested).toBe(true);
 });

@@ -1238,3 +1238,412 @@ test('G2-A+: observeVerdict se activa solo si pairing.verdictObserve===true y co
   assert.equal(restarted.events.requests.length, 1);
   assert.equal(JSON.parse(restarted.events.requests[0].body).verdictRaw, 'AC');
 });
+
+test('G2-A+ endurecimiento: M47 (verdictObserveActive=true con pairing apagado), 401/403, post-await stale y reintento único de versión', async () => {
+  const intentId = '33333333-3333-4333-8333-333333333333';
+
+  // (1) M47 explícito: tabState tiene verdictObserveActive=true pero pairing.verdictObserve=false -> 0 fetch y stopObserving=true
+  const m47 = await loadSw({
+    initialSession: {
+      'session:pairing': { ...makePairing('tok-m47', 1, 60_000), verdictObserve: false },
+      'session:tab:40': {
+        pairEpoch: 1,
+        intentId,
+        intentVersion: 3,
+        tabId: 40,
+        documentId: 'doc-m47',
+        navigationEpoch: 1,
+        problemId: '116',
+        state: 'SUBMISSION_CANDIDATE',
+        changeReport: 'UNCHANGED',
+        remoteId: '92001',
+        verdictObserveActive: true,
+        lastObservedVerdictRaw: null,
+        verdictTerminal: false,
+      },
+    },
+    fetchImpl: async () => {
+      throw new Error('No debe invocarse fetch cuando pairing.verdictObserve !== true');
+    },
+  });
+  const m47Res = await m47.sw.handleSubmissionVerdict(
+    CONFIG,
+    { tabId: 40, documentId: 'doc-m47', parsedUrl: { remoteId: '92001' } },
+    { type: 'SUBMISSION_VERDICT', intentId, remoteId: '92001', navigationEpoch: 1, verdictRaw: 'AC' },
+  );
+  assert.equal(m47Res.ok, false);
+  assert.equal(m47Res.error, 'VERDICT_OBSERVE_DISABLED');
+  assert.equal(m47Res.stopObserving, true);
+  assert.equal(m47.events.requests.length, 0);
+
+  // (2) HTTP 401 en SUBMISSION_VERDICT limpia sesión y devuelve stopObserving=true
+  const on401 = await loadSw({
+    initialSession: {
+      'session:pairing': { ...makePairing('tok-401', 2, 60_000), verdictObserve: true },
+      'session:tab:41': {
+        pairEpoch: 2,
+        intentId,
+        intentVersion: 3,
+        tabId: 41,
+        documentId: 'doc-401',
+        navigationEpoch: 1,
+        problemId: '116',
+        state: 'SUBMISSION_CANDIDATE',
+        changeReport: 'UNCHANGED',
+        remoteId: '92002',
+        verdictObserveActive: true,
+        lastObservedVerdictRaw: null,
+        verdictTerminal: false,
+      },
+    },
+    fetchImpl: async () => new Response(JSON.stringify({ code: 'no_autorizado' }), { status: 401 }),
+  });
+  const r401 = await on401.sw.handleSubmissionVerdict(
+    CONFIG,
+    { tabId: 41, documentId: 'doc-401', parsedUrl: { remoteId: '92002' } },
+    { type: 'SUBMISSION_VERDICT', intentId, remoteId: '92002', navigationEpoch: 1, verdictRaw: 'AC' },
+  );
+  assert.equal(r401.ok, false);
+  assert.equal(r401.stopObserving, true);
+  assert.equal(on401.store.has('session:pairing'), false, '401 debe limpiar la sesión emparejada');
+
+  // (3) HTTP 403 observacion_veredicto_desactivada desactiva verdictObserveActive, detiene y conserva pairing G2-A
+  const on403 = await loadSw({
+    initialSession: {
+      'session:pairing': { ...makePairing('tok-403', 3, 60_000), verdictObserve: true },
+      'session:tab:42': {
+        pairEpoch: 3,
+        intentId,
+        intentVersion: 3,
+        tabId: 42,
+        documentId: 'doc-403',
+        navigationEpoch: 1,
+        problemId: '116',
+        state: 'SUBMISSION_CANDIDATE',
+        changeReport: 'UNCHANGED',
+        remoteId: '92003',
+        verdictObserveActive: true,
+        lastObservedVerdictRaw: null,
+        verdictTerminal: false,
+      },
+    },
+    fetchImpl: async () => new Response(JSON.stringify({ code: 'observacion_veredicto_desactivada' }), { status: 403 }),
+  });
+  const r403 = await on403.sw.handleSubmissionVerdict(
+    CONFIG,
+    { tabId: 42, documentId: 'doc-403', parsedUrl: { remoteId: '92003' } },
+    { type: 'SUBMISSION_VERDICT', intentId, remoteId: '92003', navigationEpoch: 1, verdictRaw: 'AC' },
+  );
+  assert.equal(r403.ok, false);
+  assert.equal(r403.status, 403);
+  assert.equal(r403.stopObserving, true);
+  assert.equal(on403.store.get('session:tab:42').verdictObserveActive, false);
+  assert.equal(on403.store.has('session:pairing'), true, '403 de alcance G2-A+ debe conservar el emparejamiento G2-A');
+
+  // (4) Post-await stale en SUBMISSION_CANDIDATE: cambio de documentId/navigationEpoch/pairEpoch durante fetch
+  let releaseCandFetch;
+  const candFetchReady = new Promise((r) => { releaseCandFetch = r; });
+  const staleCand = await loadSw({
+    initialSession: {
+      'session:pairing': { ...makePairing('tok-sc', 4, 60_000), verdictObserve: true },
+      'session:tab:43': {
+        pairEpoch: 4,
+        intentId,
+        intentVersion: 2,
+        tabId: 43,
+        documentId: 'doc-send-43',
+        navigationEpoch: 1,
+        problemId: '116',
+        state: 'DELIVERED',
+        changeReport: 'UNCHANGED',
+        submitObservedAt: new Date().toISOString(),
+      },
+    },
+    fetchImpl: async () => {
+      await candFetchReady;
+      return new Response(JSON.stringify({ state: 'CANDIDATE', version: 3, observedRemoteId: '92004' }), { status: 200 });
+    },
+  });
+  const candPromise = staleCand.sw.handleSubmissionCandidate(
+    CONFIG,
+    { tabId: 43, documentId: 'doc-sub-43', parsedUrl: { remoteId: '92004' } },
+    { type: 'SUBMISSION_CANDIDATE', remoteId: '92004', navigationEpoch: 1 },
+  );
+  await tick();
+  await tick();
+  // Simular nueva navegación (documentId y navigationEpoch distintos) mientras /observed está en vuelo
+  staleCand.store.set('session:tab:43', {
+    pairEpoch: 4,
+    intentId,
+    intentVersion: 99,
+    tabId: 43,
+    documentId: 'doc-sub-43-new',
+    navigationEpoch: 2,
+    problemId: '116',
+    state: 'SUBMISSION_CANDIDATE',
+    changeReport: 'UNCHANGED',
+    remoteId: '92004',
+    verdictObserveActive: false,
+  });
+  releaseCandFetch();
+  const staleCandRes = await candPromise;
+  assert.equal(staleCandRes.observeVerdict, false, 'respuesta tardía tras cambio de documento no debe activar observación');
+  assert.equal(staleCand.store.get('session:tab:43').intentVersion, 99, 'respuesta tardía no debe pisar el nuevo documento');
+  assert.equal(staleCand.store.get('session:tab:43').verdictObserveActive, false);
+
+  // (5) Post-await stale en SUBMISSION_VERDICT: cambio de navigationEpoch mientras /observed está en vuelo
+  let releaseVerFetch;
+  const verFetchReady = new Promise((r) => { releaseVerFetch = r; });
+  const staleVer = await loadSw({
+    initialSession: {
+      'session:pairing': { ...makePairing('tok-sv', 5, 60_000), verdictObserve: true },
+      'session:tab:44': {
+        pairEpoch: 5,
+        intentId,
+        intentVersion: 4,
+        tabId: 44,
+        documentId: 'doc-sub-44',
+        navigationEpoch: 1,
+        problemId: '116',
+        state: 'SUBMISSION_CANDIDATE',
+        changeReport: 'UNCHANGED',
+        remoteId: '92005',
+        verdictObserveActive: true,
+        lastObservedVerdictRaw: null,
+        verdictTerminal: false,
+      },
+    },
+    fetchImpl: async () => {
+      await verFetchReady;
+      return new Response(JSON.stringify({ applied: true, duplicateEvent: false, state: 'OBSERVED', version: 5, observedRemoteId: '92005' }), { status: 200 });
+    },
+  });
+  const verPromise = staleVer.sw.handleSubmissionVerdict(
+    CONFIG,
+    { tabId: 44, documentId: 'doc-sub-44', parsedUrl: { remoteId: '92005' } },
+    { type: 'SUBMISSION_VERDICT', intentId, remoteId: '92005', navigationEpoch: 1, verdictRaw: 'AC' },
+  );
+  await tick();
+  await tick();
+  staleVer.store.set('session:tab:44', {
+    ...staleVer.store.get('session:tab:44'),
+    documentId: 'doc-sub-44-v2',
+    navigationEpoch: 2,
+    intentVersion: 7,
+    verdictTerminal: false,
+  });
+  releaseVerFetch();
+  const staleVerRes = await verPromise;
+  assert.equal(staleVerRes.ok, false);
+  assert.equal(staleVerRes.error, 'SUBMISSION_CORRELATION_MISMATCH');
+  assert.equal(staleVerRes.stopObserving, true);
+  assert.equal(staleVer.store.get('session:tab:44').intentVersion, 7);
+  assert.equal(staleVer.store.get('session:tab:44').verdictTerminal, false);
+
+  // (6) Reintento único seguro ante carrera de versión en SW (y tope estricto de 1 reintento)
+  const retryBodies = [];
+  const retryOk = await loadSw({
+    initialSession: {
+      'session:pairing': { ...makePairing('tok-rt', 6, 60_000), verdictObserve: true },
+      'session:tab:45': {
+        pairEpoch: 6,
+        intentId,
+        intentVersion: 4,
+        tabId: 45,
+        documentId: 'doc-sub-45',
+        navigationEpoch: 1,
+        problemId: '116',
+        state: 'SUBMISSION_CANDIDATE',
+        changeReport: 'UNCHANGED',
+        remoteId: '92006',
+        verdictObserveActive: true,
+        lastObservedVerdictRaw: null,
+        verdictTerminal: false,
+      },
+    },
+    fetchImpl: async (_url, init) => {
+      const b = JSON.parse(init.body);
+      retryBodies.push(b);
+      if (retryBodies.length === 1) {
+        return new Response(JSON.stringify({
+          applied: false,
+          duplicateEvent: false,
+          state: 'CANDIDATE',
+          version: 5,
+          observedRemoteId: '92006',
+          remoteVerdict: null,
+        }), { status: 200 });
+      }
+      return new Response(JSON.stringify({
+        applied: true,
+        duplicateEvent: false,
+        state: 'OBSERVED',
+        version: 6,
+        observedRemoteId: '92006',
+        remoteVerdict: 'AC',
+      }), { status: 200 });
+    },
+  });
+  const rtRes = await retryOk.sw.handleSubmissionVerdict(
+    CONFIG,
+    { tabId: 45, documentId: 'doc-sub-45', parsedUrl: { remoteId: '92006' } },
+    { type: 'SUBMISSION_VERDICT', intentId, remoteId: '92006', navigationEpoch: 1, verdictRaw: 'AC' },
+  );
+  assert.equal(rtRes.ok, true);
+  assert.equal(rtRes.applied, true);
+  assert.equal(rtRes.stopObserving, true);
+  assert.equal(retryBodies.length, 2, 'debe reintentar exactamente una vez con la nueva versión');
+  assert.equal(retryBodies[0].version, 4);
+  assert.equal(retryBodies[1].version, 5);
+  assert.notEqual(retryBodies[0].nonce, retryBodies[1].nonce, 'el reintento debe usar un nonce nuevo');
+  assert.equal(retryOk.store.get('session:tab:45').verdictTerminal, true);
+  assert.equal(retryOk.store.get('session:tab:45').intentVersion, 6);
+
+  // Si el segundo intento tampoco aplica, se detiene sin bucle (exactamente 2 llamadas)
+  let loopCalls = 0;
+  const retryCap = await loadSw({
+    initialSession: {
+      'session:pairing': { ...makePairing('tok-rc', 7, 60_000), verdictObserve: true },
+      'session:tab:46': {
+        pairEpoch: 7,
+        intentId,
+        intentVersion: 4,
+        tabId: 46,
+        documentId: 'doc-sub-46',
+        navigationEpoch: 1,
+        problemId: '116',
+        state: 'SUBMISSION_CANDIDATE',
+        changeReport: 'UNCHANGED',
+        remoteId: '92007',
+        verdictObserveActive: true,
+        lastObservedVerdictRaw: null,
+        verdictTerminal: false,
+      },
+    },
+    fetchImpl: async () => {
+      loopCalls += 1;
+      return new Response(JSON.stringify({
+        applied: false,
+        duplicateEvent: false,
+        state: 'CANDIDATE',
+        version: 4 + loopCalls,
+        observedRemoteId: '92007',
+        remoteVerdict: null,
+      }), { status: 200 });
+    },
+  });
+  const rcRes = await retryCap.sw.handleSubmissionVerdict(
+    CONFIG,
+    { tabId: 46, documentId: 'doc-sub-46', parsedUrl: { remoteId: '92007' } },
+    { type: 'SUBMISSION_VERDICT', intentId, remoteId: '92007', navigationEpoch: 1, verdictRaw: 'AC' },
+  );
+  assert.equal(rcRes.ok, true);
+  assert.equal(rcRes.applied, false);
+  assert.equal(rcRes.stopObserving, true);
+  assert.equal(loopCalls, 2, 'nunca debe reintentar más de una vez');
+});
+
+test('content_submission.js ignora respuestas tardías de SUBMISSION_VERDICT de un epoch anterior', async () => {
+  const vm = await import('node:vm');
+  const contentUrl = new URL('../src/content_submission.js', import.meta.url);
+  const src = await readFile(contentUrl, 'utf8');
+
+  const windowListeners = new Map();
+  const sentMessages = [];
+  const verdictDeferreds = [];
+  const verdictNode = {
+    isConnected: true,
+    hidden: false,
+    tagName: 'TD',
+    innerText: 'In Queue',
+    textContent: 'In Queue',
+    getAttribute() { return null; },
+    closest() { return null; },
+    getClientRects() { return [{}]; },
+  };
+  let observerCb = null;
+  let disconnectCount = 0;
+
+  const sandbox = {
+    URL,
+    Set,
+    Array,
+    Object,
+    String,
+    Boolean,
+    JSON,
+    console,
+    setTimeout(fn) {
+      return { fn, cleared: false };
+    },
+    clearTimeout(t) {
+      if (t) t.cleared = true;
+    },
+    MutationObserver: class {
+      constructor(cb) { observerCb = cb; }
+      observe() {}
+      disconnect() { disconnectCount += 1; }
+    },
+    chrome: {
+      runtime: {
+        getManifest: () => ({ content_scripts: [{}, { matches: ['https://aceptaelreto.com/*'] }] }),
+        sendMessage(msg) {
+          sentMessages.push(msg);
+          if (msg.type === 'SUBMISSION_CANDIDATE') {
+            return Promise.resolve({
+              ok: true,
+              observeVerdict: true,
+              intentId: '44444444-4444-4444-8444-444444444444',
+              remoteId: '93001',
+            });
+          }
+          if (msg.type === 'SUBMISSION_VERDICT') {
+            return new Promise((resolve) => {
+              verdictDeferreds.push({ msg, resolve });
+            });
+          }
+          return Promise.resolve({ ok: false });
+        },
+      },
+    },
+    window: {
+      location: { href: 'https://aceptaelreto.com/problem/submission.php?id=93001' },
+      getComputedStyle: () => ({ display: 'table-cell', visibility: 'visible', opacity: '1' }),
+      addEventListener(type, fn) {
+        windowListeners.set(type, fn);
+      },
+    },
+    document: {
+      body: {},
+      querySelectorAll(sel) {
+        if (sel.includes('#verdict')) return [verdictNode];
+        return [];
+      },
+    },
+  };
+
+  vm.runInNewContext(src, sandbox, { filename: 'content_submission.js' });
+  await tick();
+  await tick();
+  assert.equal(verdictDeferreds.length, 1, 'epoch 1 debe enviar IQ inicial');
+  assert.equal(verdictDeferreds[0].msg.navigationEpoch, 1);
+
+  // Simular BFCache pageshow -> epoch 2 inicia nuevo observador mientras IQ de epoch 1 sigue en vuelo
+  windowListeners.get('pageshow')({ persisted: true });
+  await tick();
+  await tick();
+  const disconnectsBeforeStale = disconnectCount;
+  assert.equal(verdictDeferreds.length, 2, 'epoch 2 debe enviar su propio IQ sin quedar bloqueado por epoch 1');
+  assert.equal(verdictDeferreds[1].msg.navigationEpoch, 2);
+
+  // Respuesta tardía de epoch 1 con stopObserving=true NO debe detener el observador de epoch 2
+  verdictDeferreds[0].resolve({ ok: false, stopObserving: true });
+  await tick();
+  await tick();
+  assert.equal(disconnectCount, disconnectsBeforeStale, 'respuesta obsoleta de epoch 1 no debe desconectar epoch 2');
+
+  // El observador de epoch 2 sigue activo y acepta respuesta válida terminal
+  verdictDeferreds[1].resolve({ ok: true, stopObserving: false });
+  await tick();
+  assert.ok(observerCb, 'observerCb debe estar registrado');
+});

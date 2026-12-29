@@ -393,11 +393,51 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
                 && scopes.contains(G1_SCOPE_AUTO_SUBMIT);
     }
 
+    private static final org.slf4j.Logger LOG = org.slf4j.LoggerFactory.getLogger(JudgeBridgeSecurity.class);
+
     private void revokeForG1Invalidation() {
+        UUID affectedGeneration;
         synchronized (stateLock) {
             revocationEpoch++;
             pendingPairing = null;
+            affectedGeneration = activeSession != null ? activeSession.workspaceGeneration : null;
             revokeSessionLocked();
+        }
+        if (affectedGeneration != null) {
+            scheduleOrRunIsolation(affectedGeneration);
+        }
+    }
+
+    private void scheduleOrRunIsolation(UUID workspaceGeneration) {
+        if (org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive()
+                && org.springframework.transaction.support.TransactionSynchronizationManager.isSynchronizationActive()) {
+            org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
+                    new org.springframework.transaction.support.TransactionSynchronization() {
+                        @Override
+                        public void afterCompletion(int status) {
+                            tryIsolateGenerationIfUnpaired(workspaceGeneration);
+                        }
+                    });
+        } else {
+            tryIsolateGenerationIfUnpaired(workspaceGeneration);
+        }
+    }
+
+    private void tryIsolateGenerationIfUnpaired(UUID workspaceGeneration) {
+        try {
+            db.withExclusiveWorkspace(workspaceGeneration, () -> {
+                synchronized (stateLock) {
+                    if (activeSession != null
+                            && Objects.equals(activeSession.workspaceGeneration, workspaceGeneration)) {
+                        return;
+                    }
+                }
+                isolateSessionBridgeIntentsInTx(workspaceGeneration);
+            });
+        } catch (Api conflict) {
+            LOG.warn("Aislamiento diferido omitido por conflicto de espacio ({})", conflict.code);
+        } catch (RuntimeException ex) {
+            LOG.warn("No se pudo aislar intentos BRIDGE tras finalizar sesión ({})", ex.getClass().getSimpleName());
         }
     }
 
@@ -745,6 +785,7 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
         byte[] candidateHash = rawToken == null ? new byte[32] : sha256(rawToken);
         Instant now = clock.instant();
 
+        UUID expiredGeneration = null;
         BridgeSession session;
         synchronized (stateLock) {
             session = activeSession;
@@ -752,14 +793,18 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
                 throw authFailure();
             }
             if (session.isExpired(now)) {
+                expiredGeneration = session.workspaceGeneration;
                 revokeSessionLocked();
-                throw authFailure();
             }
-            boolean hashMatches = MessageDigest.isEqual(session.tokenHash, candidateHash);
-            boolean originMatches = session.extensionId.equals(originExtensionId) && session.port == port;
-            if (!hashMatches || !originMatches) {
-                throw authFailure();
-            }
+        }
+        if (expiredGeneration != null) {
+            scheduleOrRunIsolation(expiredGeneration);
+            throw authFailure();
+        }
+        boolean hashMatches = MessageDigest.isEqual(session.tokenHash, candidateHash);
+        boolean originMatches = session.extensionId.equals(originExtensionId) && session.port == port;
+        if (!hashMatches || !originMatches) {
+            throw authFailure();
         }
 
         Instant pairSlot = session.pairBucket.acquire();
@@ -773,12 +818,19 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
 
         synchronized (stateLock) {
             if (activeSession != session || session.isExpired(now)) {
-                if (activeSession == session) revokeSessionLocked();
-                throw authFailure();
+                if (activeSession == session) {
+                    expiredGeneration = session.workspaceGeneration;
+                    revokeSessionLocked();
+                }
+            } else {
+                session.lastUsedAt = now;
+                return session.view();
             }
-            session.lastUsedAt = now;
-            return session.view();
         }
+        if (expiredGeneration != null) {
+            scheduleOrRunIsolation(expiredGeneration);
+        }
+        throw authFailure();
     }
 
     Api recordAuthFailure() {
@@ -791,24 +843,27 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
             throw Api.invalid("El nonce no tiene un formato válido.");
         }
         Instant now = clock.instant();
+        UUID expiredGeneration = null;
         synchronized (stateLock) {
             BridgeSession session = activeSession;
             if (session == null || !session.pairId.equals(sessionView.pairId())) {
                 throw unauthorized();
             }
             if (session.isExpired(now)) {
+                expiredGeneration = session.workspaceGeneration;
                 revokeSessionLocked();
-                throw unauthorized();
-            }
-            if (session.usedNonces.contains(nonce)) {
+            } else if (session.usedNonces.contains(nonce)) {
                 throw new Api(409, "nonce_repetido", "El nonce ya se ha utilizado.");
-            }
-            if (session.usedNonces.size() >= MAX_NONCES_PER_PAIR) {
+            } else if (session.usedNonces.size() >= MAX_NONCES_PER_PAIR) {
                 throw new Api(429, "limite_nonces",
                         "Se alcanzó el límite de solicitudes de esta sesión. Vuelve a emparejar.");
+            } else {
+                session.usedNonces.add(nonce);
+                return;
             }
-            session.usedNonces.add(nonce);
         }
+        scheduleOrRunIsolation(expiredGeneration);
+        throw unauthorized();
     }
 
     void requireMatchingWorkspace(BridgeSessionView sessionView) {
@@ -831,16 +886,25 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
             return false;
         }
         Instant now = clock.instant();
+        UUID expiredGeneration = null;
+        boolean allowed;
         synchronized (stateLock) {
             if (activeSession != null) {
                 if (activeSession.isExpired(now)) {
+                    expiredGeneration = activeSession.workspaceGeneration;
                     revokeSessionLocked();
-                    return true;
+                    allowed = true;
+                } else {
+                    allowed = activeSession.extensionId.equals(extensionId);
                 }
-                return activeSession.extensionId.equals(extensionId);
+            } else {
+                allowed = true;
             }
-            return true;
         }
+        if (expiredGeneration != null) {
+            scheduleOrRunIsolation(expiredGeneration);
+        }
+        return allowed;
     }
 
     BridgeStatus status() {
@@ -856,12 +920,15 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
                 && validScopes.contains(G1_SCOPE_BACKGROUND_TAB)
                 && validScopes.contains(G1_SCOPE_AUTO_SUBMIT);
         Instant now = clock.instant();
+        UUID expiredGeneration = null;
+        BridgeStatus snapshot;
         synchronized (stateLock) {
             if (activeSession != null && activeSession.isExpired(now)) {
+                expiredGeneration = activeSession.workspaceGeneration;
                 revokeSessionLocked();
             }
             boolean paired = activeSession != null;
-            return new BridgeStatus(
+            snapshot = new BridgeStatus(
                     enabled,
                     paired,
                     paired ? activeSession.extensionId : null,
@@ -874,6 +941,10 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
                     autoSubmit,
                     backgroundTab);
         }
+        if (expiredGeneration != null) {
+            scheduleOrRunIsolation(expiredGeneration);
+        }
+        return snapshot;
     }
 
     void revoke(UUID workspaceGeneration) {
@@ -937,20 +1008,41 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
         if (!isEnabled() || workspaceGeneration == null) {
             return java.util.Optional.empty();
         }
-        Instant now = clock.instant();
+        BridgeSession observedSession;
+        long observedRevocation;
         synchronized (stateLock) {
-            if (activeSession == null) {
+            observedSession = activeSession;
+            observedRevocation = revocationEpoch;
+        }
+        if (observedSession == null) {
+            return java.util.Optional.empty();
+        }
+        // F4: leer judge_profile.epoch fuera de stateLock (orden global BD -> stateLock)
+        // y validar la referencia de sesión para evitar TOCTOU contra una nueva sesión S2.
+        long currentJudgeEpoch = currentEpoch();
+        Instant now = clock.instant();
+        UUID expiredOrStaleGeneration = null;
+        java.util.Optional<UUID> result = java.util.Optional.empty();
+        synchronized (stateLock) {
+            if (activeSession == null || activeSession != observedSession || revocationEpoch != observedRevocation) {
                 return java.util.Optional.empty();
             }
             if (activeSession.isExpired(now)) {
+                expiredOrStaleGeneration = activeSession.workspaceGeneration;
                 revokeSessionLocked();
+            } else if (!Objects.equals(activeSession.workspaceGeneration, workspaceGeneration)) {
                 return java.util.Optional.empty();
+            } else if (activeSession.judgeEpoch != currentJudgeEpoch) {
+                expiredOrStaleGeneration = activeSession.workspaceGeneration;
+                revokeSessionLocked();
+            } else {
+                result = java.util.Optional.of(activeSession.pairId);
             }
-            if (!Objects.equals(activeSession.workspaceGeneration, workspaceGeneration)) {
-                return java.util.Optional.empty();
-            }
-            return java.util.Optional.of(activeSession.pairId);
         }
+        if (expiredOrStaleGeneration != null) {
+            scheduleOrRunIsolation(expiredOrStaleGeneration);
+        }
+        return result;
     }
 
     @Override
@@ -958,18 +1050,36 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
         if (!isEnabled() || pairId == null || intentId == null) {
             return false;
         }
-        Instant now = clock.instant();
+        BridgeSession observedSession;
+        long observedRevocation;
         synchronized (stateLock) {
-            if (activeSession == null || !activeSession.pairId.equals(pairId)) {
-                return false;
-            }
-            if (activeSession.isExpired(now)) {
-                revokeSessionLocked();
-                return false;
-            }
-            activeSession.ownedIntentIds.add(intentId);
-            return true;
+            observedSession = activeSession;
+            observedRevocation = revocationEpoch;
         }
+        if (observedSession == null || !observedSession.pairId.equals(pairId)) {
+            return false;
+        }
+        long currentJudgeEpoch = currentEpoch();
+        Instant now = clock.instant();
+        UUID expiredOrStaleGeneration = null;
+        boolean bound = false;
+        synchronized (stateLock) {
+            if (activeSession == null || activeSession != observedSession
+                    || revocationEpoch != observedRevocation || !activeSession.pairId.equals(pairId)) {
+                return false;
+            }
+            if (activeSession.isExpired(now) || activeSession.judgeEpoch != currentJudgeEpoch) {
+                expiredOrStaleGeneration = activeSession.workspaceGeneration;
+                revokeSessionLocked();
+            } else {
+                activeSession.ownedIntentIds.add(intentId);
+                bound = true;
+            }
+        }
+        if (expiredOrStaleGeneration != null) {
+            scheduleOrRunIsolation(expiredOrStaleGeneration);
+        }
+        return bound;
     }
 
     @Override
@@ -977,17 +1087,35 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
         if (!isEnabled() || pairId == null || workspaceGeneration == null) {
             return false;
         }
-        Instant now = clock.instant();
+        BridgeSession observedSession;
+        long observedRevocation;
         synchronized (stateLock) {
-            if (activeSession == null || !activeSession.pairId.equals(pairId)) {
-                return false;
-            }
-            if (activeSession.isExpired(now)) {
-                revokeSessionLocked();
-                return false;
-            }
-            return Objects.equals(activeSession.workspaceGeneration, workspaceGeneration);
+            observedSession = activeSession;
+            observedRevocation = revocationEpoch;
         }
+        if (observedSession == null || !observedSession.pairId.equals(pairId)) {
+            return false;
+        }
+        long currentJudgeEpoch = currentEpoch();
+        Instant now = clock.instant();
+        UUID expiredOrStaleGeneration = null;
+        boolean active = false;
+        synchronized (stateLock) {
+            if (activeSession == null || activeSession != observedSession
+                    || revocationEpoch != observedRevocation || !activeSession.pairId.equals(pairId)) {
+                return false;
+            }
+            if (activeSession.isExpired(now) || activeSession.judgeEpoch != currentJudgeEpoch) {
+                expiredOrStaleGeneration = activeSession.workspaceGeneration;
+                revokeSessionLocked();
+            } else {
+                active = Objects.equals(activeSession.workspaceGeneration, workspaceGeneration);
+            }
+        }
+        if (expiredOrStaleGeneration != null) {
+            scheduleOrRunIsolation(expiredOrStaleGeneration);
+        }
+        return active;
     }
 
     @Override
@@ -996,16 +1124,23 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
             return false;
         }
         Instant now = clock.instant();
+        UUID expiredGeneration = null;
+        boolean owned = false;
         synchronized (stateLock) {
             if (activeSession == null || !activeSession.pairId.equals(pairId)) {
                 return false;
             }
             if (activeSession.isExpired(now)) {
+                expiredGeneration = activeSession.workspaceGeneration;
                 revokeSessionLocked();
-                return false;
+            } else {
+                owned = activeSession.ownedIntentIds.contains(intentId);
             }
-            return activeSession.ownedIntentIds.contains(intentId);
         }
+        if (expiredGeneration != null) {
+            scheduleOrRunIsolation(expiredGeneration);
+        }
+        return owned;
     }
 
     @Override
@@ -1014,16 +1149,23 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
             return Set.of();
         }
         Instant now = clock.instant();
+        UUID expiredGeneration = null;
+        Set<UUID> copy = Set.of();
         synchronized (stateLock) {
             if (activeSession == null || !activeSession.pairId.equals(pairId)) {
                 return Set.of();
             }
             if (activeSession.isExpired(now)) {
+                expiredGeneration = activeSession.workspaceGeneration;
                 revokeSessionLocked();
-                return Set.of();
+            } else {
+                copy = Set.copyOf(activeSession.ownedIntentIds);
             }
-            return Set.copyOf(activeSession.ownedIntentIds);
         }
+        if (expiredGeneration != null) {
+            scheduleOrRunIsolation(expiredGeneration);
+        }
+        return copy;
     }
 
     private void isolateSessionBridgeIntentsInTx(UUID generation) {

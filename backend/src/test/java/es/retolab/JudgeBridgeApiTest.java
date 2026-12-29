@@ -860,7 +860,8 @@ class JudgeBridgeApiTest {
         assertThat(res.getStatus()).isEqualTo(403);
         assertThat(res.getContentAsString()).contains("puente_desactivado");
         assertThat(chainCalled.get()).isFalse();
-        assertThat(judge.get(intent.id()).state()).isEqualTo("PREPARED");
+        assertThat(judge.get(intent.id()).state()).isEqualTo("CANCELED");
+        assertThat(judge.get(intent.id()).closeReason()).isEqualTo("bridge_session_ended");
         assertThat(security.status().paired()).isFalse();
 
         // Con bridge-enabled=true y g1AuthFile=null, JudgeBridgeFilter también responde 403 fail-closed.

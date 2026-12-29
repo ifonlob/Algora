@@ -1045,7 +1045,8 @@ class JudgeSubmissionsTest {
                 .isInstanceOf(Api.class)
                 .satisfies(e -> assertThat(((Api) e).status).isEqualTo(409));
 
-        // P2-1: cambiar observed_remote_id en recordObserved limpia remote_* previos y error_*.
+        // H-04: recordObserved rechaza cambiar observed_remote_id en CANDIDATE (409 discrepancia_envio).
+        // La limpieza de remote_* previos y error_* se realiza únicamente en reconcile() explícito.
         var bridge = judgeLookupOn.prepare(116, g, new JudgeSubmissions.PrepareRequest(
                 UUID.randomUUID(), null, "int main(){return 0;}", Language.C, null, "BRIDGE")).intent();
         var claimed = judgeLookupOn.claimOne(g, prof.epoch(), bridge.id(), 1L).orElseThrow();
@@ -1057,9 +1058,20 @@ class JudgeSubmissionsTest {
                     remote_error_code='http_500', remote_error_message='Viejo error'
                 WHERE id=?
                 """, bridge.id());
-        var changed = judgeLookupOn.recordObserved(g, prof.epoch(), bridge.id(), "evt-swap",
-                claimed.version(), "71002", "CHANGED", "SUBMISSION_PAGE");
-        assertThat(changed.applied()).isTrue();
+        assertThatThrownBy(() -> judgeLookupOn.recordObserved(g, prof.epoch(), bridge.id(), "evt-swap",
+                claimed.version(), "71002", "CHANGED", "SUBMISSION_PAGE"))
+                .isInstanceOf(Api.class)
+                .satisfies(e -> {
+                    Api api = (Api) e;
+                    assertThat(api.status).isEqualTo(409);
+                    assertThat(api.code).isEqualTo("discrepancia_envio");
+                });
+        var unchanged = judgeLookupOn.get(bridge.id());
+        assertThat(unchanged.observedRemoteId()).isEqualTo("71001");
+        assertThat(unchanged.remoteVerdict()).isEqualTo("AC");
+
+        var changed = judgeLookupOn.reconcile(bridge.id(), g,
+                new JudgeSubmissions.ReconcileRequest(claimed.version(), "71002", false));
         assertThat(changed.observedRemoteId()).isEqualTo("71002");
         var refreshed = judgeLookupOn.get(bridge.id());
         assertThat(refreshed.remoteEvidence()).isEqualTo("OBSERVED_ID");

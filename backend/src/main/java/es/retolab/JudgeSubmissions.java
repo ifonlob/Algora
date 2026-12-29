@@ -423,7 +423,11 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
             boolean postAuthClaimed = "CLAIMED".equals(intent.state())
                     && intent.observedPhase() != null
                     && POST_AUTH_AUTO_PHASES.contains(intent.observedPhase())
-                    && !intent.expiresAt().isAfter(db.snapshotTime());
+                    && (!intent.expiresAt().isAfter(db.snapshotTime())
+                        || (bridgeSessionGuard != null
+                            && bridgeSessionGuard.activePairId(intent.generation())
+                                .map(pairId -> !bridgeSessionGuard.isIntentOwnedBySession(pairId, intentId))
+                                .orElse(true)));
             if (!Set.of("PREPARED", "RECONCILE", "CANDIDATE").contains(intent.state()) && !postAuthClaimed) {
                 throw Api.conflict("El intento no admite conciliación manual en estado " + intent.state() + ".");
             }
@@ -459,6 +463,27 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
                         remote_memory_kib = CASE WHEN observed_remote_id IS DISTINCT FROM CAST(? AS text) THEN NULL ELSE remote_memory_kib END,
                         remote_ranking = CASE WHEN observed_remote_id IS DISTINCT FROM CAST(? AS text) THEN NULL ELSE remote_ranking END,
                         remote_submitted_at = CASE WHEN observed_remote_id IS DISTINCT FROM CAST(? AS text) THEN NULL ELSE remote_submitted_at END,
+                        observed_phase = CASE
+                            WHEN observed_remote_id IS DISTINCT FROM CAST(? AS text)
+                              OR observed_phase IN ('AUTO_SUBMIT_UNCERTAIN', 'INTERVENTION_REQUIRED',
+                                  'AUTO_SUBMIT_AUTHORIZED', 'AUTO_SUBMIT_DISPATCHED')
+                            THEN NULL
+                            ELSE observed_phase
+                        END,
+                        remote_error_code = CASE
+                            WHEN observed_remote_id IS DISTINCT FROM CAST(? AS text)
+                              OR observed_phase IN ('AUTO_SUBMIT_UNCERTAIN', 'INTERVENTION_REQUIRED',
+                                  'AUTO_SUBMIT_AUTHORIZED', 'AUTO_SUBMIT_DISPATCHED')
+                            THEN NULL
+                            ELSE remote_error_code
+                        END,
+                        remote_error_message = CASE
+                            WHEN observed_remote_id IS DISTINCT FROM CAST(? AS text)
+                              OR observed_phase IN ('AUTO_SUBMIT_UNCERTAIN', 'INTERVENTION_REQUIRED',
+                                  'AUTO_SUBMIT_AUTHORIZED', 'AUTO_SUBMIT_DISPATCHED')
+                            THEN NULL
+                            ELSE remote_error_message
+                        END,
                         next_poll_at = CASE WHEN ? THEN statement_timestamp() ELSE NULL END,
                         poll_started_at = CASE WHEN ? THEN COALESCE(poll_started_at, statement_timestamp()) ELSE poll_started_at END,
                         poll_expires_at = CASE WHEN ? THEN COALESCE(poll_expires_at, statement_timestamp() + interval '5 minutes') ELSE poll_expires_at END,
@@ -468,6 +493,7 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
                     RETURNING *
                     """, this::intentRow, nextState, remoteId,
                     remoteId, remoteId, remoteId, remoteId, remoteId, remoteId, remoteId,
+                    remoteId, remoteId, remoteId,
                     lookupEnabled, lookupEnabled, lookupEnabled,
                     intentId, request.version());
         });
@@ -1230,6 +1256,12 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
                         intent.observedRemoteId(), intent.observedChange(), intent.observedPhase(),
                         intent.remoteVerdictRaw(), intent.remoteVerdict());
             }
+            // H-08: validar la versión esperada ANTES de aplicar expiración perezosa.
+            if (intent.version() != expectedVersion) {
+                return new ObservedOutcome(false, false, intent.state(), intent.version(),
+                        intent.observedRemoteId(), intent.observedChange(), intent.observedPhase(),
+                        intent.remoteVerdictRaw(), intent.remoteVerdict());
+            }
             boolean postAuth = "CLAIMED".equals(intent.state()) && intent.observedPhase() != null
                     && POST_AUTH_AUTO_PHASES.contains(intent.observedPhase());
             if (!postAuth && (intent.state().equals("PREPARED") || intent.state().equals("CLAIMED"))
@@ -1258,6 +1290,25 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
                         intent.observedRemoteId(), intent.observedChange(), intent.observedPhase(),
                         intent.remoteVerdictRaw(), intent.remoteVerdict());
             }
+            // H-04/H-05/H-06: proteger CANDIDATE ya vinculado contra null (500), remoteId distinto y regresión.
+            if ("CANDIDATE".equals(intent.state()) && intent.observedRemoteId() != null) {
+                if (canonicalRemoteId == null) {
+                    return new ObservedOutcome(false, false, intent.state(), intent.version(),
+                            intent.observedRemoteId(), intent.observedChange(), intent.observedPhase(),
+                            intent.remoteVerdictRaw(), intent.remoteVerdict());
+                }
+                if (!intent.observedRemoteId().equals(canonicalRemoteId)) {
+                    throw new Api(409, "discrepancia_envio",
+                            "El envío observado no coincide con el identificador ya vinculado a este intento.");
+                }
+                if (!"CHANGED".equals(canonicalChange) || "CHANGED".equals(intent.observedChange())) {
+                    return new ObservedOutcome(false, false, intent.state(), intent.version(),
+                            intent.observedRemoteId(), intent.observedChange(), intent.observedPhase(),
+                            intent.remoteVerdictRaw(), intent.remoteVerdict());
+                }
+            }
+            String effectivePhase = "PAGE_VERDICT_PENDING".equals(intent.observedPhase())
+                    ? intent.observedPhase() : finalPhase;
 
             String nextState;
             boolean startPolling = false;
@@ -1293,22 +1344,22 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
             Intent updated = db.one("""
                     UPDATE judge_intent
                     SET state = ?,
-                        observed_remote_id = COALESCE(?, observed_remote_id),
+                        observed_remote_id = COALESCE(CAST(? AS text), observed_remote_id),
                         observed_change = ?,
-                        observed_phase = COALESCE(?, observed_phase),
+                        observed_phase = COALESCE(CAST(? AS text), observed_phase),
                         remote_evidence = CASE
-                            WHEN ? IS NOT NULL AND observed_remote_id IS DISTINCT FROM CAST(? AS text) THEN 'OBSERVED_ID'
-                            WHEN ? IS NOT NULL AND remote_evidence = 'NONE' THEN 'OBSERVED_ID'
+                            WHEN CAST(? AS text) IS NOT NULL AND observed_remote_id IS DISTINCT FROM CAST(? AS text) THEN 'OBSERVED_ID'
+                            WHEN CAST(? AS text) IS NOT NULL AND remote_evidence = 'NONE' THEN 'OBSERVED_ID'
                             ELSE remote_evidence
                         END,
-                        remote_verdict_raw = CASE WHEN ? IS NOT NULL AND observed_remote_id IS DISTINCT FROM CAST(? AS text) THEN NULL ELSE remote_verdict_raw END,
-                        remote_verdict = CASE WHEN ? IS NOT NULL AND observed_remote_id IS DISTINCT FROM CAST(? AS text) THEN NULL ELSE remote_verdict END,
-                        remote_execution_ms = CASE WHEN ? IS NOT NULL AND observed_remote_id IS DISTINCT FROM CAST(? AS text) THEN NULL ELSE remote_execution_ms END,
-                        remote_memory_kib = CASE WHEN ? IS NOT NULL AND observed_remote_id IS DISTINCT FROM CAST(? AS text) THEN NULL ELSE remote_memory_kib END,
-                        remote_ranking = CASE WHEN ? IS NOT NULL AND observed_remote_id IS DISTINCT FROM CAST(? AS text) THEN NULL ELSE remote_ranking END,
-                        remote_submitted_at = CASE WHEN ? IS NOT NULL AND observed_remote_id IS DISTINCT FROM CAST(? AS text) THEN NULL ELSE remote_submitted_at END,
-                        remote_error_code = CASE WHEN ? IS NOT NULL AND observed_remote_id IS DISTINCT FROM CAST(? AS text) THEN NULL ELSE remote_error_code END,
-                        remote_error_message = CASE WHEN ? IS NOT NULL AND observed_remote_id IS DISTINCT FROM CAST(? AS text) THEN NULL ELSE remote_error_message END,
+                        remote_verdict_raw = CASE WHEN CAST(? AS text) IS NOT NULL AND observed_remote_id IS DISTINCT FROM CAST(? AS text) THEN NULL ELSE remote_verdict_raw END,
+                        remote_verdict = CASE WHEN CAST(? AS text) IS NOT NULL AND observed_remote_id IS DISTINCT FROM CAST(? AS text) THEN NULL ELSE remote_verdict END,
+                        remote_execution_ms = CASE WHEN CAST(? AS text) IS NOT NULL AND observed_remote_id IS DISTINCT FROM CAST(? AS text) THEN NULL ELSE remote_execution_ms END,
+                        remote_memory_kib = CASE WHEN CAST(? AS text) IS NOT NULL AND observed_remote_id IS DISTINCT FROM CAST(? AS text) THEN NULL ELSE remote_memory_kib END,
+                        remote_ranking = CASE WHEN CAST(? AS text) IS NOT NULL AND observed_remote_id IS DISTINCT FROM CAST(? AS text) THEN NULL ELSE remote_ranking END,
+                        remote_submitted_at = CASE WHEN CAST(? AS text) IS NOT NULL AND observed_remote_id IS DISTINCT FROM CAST(? AS text) THEN NULL ELSE remote_submitted_at END,
+                        remote_error_code = CASE WHEN CAST(? AS text) IS NOT NULL AND observed_remote_id IS DISTINCT FROM CAST(? AS text) THEN NULL ELSE remote_error_code END,
+                        remote_error_message = CASE WHEN CAST(? AS text) IS NOT NULL AND observed_remote_id IS DISTINCT FROM CAST(? AS text) THEN NULL ELSE remote_error_message END,
                         lease_owner = NULL,
                         lease_until = NULL,
                         next_poll_at = CASE WHEN ? THEN statement_timestamp() ELSE NULL END,
@@ -1319,7 +1370,7 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
                     WHERE id = ?
                     RETURNING *
                     """, this::intentRow, nextState, canonicalRemoteId, canonicalChange,
-                    finalPhase,
+                    effectivePhase,
                     canonicalRemoteId, canonicalRemoteId, canonicalRemoteId,
                     canonicalRemoteId, canonicalRemoteId,
                     canonicalRemoteId, canonicalRemoteId,
@@ -1335,7 +1386,8 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
                 throw new Api(401, "no_autorizado", "La sesión del puente ya no está activa.");
             }
             return new ObservedOutcome(true, false, updated.state(), updated.version(),
-                    updated.observedRemoteId(), updated.observedChange(), updated.observedPhase());
+                    updated.observedRemoteId(), updated.observedChange(), updated.observedPhase(),
+                    updated.remoteVerdictRaw(), updated.remoteVerdict());
         });
     }
 
@@ -1540,6 +1592,23 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
             if (TERMINAL_STATES.contains(intent.state())
                     || !"CLAIMED".equals(intent.state())
                     || intent.version() != expectedVersion) {
+                return new ObservedOutcome(false, false, intent.state(), intent.version(),
+                        intent.observedRemoteId(), intent.observedChange(), intent.observedPhase(),
+                        intent.remoteVerdictRaw(), intent.remoteVerdict());
+            }
+            // H-07: distinguir estrictamente pre-autorización (expira) de post-autorización (conservadora).
+            boolean postAuth = intent.observedPhase() != null
+                    && POST_AUTH_AUTO_PHASES.contains(intent.observedPhase());
+            if (!postAuth && !intent.expiresAt().isAfter(db.snapshotTime())) {
+                Intent expired = db.one("""
+                        UPDATE judge_intent SET state = 'EXPIRED', version = version + 1, updated_at = statement_timestamp()
+                        WHERE id = ? RETURNING *
+                        """, this::intentRow, intentId);
+                return new ObservedOutcome(false, false, expired.state(), expired.version(),
+                        expired.observedRemoteId(), expired.observedChange(), expired.observedPhase(),
+                        expired.remoteVerdictRaw(), expired.remoteVerdict());
+            }
+            if (postAuth && isDispatched && db.snapshotTime().isAfter(intent.expiresAt().plusMinutes(5))) {
                 return new ObservedOutcome(false, false, intent.state(), intent.version(),
                         intent.observedRemoteId(), intent.observedChange(), intent.observedPhase(),
                         intent.remoteVerdictRaw(), intent.remoteVerdict());

@@ -292,6 +292,29 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
                 }
             }
 
+            if (autoSubmitRequested) {
+                db.sql.query("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))",
+                        (r, n) -> null, effectiveGeneration + ":auto-submit:" + problemId);
+                boolean activeAutoSubmit = Boolean.TRUE.equals(db.sql.queryForObject("""
+                        SELECT EXISTS (
+                            SELECT 1 FROM judge_intent
+                            WHERE generation = ? AND problem_id = ? AND channel = 'BRIDGE'
+                              AND (
+                                (state IN ('PREPARED', 'CLAIMED')
+                                  AND observed_phase IN ('AUTO_SUBMIT_PREPARED', 'BG_TAB_OPENING',
+                                      'FORM_RECOGNIZED', 'INTEGRITY_VERIFIED')
+                                  AND expires_at > statement_timestamp())
+                                OR (state = 'CLAIMED' AND observed_phase IN
+                                    ('AUTO_SUBMIT_AUTHORIZED', 'AUTO_SUBMIT_DISPATCHED'))
+                              )
+                        )
+                        """, Boolean.class, effectiveGeneration, problemId));
+                if (activeAutoSubmit) {
+                    throw new Api(409, "envio_auto_en_curso",
+                            "Ya hay un envío automático pendiente para este problema. Revisa el intento existente.");
+                }
+            }
+
             UUID revisionId;
             Language language;
             byte[] codeBytes;
@@ -382,7 +405,8 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
             }
             boolean postAuthClaimed = "CLAIMED".equals(intent.state())
                     && intent.observedPhase() != null
-                    && POST_AUTH_AUTO_PHASES.contains(intent.observedPhase());
+                    && POST_AUTH_AUTO_PHASES.contains(intent.observedPhase())
+                    && !intent.expiresAt().isAfter(db.snapshotTime());
             if (!Set.of("PREPARED", "RECONCILE", "CANDIDATE").contains(intent.state()) && !postAuthClaimed) {
                 throw Api.conflict("El intento no admite conciliación manual en estado " + intent.state() + ".");
             }
@@ -1379,16 +1403,17 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
             if (currentEpoch() != expectedEpoch) {
                 throw Api.conflict("La época del perfil de Acepta el Reto cambió.");
             }
-            if (scopeStateReadOnly(db.snapshotTime().toInstant()).stopped()) {
+            Intent intent = lockIntent(intentId).intent();
+            requireSameGeneration(intent);
+            OffsetDateTime checkedAt = db.sql.queryForObject("SELECT clock_timestamp()", OffsetDateTime.class);
+            if (scopeStateReadOnly(checkedAt.toInstant()).stopped()) {
                 throw new Api(409, "ambito_detenido",
                         "Las operaciones con el juez están detenidas temporalmente por HTTP 403/429.");
             }
-            Intent intent = lockIntent(intentId).intent();
-            requireSameGeneration(intent);
             if (!"BRIDGE".equals(intent.channel())) {
                 throw Api.conflict("Solo los intentos del canal BRIDGE admiten revalidación previa al envío.");
             }
-            if (!intent.expiresAt().isAfter(db.snapshotTime())) {
+            if (!intent.expiresAt().isAfter(checkedAt)) {
                 throw new Api(409, "envio_expirado", "El intento ha expirado; no se ejecutará el envío.");
             }
             boolean valid = "CLAIMED".equals(intent.state())

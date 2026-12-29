@@ -1291,37 +1291,13 @@ async function reportAutoProgress({
   return { ...res, version: nextVersion };
 }
 
-async function reportAutoProgressWithRetry({ config, pairing, intentId, version, phase, eventSuffix, errorCode = null, errorMessage = null }) {
-  let currentVersion = version;
-  const tryReport = async (v) => callBridge({
-    bridgeOrigin: config.bridgeOrigin,
-    path: `/api/v1/judge-bridge/intents/${encodeURIComponent(intentId)}/progress`,
-    body: {
-      nonce: generateNonce(),
-      eventId: buildAutoEventId(intentId, eventSuffix),
-      version: v,
-      phase,
-      errorCode,
-      errorMessage,
-    },
-    bearerToken: pairing.bearerToken,
-  });
-  let res = await tryReport(currentVersion);
-  if (res.sessionInvalidated) {
-    await clearSessionState(pairing.bearerToken);
-    return { ...res, version: currentVersion };
+async function reportAutoProgressWithRetry(report) {
+  const first = await reportAutoProgress(report);
+  if (first.ok && first.data?.applied !== true && first.data?.duplicateEvent !== true
+      && first.data?.state === 'CLAIMED' && first.version > report.version) {
+    return reportAutoProgress({ ...report, version: first.version });
   }
-  const applied = res.ok && typeof res.data?.applied === 'boolean' ? res.data.applied : false;
-  const appliedVersion = typeof res.data?.version === 'number' ? res.data.version : currentVersion;
-  if (!applied && appliedVersion > currentVersion) {
-    res = await tryReport(appliedVersion);
-    if (res.sessionInvalidated) {
-      await clearSessionState(pairing.bearerToken);
-      return { ...res, version: appliedVersion };
-    }
-    return { ...res, version: typeof res.data?.version === 'number' ? res.data.version : appliedVersion };
-  }
-  return { ...res, version: appliedVersion };
+  return first;
 }
 
 async function handleManagedAutoTabRemoved(tabId) {
@@ -1364,31 +1340,17 @@ async function handleManagedAutoTabRemoved(tabId) {
   if (!pairCheck.ok || !pairCheck.pairing || pairCheck.pairing.pairEpoch !== transition.job.pairEpoch) {
     return;
   }
-  const sendRemovedReport = (version, phase, eventSuffix, errorCode, errorMessage) =>
-    reportAutoProgress({
+  const reportWithVersionRetry = (phase, eventSuffix, errorCode, errorMessage) =>
+    reportAutoProgressWithRetry({
       config,
       pairing: pairCheck.pairing,
       intentId: transition.job.intentId,
-      version,
+      version: transition.job.version,
       phase,
       eventSuffix,
       errorCode,
       errorMessage,
     });
-
-  const reportWithVersionRetry = async (phase, eventSuffix, errorCode, errorMessage) => {
-    const first = await sendRemovedReport(transition.job.version, phase, eventSuffix, errorCode, errorMessage);
-    if (
-      first.ok &&
-      first.data?.applied !== true &&
-      first.data?.duplicateEvent !== true &&
-      first.data?.state === 'CLAIMED' &&
-      typeof first.data?.version === 'number' &&
-      first.data.version > transition.job.version
-    ) {
-      await sendRemovedReport(first.data.version, phase, eventSuffix, errorCode, errorMessage);
-    }
-  };
 
   if (transition.kind === 'UNCERTAIN') {
     await reportWithVersionRetry(
@@ -1949,7 +1911,7 @@ async function handleAlgoraWake(config) {
   }
 
   // P1-3: revalidar sesión activa y vigencia de AUTO_JOB_KEY inmediatamente antes de enviar EXECUTE_AUTO_SUBMIT.
-  const preExecValid = await withKeyLock(AUTO_JOB_KEY, async () => {
+  const checkLocalExecution = () => withKeyLock(AUTO_JOB_KEY, async () => {
     const pairNow = await readMatchingPairing(config);
     if (
       !pairNow.ok ||
@@ -1970,6 +1932,7 @@ async function handleAlgoraWake(config) {
       cur.tabId === openedTabId,
     );
   });
+  const preExecValid = await checkLocalExecution();
   if (!preExecValid) {
     closeManagedTabQuietly(openedTabId);
     return { ok: false, error: 'SESSION_CLEARED' };
@@ -1987,7 +1950,10 @@ async function handleAlgoraWake(config) {
     },
     bearerToken: pairing.bearerToken,
   });
-  if (!preSubmitRes.ok || preSubmitRes.data?.valid !== true) {
+  if (!preSubmitRes.ok || preSubmitRes.data?.valid !== true
+      || preSubmitRes.data.version !== currentVersion
+      || preSubmitRes.data.state !== 'CLAIMED'
+      || preSubmitRes.data.observedPhase !== 'AUTO_SUBMIT_AUTHORIZED') {
     closeManagedTabQuietly(openedTabId);
     if (preSubmitRes.sessionInvalidated) {
       await markJobTerminal('SESSION_CLEARED');
@@ -1995,17 +1961,21 @@ async function handleAlgoraWake(config) {
       return { ok: false, error: 'SESSION_CLEARED' };
     }
     await markJobTerminal('AUTO_SUBMIT_UNCERTAIN');
-    await reportAutoProgress({
+    await reportAutoProgressWithRetry({
       config,
       pairing,
       intentId: claimed.id,
-      version: typeof preSubmitRes.data?.version === 'number' ? preSubmitRes.data.version : currentVersion,
+      version: currentVersion,
       phase: 'AUTO_SUBMIT_UNCERTAIN',
       eventSuffix: 'pre-submit-revalidation-failed',
       errorCode: 'PRE_SUBMIT_REVALIDATION_FAILED',
       errorMessage: 'La revalidación previa al envío en Algora no confirmó la autorización vigente. No se realizó ningún envío; comprueba el emparejamiento antes de reintentar.',
     });
     return { ok: false, error: 'PRE_SUBMIT_REVALIDATION_FAILED' };
+  }
+  if (!(await checkLocalExecution())) {
+    closeManagedTabQuietly(openedTabId);
+    return { ok: false, error: 'SESSION_CLEARED' };
   }
 
   let execResponse;

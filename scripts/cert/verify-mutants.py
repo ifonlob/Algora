@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -355,11 +357,19 @@ BACKEND_MUTANTS = [
         """            if (scopeStateReadOnly(db.snapshotTime().toInstant()).stopped()) {
                 throw new Api(409, "ambito_detenido",
                         "Las operaciones con el juez están detenidas temporalmente por HTTP 403/429.");
-            }""",
+            }
+            Intent intent = lockIntent(intentId).intent();
+            requireSameGeneration(intent);
+            if (!"BRIDGE".equals(intent.channel())) {
+                throw Api.conflict("Solo los intentos del canal BRIDGE admiten autoenvío autorizado.");""",
         """            if (false) {
                 throw new Api(409, "ambito_detenido",
                         "Las operaciones con el juez están detenidas temporalmente por HTTP 403/429.");
-            }""",
+            }
+            Intent intent = lockIntent(intentId).intent();
+            requireSameGeneration(intent);
+            if (!"BRIDGE".equals(intent.channel())) {
+                throw Api.conflict("Solo los intentos del canal BRIDGE admiten autoenvío autorizado.");""",
         "JudgeG2APlusPlusAutoSubmitTest#enforcesFailClosedOnDisabledFlagsRevocationExpiryScopeStopManualIntentAndUncertainSubmit",
     ),
     (
@@ -700,7 +710,8 @@ def extract_archive(ref: str, dest: Path) -> None:
     subprocess.run(["tar", "-x", "-C", str(dest)], input=archive, check=True)
 
 
-def run_maven_test(backend_dir: Path, target: str, env: dict[str, str]) -> list[str]:
+def run_maven_test(backend_dir: Path, target: str, env: dict[str, str],
+                   evidence: Path | None = None) -> list[str]:
     cls, _, method = target.partition("#")
     report = backend_dir / "target" / "surefire-reports" / f"TEST-es.retolab.{cls}.xml"
     report.unlink(missing_ok=True)
@@ -712,6 +723,10 @@ def run_maven_test(backend_dir: Path, target: str, env: dict[str, str]) -> list[
         stderr=subprocess.STDOUT,
         text=True,
     )
+    if evidence is not None:
+        evidence.with_suffix(".log").write_text(proc.stdout, encoding="utf-8")
+        if report.exists():
+            shutil.copyfile(report, evidence.with_suffix(".xml"))
     if not report.exists():
         print(proc.stdout[-3000:], file=sys.stderr)
         raise RuntimeError(f"No se generó informe Surefire para {target}")
@@ -737,12 +752,17 @@ def run_maven_test(backend_dir: Path, target: str, env: dict[str, str]) -> list[
 def main() -> int:
     parser = argparse.ArgumentParser(description="Verifica la suite permanente de mutantes sobre git archive HEAD.")
     parser.add_argument("--ref", default="HEAD", help="Referencia Git a archivar (por defecto: HEAD)")
+    parser.add_argument("--evidence-dir", type=Path, help="Directorio nuevo para conservar informes y salidas")
     args = parser.parse_args()
 
     repo_root = Path(
         subprocess.check_output(["git", "rev-parse", "--show-toplevel"], text=True).strip()
     )
     sha = subprocess.check_output(["git", "rev-parse", args.ref], cwd=repo_root, text=True).strip()
+    evidence = args.evidence_dir
+    if evidence is not None:
+        evidence.mkdir(parents=True, mode=0o700)
+        (evidence / "commit.txt").write_text(sha + "\n", encoding="utf-8")
     env = {
         k: os.environ[k]
         for k in ("PATH", "HOME", "DOCKER_HOST", "TESTCONTAINERS_RYUK_DISABLED", "ALGORA_PLAYWRIGHT_PATH")
@@ -758,6 +778,16 @@ def main() -> int:
         root = Path(tmp)
         extract_archive(sha, root)
         backend_dir = root / "backend"
+        mutants = BACKEND_MUTANTS + EXTENSION_MUTANTS + CODEMIRROR_MUTANTS + G2_MUTANTS
+        ids = {int(name.split("-", 1)[0][1:]) for name, *_ in mutants}
+        patterns = {(path, old) for _, path, old, _, _ in mutants}
+        if len(mutants) != 72 or ids != set(range(1, 73)) or len(patterns) != 72:
+            raise RuntimeError("Se esperaban exactamente los 72 identificadores y patrones únicos.")
+        for name, rel_path, old, _, _ in mutants:
+            count = (root / rel_path).read_text(encoding="utf-8").count(old)
+            if count != 1:
+                raise RuntimeError(f"Mutante {name}: coincidencia esperada=1, encontrada={count} en {rel_path}")
+        print("PATTERNS PASS: 72/72", flush=True)
 
         # Línea base limpia (backend + extensión + lanzador G2).
         for base_cls in (
@@ -771,17 +801,18 @@ def main() -> int:
             "JudgeG2APlusPlusCapabilitiesTest",
             "JudgeG2APlusPlusAutoSubmitTest",
         ):
-            base_failures = run_maven_test(backend_dir, base_cls, env)
+            base_failures = run_maven_test(backend_dir, base_cls, env,
+                                           evidence / f"baseline-{base_cls}" if evidence else None)
             if base_failures:
                 print(f"ERROR: la línea base backend ({base_cls}) falló: {base_failures}", file=sys.stderr)
                 return 1
-        for label, base_cmd in (
+        for index, (label, base_cmd) in enumerate((
             ("pairing-lock.test.mjs", ["node", "--test", "extension/tests/pairing-lock.test.mjs"]),
             ("protocol.test.mjs", ["node", "--test", "extension/tests/protocol.test.mjs"]),
             ("g2a-plus-verdict.spec.mjs --dom-only", ["node", "extension/tests/g2a-plus-verdict.spec.mjs", "--dom-only"]),
             ("test_g2.py", ["python3", "-m", "unittest", "scripts/tests/test_g2.py"]),
             ("codemirror3-contract.spec.mjs --chromium-only", ["node", "extension/tests/codemirror3-contract.spec.mjs", "--chromium-only"]),
-        ):
+        ), start=1):
             base_proc = subprocess.run(
                 base_cmd,
                 cwd=root,
@@ -790,6 +821,8 @@ def main() -> int:
                 stderr=subprocess.STDOUT,
                 text=True,
             )
+            if evidence:
+                (evidence / f"baseline-{index}.log").write_text(base_proc.stdout, encoding="utf-8")
             if base_proc.returncode != 0:
                 print(base_proc.stdout[-2000:], file=sys.stderr)
                 print(f"ERROR: la línea base ({label}) falló.", file=sys.stderr)
@@ -807,7 +840,7 @@ def main() -> int:
                 raise RuntimeError(f"Mutante {name}: coincidencia esperada=1, encontrada={count} en {rel_path}")
             try:
                 path.write_text(original.replace(old, new, 1), encoding="utf-8")
-                failures = run_maven_test(backend_dir, target, env)
+                failures = run_maven_test(backend_dir, target, env, evidence / name if evidence else None)
                 if not failures:
                     print(f"SURVIVED {name}: {target} pasó con la mutación", file=sys.stderr)
                     return 1
@@ -832,9 +865,19 @@ def main() -> int:
                     stderr=subprocess.STDOUT,
                     text=True,
                 )
+                if evidence:
+                    (evidence / f"{name}.log").write_text(proc.stdout, encoding="utf-8")
                 if proc.returncode == 0:
                     print(f"SURVIVED {name}: {' '.join(cmd)} pasó con la mutación", file=sys.stderr)
                     return 1
+                assertion = (
+                    re.search(r"^AssertionError:", proc.stdout, re.MULTILINE)
+                    if cmd[0] == "python3"
+                    else re.search(r"\b(?:ERR_ASSERTION|AssertionError)\b", proc.stdout)
+                )
+                if proc.returncode != 1 or not assertion:
+                    print(proc.stdout[-3000:], file=sys.stderr)
+                    raise RuntimeError(f"{name}: salida sin fallo de aserción verificable (rc={proc.returncode})")
                 detected += 1
                 print(f"DETECTED {name} ({' '.join(cmd)} -> exit {proc.returncode})", flush=True)
             finally:

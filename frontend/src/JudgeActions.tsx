@@ -939,7 +939,7 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
     {(status || last) && <Notice error={lastIntent?.state === 'RECONCILE' && (!!lastIntent.remoteErrorMessage || lastAutoUncertain || lastInterventionRequired) && !status}>
       {status ? <p>{status}</p> : last && <>
         <div className="judge-live-banner">
-          <p>
+          <p role="status" aria-live="polite">
             {autoPhaseLabel && <><Loader2 size={14} className="spin-icon" aria-hidden="true"/> <strong>{autoPhaseLabel}</strong>{' · '}</>}
             Revisión <span className="mono">{last.revisionId.slice(0, 8)}</span>
             {last.codeSha256 ? <> · <span className="mono">SHA-256 {last.codeSha256.slice(0, 12)}</span></> : null}
@@ -955,7 +955,7 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
             )}
           </p>
           {lastPostAuthLocked && (
-            <p className="muted">Envío autorizado en curso: Algora no reintentará automáticamente ni permite cancelar silenciosamente.</p>
+            <p className="muted">Algora no reintentará este envío. Si no aparece el resultado, revisa el historial del juez y vincula el ID en Algora cuando caduque el intento.</p>
           )}
           {wakeSlowHint && lastIntent?.state === 'PREPARED' && lastIntent.observedPhase === 'AUTO_SUBMIT_PREPARED' && (
             <p className="muted">

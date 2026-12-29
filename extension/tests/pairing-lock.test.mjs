@@ -1778,6 +1778,8 @@ test('G2-A++: handleAlgoraWake exige pairing.autoSubmit y revalida sesión antes
   assert.equal(raceRes.ok, false);
   assert.equal(raceRes.error, 'SESSION_CLEARED');
   assert.equal(sentToTab.includes('EXECUTE_AUTO_SUBMIT'), false, 'jamás debe enviar EXECUTE_AUTO_SUBMIT tras perder sesión');
+  assert.equal(raceSw.events.requests.some(({ url }) => url.endsWith('/pre-submit-check')), false,
+    'no se debe consultar al servidor con la sesión local ya perdida');
   assert.equal(closedTabs.includes(77), true, 'debe cerrar la pestaña secundaria gestionada');
 });
 
@@ -1850,7 +1852,8 @@ test('G2-A++: revalidación previa al envío (servidor) bloquea el dispatch aunq
   assert.equal(sw.store.get('session:pairing'), undefined, 'sesión limpiada tras revalidación de servidor fallida');
 });
 
-test('G2-A++: revalidación previa al envío pasa y permite el único dispatch', async () => {
+for (const unlinkDuringCheck of [false, true]) {
+test(`G2-A++: revalidación aceptada por servidor (desvinculación local en vuelo: ${unlinkDuringCheck})`, async () => {
   const { createHash } = await import('node:crypto');
   const code = 'class Main {}';
   const sha = createHash('sha256').update(code, 'utf8').digest('hex');
@@ -1896,7 +1899,8 @@ test('G2-A++: revalidación previa al envío pasa y permite el único dispatch',
           observedPhase: 'AUTO_SUBMIT_AUTHORIZED' }), { status: 200 });
       }
       if (url.endsWith('/pre-submit-check')) {
-        return new Response(JSON.stringify({ valid: true, state: 'CLAIMED', version: 5,
+        if (unlinkDuringCheck) sw.store.delete('session:pairing');
+        return new Response(JSON.stringify({ valid: true, state: 'CLAIMED', version: 4,
           observedPhase: 'AUTO_SUBMIT_AUTHORIZED' }), { status: 200 });
       }
       if (url.endsWith('/progress')) {
@@ -1907,9 +1911,10 @@ test('G2-A++: revalidación previa al envío pasa y permite el único dispatch',
   });
 
   const res = await sw.sw.handleAlgoraWake(CONFIG);
-  assert.equal(res.ok, true, 'revalidación exitosa debe permitir el envío');
-  assert.equal(sentToTab.filter((t) => t === 'EXECUTE_AUTO_SUBMIT').length, 1, 'un único EXECUTE_AUTO_SUBMIT tras revalidación exitosa');
+  assert.equal(res.ok, !unlinkDuringCheck);
+  assert.equal(sentToTab.filter((t) => t === 'EXECUTE_AUTO_SUBMIT').length, unlinkDuringCheck ? 0 : 1);
 });
+}
 
 test('G2-A++ (M72): content_send.js invoca event.preventDefault() ante desincronización y bloquea segundo disparo', async () => {
   const vm = await import('node:vm');

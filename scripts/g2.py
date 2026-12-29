@@ -48,6 +48,8 @@ G1_REQUIRED_SCOPES_G2A = frozenset({
     "local_private_storage",
     "direct_ce_only",
 })
+G1_SCOPE_PASSIVE_VERDICT = "passive_submission_verdict"
+G1_REQUIRED_SCOPES_G2A_PLUS = G1_REQUIRED_SCOPES_G2A | frozenset({G1_SCOPE_PASSIVE_VERDICT})
 G1_FORBIDDEN_SCOPES = frozenset({
     "ws_lookup",
     "auto_submit",
@@ -179,6 +181,7 @@ def validate_g1_authorization(
     *,
     now: datetime | None = None,
     extension_ids: tuple[str, ...] | list[str] | None = None,
+    require_verdict_observe: bool = False,
 ) -> dict:
     auth_path = Path(path)
     if auth_path.is_symlink():
@@ -257,9 +260,13 @@ def validate_g1_authorization(
     forbidden_present = sorted(G1_FORBIDDEN_SCOPES & scope_set)
     if forbidden_present:
         raise G2ConfigError(f"Manifiesto G1: alcances prohibidos presentes ({forbidden_present}).")
-    unknown_scopes = sorted(scope_set - G1_REQUIRED_SCOPES_G2A)
+    unknown_scopes = sorted(scope_set - G1_REQUIRED_SCOPES_G2A_PLUS)
     if unknown_scopes:
-        raise G2ConfigError(f"Manifiesto G1: alcances no admitidos en allowlist G2-A ({unknown_scopes}).")
+        raise G2ConfigError(f"Manifiesto G1: alcances no admitidos en allowlist G2-A/G2-A+ ({unknown_scopes}).")
+    if require_verdict_observe and G1_SCOPE_PASSIVE_VERDICT not in scope_set:
+        raise G2ConfigError(
+            "Manifiesto G1: falta el alcance 'passive_submission_verdict' requerido para --verdict-observe."
+        )
 
     browsers = data.get("browsers")
     if (not isinstance(browsers, list) or not browsers
@@ -292,6 +299,7 @@ def validate_g1_authorization(
         "received_date": received.isoformat(),
         "valid_until": valid_until_str,
         "scopes": sorted(scope_set),
+        "verdict_observe_allowed": G1_SCOPE_PASSIVE_VERDICT in scope_set,
         "browsers": sorted(set(browsers)),
         "languages": sorted(set(languages)),
         "allowed_extension_ids": list(allowed_ext) if allowed_ext is not None else None,
@@ -382,12 +390,15 @@ def build_api_command(
     jar: Path,
     *,
     assist: bool = False,
+    verdict_observe: bool = False,
     extension_ids: tuple[str, ...] | list[str] = (),
     lookup: bool = False,
     g1_auth: Path | str | None = None,
 ) -> list[str]:
     if lookup:
         raise G2ConfigError("Activación de lookup prohibida: G2-B bloqueada hasta acordar e implementar JudgeOwnership.")
+    if verdict_observe and not assist:
+        raise G2ConfigError("--verdict-observe exige --assist, --g1-auth y alcance G1 passive_submission_verdict.")
     cmd = [
         "java",
         "-jar",
@@ -395,7 +406,11 @@ def build_api_command(
         f"--server.address={HOST}",
         "--retolab.judge.lookup-enabled=false",
         "--retolab.judge.receipt.enabled=false",
-        "--retolab.judge.bridge-verdict-observe-enabled=false",
+        (
+            "--retolab.judge.bridge-verdict-observe-enabled=true"
+            if (assist and verdict_observe)
+            else "--retolab.judge.bridge-verdict-observe-enabled=false"
+        ),
     ]
     if assist:
         if g1_auth is None or not str(g1_auth).strip():
@@ -436,7 +451,8 @@ def record_audit_event(
         "timestamp_utc": _utc_now(now).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "action": action,
         "mode": mode,
-        "assist": mode == "g2a_assist",
+        "assist": mode in ("g2a_assist", "g2a_plus_assist"),
+        "verdict_observe": mode == "g2a_plus_assist",
         "lookup": False,
         "result": result,
         "reason": _redact(reason),
@@ -533,13 +549,21 @@ def inspect(state, *, now: datetime | None = None):
         if sp.call(["systemctl", "--user", "is-active", "--quiet", f"{state['name']}-{role}"]):
             raise RuntimeError(f"No está activo: {role}")
     expected_assist = bool(state.get("assist", False))
+    expected_verdict_observe = bool(state.get("verdict_observe", False))
     expected_ext_ids = tuple(state.get("extension_ids", ()))
+    if expected_verdict_observe and not expected_assist:
+        raise G2ConfigError("Estado inválido: verdict_observe=true requiere assist=true.")
     if expected_assist:
         g1_auth = state.get("g1_auth")
         if not g1_auth:
             raise G2ConfigError("Estado --assist incompleto: falta referencia a manifiesto G1.")
         validated_ext_ids = validate_extension_ids(expected_ext_ids)
-        summary = validate_g1_authorization(Path(g1_auth), now=now, extension_ids=validated_ext_ids)
+        summary = validate_g1_authorization(
+            Path(g1_auth),
+            now=now,
+            extension_ids=validated_ext_ids,
+            require_verdict_observe=expected_verdict_observe,
+        )
         recorded_digest = state.get("g1_digest")
         if recorded_digest and summary["digest_sha256"] != recorded_digest:
             raise G2ConfigError("Manifiesto G1 modificado después del arranque; detén y reinicia el laboratorio.")
@@ -550,7 +574,9 @@ def inspect(state, *, now: datetime | None = None):
     judge = services["judge"]
     profiles = sorted(services["runner"]["profiles"])
     if (not judge["manual"] or judge["lookup"] is not False
+            or judge.get("receipt", False) is not False
             or bool(judge["assist"]) is not expected_assist
+            or bool(judge.get("verdictObserve", False)) is not expected_verdict_observe
             or profiles != ["C", "CPP", "JAVA"]):
         raise RuntimeError("Capacidades inesperadas")
 
@@ -616,7 +642,11 @@ def stop(state_file: Path = STATE, *, audit_log: Path | None = None):
     remaining_containers = output("docker", "ps", "-aq", "--no-trunc", "--filter", f"label=algora.g2={name}")
     if docker_rm_failed and remaining_containers:
         errors.append("docker:rm_failed")
-    mode = "g2a_assist" if state.get("assist") else "offline"
+    mode = (
+        "g2a_plus_assist"
+        if (state.get("assist") and state.get("verdict_observe"))
+        else ("g2a_assist" if state.get("assist") else "offline")
+    )
     if errors or remaining_units or remaining_containers:
         record_audit_event(
             "stop",
@@ -728,6 +758,7 @@ def start(
     state_file: Path = STATE,
     *,
     assist: bool = False,
+    verdict_observe: bool = False,
     g1_auth: Path | str | None = None,
     extension_ids: tuple[str, ...] | list[str] = (),
     lookup: bool = False,
@@ -736,8 +767,10 @@ def start(
 ):
     if lookup:
         raise G2ConfigError("Activación de lookup prohibida: G2-B bloqueada hasta acordar e implementar JudgeOwnership.")
+    if verdict_observe and not assist:
+        raise G2ConfigError("--verdict-observe exige --assist, --g1-auth y alcance G1 passive_submission_verdict.")
     local_docker()
-    mode = "g2a_assist" if assist else "offline"
+    mode = "g2a_plus_assist" if (assist and verdict_observe) else ("g2a_assist" if assist else "offline")
 
     validated_ext_ids: tuple[str, ...] = ()
     g1_summary: dict | None = None
@@ -754,7 +787,12 @@ def start(
             if auth_candidate.is_symlink():
                 raise G2ConfigError("Manifiesto G1 no puede ser un enlace simbólico.")
             g1_auth_resolved = auth_candidate.resolve()
-            g1_summary = validate_g1_authorization(g1_auth_resolved, now=now, extension_ids=validated_ext_ids)
+            g1_summary = validate_g1_authorization(
+                g1_auth_resolved,
+                now=now,
+                extension_ids=validated_ext_ids,
+                require_verdict_observe=verdict_observe,
+            )
     except G2ConfigError as exc:
         record_audit_event(
             "start_rejected",
@@ -781,7 +819,9 @@ def start(
         web=port(5173, 0) if not preview else port(0),
         runner=port(0),
         assist=bool(assist),
+        verdict_observe=bool(assist and verdict_observe),
         lookup=False,
+        receipt=False,
     )
     if assist:
         state["g1_auth"] = str(g1_auth_resolved)
@@ -832,6 +872,7 @@ def start(
         api_cmd = build_api_command(
             jar,
             assist=assist,
+            verdict_observe=verdict_observe,
             extension_ids=validated_ext_ids,
             lookup=False,
             g1_auth=g1_auth_resolved,
@@ -888,6 +929,11 @@ def parse_cli(argv: list[str]) -> argparse.Namespace:
 
     p_start = sub.add_parser("start", help="Inicia el laboratorio V23")
     p_start.add_argument("--assist", action="store_true", help="Activa puente MV3 en modo G2-A experimental")
+    p_start.add_argument(
+        "--verdict-observe",
+        action="store_true",
+        help="Activa observación pasiva de veredicto en página (G2-A+); exige --assist y alcance G1 passive_submission_verdict",
+    )
     p_start.add_argument("--g1-auth", type=Path, default=None, help="Ruta al manifiesto JSON de autorización G1")
     p_start.add_argument("--extension-id", action="append", default=None, help="ID de 32 letras [a-p] autorizado")
     p_start.add_argument("--lookup", "--lookup-enabled", dest="lookup", action="store_true",
@@ -900,11 +946,18 @@ def parse_cli(argv: list[str]) -> argparse.Namespace:
     p_verify = sub.add_parser("verify-g1", help="Valida un manifiesto G1 sin arrancar el laboratorio")
     p_verify.add_argument("--g1-auth", type=Path, required=True, help="Ruta al manifiesto JSON G1")
     p_verify.add_argument("--extension-id", action="append", default=None, help="ID(s) de extensión opcionales")
+    p_verify.add_argument(
+        "--verdict-observe",
+        action="store_true",
+        help="Exige el alcance G1 passive_submission_verdict (G2-A+)",
+    )
 
     args = parser.parse_args(argv)
     if args.action == "start":
         if args.lookup:
             raise G2ConfigError("Activación de lookup prohibida: G2-B bloqueada hasta acordar e implementar JudgeOwnership.")
+        if args.verdict_observe and not args.assist:
+            raise G2ConfigError("--verdict-observe exige --assist, --g1-auth y alcance G1 passive_submission_verdict.")
         if args.assist:
             if args.g1_auth is None:
                 raise G2ConfigError("--assist exige --g1-auth <manifiesto.json>.")
@@ -937,11 +990,21 @@ def main(argv: list[str] | None = None) -> int:
         elif args.action == "stop":
             stop()
         elif args.action == "start":
-            start(assist=args.assist, g1_auth=args.g1_auth, extension_ids=args.extension_ids, lookup=args.lookup)
+            start(
+                assist=args.assist,
+                verdict_observe=args.verdict_observe,
+                g1_auth=args.g1_auth,
+                extension_ids=args.extension_ids,
+                lookup=args.lookup,
+            )
         elif args.action == "revoke":
             revoke(g1_auth=args.g1_auth, reason=args.reason)
         elif args.action == "verify-g1":
-            summary = validate_g1_authorization(args.g1_auth, extension_ids=args.extension_ids)
+            summary = validate_g1_authorization(
+                args.g1_auth,
+                extension_ids=args.extension_ids,
+                require_verdict_observe=args.verdict_observe,
+            )
             print(json.dumps(summary, indent=2, ensure_ascii=False))
         return 0
     except G2ConfigError as exc:

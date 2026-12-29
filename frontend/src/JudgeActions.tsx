@@ -252,6 +252,7 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
   const [bridgeAutoReady, setBridgeAutoReady] = useState(false);
   const [wakeSlowHint, setWakeSlowHint] = useState(false);
   const [wakeAttempt, setWakeAttempt] = useState(0);
+  const [blockingRecovery, setBlockingRecovery] = useState<JudgeIntent | null>(null);
   const sendingRef = useRef(false);
   const bridgeSeqRef = useRef(0);
   const suggestedVerdictRef = useRef<string | null>(null);
@@ -312,6 +313,19 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
   const polledIntentId = last?.intent?.id ?? null;
   const polledIntentState = last?.intent?.state ?? null;
   const polledObservedPhase = last?.intent?.observedPhase ?? null;
+  useEffect(() => {
+    setBlockingRecovery(null);
+    if (autoSubmitEnabled) return;
+    let active = true;
+    void api<JudgeIntent[]>(`${base}/judge-submissions?blockingAutoSubmit=true`)
+      .then(([blocking]) => {
+        if (active && blocking && (isPostAuthLocked(blocking) || isUncertainAutoSubmit(blocking))) {
+          setBlockingRecovery(blocking);
+        }
+      })
+      .catch(() => { /* Un backend anterior puede no ofrecer esta recuperación. */ });
+    return () => { active = false; };
+  }, [autoSubmitEnabled, base, generation, polledIntentId, polledIntentState]);
   const scopeStopNotifiedRef = useRef<string | null>(null);
   const lastPolledVersionRef = useRef<string | null>(null);
   const canPollVerdictObserve = Boolean(judgeStatus?.verdictObserve)
@@ -483,6 +497,19 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
     document.dispatchEvent(new Event('algora:judge-bridge-wake'));
   }
 
+  function submissionFromIntent(intent: JudgeIntent): Submission {
+    return {
+      revisionId: intent.revisionId,
+      sessionId: intent.sessionId,
+      clientOperationId: intent.clientOperationId,
+      date: dateInput(),
+      language: intent.language,
+      codeSha256: intent.codeSha256,
+      sendUrl: safeSendUrl(intent.sendUrl, defaultUrl),
+      intent,
+    };
+  }
+
   async function sendOneClick() {
     if (sendingRef.current || !autoSubmitEnabled || busy || disabled || !code.trim()
         || isAutoSubmitActiveFlight(last?.intent ?? null) || isUncertainAutoSubmit(last?.intent ?? null)) return;
@@ -491,16 +518,7 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
     const source = code;
     const clientOperationId = prepareOperationId(`AUTO:${source}`);
     const track = (intent: JudgeIntent, snapshot: string | null) => {
-      const submission: Submission = {
-        revisionId: intent.revisionId,
-        sessionId: intent.sessionId,
-        clientOperationId: intent.clientOperationId,
-        date: dateInput(),
-        language: intent.language,
-        codeSha256: intent.codeSha256,
-        sendUrl: safeSendUrl(intent.sendUrl, defaultUrl),
-        intent,
-      };
+      const submission = submissionFromIntent(intent);
       lastPolledVersionRef.current = `${intent.id}:${intent.version}`;
       setLast(submission);
       setLastCode(snapshot);
@@ -958,6 +976,12 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
     </>}
     <button className="button" disabled={busy || disabled || (!last && !code.trim())}
       title="Registrar manualmente la aceptación del juez" onClick={() => void choose(last)}>Confirmar AC</button>
+    {!autoSubmitEnabled && blockingRecovery && blockingRecovery.id !== lastIntent?.id && (
+      <button className="button compact" type="button" disabled={busy}
+        onClick={() => void choose(submissionFromIntent(blockingRecovery))}>
+        Conciliar envío anterior
+      </button>
+    )}
     {(status || last) && <Notice error={lastIntent?.state === 'RECONCILE' && (!!lastIntent.remoteErrorMessage || lastAutoUncertain || lastInterventionRequired) && !status}>
       {status ? <p>{status}</p> : last && <>
         <div className="judge-live-banner">

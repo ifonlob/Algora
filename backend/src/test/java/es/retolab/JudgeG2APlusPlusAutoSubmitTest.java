@@ -567,4 +567,29 @@ class JudgeG2APlusPlusAutoSubmitTest {
         assertThat(reconciled.state()).isEqualTo("CANDIDATE");
         assertThat(reconciled.observedRemoteId()).isEqualTo("991001");
     }
+
+    @Test
+    void cambiarOEliminarPerfilConservaElBloqueoPostAutorizacion() throws Exception {
+        Harness h = createHarness(true, true, true);
+        var prep = h.judge().prepare(116, workspaceGen, new JudgeSubmissions.PrepareRequest(
+                UUID.randomUUID(), null, CODE_JAVA, Language.JAVA, null, "BRIDGE", true)).intent();
+        String path = "/api/v1/judge-bridge/intents/" + prep.id();
+        MvcResult claim = bridgePost(h, path + "/claim", new JudgeBridgeApi.ClaimRequest(nonce(), prep.version()));
+        assertThat(claim.getResponse().getStatus()).isEqualTo(200);
+        JsonNode claimed = json.readTree(claim.getResponse().getContentAsString());
+        MvcResult auth = bridgePost(h, path + "/authorize-submit", new JudgeBridgeApi.AuthorizeSubmitRequest(
+                nonce(), claimed.path("version").asLong(), 116, Language.JAVA, prep.codeSha256()));
+        assertThat(auth.getResponse().getStatus()).isEqualTo(200);
+
+        h.judge().updateProfile(workspaceGen, "991");
+        assertThat(h.judge().get(prep.id()).observedPhase()).isEqualTo("AUTO_SUBMIT_UNCERTAIN");
+        h.judge().deleteProfile(workspaceGen);
+        assertThat(h.judge().blockingAutoSubmit(116)).extracting(JudgeSubmissions.Intent::id)
+                .containsExactly(prep.id());
+        Harness pairedAgain = createHarness(true, true, true);
+        assertThatThrownBy(() -> pairedAgain.judge().prepare(116, workspaceGen, new JudgeSubmissions.PrepareRequest(
+                UUID.randomUUID(), null, CODE_JAVA, Language.JAVA, null, "BRIDGE", true)))
+                .isInstanceOf(Api.class)
+                .satisfies(e -> assertThat(((Api) e).code).isEqualTo("envio_auto_en_curso"));
+    }
 }

@@ -1804,10 +1804,21 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
     private void cancelNonTerminalIntents() {
         db.sql.update("""
                 UPDATE judge_intent
+                SET state = 'RECONCILE', observed_phase = 'AUTO_SUBMIT_UNCERTAIN', version = version + 1,
+                    remote_error_code = 'perfil_cambiado',
+                    remote_error_message = 'El perfil del juez cambió. Comprueba el historial de la cuenta anterior antes de volver a enviar.',
+                    lease_owner = NULL, lease_until = NULL, next_poll_at = NULL,
+                    updated_at = statement_timestamp()
+                WHERE state IN ('CLAIMED', 'RECONCILE') AND observed_phase IN
+                    ('AUTO_SUBMIT_AUTHORIZED', 'AUTO_SUBMIT_DISPATCHED', 'AUTO_SUBMIT_UNCERTAIN')
+                """);
+        db.sql.update("""
+                UPDATE judge_intent
                 SET state = 'CANCELED', version = version + 1,
                     lease_owner = NULL, lease_until = NULL, next_poll_at = NULL,
                     updated_at = statement_timestamp()
                 WHERE state NOT IN ('DECLARED', 'CANCELED', 'EXPIRED', 'FAILED')
+                  AND (state <> 'RECONCILE' OR observed_phase IS DISTINCT FROM 'AUTO_SUBMIT_UNCERTAIN')
                 """);
     }
 

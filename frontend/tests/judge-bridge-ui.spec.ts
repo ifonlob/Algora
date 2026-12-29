@@ -746,9 +746,22 @@ test('G2-A++ UI: cancelación pre-autorización, intervención requerida, envío
   await expect(page.getByRole('dialog').getByRole('textbox', { name: /ID de envío/ }))
     .toHaveAttribute('id', `remote-id-${intent2.id}`);
   expect(state.intents.size).toBe(3);
+  await page.getByRole('dialog').getByRole('button', { name: 'Cancelar', exact: true }).click();
+  await page.getByRole('button', { name: 'Envío manual (D+)' }).click();
+  await expect(page.getByRole('button', { name: 'Enviar al juez', exact: true })).toBeEnabled();
+  await page.unroute('**/api/v1/**');
+  await installBridgeMocks(page, state, { autoSubmit: false, backgroundTab: false, lookup: false });
+  await page.reload();
+  await page.getByRole('button', { name: 'Conciliar envío anterior' }).click();
+  await expect(page.getByRole('dialog').getByRole('textbox', { name: /ID de envío/ }))
+    .toHaveAttribute('id', `remote-id-${intent2.id}`);
+  await page.getByRole('dialog').getByRole('button', { name: 'Cancelar', exact: true }).click();
 
   // Ajustes refleja las capacidades reales G2-A+ / G2-A++ y lookup=false
+  await page.unroute('**/api/v1/**');
+  await installBridgeMocks(page, state, { autoSubmit: true, backgroundTab: true, lookup: false });
   await page.goto('/#/ajustes');
+  await page.reload();
   await expect(page.getByText('Manual D+: disponible')).toBeVisible();
   await expect(page.getByText('Puente MV3: habilitado')).toBeVisible();
   await expect(page.getByText('Veredicto en página (G2-A+): habilitado')).toBeVisible();

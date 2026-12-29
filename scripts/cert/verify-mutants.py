@@ -408,6 +408,78 @@ BACKEND_MUTANTS = [
                     && ALL_AUTO_SUBMIT_PHASES.contains(existing.observedPhase()));""",
         "JudgeG2APlusPlusAutoSubmitTest#singleUseAuthorizeSubmitLifecycleIdempotencyAndNoDoubleAuthorization",
     ),
+    (
+        "M77-h04-candidate-remote-id-immutable",
+        "backend/src/main/java/es/retolab/JudgeSubmissions.java",
+        "                if (!intent.observedRemoteId().equals(canonicalRemoteId)) {",
+        "                if (false) {",
+        "JudgeStateIntegrityRemediationTest#h04_h05_h06_candidateProtectsRemoteIdPhaseIqAndAvoids500",
+    ),
+    (
+        "M78-h05-candidate-phase-iq-preserved",
+        "backend/src/main/java/es/retolab/JudgeSubmissions.java",
+        "                if (!\"CHANGED\".equals(canonicalChange) || \"CHANGED\".equals(intent.observedChange())) {",
+        "                if (false) {",
+        "JudgeStateIntegrityRemediationTest#h04_h05_h06_candidateProtectsRemoteIdPhaseIqAndAvoids500",
+    ),
+    (
+        "M79-h06-candidate-null-remote-id-guard",
+        "backend/src/main/java/es/retolab/JudgeSubmissions.java",
+        """            if ("CANDIDATE".equals(intent.state()) && intent.observedRemoteId() != null) {
+                if (canonicalRemoteId == null) {""",
+        """            if ("CANDIDATE".equals(intent.state()) && intent.observedRemoteId() != null) {
+                if (false) {""",
+        "JudgeStateIntegrityRemediationTest#h04_h05_h06_candidateProtectsRemoteIdPhaseIqAndAvoids500",
+    ),
+    (
+        "M80-h07-progress-pre-auth-expiry",
+        "backend/src/main/java/es/retolab/JudgeSubmissions.java",
+        "            if (!postAuth && !intent.expiresAt().isAfter(db.snapshotTime())) {",
+        "            if (false) {",
+        "JudgeStateIntegrityRemediationTest#h07_progressExpiresPreAuthButPreservesPostAuthForConservativeRecovery",
+    ),
+    (
+        "M81-h08-observed-version-before-expiry",
+        "backend/src/main/java/es/retolab/JudgeSubmissions.java",
+        "            // H-08: validar la versión esperada ANTES de aplicar expiración perezosa.\n            if (intent.version() != expectedVersion) {",
+        "            // H-08: validar la versión esperada ANTES de aplicar expiración perezosa.\n            if (false) {",
+        "JudgeStateIntegrityRemediationTest#h08_observedAndProgressValidateVersionBeforeLazyExpiration",
+    ),
+    (
+        "M82-h09-g1-invalidation-isolates-db",
+        "backend/src/main/java/es/retolab/JudgeBridgeSecurity.java",
+        """        if (affectedGeneration != null) {
+            scheduleOrRunIsolation(affectedGeneration);
+        }""",
+        """        if (false && affectedGeneration != null) {
+            scheduleOrRunIsolation(affectedGeneration);
+        }""",
+        "JudgeStateIntegrityRemediationTest#h09_g1RevocationAndNaturalExpiryIsolateDbAndUnblockReconcileAndBackup",
+    ),
+    (
+        "M83-f4-active-pair-checks-judge-epoch",
+        "backend/src/main/java/es/retolab/JudgeBridgeSecurity.java",
+        "            } else if (activeSession.judgeEpoch != currentJudgeEpoch) {",
+        "            } else if (false) {",
+        "JudgeStateIntegrityRemediationTest#f4_activePairIdRejectsImmediatelyWhenProfileEpochChangesBeforeResetHook",
+    ),
+    (
+        "M84-f8-reconcile-clears-stale-auto-phase",
+        "backend/src/main/java/es/retolab/JudgeSubmissions.java",
+        """                        observed_phase = CASE
+                            WHEN observed_remote_id IS DISTINCT FROM CAST(? AS text)
+                              OR observed_phase IN ('AUTO_SUBMIT_UNCERTAIN', 'INTERVENTION_REQUIRED',
+                                  'AUTO_SUBMIT_AUTHORIZED', 'AUTO_SUBMIT_DISPATCHED')
+                            THEN NULL
+                            ELSE observed_phase
+                        END,""",
+        """                        observed_phase = CASE
+                            WHEN observed_remote_id IS DISTINCT FROM CAST(? AS text)
+                            THEN NULL
+                            ELSE observed_phase
+                        END,""",
+        "JudgeStateIntegrityRemediationTest#f8_reconcileWithRemoteIdClearsStaleAutoSubmitPhaseWithoutEnablingG2B",
+    ),
 ]
 
 EXTENSION_MUTANTS = [
@@ -1010,6 +1082,7 @@ def main() -> int:
             "JudgeG2APlusVerdictObserveTest",
             "JudgeG2APlusPlusCapabilitiesTest",
             "JudgeG2APlusPlusAutoSubmitTest",
+            "JudgeStateIntegrityRemediationTest",
         ):
             base_failures = run_maven_test(backend_dir, base_cls, env,
                                            evidence / f"baseline-{base_cls}" if evidence else None)

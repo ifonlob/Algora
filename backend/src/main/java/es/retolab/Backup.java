@@ -970,7 +970,12 @@ class Backup {
                     OR EXISTS(SELECT 1 FROM tutoring WHERE state IN ('QUEUED','RUNNING'))
                     OR EXISTS(SELECT 1 FROM import_job WHERE state IN ('QUEUED','RUNNING'))
                     OR EXISTS(SELECT 1 FROM judge_intent
-                        WHERE state IN ('CLAIMED','CANDIDATE','POLLING') OR lease_until > statement_timestamp())
+                        WHERE state IN ('CANDIDATE','POLLING')
+                           OR (state = 'CLAIMED' AND (
+                               expires_at > statement_timestamp()
+                               OR observed_phase IN ('AUTO_SUBMIT_AUTHORIZED','AUTO_SUBMIT_DISPATCHED')
+                           ))
+                           OR lease_until > statement_timestamp())
                 """, Boolean.class))) {
             throw Api.conflict("Espera a que terminen las ejecuciones, consultas, importaciones o envíos activos para cambiar el espacio.");
         }

@@ -90,7 +90,9 @@ class Desktop(unittest.TestCase):
 
     def test_failure_to_start(self):
         self.d.root = self.home
+        self.d.db = "retolab"
         with patch("algora.sp.Popen") as popen, patch("algora.free"):
+            popen.return_value.pid = os.getpid()
             popen.return_value.poll.return_value = 1
             with self.assertRaisesRegex(RuntimeError, "arranque"):
                 with self.d.server():
@@ -103,14 +105,17 @@ class Desktop(unittest.TestCase):
         subprocess.run(["openssl", "genpkey", "-algorithm", "Ed25519", "-out", key], check=True)
         subprocess.run(["openssl", "pkey", "-in", key, "-pubout",
                         "-out", self.d.config / "release.pub"], check=True)
+        (self.d.config / "release.pub").chmod(0o600)
         digest = "f"*64
         sha = "a"*40
         doc.write_text(json.dumps(dict(certified=True, version="1.2.0", repository=app.REPO,
+                                       desktop_protocol=1, platform="linux-x86_64", report_sha256=sha[:1]*64,
                                        commit=sha, run=12, sha256=digest)))
         sig = subprocess.check_output(["openssl", "pkeyutl", "-sign", "-rawin", "-inkey", key, "-in", doc])
-        run = dict(path=".github/workflows/release.yml", event="push", head_branch="v1.2.0",
+        run = dict(id=12, path=".github/workflows/release.yml", event="push", head_branch="v1.2.0",
                    head_sha=sha, status="completed", conclusion="success", repository=dict(full_name=app.REPO))
-        release = dict(assets=[dict(name="algora-1.2.0.tar.gz", digest="sha256:" + digest)])
+        release = dict(tag_name="v1.2.0", draft=False, prerelease=False,
+                       assets=[dict(name="algora-1.2.0.tar.gz", digest="sha256:" + digest)])
         with patch("algora.fetch", side_effect=[doc.read_bytes()+b" ", sig]):
             with self.assertRaises(subprocess.CalledProcessError):
                 self.d.verified("1.2.0", release)
@@ -126,7 +131,7 @@ class Desktop(unittest.TestCase):
             self.assertEqual(self.d.verified("1.2.0", release)["digest"], digest)
 
     def test_candidate_promotion(self):
-        self.d.current.write_text('{"version":"1.2.0-desktop.1"}')
+        self.d.commit_release(dict(version="1.2.0-desktop.1"))
         with patch.object(self.d, "latest", return_value=("1.2.0", {"body": "Novedad"})):
             self.assertIn("Novedad", self.d.check())
 
@@ -136,6 +141,8 @@ class Desktop(unittest.TestCase):
             self.assertTrue(self.d.busy())
 
     def test_interrupted_check_does_not_launch(self):
+        (self.d.config / "release.pub").touch()
+        (self.d.config / "automatic").touch()
         with patch.object(self.d, "check", side_effect=InterruptedError):
             with self.assertRaises(InterruptedError):
                 self.d.periodic()
@@ -148,9 +155,11 @@ class Desktop(unittest.TestCase):
 
     def test_shutdown_timeout(self):
         self.d.root = self.home
+        self.d.db = "retolab"
         with patch("algora.sp.Popen") as popen, patch("algora.free"):
             child = popen.return_value
-            child.poll.side_effect = [1, None, None]
+            child.pid = os.getpid()
+            child.poll.side_effect = [1, None, None, -9, -15]
             child.wait.side_effect = [subprocess.TimeoutExpired("backend", 45), 0, 0]
             with self.assertRaisesRegex(RuntimeError, "arranque"):
                 with self.d.server():

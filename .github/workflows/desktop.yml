@@ -1,0 +1,30 @@
+name: Algora Desktop
+on:
+  pull_request:
+    branches: [develop]
+    paths:
+      - 'desktop/**'
+      - '.github/workflows/desktop.yml'
+      - 'scripts/portable/activate.py'
+permissions:
+  contents: read
+jobs:
+  desktop:
+    name: Desktop · integridad y recuperación
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Preparar validador freedesktop
+        run: |
+          if ! command -v desktop-file-validate; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends desktop-file-utils
+          fi
+      - name: Pruebas sin datos ni servicios personales
+        run: |
+          export TMPDIR="$RUNNER_TEMP"
+          python3 -m unittest discover -s desktop -v
+          python3 desktop/package.py "$RUNNER_TEMP/desktop-test.tar.gz"

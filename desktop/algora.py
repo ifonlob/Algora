@@ -8,26 +8,60 @@ import os
 from pathlib import Path
 import re
 import secrets
+import select
 import shutil
 import signal
 import socket
+import stat
 import subprocess as sp
 import sys
 import tarfile
 import tempfile
+import threading
 import time
 import urllib.request as web
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE / "portable" if (HERE / "portable").exists()
                        else HERE.parent / "scripts/portable"))
-from activate import Installer, require, schema, sync, write
+from activate import Installer, require, schema, sync
 
 REPO = "ifonlob/Algora"
 API = f"https://api.github.com/repos/{REPO}"
 SIZES = (16, 24, 32, 48, 64, 128, 256, 512)
 APP_IDS = ("algora", "chrome-127.0.0.1__-Algora", "brave-127.0.0.1__-Algora",
            "chromium-127.0.0.1__-Algora")
+
+
+def write(path, data, mode=0o600):
+    """Publicar sin reutilizar un .tmp predecible ni seguir enlaces."""
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".algora-")
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fchmod(fd, mode)
+            os.fsync(fd)
+        os.replace(tmp, path)
+        sync(path.parent)
+    finally:
+        Path(tmp).unlink(missing_ok=True)
+
+
+def private(path):
+    info = path.lstat()
+    require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_uid == os.getuid()
+            and not info.st_mode & 0o077, f"Archivo no privado: {path.name}")
+    return path
+
+
+class Deferred(RuntimeError):
+    """La sesión sigue siendo propietaria de los procesos hasta el siguiente intento."""
+
+
+def process_stamp(pid):
+    # Campo 22 de /proc/pid/stat; el nombre del proceso puede contener espacios.
+    return (Path("/proc") / str(pid) / "stat").read_text().rsplit(")", 1)[1].split()[19]
 
 
 def version(v):
@@ -70,8 +104,23 @@ def listening(pid, port):
     return False
 
 
+class ReleaseRedirect(web.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        from urllib.parse import urlsplit
+        parts = urlsplit(newurl)
+        require(parts.scheme == "https" and parts.netloc in (
+            "github.com", "api.github.com", "release-assets.githubusercontent.com",
+            "objects.githubusercontent.com"), "Destino de descarga no autorizado.")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+class LocalOnly(web.HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        raise RuntimeError("La API local intentó redirigir la petición.")
+
+
 def fetch(url, limit=2**20):
-    with web.urlopen(url, timeout=15) as response:
+    with web.build_opener(ReleaseRedirect()).open(url, timeout=15) as response:
         require(response.url.startswith("https://"), "Redirección insegura.")
         data = response.read(limit + 1)
         require(len(data) <= limit, "Descarga demasiado grande.")
@@ -84,7 +133,8 @@ def directory(name, default):
 
 
 class Desktop(Installer):
-    def __init__(self):
+    def __init__(self, cancel=None):
+        self.cancel = cancel
         self.data = directory("DATA_HOME", ".local/share")
         self.base = self.data / "algora-desktop"
         self.config = directory("CONFIG_HOME", ".config") / "algora-desktop"
@@ -92,22 +142,31 @@ class Desktop(Installer):
         runtime = directory("RUNTIME_DIR", ".cache")
         self.tmp = runtime / "algora-desktop"
         self.current = self.base / "current.json"
+        self.committed = self.config / "committed.json"
+        self.format = self.base / "selector-v2"
         self.bin = self.base / "launcher"
         self.profile = self.base / "profile"
         self.log = self.state / "desktop.log"
+        self.draining = self.state / "draining"
+        self.reopen = self.state / "reopen"
+        self.lease = self.state / "services.json"
+        self.db_intent = self.state / "database.json"
+        self.owns_db = False
         for folder in (self.base, self.config, self.state, self.tmp, self.profile):
             folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-            require(not folder.is_symlink() and folder.owner() == Path.home().owner()
+            require(not folder.is_symlink() and folder.stat().st_uid == os.getuid()
                     and not folder.stat().st_mode & 0o077, f"Directorio no privado: {folder}")
         secret = self.config / "installation"
         with self.lock("init"):
             if not secret.exists():
-                require(not self.current.exists(), "Falta la configuración original. Recupera installation.")
+                require(not self.current.exists() and not self.committed.exists() and
+                        not any(self.base.glob("[a-f0-9]" * 64)),
+                        "Falta la configuración original. Recupera installation.")
                 write(secret, secrets.token_hex(32).encode())
-        password = secret.read_text()
+        password = private(secret).read_text()
         require(re.fullmatch("[0-9a-f]{64}", password), "Configuración incompleta.")
         prefs = self.config / "settings.json"
-        self.options = json.loads(prefs.read_text()) if prefs.exists() else {}
+        self.options = json.loads(private(prefs).read_text()) if prefs.exists() else {}
         self.env = dict(PATH="/usr/local/bin:/usr/bin:/bin", HOME=str(Path.home()),
                         LANG="C.UTF-8", TMPDIR=str(self.tmp), XDG_RUNTIME_DIR=str(self.tmp),
                         DBUS_SESSION_BUS_ADDRESS=os.getenv("DBUS_SESSION_BUS_ADDRESS", f"unix:path={runtime}/bus"),
@@ -118,52 +177,114 @@ class Desktop(Installer):
                         COMPOSE_PROJECT_NAME="algoradesktop" + hashlib.sha256(password.encode()).hexdigest()[:16],
                         COMPOSE_DISABLE_ENV_FILE="1", JAVA_TOOL_OPTIONS=f'-Djava.io.tmpdir="{self.tmp}"')
 
+    def checkpoint(self):
+        if self.cancel is not None and self.cancel.is_set():
+            raise InterruptedError("Acción cancelada en un punto seguro.")
+
     @contextlib.contextmanager
     def lock(self, name="session"):
-        with (self.state / (name + ".lock")).open("a") as stream:
+        path = self.base / (name + ".lock")
+        with os.fdopen(os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600), "r+") as stream:
+            private(path)
             fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
             yield
 
-    def unpack(self, file, v, digest):
+    def commit_release(self, release):
+        data = json.dumps(release, sort_keys=True).encode()
+        record = dict(release=release, checksum=hashlib.sha256(data).hexdigest(),
+                      project=self.env["COMPOSE_PROJECT_NAME"])
+        # Único punto de confirmación. current.json es la réplica recuperable.
+        write(self.committed, json.dumps(record).encode())
+        write(self.format, b"2")
+        write(self.current, data)
+
+    def selected(self):
+        if not self.committed.exists():
+            require(not self.format.exists() and not any(self.base.glob("*.tar.gz")),
+                    "Falta committed.json. Recupera el selector confirmado de la copia privada.")
+            return json.loads(private(self.current).read_text())  # instalaciones de 89166e8
+        record = json.loads(private(self.committed).read_text())
+        data = json.dumps(record["release"], sort_keys=True).encode()
+        require(record["project"] == self.env["COMPOSE_PROJECT_NAME"] and
+                hashlib.sha256(data).hexdigest() == record["checksum"], "Selector o identidad dañados.")
+        return record["release"]
+
+    def unpack(self, file, v, digest, repair=False):
+        require(re.fullmatch(r"\d+\.\d+\.\d+(?:-desktop\.\d+)?", v), "Versión no admitida.")
         with file.open("rb") as stream:
-            require(hashlib.file_digest(stream, "sha256").hexdigest() == digest, "SHA-256 incorrecto.")
+            data = stream.read(180*1024**2 + 1)
+        require(len(data) <= 180*1024**2 and hashlib.sha256(data).hexdigest() == digest, "SHA-256 incorrecto.")
         dest = self.base / digest
-        with tempfile.TemporaryDirectory(dir=self.base) as tmp, tarfile.open(file, "r:gz") as archive:
+        cache = self.base / (digest + ".tar.gz")
+        write(cache, data)
+        del data
+        with tempfile.TemporaryDirectory(dir=self.base) as tmp, tarfile.open(cache, "r:gz") as archive:
             size = 0
+            seen = set()
             for entry in archive:
                 parts = Path(entry.name).parts
                 size += entry.size
                 require(parts and parts[0] == "algora-" + v and ".." not in parts
+                        and parts not in seen and len(seen) < 10000
                         and (entry.isfile() or entry.isdir()) and size < 512*1024**2,
                         "Ruta o tipo no permitido en el paquete.")
+                seen.add(parts)
                 archive.extract(entry, tmp, filter="data")
             root = Path(tmp) / ("algora-" + v)
-            require(not (root / ".env").exists(), "Paquete con configuración externa.")
-            sp.run(["sha256sum", "--quiet", "-c", "SHA256SUMS"], cwd=root, check=True)
+            self.validate(root, extracted=True)
             schema(root / "backend/algora.jar")
-            if dest.exists():
+            if dest.exists() and not repair:
                 require((root / "SHA256SUMS").read_bytes() == (dest / "SHA256SUMS").read_bytes(),
                         "Instalación alterada.")
                 self.validate(dest)
                 return dest
+            if dest.exists() or dest.is_symlink():
+                dest.rename(self.base / ("quarantine-" + secrets.token_hex(12)))
             write(self.config / digest, hashlib.sha256((root / "SHA256SUMS").read_bytes()).digest())
             root.rename(dest)
             sync(self.base)
         return dest
 
-    def validate(self, root):
+    def validate(self, root, extracted=False):
         require(not root.is_symlink() and not (root / ".env").exists(), "Instalación alterada.")
-        require(hashlib.sha256((root / "SHA256SUMS").read_bytes()).digest() ==
-                (self.config / root.name).read_bytes(), "Manifiesto modificado.")
-        expected = {line.split("  ", 1)[1].removeprefix("./")
-                    for line in (root / "SHA256SUMS").read_text().splitlines()}
+        manifest = root / "SHA256SUMS"
+        require(not manifest.is_symlink() and manifest.is_file(), "Falta el manifiesto.")
+        if not extracted:
+            require(hashlib.sha256(manifest.read_bytes()).digest() ==
+                    private(self.config / root.name).read_bytes(), "Manifiesto modificado.")
+        expected = set()
+        for line in manifest.read_text().splitlines():
+            match = re.fullmatch(r"[a-f0-9]{64}  \./(.+)", line)
+            require(match and ".." not in Path(match[1]).parts and
+                    Path(match[1]).as_posix() == match[1] and not match[1].startswith("/")
+                    and match[1] not in expected, "Entrada de manifiesto incorrecta.")
+            expected.add(match[1])
+        require({"backend/algora.jar", "compose.yaml", "frontend/index.html", "runner/server.py",
+                 "CHANGELOG.md"} <= expected, "Paquete incompleto.")
         for path in root.rglob("*"):
             name = path.relative_to(root).as_posix()
-            require(not path.is_symlink() and (path.is_dir() or name in expected or
-                    name == "SHA256SUMS"), "Archivo inesperado: " + name)
+            require(not path.is_symlink() and (path.is_dir() or (path.is_file() and
+                    path.stat().st_nlink == 1 and (name in expected or name == "SHA256SUMS"))),
+                    "Archivo inesperado: " + name)
         sp.run(["sha256sum", "--quiet", "-c", "SHA256SUMS"], cwd=root, check=True)
 
+    def repair(self, release, source=None):
+        digest = release["digest"]
+        require(re.fullmatch("[a-f0-9]{64}", digest), "Selector dañado.")
+        cache = self.base / (digest + ".tar.gz")
+        if source is None:
+            require(cache.is_file(), "Falta el paquete local. Repite el instalador con el tarball original y su SHA-256.")
+            source = private(cache)
+        self.checkpoint()
+        self.unpack(source, release["version"], digest, repair=True)
+        self.select_release(release)
+        self.commit_release(release)
+        self.register()
+        return "Versión reparada. Se conservan la base, las copias y el perfil."
+
     def register(self, remove=False):
+        require(not self.bin.is_symlink() and not (self.bin / "portable").is_symlink(),
+                "Directorio de lanzador enlazado.")
         path = str(self.bin / "algora.py")
         require(not re.search(r'[\n\r%`"\\$]', path), "Ruta XDG no compatible.")
         apps = self.data / "applications"
@@ -214,7 +335,8 @@ class Desktop(Installer):
         self.db = release["db"]
         require(re.fullmatch("retolab|stage_[a-f0-9]{16}", self.db), "Base no válida.")
         override = self.config / "compose.json"
-        write(override, b'{"services":{"db":{"restart":"no"}}}')
+        if not override.exists() or override.is_symlink() or override.read_bytes() != b'{"services":{"db":{"restart":"no"}}}':
+            write(override, b'{"services":{"db":{"restart":"no"}}}')
         self.env["COMPOSE_FILE"] = f"{self.root}/compose.yaml:{override}"
         self.env["RETOLAB_JDBC_URL"] = f"jdbc:postgresql://127.0.0.1:{self.env['RETOLAB_DB_PORT']}/{self.db}"
         self.url = "http://127.0.0.1:" + self.env["RETOLAB_API_PORT"]
@@ -229,7 +351,7 @@ class Desktop(Installer):
     def api(self, endpoint):
         request = web.Request(self.url + "/api/v1/" + endpoint,
                               headers={"Origin": self.url, "Sec-Fetch-Site": "same-origin"})
-        with web.build_opener(web.ProxyHandler({})).open(request, timeout=8) as response:
+        with web.build_opener(web.ProxyHandler({}), LocalOnly()).open(request, timeout=8) as response:
             return json.load(response)
 
     def healthy(self):
@@ -259,14 +381,80 @@ class Desktop(Installer):
             yield
             return
         free(int(self.env["RETOLAB_DB_PORT"]))
+        snapshot = (self.root / "compose.yaml").read_bytes()
+        write(self.config / "recovery.yaml", snapshot)
+        write(self.db_intent, json.dumps(dict(project=self.env["COMPOSE_PROJECT_NAME"],
+              digest=hashlib.sha256(snapshot).hexdigest())).encode())
+        self.owns_db = True
         try:
             self.compose("up", "-d", "--wait", "db")
             yield
         finally:
-            self.compose("stop", "db")
+            if not self.lease.exists():
+                self.compose("stop", "db")
+                self.db_intent.unlink(missing_ok=True)
+            self.owns_db = False
+
+    def recover_services(self):
+        """Solo pidfd de hijos acreditados. No reutilizar un PID ni inferir propiedad por puerto."""
+        if not self.lease.exists() and not self.db_intent.exists():
+            return
+        if self.db_intent.exists():
+            intent = json.loads(private(self.db_intent).read_text())
+            snapshot = private(self.config / "recovery.yaml")
+            require(intent["project"] == self.env["COMPOSE_PROJECT_NAME"] and
+                    hashlib.sha256(snapshot.read_bytes()).hexdigest() == intent["digest"],
+                    "No se puede confirmar la identidad de PostgreSQL.")
+            self.env["COMPOSE_FILE"] = str(snapshot)
+            self.root = self.config
+            if not self.lease.exists():
+                self.compose("stop", "db")
+                self.db_intent.unlink()
+                return
+        record = json.loads(private(self.lease).read_text())
+        require(record["project"] == self.env["COMPOSE_PROJECT_NAME"], "Sesión de otra instalación.")
+        require(re.fullmatch("[a-f0-9]{64}", record["digest"]) and
+                re.fullmatch("retolab|stage_[a-f0-9]{16}", record["db"]), "Sesión dañada.")
+        self.db = record["db"]
+        service_root = self.base / record["digest"]
+        with contextlib.ExitStack() as stack:
+            handles = []
+            for entry in reversed(record["children"]):
+                pid = entry["pid"]
+                try:
+                    fd = os.pidfd_open(pid)
+                    stack.callback(os.close, fd)
+                    if select.select([fd], [], [], 0)[0] or process_stamp(pid) != entry["stamp"]:
+                        continue
+                    proc = Path("/proc") / str(pid)
+                    require((proc / "cwd").resolve(strict=True) == service_root and
+                            (b"ALGORA_DESKTOP_OWNER=" + record["nonce"].encode()) in
+                            (proc / "environ").read_bytes().split(b"\0"), "Proceso sin identidad confirmada.")
+                    handles.append(fd)
+                except (FileNotFoundError, ProcessLookupError):
+                    continue
+            if handles:
+                if not self.db_intent.exists():
+                    # PostgreSQL ya estaba activo y no nos pertenece su ciclo de vida.
+                    self.select_release(record)
+                # Sin respuesta del motor o trabajo crítico: no tocar los procesos.
+                if self.sql(self.db, "select to_regclass('workspace') is not null") == "t":
+                    require(not self.busy(), "Cierre pendiente: operación activa. Reintenta más tarde.")
+                for fd in handles:
+                    try:
+                        signal.pidfd_send_signal(fd, signal.SIGTERM)
+                    except ProcessLookupError:
+                        continue
+                    require(select.select([fd], [], [], 45)[0], "El servicio aún no ha terminado.")
+            if record["owns_db"]:
+                require(self.db_intent.exists(), "Falta la identidad de la base.")
+                self.compose("stop", "db")
+        self.lease.unlink()
+        self.db_intent.unlink(missing_ok=True)
+        (self.state / "backend.pid").unlink(missing_ok=True)
 
     @contextlib.contextmanager
-    def server(self):
+    def server(self, reopen=None):
         for name in ("API", "RUNNER"):
             free(int(self.env[f"RETOLAB_{name}_PORT"]))
         if self.log.exists() and self.log.stat().st_size > 2**20:
@@ -274,10 +462,36 @@ class Desktop(Installer):
         # Mismo contrato que start-release.sh, con propiedad individual y parada ordenada.
         with self.log.open("ab") as log, contextlib.ExitStack() as stack:
             token = secrets.token_hex(32)
+            session = dict(project=self.env["COMPOSE_PROJECT_NAME"], db=self.db,
+                           digest=self.root.name, owns_db=self.owns_db, children=[], nonce=secrets.token_hex(24))
+            deferred = False
+            children = []
+
+            def clear():
+                if not deferred and all(child.poll() is not None for child in children):
+                    self.lease.unlink(missing_ok=True)
+            stack.callback(clear)
+
             def start(command, env):
-                proc = sp.Popen(command, cwd=self.root, env=dict(env, RETOLAB_RUNNER_TOKEN=token),
-                                stdout=log, stderr=sp.STDOUT, start_new_session=True)
+                # El hijo no ejecuta el servicio hasta que su identidad queda en disco.
+                # Si el padre muere antes, la tubería devuelve EOF.
+                read_fd, send_fd = os.pipe()
+                gate = ("import os,sys; f=int(sys.argv[1]); ok=os.read(f,1); os.close(f); "
+                        "os.execvp(sys.argv[2],sys.argv[2:]) if ok==b'1' else sys.exit(1)")
+                with contextlib.ExitStack() as pipes:
+                    pipes.callback(os.close, read_fd)
+                    pipes.callback(os.close, send_fd)
+                    proc = sp.Popen(["/usr/bin/python3", "-I", "-c", gate, str(read_fd), *command],
+                                    cwd=self.root, env=dict(env, RETOLAB_RUNNER_TOKEN=token,
+                                    ALGORA_DESKTOP_OWNER=session["nonce"]), pass_fds=(read_fd,),
+                                    stdout=log, stderr=sp.STDOUT, start_new_session=True)
+                    children.append(proc)
+                    session["children"].append(dict(pid=proc.pid, stamp=process_stamp(proc.pid)))
+                    write(self.lease, json.dumps(session).encode())
+                    os.write(send_fd, b"1")
                 def stop():
+                    if deferred:
+                        return
                     if proc.poll() is None:
                         proc.terminate()
                     try:
@@ -302,6 +516,8 @@ class Desktop(Installer):
                     if (listening(backend.pid, self.env["RETOLAB_API_PORT"]) and
                             listening(runner.pid, self.env["RETOLAB_RUNNER_PORT"]) and self.healthy()):
                         break
+                except InterruptedError:
+                    raise
                 except OSError:
                     pass
                 time.sleep(1)
@@ -309,19 +525,52 @@ class Desktop(Installer):
                 raise RuntimeError("Sin respuesta de Spring o faltan perfiles Java, C y C++. Consulta el registro.")
             marker = self.state / "backend.pid"
             write(marker, str(backend.pid).encode())
-            stack.callback(marker.unlink, missing_ok=True)
             try:
-                yield
+                try:
+                    yield
+                finally:
+                    try:
+                        self.drain(reopen)
+                    except BaseException:
+                        deferred = True
+                        raise
+            except Deferred:
+                deferred = True
+                raise
             finally:
-                start_wait = time.monotonic()
-                informed = False
-                while self.busy():
-                    if not informed and time.monotonic() - start_wait > 60:
-                        informed = True
-                        dialog("Algora sigue esperando una operación pendiente. Los servicios se mantienen activos.")
-                    time.sleep(3)
+                if not deferred:
+                    marker.unlink(missing_ok=True)
+
+    def drain(self, reopen=None):
+        """Mantener la sesión recuperable sin interrumpir una operación ni bloquear un diálogo."""
+        deadline = time.monotonic() + 60
+        try:
+            while True:
+                try:
+                    if not self.busy():
+                        return
+                except InterruptedError:
+                    raise
+                except (sp.SubprocessError, OSError):
+                    if not (self.state / "backend.pid").exists():
+                        raise
+                if reopen is not None:
+                    write(self.draining, str(os.getpid()).encode())
+                    if self.reopen.exists():
+                        self.reopen.unlink()
+                        self.draining.unlink(missing_ok=True)
+                        reopen()
+                        deadline = time.monotonic() + 60
+                        continue
+                if time.monotonic() >= deadline:
+                    raise Deferred("Cierre aplazado por seguridad. Consulta Estado y vuelve a abrir Algora para reintentar.")
+                time.sleep(2)
+        finally:
+            self.draining.unlink(missing_ok=True)
+            self.reopen.unlink(missing_ok=True)
 
     def backup(self):
+        self.checkpoint()
         prefix = self.state / ("backup-" + time.strftime("%Y%m%d-%H%M%S-") + secrets.token_hex(4))
         write(prefix.with_suffix(".json"), json.dumps(self.api("backup")).encode())
         partial = prefix.with_suffix(".part")
@@ -334,23 +583,34 @@ class Desktop(Installer):
         return dump
 
     def activate(self, old, target, rollback=False):
+        self.checkpoint()
+        self.select_release(target)
         self.select_release(old)
         jar = self.base / target["digest"] / "backend/algora.jar"
         with self.database():
             if self.sql(self.db, "select to_regclass('workspace') is not null") == "t":
                 require(not self.busy(), "Actualización aplazada: hay operaciones pendientes.")
             with self.server():
-                require(not self.busy(), "Hay operaciones pendientes.")
+                # Spring sigue abriendo transacciones breves tras el primer health check.
+                for _ in range(6):
+                    if not self.busy():
+                        break
+                    time.sleep(.5)
+                else:
+                    raise RuntimeError("Hay operaciones pendientes.")
                 original = self.identity(self.db)
+                require(schema(jar) >= original["version"], "Esquema incompatible. Se conserva la versión actual.")
                 require(not rollback or schema(jar) == original["version"],
                         "Esquema incompatible. Se conserva la versión actual y todo el progreso.")
                 dump = self.backup()
+            self.checkpoint()
             require(not self.busy(), "Hay operaciones pendientes.")
             stage = "stage_" + secrets.token_hex(8)
             self.sql("postgres", f"CREATE DATABASE {stage} TEMPLATE template0")
             with dump.open("rb") as stream:
                 self.postgres("pg_restore", "-1", "--no-owner", "-d", stage, stdin=stream)
             require(self.contents(stage) == self.contents(self.db), "La restauración difiere del original.")
+            self.checkpoint()
             target = dict(target, db=stage)
             self.select_release(target)
             with self.server():
@@ -358,7 +618,8 @@ class Desktop(Installer):
                 require(actual["generation"] == original["generation"] == self.api("workspace")["generation"]
                         and actual["version"] == schema(jar), "Migración no verificada.")
         target["previous"] = {k: old[k] for k in ("digest", "version", "db")}
-        write(self.current, json.dumps(target).encode())
+        self.checkpoint()
+        self.commit_release(target)
 
     def latest(self):
         release = json.loads(fetch(API + "/releases/latest"))
@@ -371,10 +632,14 @@ class Desktop(Installer):
     def verified(self, v, release):
         # La clave se distribuye fuera del repositorio de artefactos.
         key = self.config / "release.pub"
-        require(key.is_file(), "Canal sin clave de certificación. No se instalará nada.")
+        require(key.is_file() and not key.is_symlink() and key.stat().st_uid == os.getuid()
+                and not key.stat().st_mode & 0o022, "Canal sin clave de certificación segura.")
         version(v)
+        require(release.get("tag_name") == "v" + v and release.get("draft") is False
+                and release.get("prerelease") is False, "Entrega incompatible.")
         url = f"https://github.com/{REPO}/releases/download/v{v}/"
         manifest = fetch(url + "desktop.json", 16384)
+        self.checkpoint()
         signature = fetch(url + "desktop.sig", 512)
         with tempfile.TemporaryDirectory(dir=self.tmp) as tmp:
             doc, sig = Path(tmp)/"m", Path(tmp)/"s"
@@ -384,20 +649,24 @@ class Desktop(Installer):
                     "-in", doc, "-sigfile", sig], check=True, capture_output=True)
         m = json.loads(manifest)
         name = f"algora-{v}.tar.gz"
-        require(m["repository"] == REPO and m["version"] == v and m["certified"] is True
+        require(m.get("desktop_protocol") == 1 and m.get("platform") == "linux-x86_64"
+                and os.uname().machine == "x86_64" and re.fullmatch("[0-9a-f]{64}", m.get("report_sha256", ""))
+                and m["repository"] == REPO and m["version"] == v and m["certified"] is True
                 and re.fullmatch("[0-9a-f]{40}", m["commit"])
                 and re.fullmatch("[0-9a-f]{64}", m["sha256"])
                 and type(m["run"]) is int and m["run"] > 0
                 and any(a["name"] == name and a["digest"] == "sha256:" + m["sha256"]
                         for a in release["assets"]), "Certificación incompatible.")
         run = json.loads(fetch(API + f"/actions/runs/{m['run']}"))
-        require(run["path"] == ".github/workflows/release.yml" and run["event"] == "push"
+        self.checkpoint()
+        require(run.get("id") == m["run"] and run["path"] == ".github/workflows/release.yml" and run["event"] == "push"
                 and run["head_branch"] == "v" + v and run["head_sha"] == m["commit"]
                 and run["status"] == "completed" and run["conclusion"] == "success"
                 and run["repository"]["full_name"] == REPO, "CI de distribución no acreditada.")
         with tempfile.TemporaryDirectory(dir=self.tmp) as tmp:
             file = Path(tmp) / name
             file.write_bytes(fetch(url + name, 180*1024**2))
+            self.checkpoint()
             root = self.unpack(file, v, m["sha256"])
             require((root / "CHANGELOG.md").read_text().startswith(
                 f"# Algora {v}\n\nRevisión: {m['commit']}."), "El paquete no corresponde a la CI.")
@@ -405,7 +674,8 @@ class Desktop(Installer):
 
     def install(self, args):
         with self.lock():
-            if not self.current.exists():
+            self.recover_services()
+            if not self.current.exists() and not self.committed.exists():
                 if args:
                     require(len(args) == 2, "Indica tarball candidato y SHA-256.")
                     file, digest = Path(args[0]), args[1]
@@ -415,13 +685,25 @@ class Desktop(Installer):
                     release = dict(version=match[1], digest=digest, db="retolab")
                 else:
                     release = self.verified(*self.latest())
-                write(self.current, json.dumps(release).encode())
+                self.commit_release(release)
+            else:
+                selected = self.selected()
+                if args:
+                    require(len(args) == 2 and args[1] == selected["digest"],
+                            "La reparación exige el mismo paquete y SHA-256.")
+                    return self.repair(selected, Path(args[0]))
+                try:
+                    self.select_release(selected)
+                except (RuntimeError, OSError, sp.CalledProcessError):
+                    return self.repair(selected)
+                self.commit_release(selected)
             self.register()
         return "Instalación registrada. Abre Algora desde Aplicaciones."
 
     def check(self, install=False):
-        old = json.loads(self.current.read_text())
+        old = self.selected()
         v, release = self.latest()
+        self.checkpoint()
         installed = version(old["version"].split("-")[0])
         if version(v) < installed or (version(v) == installed and "-" not in old["version"]):
             return "No hay una versión estable posterior."
@@ -431,6 +713,8 @@ class Desktop(Installer):
         return f"Actualización verificada: {v}."
 
     def periodic(self):
+        if not (self.config / "release.pub").is_file() or not (self.config / "automatic").exists():
+            return
         stamp = self.state / "last-check"
         if stamp.exists() and time.time() - stamp.stat().st_mtime < 86400:
             return
@@ -440,6 +724,8 @@ class Desktop(Installer):
             if not result.startswith("No hay"):
                 dialog(result)
         except InterruptedError:
+            raise
+        except Deferred:
             raise
         except Exception as error:
             write(stamp, str(error).encode())
@@ -453,7 +739,8 @@ class Desktop(Installer):
         exe = next((shutil.which(n) for n in ([pref] if pref else names) if shutil.which(n)), None)
         require(exe, "Instala Brave, Google Chrome o Chromium.")
         return [exe, f"--user-data-dir={self.profile}", "--profile-directory=Algora",
-                "--no-first-run", "--no-default-browser-check",
+                "--no-first-run", "--no-default-browser-check", "--disable-background-networking",
+                "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost, EXCLUDE aceptaelreto.com",
                 "--disable-background-mode", "--class=algora", "--name=algora",
                 "--ozone-platform=wayland" if os.getenv("WAYLAND_DISPLAY") else "--ozone-platform=x11",
                 "--app=" + self.url]
@@ -462,52 +749,86 @@ class Desktop(Installer):
         for name in ("java", "docker", "bwrap", "systemd-run", "gcc", "g++"):
             require(shutil.which(name, path=self.env["PATH"]), "Falta la dependencia: " + name)
         self.periodic()
-        self.select_release(json.loads(self.current.read_text()))
+        self.select_release(self.selected())
         command = self.browser()
-        with self.database(), self.server():
+
+        def window():
             with self.log.open("ab") as log:
                 browser = sp.Popen(command, env=dict(os.environ, TMPDIR=str(self.tmp)),
                                    stdout=sp.DEVNULL, stderr=log)
                 try:
                     require(browser.wait() == 0, "El navegador se cerró con un error. Consulta los registros.")
                 except InterruptedError:
-                    while self.busy():
-                        time.sleep(2)
+                    self.drain()
                     browser.terminate()
                     try:
                         browser.wait(timeout=30)
                     except sp.TimeoutExpired:
-                        dialog("Cierra la ventana de Algora para terminar la sesión de forma segura.")
-                        browser.wait()
+                        write(self.state / "close-pending", b"1")
+                        raise Deferred("El navegador sigue activo. Cierra las ventanas de Algora y vuelve a abrirla.")
                     raise
+        with self.database(), self.server(reopen=window):
+            window()
         return ""
 
     def action(self, cmd, args=()):
         if cmd == "install":
             return self.install(args)
         if cmd == "logs":
-            sp.run(["xdg-open", self.state], check=True)
+            sp.run(["xdg-open", self.state], check=True, timeout=30)
             return ""
         if cmd == "uninstall":
             with self.lock():
+                require(not self.lease.exists() and not self.db_intent.exists(), "Primero recupera la sesión pendiente desde Algora.")
                 self.register(remove=True)
                 return "Accesos y lanzador retirados. Se conservan las versiones, los datos y las copias."
-        old = json.loads(self.current.read_text())
-        self.select_release(old)
         if cmd == "status":
+            old = self.selected()
+            self.select_release(old)
             try:
                 pid = int((self.state / "backend.pid").read_text())
                 ok = listening(pid, self.env["RETOLAB_API_PORT"]) and self.healthy()
             except OSError:
                 ok = False
+            if ok and self.draining.exists():
+                return "Cierre pendiente. Vuelve a abrir Algora para revisar la operación."
+            if ok and (self.state / "close-pending").exists():
+                return "Cierra las ventanas del perfil Algora para terminar."
+            if self.lease.exists():
+                try:
+                    with self.lock():
+                        return "Cierre aplazado. Abre Algora para completar la recuperación."
+                except BlockingIOError:
+                    pass
             return f"Algora {old['version']}\n" + ("API y tres perfiles disponibles." if ok else
                                                     "Servicios detenidos o no disponibles.")
         if cmd == "check":
             return self.check()
-        with self.lock():
-            require(not (self.profile / "SingletonLock").exists() and
-                    not (self.profile / "SingletonLock").is_symlink(),
-                    "Perfil ocupado o bloqueo residual del navegador. Revisa el perfil.")
+        with contextlib.ExitStack() as stack:
+            try:
+                stack.enter_context(self.lock())
+            except BlockingIOError:
+                if cmd == "open" and self.draining.exists():
+                    write(self.reopen, b"1")
+                    return "Se ha solicitado reabrir la sesión pendiente."
+                raise
+            self.draining.unlink(missing_ok=True)
+            self.reopen.unlink(missing_ok=True)
+            old = self.selected()
+            singleton = self.profile / "SingletonLock"
+            if singleton.is_symlink():
+                host, _, pid = os.readlink(singleton).rpartition("-")
+                if host == socket.gethostname() and re.fullmatch("[1-9][0-9]*", pid) and not (Path("/proc") / pid).exists():
+                    singleton.rename(self.profile / ("stale-" + secrets.token_hex(8)))
+            require(not singleton.is_symlink() and not singleton.exists(),
+                    "Perfil ocupado. Cierra las ventanas de Algora.")
+            self.recover_services()
+            (self.state / "close-pending").unlink(missing_ok=True)
+            if cmd == "repair":
+                return self.repair(old)
+            self.select_release(old)
+            if not self.current.exists() or self.current.read_bytes() != json.dumps(old, sort_keys=True).encode():
+                self.commit_release(old)
             if cmd == "open":
                 return self.launch()
             if cmd == "auto":
@@ -530,26 +851,150 @@ class Desktop(Installer):
             raise RuntimeError("Acción desconocida.")
 
 
+def explain(error):
+    if isinstance(error, BlockingIOError):
+        return "Algora está abierta o en mantenimiento. Vuelve a su ventana o espera al cierre."
+    if isinstance(error, (json.JSONDecodeError, KeyError, TypeError, UnicodeError)):
+        return "Configuración o respuesta no válida. Comprueba los archivos y consulta los registros."
+    if isinstance(error, sp.CalledProcessError):
+        if error.cmd[0] == "openssl":
+            return "Firma no válida. Comprueba la clave de certificación."
+        if error.cmd[0] == "sha256sum":
+            return "Archivos modificados. Selecciona Reparar instalación."
+        return f"Falló {error.cmd[0]}. Comprueba las dependencias y consulta los registros."
+    if isinstance(error, sp.TimeoutExpired):
+        return "Se agotó el tiempo de espera. Consulta el estado antes de reintentar."
+    if isinstance(error, FileNotFoundError):
+        return f"Falta {Path(error.filename or 'un archivo').name}. Revisa la instalación y las dependencias."
+    return str(error) or "No se completó la operación. Consulta los registros."
+
+
+MENU = (("Versión y estado", "status"), ("Buscar actualizaciones", "check"),
+        ("Actualizar ahora", "update"), ("Cambiar actualización automática", "auto"),
+        ("Crear copias de seguridad", "backup"), ("Volver a la versión anterior", "rollback"),
+        ("Reparar instalación", "repair"), ("Ver registros y copias", "logs"),
+        ("Retirar accesos y lanzador", "uninstall"))
+
+
 def dialog(text, actions=()):
     import gi
     gi.require_version("Gtk", "4.0")
-    from gi.repository import GLib, Gtk
+    from gi.repository import Gdk, GLib, Gtk, Pango
     loop = GLib.MainLoop()
-    win = Gtk.Window(title="Algora")
+    win = Gtk.Window(title="Algora · Mantenimiento" if actions else "Algora")
     win.set_icon_name("algora")
-    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin_top=20,
-                  margin_bottom=20, margin_start=20, margin_end=20)
-    win.set_child(box)
-    box.append(Gtk.Label(label=text, wrap=True, selectable=True, max_width_chars=58))
-    for label, command in actions:
-        button = Gtk.Button(label=label)
-        button.connect("clicked", lambda _, c=command: sp.Popen([sys.executable, __file__, c]))
+    win.set_default_size(440, 640 if actions else 240)
+    win.add_css_class("algora")
+    css = Gtk.CssProvider()
+    css.load_from_data(b"""
+        .algora, .algora viewport { background: #ffffff; color: #17243b; }
+        .algora label { color: #17243b; text-shadow: none; }
+        .algora button.action { background: #eff5fc; border: 2px solid #456080;
+            border-radius: 6px; min-height: 34px; padding: 5px 10px; }
+        .algora button.action:hover { background: #d7e7fa; }
+        .algora button.action:focus, .algora .message:focus {
+            outline: 3px solid #003d9e; outline-offset: 2px; }
+    """)
+    Gtk.StyleContext.add_provider_for_display(win.get_display(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+    scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
+    win.set_child(scroll)
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14, margin_top=16,
+                  margin_bottom=16, margin_start=16, margin_end=16)
+    scroll.set_child(box)
+    scroll.get_child().set_scroll_to_focus(True)
+
+    def wrapped(value):
+        return Gtk.Label(label=value, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR,
+                         xalign=0, max_width_chars=36)
+
+    message = wrapped(text)
+    message.add_css_class("message")
+    message.set_selectable(True)
+    message.set_focusable(True)
+    box.append(message)
+    pending = None
+    confirmation = None
+    cancel = threading.Event()
+
+    def show(value, focus=False):
+        message.set_text(value)
+        if focus:
+            message.grab_focus()
+            scroll.get_vadjustment().set_value(0)
+        if hasattr(message, "announce"):
+            message.announce(value, Gtk.AccessibleAnnouncementPriority.MEDIUM)
+
+    def finished(value):
+        nonlocal pending
+        pending = None
+        show(value, True)
+        return False
+
+    def worker(command):
+        try:
+            value = Desktop(cancel).action(command) or "Operación completada."
+        except InterruptedError as error:
+            value = explain(error)
+        except Exception as error:
+            value = "Error. " + explain(error)
+        GLib.idle_add(finished, value)
+
+    def request(_, command, title):
+        nonlocal confirmation, pending
+        if pending:
+            show("En curso: " + pending + ". Espera a que termine.", True)
+            return
+        if command in ("uninstall", "rollback", "update", "repair") and confirmation != command:
+            confirmation = command
+            show(f"Para confirmar «{title}», vuelve a activar el mismo botón. Escape cancela.", True)
+            return
+        confirmation = None
+        pending = title
+        cancel.clear()
+        show("En curso: " + title + ". Escape solicita la cancelación en el siguiente punto seguro.", True)
+        threading.Thread(target=worker, args=(command,)).start()
+
+    def add_button(label):
+        button = Gtk.Button(child=wrapped(label))
+        button.add_css_class("action")
+        button.update_property([Gtk.AccessibleProperty.LABEL], [label])
         box.append(button)
-    close = Gtk.Button(label="Cerrar")
+        return button
+
+    for label, command in actions:
+        add_button(label).connect("clicked", request, command, label)
+    close = add_button("Cerrar")
     close.connect("clicked", lambda _: win.close())
-    box.append(close)
-    win.connect("close-request", lambda _: loop.quit())
+
+    def on_close(_):
+        if pending:
+            cancel.set()
+            show("Cancelación solicitada. Se completará la fase en curso: " + pending + ".", True)
+            return True
+        loop.quit()
+        return False
+
+    def key(_, code, *args):
+        nonlocal confirmation
+        if code == Gdk.KEY_Escape:
+            if confirmation:
+                confirmation = None
+                show("Acción cancelada.", True)
+            else:
+                win.close()
+            return True
+        if code == Gdk.KEY_F6:
+            message.grab_focus()
+            return True
+        return False
+
+    keys = Gtk.EventControllerKey()
+    keys.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+    keys.connect("key-pressed", key)
+    win.add_controller(keys)
+    win.connect("close-request", on_close)
     win.present()
+    message.grab_focus()
     loop.run()
 
 
@@ -564,17 +1009,12 @@ def main():
     cmd = sys.argv[1] if len(sys.argv) > 1 else "open"
     try:
         if cmd == "manage":
-            return dialog("Algora · Mantenimiento\nCierra la ventana de práctica antes de hacer cambios.", [
-                ("Versión y estado", "status"), ("Buscar actualizaciones", "check"),
-                ("Actualizar ahora", "update"), ("Activar o desactivar actualización automática", "auto"),
-                ("Crear copias de seguridad", "backup"), ("Volver a la versión anterior", "rollback"),
-                ("Ver registros y copias", "logs"), ("Retirar accesos y lanzador", "uninstall")])
+            return dialog("Cierra la ventana de práctica antes de hacer cambios. F6 vuelve al mensaje de estado.", MENU)
         msg = Desktop().action(cmd, sys.argv[2:])
         if msg:
             dialog(msg)
     except Exception as exc:
-        msg = ("Algora está abierta o en mantenimiento. Vuelve a su ventana o espera al cierre."
-               if isinstance(exc, BlockingIOError) else str(exc))
+        msg = explain(exc)
         print(msg, file=sys.stderr)
         dialog(msg)
         return 1

@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+import signal
 from pathlib import Path
 import subprocess as sp
 import sys
@@ -22,7 +23,7 @@ def verify(d, package, legacy):
     old = dict(version="1.1.1", db="retolab",
                digest="8c8a3b1e3e14b6715d426dd3853689249ef05c184babfc959be50097bc5fd83c")
     d.unpack(legacy, old["version"], old["digest"])
-    d.current.write_text(json.dumps(old))
+    d.commit_release(old)
     d.select_release(old)
     try:
         with patch.object(d, "backup", side_effect=InterruptedError):
@@ -49,6 +50,30 @@ def verify(d, package, legacy):
                 raise AssertionError("Falta interrupción")
         assert d.current.read_bytes() == original
         print("Interrupción antes de migrar: selector intacto", flush=True)
+        # Corte real del supervisor desechable tras Flyway, con procesos aún vivos.
+        child = os.fork()
+        if child == 0:
+            api = d.api
+            def cut(route):
+                result = api(route)
+                if route == "workspace" and d.db.startswith("stage_"):
+                    os.kill(os.getpid(), signal.SIGKILL)
+                return result
+            try:
+                d.api = cut
+                d.activate(old, target)
+            finally:
+                os._exit(25)
+        _, status = os.waitpid(child, 0)
+        assert os.waitstatus_to_exitcode(status) == -signal.SIGKILL
+        assert d.lease.exists() and d.db_intent.exists() and d.selected() == old
+        d.recover_services()
+        assert not d.lease.exists() and not d.db_intent.exists()
+        d.select_release(old)
+        with d.database():
+            assert d.identity(d.db)["version"] == 19
+            assert d.sql(d.db, "select count(*) from revision where code='// desktop'") == "1"
+        print("SIGKILL después de Flyway: procesos recuperados y V19 intacta", flush=True)
         d.activate(old, target)
         active = json.loads(d.current.read_text())
         d.select_release(active)

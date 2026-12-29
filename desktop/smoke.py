@@ -18,7 +18,6 @@ def smoke(package, jdk):
     d.env.update(RETOLAB_API_PORT="29761", RETOLAB_WEB_PORT="29761",
                  RETOLAB_RUNNER_PORT="29762", RETOLAB_DB_PORT="59461", RETOLAB_SANDBOX_JDK=str(jdk))
     d.select_release(json.loads(d.current.read_text()))
-    (d.state / "last-check").touch()
     d.options["browser"] = "google-chrome"
     original = subprocess.Popen
 
@@ -27,7 +26,7 @@ def smoke(package, jdk):
             return original(command, **kwargs)
         assert "--app=" + d.url in command and "--user-data-dir=" + str(d.profile) in command
         kwargs["env"]["WAYLAND_DEBUG"] = "client"
-        proc = original(command + ["--disable-background-networking"], **kwargs)
+        proc = original(command, **kwargs)
         try:
             for _ in range(80):
                 if b'set_app_id("chrome-127.0.0.1__-Algora")' in d.log.read_bytes():
@@ -43,6 +42,9 @@ def smoke(package, jdk):
             except BlockingIOError:
                 pass
             assert d.healthy()
+            assert d.sql(d.db, "select count(*) from import_job") == "0"
+            assert not (d.state / "last-check").exists()
+            time.sleep(3)
             print("Ventana Algora, bloqueo y runner verificados")
         finally:
             proc.terminate()

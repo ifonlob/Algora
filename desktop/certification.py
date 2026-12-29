@@ -33,6 +33,7 @@ def main():
     with args.archive.open("rb") as stream:
         digest = hashlib.file_digest(stream, "sha256").hexdigest()
     data = dict(repository=REPO, version=v, commit=sha, run=args.run, certified=True,
+                desktop_protocol=1, platform="linux-x86_64",
                 sha256=digest, report_sha256=hashlib.sha256(args.report.read_bytes()).hexdigest())
     with (args.archive.parent / "desktop.json").open("x") as stream:
         json.dump(data, stream, sort_keys=True)

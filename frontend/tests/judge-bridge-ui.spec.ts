@@ -593,37 +593,46 @@ test('G2-A++ UI: envío en 1 clic sin abandonar Algora, progreso en vivo, bloque
   const state = createState();
   await installBridgeMocks(page, state, { autoSubmit: true, backgroundTab: true, lookup: false });
   await page.addInitScript(() => {
-    (window as unknown as { __windowOpenCalls: number; __wakeEvents: number }).__windowOpenCalls = 0;
-    (window as unknown as { __windowOpenCalls: number; __wakeEvents: number }).__wakeEvents = 0;
+    const win = window as unknown as { __windowOpenCalls: number; __wakeEvents: number; __wakeHadPayload: boolean };
+    win.__windowOpenCalls = 0;
+    win.__wakeEvents = 0;
+    win.__wakeHadPayload = false;
     window.open = () => {
-      (window as unknown as { __windowOpenCalls: number }).__windowOpenCalls += 1;
+      win.__windowOpenCalls += 1;
       return null;
     };
-    document.addEventListener('algora:judge-bridge-wake', () => {
-      (window as unknown as { __wakeEvents: number }).__wakeEvents += 1;
+    document.addEventListener('algora:judge-bridge-wake', (ev) => {
+      win.__wakeEvents += 1;
+      if (ev instanceof CustomEvent || 'detail' in ev) {
+        win.__wakeHadPayload = true;
+      }
     });
   });
 
   await page.goto(`/#/reto/${problemId}`);
   const sendBtn = page.getByRole('button', { name: 'Enviar al juez' });
+  const manualBtn = page.getByRole('button', { name: 'Envío manual (D+)' });
   await expect(sendBtn).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Envío manual (D+)' })).toBeVisible();
+  await expect(manualBtn).toBeVisible();
 
   await sendBtn.click();
+  await expect(page.getByText(/Preparando envío/)).toBeVisible();
   await expect.poll(() => state.preparePayloads.length).toBe(1);
   expect(state.preparePayloads[0]!.channel).toBe('BRIDGE');
   expect(state.preparePayloads[0]!.autoSubmit).toBe(true);
-  const counters = await page.evaluate(() => ({
-    opens: (window as unknown as { __windowOpenCalls: number }).__windowOpenCalls,
-    wakes: (window as unknown as { __wakeEvents: number }).__wakeEvents,
-  }));
+  await expect.poll(() => page.evaluate(() => (window as unknown as { __wakeEvents: number }).__wakeEvents)).toBe(1);
+  const counters = await page.evaluate(() => {
+    const win = window as unknown as { __windowOpenCalls: number; __wakeHadPayload: boolean };
+    return { opens: win.__windowOpenCalls, hadPayload: win.__wakeHadPayload };
+  });
   expect(counters.opens).toBe(0);
-  expect(counters.wakes).toBe(1);
+  expect(counters.hadPayload).toBe(false);
 
   const intent = [...state.intents.values()][0]!;
-  await expect(page.getByText(/Preparando envío/)).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Cancelar', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Cancelar seguimiento', exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: /Enviando al juez/ })).toBeDisabled();
+  // P2-2: Envío manual (D+) queda deshabilitado mientras hay autoenvío activo en vuelo
+  await expect(manualBtn).toBeDisabled();
 
   // Fases en vivo sin recargar la página
   intent.version = 2;
@@ -639,14 +648,28 @@ test('G2-A++ UI: envío en 1 clic sin abandonar Algora, progreso en vivo, bloque
   intent.observedPhase = 'INTEGRITY_VERIFIED';
   await expect(page.getByText(/Verificando solución e integridad SHA-256/)).toBeVisible({ timeout: 4000 });
 
-  // Tras AUTO_SUBMIT_AUTHORIZED desaparece el botón Cancelar (inline y diálogo)
+  // Tras AUTO_SUBMIT_AUTHORIZED desaparece el botón Cancelar seguimiento (inline y en el diálogo)
   intent.version = 5;
   intent.observedPhase = 'AUTO_SUBMIT_AUTHORIZED';
   await expect(page.getByText(/Enviando solución autorizada al juez/)).toBeVisible({ timeout: 4000 });
-  await expect(page.getByRole('button', { name: 'Cancelar', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Cancelar seguimiento', exact: true })).toHaveCount(0);
+  await expect(manualBtn).toBeDisabled();
+
+  await page.getByRole('button', { name: 'Confirmar AC' }).click();
+  const authDialog = page.getByRole('dialog', { name: 'Declarar veredicto del juez' });
+  await expect(authDialog).toBeVisible();
+  await expect(authDialog.getByRole('button', { name: 'Cancelar seguimiento' })).toHaveCount(0);
+  await expect(authDialog.getByText(/no se permite cancelar silenciosamente/)).toBeVisible();
+  await authDialog.getByRole('button', { name: 'Cancelar', exact: true }).click();
+  await expect(authDialog).not.toBeVisible();
+
+  intent.version = 6;
+  intent.observedPhase = 'AUTO_SUBMIT_DISPATCHED';
+  await expect(page.getByText(/Enviando solución autorizada al juez/)).toBeVisible({ timeout: 4000 });
+  await expect(page.getByRole('button', { name: 'Cancelar seguimiento', exact: true })).toHaveCount(0);
 
   // CANDIDATE -> IQ -> OBSERVED AC
-  intent.version = 6;
+  intent.version = 7;
   intent.state = 'CANDIDATE';
   intent.observedRemoteId = '98001';
   intent.observedPhase = 'PAGE_VERDICT_PENDING';
@@ -654,7 +677,7 @@ test('G2-A++ UI: envío en 1 clic sin abandonar Algora, progreso en vivo, bloque
   intent.remoteVerdictRaw = 'IQ';
   await expect(page.getByText(/En cola en la página \(IQ\)/)).toBeVisible({ timeout: 4000 });
 
-  intent.version = 7;
+  intent.version = 8;
   intent.state = 'OBSERVED';
   intent.observedPhase = 'PAGE_VERDICT_OBSERVED';
   intent.remoteVerdictRaw = 'AC';
@@ -672,7 +695,7 @@ test('G2-A++ UI: envío en 1 clic sin abandonar Algora, progreso en vivo, bloque
   expect(state.confirmPayloads[0]!.body.attested).toBe(true);
 });
 
-test('G2-A++ UI: cancelación pre-autorización, intervención requerida, envío incierto y chips de Ajustes', async ({ page }) => {
+test('G2-A++ UI: cancelación pre-autorización, intervención requerida, envío incierto, capacidades parciales y Ajustes', async ({ page }) => {
   const state = createState();
   await installBridgeMocks(page, state, { autoSubmit: true, backgroundTab: true, lookup: false });
 
@@ -691,7 +714,7 @@ test('G2-A++ UI: cancelación pre-autorización, intervención requerida, envío
   await expect(page.getByRole('link', { name: /Abrir en ¡Acepta el reto!/ })).toBeVisible();
 
   // Cancelación segura pre-autorización limpia el seguimiento
-  await page.getByRole('button', { name: 'Cancelar', exact: true }).click();
+  await page.getByRole('button', { name: 'Cancelar seguimiento', exact: true }).click();
   await expect(page.getByText(/Seguimiento cancelado/)).toBeVisible();
 
   // Envío incierto post-autorización avisa explícitamente de ausencia de reintento automático
@@ -712,4 +735,12 @@ test('G2-A++ UI: cancelación pre-autorización, intervención requerida, envío
   await expect(page.getByText('Veredicto en página (G2-A+): habilitado')).toBeVisible();
   await expect(page.getByText('Envío en 1 clic (G2-A++): habilitado')).toBeVisible();
   await expect(page.getByText('Consulta WS: desactivada (G1)')).toBeVisible();
+
+  // Capacidad parcial (autoSubmit=true pero backgroundTab=false) NO activa 1-clic
+  const partialState = createState();
+  await page.unroute('**/api/v1/**');
+  await installBridgeMocks(page, partialState, { autoSubmit: true, backgroundTab: false, lookup: false });
+  await page.goto(`/#/reto/${problemId}`);
+  await expect(page.getByRole('button', { name: 'Preparar con extensión' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Envío manual (D+)' })).toHaveCount(0);
 });

@@ -246,6 +246,9 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
   const [bridgePaired, setBridgePaired] = useState(false);
   const [bridgeAutoReady, setBridgeAutoReady] = useState(false);
   const [wakeSlowHint, setWakeSlowHint] = useState(false);
+  const [wakeAttempt, setWakeAttempt] = useState(0);
+  const sendingRef = useRef(false);
+  const bridgeSeqRef = useRef(0);
   const suggestedVerdictRef = useRef<string | null>(null);
   const userEditedVerdictRef = useRef(false);
   const dialog = useRef<HTMLDialogElement>(null);
@@ -254,33 +257,39 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
   const write = { generation, method: 'POST' };
   const defaultUrl = `${SEND_URL_PREFIX}${id}`;
 
+  function refreshBridgeStatus() {
+    if (!judgeStatus?.assist) {
+      setBridgePaired(false);
+      setBridgeAutoReady(false);
+      return;
+    }
+    const seq = ++bridgeSeqRef.current;
+    void api<JudgeBridgeStatus>('/judge/bridge/pair')
+      .then(info => {
+        if (bridgeSeqRef.current !== seq) return;
+        const paired = !!info.enabled && !!info.paired;
+        setBridgePaired(paired);
+        setBridgeAutoReady(paired && !!info.autoSubmit && !!info.backgroundTab && !!info.verdictObserve);
+      })
+      .catch(() => {
+        if (bridgeSeqRef.current !== seq) return;
+        setBridgePaired(false);
+        setBridgeAutoReady(false);
+      });
+  }
+
   useEffect(() => {
     if (!judgeStatus?.assist) {
       setBridgePaired(false);
       setBridgeAutoReady(false);
       return;
     }
-    let active = true;
-    const loadBridge = () => {
-      void api<JudgeBridgeStatus>('/judge/bridge/pair')
-        .then(info => {
-          if (!active) return;
-          const paired = !!info.enabled && !!info.paired;
-          setBridgePaired(paired);
-          setBridgeAutoReady(paired && !!info.autoSubmit && !!info.backgroundTab && !!info.verdictObserve);
-        })
-        .catch(() => {
-          if (!active) return;
-          setBridgePaired(false);
-          setBridgeAutoReady(false);
-        });
-    };
-    loadBridge();
-    const onFocus = () => { if (document.visibilityState === 'visible') loadBridge(); };
+    refreshBridgeStatus();
+    const onFocus = () => { if (document.visibilityState === 'visible') refreshBridgeStatus(); };
     window.addEventListener('focus', onFocus);
     document.addEventListener('visibilitychange', onFocus);
     return () => {
-      active = false;
+      bridgeSeqRef.current += 1;
       window.removeEventListener('focus', onFocus);
       document.removeEventListener('visibilitychange', onFocus);
     };
@@ -315,7 +324,7 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
     }
     setWakeSlowHint(false);
     return undefined;
-  }, [polledIntentId, polledIntentState, polledObservedPhase]);
+  }, [polledIntentId, polledIntentState, polledObservedPhase, wakeAttempt]);
 
   useEffect(() => {
     if (!polledIntentId || !polledIntentState) return;
@@ -323,8 +332,11 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
       && last?.intent?.channel === 'BRIDGE';
     if (!isBridgePreCandidate && polledIntentState !== 'POLLING' && !canPollVerdictObserve) return;
     let active = true;
+    let inFlight = false;
     const pollIntervalMs = fastAutoPolling ? 1000 : 2500;
     const timer = window.setInterval(() => {
+      if (inFlight) return;
+      inFlight = true;
       void api<JudgeIntent>(`/judge-submissions/${encodeURIComponent(polledIntentId)}`)
         .then(fresh => {
           if (!active) return;
@@ -334,14 +346,14 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
             setStatus('');
           }
           setLast(prev => {
-            if (!prev || prev.intent?.id !== fresh.id || prev.intent?.version === fresh.version) return prev;
+            if (!prev || prev.intent?.id !== fresh.id || (prev.intent?.version ?? -1) >= fresh.version) return prev;
             const nextSub: Submission = { ...prev, intent: fresh };
             persistOperation(nextSub);
             return nextSub;
           });
           setSelected(prev => {
             if (!prev?.submission?.intent || prev.submission.intent.id !== fresh.id) return prev;
-            if (prev.submission.intent.version === fresh.version) return prev;
+            if (prev.submission.intent.version >= fresh.version) return prev;
             return { ...prev, submission: { ...prev.submission, intent: fresh } };
           });
           if (fresh.observedRemoteId) {
@@ -362,7 +374,8 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
             onServicesChange?.();
           }
         })
-        .catch(() => { /* Ignorar errores transitorios de sondeo local. */ });
+        .catch(() => { /* Ignorar errores transitorios de sondeo local. */ })
+        .finally(() => { inFlight = false; });
     }, pollIntervalMs);
     return () => { active = false; window.clearInterval(timer); };
   }, [polledIntentId, polledIntentState, last?.intent?.channel, canPollVerdictObserve, fastAutoPolling, onServicesChange]);
@@ -466,7 +479,8 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
   }
 
   async function sendOneClick() {
-    if (busy || disabled || !code.trim() || isAutoSubmitActiveFlight(last?.intent ?? null)) return;
+    if (sendingRef.current || !autoSubmitEnabled || busy || disabled || !code.trim() || isAutoSubmitActiveFlight(last?.intent ?? null)) return;
+    sendingRef.current = true;
     setBusy(true); setError(''); setStatus(''); setWakeSlowHint(false);
     const source = code;
     const clientOperationId = prepareOperationId(`AUTO:${source}`);
@@ -503,10 +517,26 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
     } catch (issue) {
       setError(message(issue));
       if (issue instanceof ApiError && (issue.status === 403 || issue.status === 409)) {
+        refreshBridgeStatus();
         onServicesChange?.();
       }
     } finally {
+      sendingRef.current = false;
       setBusy(false);
+    }
+  }
+
+  async function refreshIntentAfterConflict(submission: Submission) {
+    if (!submission.intent) return;
+    try {
+      const latest = await api<JudgeIntent>(`/judge-submissions/${encodeURIComponent(submission.intent.id)}`);
+      const updatedSubmission: Submission = { ...submission, intent: latest };
+      setLast(prev => (prev?.intent?.id === latest.id && (prev.intent?.version ?? -1) < latest.version ? updatedSubmission : prev));
+      setSelected(prev => (prev?.submission?.intent?.id === latest.id && prev.submission.intent.version < latest.version
+        ? { ...prev, submission: updatedSubmission } : prev));
+      persistOperation(updatedSubmission);
+    } catch {
+      /* Conservar el error original de conflicto. */
     }
   }
 
@@ -525,6 +555,9 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
       setWakeSlowHint(false);
       setStatus(`Seguimiento cancelado (${INTENT_STATE_LABEL[canceled.state]}). No se realizó ningún envío ni se borró la revisión ${intent.revisionId.slice(0, 8)}.`);
     } catch (issue) {
+      if (issue instanceof ApiError && issue.status === 409) {
+        await refreshIntentAfterConflict(submission);
+      }
       setError(message(issue));
     } finally {
       setBusy(false);
@@ -716,6 +749,9 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
       dialog.current?.close();
       setStatus(`Seguimiento cancelado (${INTENT_STATE_LABEL[canceled.state]}). No se borró el envío en Acepta el Reto ni la revisión ${intent.revisionId.slice(0, 8)}.`);
     } catch (issue) {
+      if (issue instanceof ApiError && issue.status === 409) {
+        await refreshIntentAfterConflict(submission);
+      }
       setError(message(issue));
     } finally {
       setBusy(false);
@@ -888,7 +924,7 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
         {autoFlight ? <Loader2 size={16} className="spin-icon" aria-hidden="true"/> : <Send size={16} aria-hidden="true"/>}{' '}
         {autoFlight ? 'Enviando al juez…' : 'Enviar al juez'}
       </button>
-      <button className="button" disabled={busy || disabled || !code.trim()} onClick={() => void prepare('D_PLUS')}>
+      <button className="button" disabled={busy || disabled || !code.trim() || autoFlight} onClick={() => void prepare('D_PLUS')}>
         <ExternalLink size={16} aria-hidden="true"/> Envío manual (D+)</button>
     </> : <>
       <button className="button" disabled={busy || disabled || !code.trim()} onClick={() => void prepare('D_PLUS')}>
@@ -902,7 +938,7 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
       title="Registrar manualmente la aceptación del juez" onClick={() => void choose(last)}>Confirmar AC</button>
     {(status || last) && <Notice error={lastIntent?.state === 'RECONCILE' && (!!lastIntent.remoteErrorMessage || lastAutoUncertain || lastInterventionRequired) && !status}>
       {status ? <p>{status}</p> : last && <>
-        <div className="judge-live-banner" role="status" aria-live="polite">
+        <div className="judge-live-banner">
           <p>
             {autoPhaseLabel && <><Loader2 size={14} className="spin-icon" aria-hidden="true"/> <strong>{autoPhaseLabel}</strong>{' · '}</>}
             Revisión <span className="mono">{last.revisionId.slice(0, 8)}</span>
@@ -923,7 +959,7 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
           )}
           {wakeSlowHint && lastIntent?.state === 'PREPARED' && lastIntent.observedPhase === 'AUTO_SUBMIT_PREPARED' && (
             <p className="muted">
-              La extensión aún no ha recogido el envío. Comprueba que <em>Algora Judge Bridge</em> está activa y emparejada, o usa el envío manual (D+).
+              La extensión aún no ha recogido el envío. Comprueba que <em>Algora Judge Bridge</em> está activa y emparejada, o pulsa «Cancelar seguimiento» antes de usar el envío manual (D+).
             </p>
           )}
         </div>
@@ -989,12 +1025,16 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
       </>}
       <div className="actions wrap">
         {wakeSlowHint && lastIntent?.state === 'PREPARED' && lastIntent.observedPhase === 'AUTO_SUBMIT_PREPARED' && (
-          <button className="button compact" type="button" disabled={busy} onClick={() => { setWakeSlowHint(false); dispatchBridgeWake(); }}>
+          <button className="button compact" type="button" disabled={busy} onClick={() => {
+            setWakeSlowHint(false);
+            setWakeAttempt(a => a + 1);
+            dispatchBridgeWake();
+          }}>
             <RefreshCw size={14} aria-hidden="true"/> Reintentar despertar extensión</button>
         )}
         {showInlineCancel && (
           <button className="button compact danger" type="button" disabled={busy} onClick={() => void cancelLiveIntent(last)}>
-            <XCircle size={14} aria-hidden="true"/> Cancelar</button>
+            <XCircle size={14} aria-hidden="true"/> Cancelar seguimiento</button>
         )}
         {last && <>
           <button className="button compact" type="button" disabled={busy} onClick={() => void handleDownloadSnapshot()}>
@@ -1173,8 +1213,11 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
             dialog.current?.close(); setSelected(undefined); setError(''); setRemoteError('');
           }}>Cancelar</button>
         </div>
-        {activeIntent && !intentTerminal && (
+        {activeIntent && !intentTerminal && !isPostAuthLocked(activeIntent) && (
           <p className="muted">Cancelar seguimiento solo detiene el registro local en Algora; no borra el envío en Acepta el Reto ni la revisión guardada.</p>
+        )}
+        {activeIntent && isPostAuthLocked(activeIntent) && (
+          <p className="muted">Envío autorizado en curso: no se permite cancelar silenciosamente ni reintentar automáticamente.</p>
         )}
         <p>Para otra revisión o fecha, usa Historial → Resultado oficial.</p>
       </>}

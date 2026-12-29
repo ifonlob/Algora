@@ -250,13 +250,13 @@ export function JudgeSettings({ workspace, judge, reloadServices, loading }: {
         Puente MV3: {loading ? 'comprobando…' : bridgeEnabled ? 'habilitado' : 'desactivado (G1)'}
       </Chip>
       {bridgeEnabled && (
-        <Chip tone={verdictObserveActive ? 'blue' : 'neutral'}>
-          Veredicto en página (G2-A+): {verdictObserveActive ? 'habilitado' : 'desactivado'}
+        <Chip tone={!loading && verdictObserveActive ? 'blue' : 'neutral'}>
+          Veredicto en página (G2-A+): {loading ? 'comprobando…' : verdictObserveActive ? 'habilitado' : 'desactivado'}
         </Chip>
       )}
       {bridgeEnabled && (
-        <Chip tone={autoSubmitActive ? 'blue' : 'neutral'}>
-          Envío en 1 clic (G2-A++): {autoSubmitActive ? 'habilitado' : 'desactivado'}
+        <Chip tone={!loading && autoSubmitActive ? 'blue' : 'neutral'}>
+          Envío en 1 clic (G2-A++): {loading ? 'comprobando…' : autoSubmitActive ? 'habilitado' : 'desactivado'}
         </Chip>
       )}
       <Chip tone={serverLookupActive ? 'blue' : 'neutral'}>

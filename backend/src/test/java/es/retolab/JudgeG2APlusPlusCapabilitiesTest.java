@@ -237,5 +237,20 @@ class JudgeG2APlusPlusCapabilitiesTest {
                 until, false);
         assertThat(sec.isEnabled()).isFalse();
         assertThat(sec.isAutoSubmitEnabled()).isFalse();
+
+        // Combinaciones parciales de alcances G2-A++ siempre rechazadas fail-closed
+        for (List<String> partial : List.of(
+                List.of("form_autofill", "passive_submission_id", "passive_submission_verdict",
+                        "local_private_storage", "direct_ce_only", "background_submission_tab"),
+                List.of("form_autofill", "passive_submission_id", "passive_submission_verdict",
+                        "local_private_storage", "direct_ce_only", "user_initiated_auto_submit"),
+                List.of("form_autofill", "passive_submission_id", "local_private_storage", "direct_ce_only",
+                        "user_initiated_auto_submit", "background_submission_tab")
+        )) {
+            writeG1(partial, until, false);
+            assertThat(sec.isEnabled()).isFalse();
+            assertThat(sec.isBackgroundTabEnabled()).isFalse();
+            assertThat(sec.isAutoSubmitEnabled()).isFalse();
+        }
     }
 }

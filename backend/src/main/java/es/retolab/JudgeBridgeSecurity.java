@@ -828,7 +828,17 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
     }
 
     BridgeStatus status() {
-        boolean enabled = isEnabled();
+        Set<String> validScopes = isStaticallyConfigured() ? readValidG1Scopes() : null;
+        if (isStaticallyConfigured() && validScopes == null) {
+            revokeForG1Invalidation();
+        }
+        boolean enabled = validScopes != null;
+        boolean verdictObserve = enabled && verdictObserveFlag && validScopes.contains(G1_SCOPE_PASSIVE_VERDICT);
+        boolean backgroundTab = enabled && backgroundTabFlag && validScopes.contains(G1_SCOPE_BACKGROUND_TAB);
+        boolean autoSubmit = enabled && autoSubmitFlag && backgroundTabFlag && verdictObserveFlag
+                && validScopes.contains(G1_SCOPE_PASSIVE_VERDICT)
+                && validScopes.contains(G1_SCOPE_BACKGROUND_TAB)
+                && validScopes.contains(G1_SCOPE_AUTO_SUBMIT);
         Instant now = clock.instant();
         synchronized (stateLock) {
             if (activeSession != null && activeSession.isExpired(now)) {
@@ -844,9 +854,9 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
                     instanceId,
                     allowedExtensionIds,
                     pendingPairing != null && now.isBefore(pendingPairing.expiresAt()) ? pendingPairing.id() : null,
-                    isVerdictObserveEnabled(),
-                    isAutoSubmitEnabled(),
-                    isBackgroundTabEnabled());
+                    verdictObserve,
+                    autoSubmit,
+                    backgroundTab);
         }
     }
 

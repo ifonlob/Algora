@@ -666,7 +666,7 @@ def main() -> int:
         backend_dir = root / "backend"
 
         # Línea base limpia (backend + extensión + lanzador G2).
-        for base_cls in ("JudgeAuditRegressionTest", "JudgeBridgeSecurityTest", "JudgeBridgeApiTest", "JudgeBridgeSessionIsolationTest", "JudgeG2BReceiptAndPollingTest", "JudgeG2APlusVerdictObserveTest"):
+        for base_cls in ("JudgeAuditRegressionTest", "JudgeBridgeSecurityTest", "JudgeBridgeApiTest", "JudgeBridgeSessionIsolationTest", "JudgeG2BReceiptAndPollingTest", "JudgeG2APlusVerdictObserveTest", "JudgeG2APlusPlusCapabilitiesTest"):
             base_failures = run_maven_test(backend_dir, base_cls, env)
             if base_failures:
                 print(f"ERROR: la línea base backend ({base_cls}) falló: {base_failures}", file=sys.stderr)

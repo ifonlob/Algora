@@ -481,6 +481,9 @@ def record_audit_event(
     extension_ids: tuple[str, ...] | list[str] = (),
     lab_name: str | None = None,
     api_port: int | None = None,
+    verdict_observe: bool | None = None,
+    background_tab: bool | None = None,
+    auto_submit: bool | None = None,
     now: datetime | None = None,
     audit_log: Path | None = None,
 ) -> None:
@@ -491,15 +494,20 @@ def record_audit_event(
             return None
         return FORBIDDEN_VALUE_RE.sub("<redacted>", str(value))
 
+    assist_flag = mode in ("g2a_assist", "g2a_plus_assist", "g2a_plus_plus_assist")
+    vo_flag = (mode in ("g2a_plus_assist", "g2a_plus_plus_assist")) if verdict_observe is None else bool(verdict_observe)
+    bg_flag = (mode == "g2a_plus_plus_assist") if background_tab is None else bool(background_tab)
+    as_flag = (mode == "g2a_plus_plus_assist") if auto_submit is None else bool(auto_submit)
     entry = {
         "timestamp_utc": _utc_now(now).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "action": action,
         "mode": mode,
-        "assist": mode in ("g2a_assist", "g2a_plus_assist", "g2a_plus_plus_assist"),
-        "verdict_observe": mode in ("g2a_plus_assist", "g2a_plus_plus_assist"),
-        "background_tab": mode == "g2a_plus_plus_assist",
-        "auto_submit": mode == "g2a_plus_plus_assist",
+        "assist": assist_flag,
+        "verdict_observe": vo_flag,
+        "background_tab": bg_flag,
+        "auto_submit": as_flag,
         "lookup": False,
+        "receipt": False,
         "result": result,
         "reason": _redact(reason),
         "lab_name": lab_name,
@@ -715,6 +723,9 @@ def stop(state_file: Path = STATE, *, audit_log: Path | None = None):
             reason=f"errors={errors} units={remaining_units} containers={bool(remaining_containers)}",
             lab_name=name,
             api_port=state.get("api"),
+            verdict_observe=bool(state.get("verdict_observe", False)),
+            background_tab=bool(state.get("background_tab", False)),
+            auto_submit=bool(state.get("auto_submit", False)),
             audit_log=audit_log,
         )
         raise RuntimeError(
@@ -729,6 +740,9 @@ def stop(state_file: Path = STATE, *, audit_log: Path | None = None):
         result="ok",
         lab_name=name,
         api_port=state.get("api"),
+        verdict_observe=bool(state.get("verdict_observe", False)),
+        background_tab=bool(state.get("background_tab", False)),
+        auto_submit=bool(state.get("auto_submit", False)),
         audit_log=audit_log,
     )
 
@@ -811,6 +825,9 @@ def revoke(
         g1_summary=g1_summary,
         lab_name=lab_name,
         api_port=api_port,
+        verdict_observe=bool(state_data.get("verdict_observe", False)) if state_data else False,
+        background_tab=bool(state_data.get("background_tab", False)) if state_data else False,
+        auto_submit=bool(state_data.get("auto_submit", False)) if state_data else False,
         now=now,
         audit_log=audit_log,
     )
@@ -879,6 +896,9 @@ def start(
             result="rejected",
             reason=str(exc),
             extension_ids=validated_ext_ids,
+            verdict_observe=bool(assist and verdict_observe),
+            background_tab=bool(assist and background_tab),
+            auto_submit=bool(assist and verdict_observe and background_tab and auto_submit),
             now=now,
             audit_log=audit_log,
         )
@@ -984,6 +1004,9 @@ def start(
                     extension_ids=validated_ext_ids,
                     lab_name=name,
                     api_port=state["api"],
+                    verdict_observe=bool(assist and verdict_observe),
+                    background_tab=bool(assist and background_tab),
+                    auto_submit=bool(assist and verdict_observe and background_tab and auto_submit),
                     now=now,
                     audit_log=audit_log,
                 )

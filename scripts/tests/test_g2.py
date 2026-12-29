@@ -1034,11 +1034,37 @@ class G2APlusPlusLauncherTest(unittest.TestCase):
             self.assertTrue(s["background_tab_allowed"])
             self.assertTrue(s["auto_submit_allowed"])
 
-            # Prohibido auto_submit genérico y > 90 días
+            # Prohibido auto_submit genérico, > 90 días y combinaciones parciales de alcances G2-A++
+            for idx, partial_scopes in enumerate((
+                ["form_autofill", "passive_submission_id", "passive_submission_verdict",
+                 "local_private_storage", "direct_ce_only", "background_submission_tab"],
+                ["form_autofill", "passive_submission_id", "passive_submission_verdict",
+                 "local_private_storage", "direct_ce_only", "user_initiated_auto_submit"],
+                ["form_autofill", "passive_submission_id", "local_private_storage", "direct_ce_only",
+                 "user_initiated_auto_submit", "background_submission_tab"],
+            )):
+                mp = write_manifest(base, self._manifest_g2app(scopes=partial_scopes), f"partial_{idx}.json")
+                with self.assertRaises(g2.G2ConfigError, msg=f"Debió rechazar combinación parcial {idx}"):
+                    g2.validate_g1_authorization(mp, now=NOW_OK)
+
             with self.assertRaises(g2.G2ConfigError):
                 g2.validate_g1_authorization(m_forbidden, now=NOW_OK, require_auto_submit=True)
             with self.assertRaises(g2.G2ConfigError):
                 g2.validate_g1_authorization(m_over90, now=NOW_OK, require_auto_submit=True)
+
+            # audit.jsonl registra los booleanos exactos (ej. background_tab=True con auto_submit=False)
+            audit_log = base / "audit.jsonl"
+            g2.record_audit_event(
+                "start", mode="g2a_plus_plus_assist", result="ok",
+                verdict_observe=False, background_tab=True, auto_submit=False,
+                now=NOW_OK, audit_log=audit_log,
+            )
+            ev = json.loads(audit_log.read_text(encoding="utf-8").strip())
+            self.assertTrue(ev["background_tab"])
+            self.assertFalse(ev["auto_submit"])
+            self.assertFalse(ev["verdict_observe"])
+            self.assertFalse(ev["lookup"])
+            self.assertFalse(ev["receipt"])
 
             cmd = g2.build_api_command(
                 Path("backend/target/retolab-1.1.0.jar"),

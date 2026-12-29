@@ -435,7 +435,7 @@ function WorkbenchInner({ detail, refresh, importJob, pollImport, id, workspace,
                 <p className="muted">Automática: {schemeName[automaticScheme]}. {study.inputScheme
                   ? 'Es tu elección guardada en la ficha.'
                   : 'Se detecta del enunciado solo para elegir la plantilla inicial; no se guarda sola.'} La plantilla prepara la lectura.</p>
-                <details><summary>Previsualizar plantilla</summary><pre className="code-diff">{solutionTemplate(language, effectiveTemplateScheme, fast)}</pre></details>
+                <details><summary>Previsualizar plantilla</summary><pre className="code-diff" tabIndex={0} role="region" aria-label="Previsualización de la plantilla">{solutionTemplate(language, effectiveTemplateScheme, fast)}</pre></details>
                 <button className="button" aria-disabled={templateDisabled} onClick={() => void applyTemplate(templateScheme, fast)}>Restablecer plantilla</button>
                 {review && draft.reviewCopies.map((item, index) => <button key={item.at + index} className="button compact"
                   disabled={templateDisabled} onClick={() => void applyTemplate('', false, item.code)}>

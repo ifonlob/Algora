@@ -159,7 +159,7 @@ select[data-level] option:disabled { color: var(--muted); }
 .panel { min-width: 0; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); }
 .button, .icon-button, .text-button {
   display: inline-flex; align-items: center; justify-content: center; gap: .45rem;
-  min-height: 38px; border: 1px solid var(--line-strong); padding: .42rem .75rem; border-radius: var(--control-radius);
+  min-height: 38px; border: 1px solid var(--control-line); padding: .42rem .75rem; border-radius: var(--control-radius);
   background: var(--surface); color: var(--ink); text-decoration: none; font-size: var(--small); font-weight: var(--weight-label);
 }
 .button:not(:disabled):hover, .icon-button:not(:disabled):hover, .text-button:not(:disabled):hover { background: var(--inset); border-color: var(--focus); }

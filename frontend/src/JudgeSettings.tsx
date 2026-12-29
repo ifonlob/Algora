@@ -333,15 +333,17 @@ export function JudgeSettings({ workspace, judge, reloadServices, loading }: {
               )}
             </div>
           </form>
-          {pairing && <div className="notice" role="status" aria-live="polite">
+          {pairing && <div className="notice">
             <Clock size={16} aria-hidden="true"/>
             <div>
-              <p>
-                Código de un solo uso (caduca en <strong className="tabular">{secondsLeft} s</strong>, puerto{' '}
+              <p role="status" aria-live="polite">
+                Código de un solo uso emitido (puerto{' '}
                 <span className="mono tabular" translate="no">{pairing.port}</span>):{' '}
                 <code className="mono" translate="no">{pairing.code}</code>
               </p>
-              <p className="muted">Pégalo en el popup de Algora Judge Bridge antes de que expire.</p>
+              <p className="muted" aria-live="off">
+                Caduca en <strong className="tabular">{secondsLeft} s</strong>. Pégalo en el popup de Algora Judge Bridge antes de que expire.
+              </p>
               <button className="button compact" type="button" onClick={() => void copyPairingCode()}>
                 <Copy size={14} aria-hidden="true"/> Copiar código
               </button>

@@ -49,22 +49,22 @@ export function dateInput() {
 
 export function Notice({ children, error = false }: PropsWithChildren<{ error?: boolean }>) {
   return <div className={`notice ${error ? 'notice-error' : ''}`} role={error ? 'alert' : 'status'}>
-    {error ? <AlertCircle size={17} /> : <BookOpen size={17} />}
+    {error ? <AlertCircle size={17} aria-hidden="true" /> : <BookOpen size={17} aria-hidden="true" />}
     <div>{children}</div>
   </div>;
 }
 
 export function LoadState({ error, retry, text = 'Cargando…' }: { error?: string; retry?: () => void; text?: string }) {
-  if (error) return <Notice error>{error} {retry && <button className="button text-button" onClick={retry}><RotateCw size={15} /> Reintentar</button>}</Notice>;
+  if (error) return <Notice error>{error} {retry && <button className="button text-button" onClick={retry}><RotateCw size={15} aria-hidden="true" /> Reintentar</button>}</Notice>;
   return <div className="loading" role="status">{text}</div>;
 }
 
 export function Chip({ children, tone = 'neutral' }: PropsWithChildren<{ tone?: 'neutral' | 'ok' | 'warn' | 'danger' | 'blue' }>) {
-  return <span className={`chip ${tone}`}>{tone === 'ok' && <Check size={13} />}{children}</span>;
+  return <span className={`chip ${tone}`}>{tone === 'ok' && <Check size={13} aria-hidden="true" />}{children}</span>;
 }
 
 export function External({ url, children }: PropsWithChildren<{ url: string }>) {
-  return <a className="inline-link" href={url} target="_blank" rel="noreferrer">{children}<ExternalLink size={14} /></a>;
+  return <a className="inline-link" href={url} target="_blank" rel="noreferrer">{children}<ExternalLink size={14} aria-hidden="true" /></a>;
 }
 
 export function Title({ title, children, action }: PropsWithChildren<{ title: string; action?: ReactNode }>) {
@@ -72,15 +72,15 @@ export function Title({ title, children, action }: PropsWithChildren<{ title: st
 }
 
 export function Empty({ title, children, action }: PropsWithChildren<{ title: string; action?: ReactNode }>) {
-  return <div className="empty"><BookOpen size={24} /><div><h3>{title}</h3>{children && <p>{children}</p>}{action}</div></div>;
+  return <div className="empty"><BookOpen size={24} aria-hidden="true" /><div><h3>{title}</h3>{children && <p>{children}</p>}{action}</div></div>;
 }
 
 export function Pagination({ page, more, onChange }: { page: number; more: boolean; onChange: (page: number) => void }) {
   if (page === 0 && !more) return null;
   return <nav className="pagination" aria-label="Paginación">
-    <button className="button" disabled={page === 0} onClick={() => onChange(page - 1)}><ChevronLeft size={16}/> Anterior</button>
+    <button className="button" disabled={page === 0} onClick={() => onChange(page - 1)}><ChevronLeft size={16} aria-hidden="true" /> Anterior</button>
     <span>Página {page + 1}</span>
-    <button className="button" disabled={!more} onClick={() => onChange(page + 1)}>Siguiente <ChevronRight size={16}/></button>
+    <button className="button" disabled={!more} onClick={() => onChange(page + 1)}>Siguiente <ChevronRight size={16} aria-hidden="true" /></button>
   </nav>;
 }
 
@@ -88,12 +88,12 @@ export function CodeDiff({ before, after }: { before: string; after: string }) {
   const diff = diffLines(before, after, { timeout: 160 });
   if (!diff) return <Notice>Hay demasiados cambios para calcular el diff de forma interactiva.</Notice>;
   if (before === after) return <p className="muted">El contenido es idéntico.</p>;
-  return <pre className="code-diff" aria-label="Diferencias de código">{diff.map((part, i) => <span key={i}
+  return <pre className="code-diff" tabIndex={0} role="region" aria-label="Diferencias de código">{diff.map((part, i) => <span key={i}
     className={part.added ? 'added' : part.removed ? 'removed' : ''}>
     {part.value.replace(/^(?!$)/gm, part.added ? '+ ' : part.removed ? '− ' : '  ')}
   </span>)}</pre>;
 }
 
 export function ProblemLink({ id, children, review = false }: PropsWithChildren<{ id: number; review?: boolean }>) {
-  return <a className="inline-link" href={`#/reto/${id}${review ? '?repaso=1' : ''}`}>{children ?? `Reto #${id}`} <ArrowRight size={15} /></a>;
+  return <a className="inline-link" href={`#/reto/${id}${review ? '?repaso=1' : ''}`}>{children ?? `Reto #${id}`} <ArrowRight size={15} aria-hidden="true" /></a>;
 }

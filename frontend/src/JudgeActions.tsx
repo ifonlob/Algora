@@ -254,7 +254,13 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
   const [wakeAttempt, setWakeAttempt] = useState(0);
   const [blockingRecovery, setBlockingRecovery] = useState<JudgeIntent | null>(null);
   const sendingRef = useRef(false);
+  const prepareBusyRef = useRef(false);
+  const chooseBusyRef = useRef(false);
   const reconcileBusyRef = useRef(false);
+  const notSentBtnRef = useRef<HTMLButtonElement>(null);
+  const noSubCancelBtnRef = useRef<HTMLButtonElement>(null);
+  const noSubFocusPendingRef = useRef<'open' | 'cancel' | null>(null);
+  const [confirmingNoSubmission, setConfirmingNoSubmission] = useState(false);
   const bridgeSeqRef = useRef(0);
   const suggestedVerdictRef = useRef<string | null>(null);
   const userEditedVerdictRef = useRef(false);
@@ -546,8 +552,16 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
     };
   }
 
+  useEffect(() => {
+    const mode = noSubFocusPendingRef.current;
+    if (!mode) return;
+    noSubFocusPendingRef.current = null;
+    if (mode === 'open') noSubCancelBtnRef.current?.focus();
+    if (mode === 'cancel') notSentBtnRef.current?.focus();
+  }, [confirmingNoSubmission]);
+
   async function sendOneClick() {
-    if (sendingRef.current || !autoSubmitEnabled || busy || disabled || !code.trim()
+    if (sendingRef.current || prepareBusyRef.current || !autoSubmitEnabled || busy || disabled || !code.trim()
         || isAutoSubmitActiveFlight(last?.intent ?? null) || isUncertainAutoSubmit(last?.intent ?? null)) return;
     sendingRef.current = true;
     setBusy(true); setError(''); setStatus(''); setWakeSlowHint(false);
@@ -636,6 +650,8 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
   }
 
   async function prepare(channel: 'D_PLUS' | 'BRIDGE' = 'D_PLUS') {
+    if (prepareBusyRef.current || sendingRef.current) return;
+    prepareBusyRef.current = true;
     setBusy(true); setError(''); setStatus('');
     const source = code;
     const clientOperationId = prepareOperationId(`${channel}:${source}`);
@@ -702,11 +718,15 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
       tab?.close();
       setError(message(issue));
     } finally {
+      prepareBusyRef.current = false;
       setBusy(false);
     }
   }
 
   async function choose(submission: Submission | null) {
+    if (chooseBusyRef.current) return;
+    chooseBusyRef.current = true;
+    setConfirmingNoSubmission(false);
     if (!dialog.current?.open) {
       const active = document.activeElement;
       dialogReturnFocusRef.current = active instanceof HTMLElement
@@ -769,6 +789,7 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
     } catch (issue) {
       setError(message(issue));
     } finally {
+      chooseBusyRef.current = false;
       setBusy(false);
     }
   }
@@ -1036,10 +1057,10 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
         Conciliar envío anterior
       </button>
     )}
-    {(status || last) && <Notice error={lastIntent?.state === 'RECONCILE' && (!!lastIntent.remoteErrorMessage || lastAutoUncertain || lastInterventionRequired) && !status}>
-      {status ? <p>{status}</p> : last && <>
+    {status && <Notice>{status}</Notice>}
+    {last && <Notice error={lastIntent?.state === 'RECONCILE' && (!!lastIntent.remoteErrorMessage || lastAutoUncertain || lastInterventionRequired)}>
         <div className="judge-live-banner">
-          <p role="status" aria-live="polite">
+          <p>
             {autoPhaseLabel && <><Loader2 size={14} className="spin-icon" aria-hidden="true"/> <strong>{autoPhaseLabel}</strong>{' · '}</>}
             Revisión <span className="mono">{last.revisionId.slice(0, 8)}</span>
             {last.codeSha256 ? <> · <span className="mono">SHA-256 {last.codeSha256.slice(0, 12)}</span></> : null}
@@ -1064,7 +1085,7 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
           )}
         </div>
         {isPageObservedVerdict(lastIntent) && lastIntent?.remoteVerdict && (
-          <div className="actions wrap" role="status" aria-live="polite">
+          <div className="actions wrap">
             <Chip tone="neutral">
               <Hash size={13} aria-hidden="true"/> {lastRawVerdictLabel ?? lastIntent.remoteVerdict} · Veredicto observado en la página (sin verificación WS ni criptográfica)
             </Chip>
@@ -1079,7 +1100,7 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
           </div>
         )}
         {lastIntent?.remoteEvidence === 'WS_CONTRASTED' && lastIntent.remoteVerdict && (
-          <div className="actions wrap" role="status" aria-live="polite">
+          <div className="actions wrap">
             <Chip tone={lastIntent.remoteVerdict === 'AC' ? 'ok' : 'blue'}>
               <SearchCheck size={13} aria-hidden="true"/> {lastRawVerdictLabel ?? lastIntent.remoteVerdict} · Resultado consultado (código sin confirmar)
             </Chip>
@@ -1122,7 +1143,6 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
           && !isPageObservedVerdict(lastIntent) && (
           <p className="muted">El juez no certifica qué código recibió; confirma manualmente cuando revises el veredicto.</p>
         )}
-      </>}
       <div className="actions wrap">
         {wakeSlowHint && lastIntent?.state === 'PREPARED' && lastIntent.observedPhase === 'AUTO_SUBMIT_PREPARED' && (
           <button className="button compact" type="button" disabled={busy} onClick={() => {
@@ -1156,6 +1176,7 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
       onCancel={event => {
         event.preventDefault();
         if (!busy) {
+          setConfirmingNoSubmission(false);
           setSelected(undefined);
           setError('');
           setRemoteError('');
@@ -1243,7 +1264,7 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
             )}
           </div>
         )}
-        <pre className="code-diff">{selected.code}</pre>
+        <pre className="code-diff" tabIndex={0} role="region" aria-label="Código preparado para enviar al juez">{selected.code}</pre>
         {activeIntent && !intentTerminal && (
           <div className="stack">
             <label htmlFor={`remote-id-${activeIntent.id}`}>ID de envío en Acepta el Reto (opcional)
@@ -1257,11 +1278,27 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
               onClick={() => void reconcileRemoteId()}>
               <Link2 size={14} aria-hidden="true"/> Vincular ID de envío</button>
             {!activeIntent.observedRemoteId && (isPostAuthLocked(activeIntent) || isUncertainAutoSubmit(activeIntent)) && (
-              <button className="button compact" type="button" disabled={busy} onClick={() => {
-                if (window.confirm('¿Has comprobado en el historial de ¡Acepta el reto! que este envío no figura?')) {
-                  void reconcileRemoteId(true);
-                }
-              }}>He comprobado que no se envió</button>
+              confirmingNoSubmission ? (
+                <div className="actions wrap" role="group" aria-label="Confirmar que no figura ningún envío">
+                  <span className="muted">¿Has comprobado en el historial de ¡Acepta el reto! que este envío no figura?</span>
+                  <button className="button compact danger" type="button" disabled={busy}
+                    onClick={() => { noSubFocusPendingRef.current = null; setConfirmingNoSubmission(false); void reconcileRemoteId(true); }}>
+                    Confirmar que no se envió
+                  </button>
+                  <button ref={noSubCancelBtnRef} className="button compact" type="button" disabled={busy}
+                    onClick={() => {
+                      noSubFocusPendingRef.current = 'cancel';
+                      setConfirmingNoSubmission(false);
+                    }}>
+                    Volver
+                  </button>
+                </div>
+              ) : (
+                <button ref={notSentBtnRef} className="button compact" type="button" disabled={busy}
+                  onClick={() => { noSubFocusPendingRef.current = 'open'; setConfirmingNoSubmission(true); }}>
+                  He comprobado que no se envió
+                </button>
+              )
             )}
           </div>
         )}
@@ -1330,6 +1367,7 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
               <XCircle size={14} aria-hidden="true"/> Cancelar seguimiento</button>
           )}
           <button className="button" disabled={busy} onClick={() => {
+            setConfirmingNoSubmission(false);
             setSelected(undefined); setError(''); setRemoteError(''); closeDialogAndRestoreFocus();
           }}>Cancelar</button>
         </div>

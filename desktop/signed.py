@@ -29,9 +29,11 @@ def signed_update(d, package):
     run = dict(id=14, path=".github/workflows/release.yml", event="push", head_branch="v"+v,
                head_sha=sha, status="completed", conclusion="success", repository=dict(full_name=algora.REPO))
     release = dict(tag_name="v"+v, draft=False, prerelease=False,
-                   assets=[dict(name=package.name, digest="sha256:" + digest)])
+                   assets=[dict(name=package.name, digest="sha256:" + digest),
+                           dict(name="desktop-kit.tgz", digest="sha256:" + "c"*64)])
     manifest = dict(certified=True, version=v, repository=algora.REPO, commit=sha, run=14,
-                    desktop_protocol=1, platform="linux-x86_64", sha256=digest, report_sha256="b"*64)
+                    desktop_protocol=1, platform="linux-x86_64", sha256=digest, report_sha256="b"*64,
+                    kit_sha256="c"*64)
 
     def attempt(signer=key, change=None, ci=run, corrupt=False, bad_sig=False):
         doc = d.tmp / "manifest"
@@ -46,14 +48,15 @@ def signed_update(d, package):
     for case in (dict(signer=other), dict(bad_sig=True), dict(corrupt=True),
                  dict(ci=dict(run, conclusion="failure")), dict(ci=dict(run, head_sha="0"*40)),
                  dict(change={"desktop_protocol": 2}), dict(change={"platform": "other"}),
-                 dict(change={"version": "0.0.1"}), dict(change={"certified": False})):
+                 dict(change={"version": "0.0.1"}), dict(change={"certified": False}),
+                 dict(change={"kit_sha256": "d"*64})):
         try:
             attempt(**case)
         except (RuntimeError, sp.CalledProcessError):
             assert d.committed.read_bytes() == before
         else:
             raise AssertionError("El canal aceptó un candidato inválido")
-    print("9 rechazos, selector original intacto", flush=True)
+    print("10 rechazos, selector original intacto", flush=True)
     print(attempt(), flush=True)
     assert d.selected()["digest"] == digest
 
@@ -78,6 +81,15 @@ def verify(d, initial, package):
                   select min(id),'// after','after','MANUAL' from problem""")
         d.action("rollback")
         assert d.selected()["digest"] == original
+        fresh = algora.Desktop()
+        fresh.action("repair")
+        assert fresh.selected()["highest"] == package.name[7:-7]
+        algora.write(fresh.config/"automatic", b"1")
+        with patch.object(fresh, "check") as check:
+            fresh.periodic()
+            check.assert_not_called()
+        fresh.action("auto")
+        assert not fresh.selected().get("paused_after_rollback")
         with d.database():
             assert d.sql(d.db, "select count(*) from revision where code='// after'") == "1"
         print("Reparación, actualización y retorno entre dos JAR V23 diferentes; revisión posterior conservada")
@@ -86,10 +98,14 @@ def verify(d, initial, package):
 
 
 if __name__ == "__main__":
+    if not __debug__:
+        sys.exit("Se requieren aserciones")
     os.umask(0o077)
     initial, package, jdk = [Path(p).resolve() for p in sys.argv[1:]]
-    with tempfile.TemporaryDirectory() as home:
-        env = dict(HOME=home, PATH="/usr/bin:/bin", DBUS_SESSION_BUS_ADDRESS=os.environ["DBUS_SESSION_BUS_ADDRESS"])
+    with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory(dir=os.environ["XDG_RUNTIME_DIR"]) as runtime:
+        algora.Desktop.runtime_name = Path(runtime).name
+        env = dict(HOME=home, PATH="/usr/bin:/bin", XDG_RUNTIME_DIR=os.environ["XDG_RUNTIME_DIR"],
+                   DBUS_SESSION_BUS_ADDRESS=os.environ["DBUS_SESSION_BUS_ADDRESS"])
         with patch.dict(os.environ, env, clear=True):
             d = algora.Desktop()
             d.env.update(RETOLAB_API_PORT="29781", RETOLAB_WEB_PORT="29781", RETOLAB_RUNNER_PORT="29782",

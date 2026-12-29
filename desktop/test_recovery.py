@@ -272,6 +272,13 @@ class Recovery(unittest.TestCase):
             self.install()
         self.assertFalse(self.d.current.exists())
 
+    def test_channel_after_manual_rollback(self):
+        self.install()
+        self.d.commit_release(dict(self.old, highest="1.4.0"))
+        with patch.object(self.d, "latest", return_value=("1.3.0", {})), \
+                self.assertRaisesRegex(RuntimeError, "Retroceso"):
+            self.d.check(True)
+
     def test_preexisting_postgres_and_damaged_jar(self):
         self.install()
         d = self.d

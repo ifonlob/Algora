@@ -110,12 +110,13 @@ class Desktop(unittest.TestCase):
         sha = "a"*40
         doc.write_text(json.dumps(dict(certified=True, version="1.2.0", repository=app.REPO,
                                        desktop_protocol=1, platform="linux-x86_64", report_sha256=sha[:1]*64,
-                                       commit=sha, run=12, sha256=digest)))
+                                       commit=sha, run=12, sha256=digest, kit_sha256="c"*64)))
         sig = subprocess.check_output(["openssl", "pkeyutl", "-sign", "-rawin", "-inkey", key, "-in", doc])
         run = dict(id=12, path=".github/workflows/release.yml", event="push", head_branch="v1.2.0",
                    head_sha=sha, status="completed", conclusion="success", repository=dict(full_name=app.REPO))
         release = dict(tag_name="v1.2.0", draft=False, prerelease=False,
-                       assets=[dict(name="algora-1.2.0.tar.gz", digest="sha256:" + digest)])
+                       assets=[dict(name="algora-1.2.0.tar.gz", digest="sha256:" + digest),
+                               dict(name="desktop-kit.tgz", digest="sha256:" + "c"*64)])
         with patch("algora.fetch", side_effect=[doc.read_bytes()+b" ", sig]):
             with self.assertRaises(subprocess.CalledProcessError):
                 self.d.verified("1.2.0", release)
@@ -141,6 +142,7 @@ class Desktop(unittest.TestCase):
             self.assertTrue(self.d.busy())
 
     def test_interrupted_check_does_not_launch(self):
+        self.d.commit_release(dict(version="1.2.0"))
         (self.d.config / "release.pub").touch()
         (self.d.config / "automatic").touch()
         with patch.object(self.d, "check", side_effect=InterruptedError):

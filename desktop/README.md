@@ -1,5 +1,7 @@
 # Algora Desktop · laboratorio #205
 
+[Aceptación, retirada de UAT y migración personal](UAT.md) (en el repositorio).
+
 **NO-GO para uso estable.** Rama independiente `feat/algora-desktop`.
 Se incorporó `1269d198`, base certificada al cerrar #200. Continúan pendientes
 las comprobaciones de usuario y la cadena real de firma y publicación.
@@ -135,13 +137,27 @@ se mantiene por separado del núcleo y se renueva con el kit revisado.
 
 El responsable, **solo tras la certificación**, coteja el artefacto con la salida
 de la CI del tag, prepara `desktop.json` con `desktop/certification.py ARCHIVO RUN INFORME
---certification-approved`, revisa sus campos y firma exactamente esos bytes
+--ci-zip ORIGINAL.zip --certification-approved`, revisa sus campos y firma exactamente esos bytes
 fuera de CI con Ed25519 (firma binaria `desktop.sig`, `openssl pkeyutl -sign -rawin`).
-Adjunta ambos al tarball en la release estable. El workflow actual no produce
+El ZIP debe ser la descarga original de Actions, sin recomprimir, del artefacto
+`algora-distribucion` de ese run. El certificador verifica su digest y compara
+los bytes del núcleo y `desktop-kit.tgz` con los del ZIP. En una publicación
+autorizada se adjuntarían ambos junto a `desktop.json` y `desktop.sig`. El workflow no produce
 esa aprobación ni custodia claves. El firmante acredita la correspondencia
 del digest con la CI y la aprobación forense; el cliente verifica su firma
 y contrasta la ejecución en GitHub. Se exige `desktop_protocol: 1`,
-`platform: linux-x86_64` y `report_sha256`. No aceptar una clave del propio asset.
+`platform: linux-x86_64`, `kit_sha256` y `report_sha256`. No aceptar una clave del propio asset.
+
+Antes de extraer, usar una copia independiente y revisada del verificador:
+`python3 -I desktop/verify_kit.py DIRECTORIO CLAVE_PUBLICA VERSION_ESPERADA`.
+El directorio privado debe contener los cuatro archivos. Contrastar la versión
+por un canal independiente para impedir la reproducción de una entrega vieja.
+Conservar la clave privada fuera de GitHub, preferiblemente en dispositivo de
+firma con acceso restringido y copia cifrada separada. Registrar huella, custodio,
+SHA, run y aprobación. Ante compromiso, suspender el canal y sustituir la
+clave pública por vía independiente antes de reactivarlo. Un rollback explícito
+conserva el máximo de versión conocido en el selector; el instalador no protege
+contra un atacante que controle el perfil y restaure a la vez todo su estado.
 
 Se exporta el JSON y un volcado completo antes de migrar una copia restaurada.
 Se comparan las tablas, la generación, el esquema y los tres perfiles. Solo se

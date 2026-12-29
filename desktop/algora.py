@@ -133,6 +133,8 @@ def directory(name, default):
 
 
 class Desktop(Installer):
+    runtime_name = "algora-desktop"
+
     def __init__(self, cancel=None):
         self.cancel = cancel
         self.data = directory("DATA_HOME", ".local/share")
@@ -140,7 +142,7 @@ class Desktop(Installer):
         self.config = directory("CONFIG_HOME", ".config") / "algora-desktop"
         self.state = directory("STATE_HOME", ".local/state") / "algora-desktop"
         runtime = directory("RUNTIME_DIR", ".cache")
-        self.tmp = runtime / "algora-desktop"
+        self.tmp = runtime / self.runtime_name
         self.current = self.base / "current.json"
         self.committed = self.config / "committed.json"
         self.format = self.base / "selector-v2"
@@ -507,6 +509,10 @@ class Desktop(Installer):
 
             runner_env = {k: self.env[k] for k in ("PATH", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS",
                           "TMPDIR", "RETOLAB_RUNNER_PORT", "RETOLAB_CLANGD_HOME", "RETOLAB_SANDBOX_JDK")}
+            # RuntimeDirectory= lo crea systemd bajo el runtime real del usuario.
+            # El ejecutor distingue sus trabajos y bloqueos por puerto.
+            if os.environ.get("XDG_RUNTIME_DIR"):
+                runner_env["XDG_RUNTIME_DIR"] = os.environ["XDG_RUNTIME_DIR"]
             runner_env["RETOLAB_RUNNER_LOG"] = str(self.state / "runner.log")
             runner = start(["python3", "-B", "runner/server.py"], runner_env)
             backend = start(["java", "-jar", "backend/algora.jar",
@@ -620,6 +626,11 @@ class Desktop(Installer):
                 require(actual["generation"] == original["generation"] == self.api("workspace")["generation"]
                         and actual["version"] == schema(jar), "Migración no verificada.")
         target["previous"] = {k: old[k] for k in ("digest", "version", "db")}
+        if rollback:
+            target["highest"] = old.get("highest", old["version"].split("-")[0])
+            target["paused_after_rollback"] = True
+        elif "-" not in target["version"]:
+            target["highest"] = target["version"]
         self.checkpoint()
         self.commit_release(target)
 
@@ -657,6 +668,9 @@ class Desktop(Installer):
                 and re.fullmatch("[0-9a-f]{40}", m["commit"])
                 and re.fullmatch("[0-9a-f]{64}", m["sha256"])
                 and type(m["run"]) is int and m["run"] > 0
+                and re.fullmatch("[0-9a-f]{64}", m.get("kit_sha256", ""))
+                and any(a["name"] == "desktop-kit.tgz" and a["digest"] == "sha256:" + m["kit_sha256"]
+                        for a in release["assets"])
                 and any(a["name"] == name and a["digest"] == "sha256:" + m["sha256"]
                         for a in release["assets"]), "Certificación incompatible.")
         run = json.loads(fetch(API + f"/actions/runs/{m['run']}"))
@@ -709,6 +723,8 @@ class Desktop(Installer):
         v, release = self.latest()
         self.checkpoint()
         installed = version(old["version"].split("-")[0])
+        if "highest" in old:
+            require(version(v) >= version(old["highest"]), "Retroceso del canal rechazado.")
         if version(v) < installed or (version(v) == installed and "-" not in old["version"]):
             return "No hay una versión estable posterior."
         if not install:
@@ -718,6 +734,8 @@ class Desktop(Installer):
 
     def periodic(self):
         if not (self.config / "release.pub").is_file() or not (self.config / "automatic").exists():
+            return
+        if self.selected().get("paused_after_rollback"):
             return
         stamp = self.state / "last-check"
         if stamp.exists() and time.time() - stamp.stat().st_mtime < 86400:
@@ -837,6 +855,9 @@ class Desktop(Installer):
                 return self.launch()
             if cmd == "auto":
                 flag = self.config / "automatic"
+                if old.pop("paused_after_rollback", False):
+                    flag.unlink(missing_ok=True)
+                    self.commit_release(old)
                 if flag.exists():
                     flag.unlink()
                     return "Actualizaciones automáticas desactivadas."
@@ -846,8 +867,8 @@ class Desktop(Installer):
                 return self.check(True)
             if cmd == "rollback":
                 require("previous" in old, "Todavía no hay una versión anterior.")
-                (self.config / "automatic").unlink(missing_ok=True)
                 self.activate(old, old["previous"], rollback=True)
+                (self.config / "automatic").unlink(missing_ok=True)
                 return "Versión anterior recuperada con los datos actuales."
             if cmd == "backup":
                 with self.database(), self.server():

@@ -1,0 +1,50 @@
+import hashlib
+import json
+from pathlib import Path
+import subprocess as sp
+import tempfile
+import unittest
+from unittest.mock import patch
+import zipfile
+
+from certification import provenance
+from verify_kit import verify
+
+
+class Distribution(unittest.TestCase):
+    def test_artifact_and_signed_bootstrap(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bundle = root/"ci.zip"
+            files = {}
+            with zipfile.ZipFile(bundle, "x") as archive:
+                for name in ("desktop-kit.tgz", "algora-1.2.3.tar.gz"):
+                    raw = name.encode()
+                    archive.writestr(name, raw)
+                    (root/name).write_bytes(raw)
+                    files[name] = hashlib.sha256(raw).hexdigest()
+            digest = hashlib.sha256(bundle.read_bytes()).hexdigest()
+            artifact = dict(name="algora-distribucion", expired=False, digest="sha256:"+digest,
+                            workflow_run=dict(id=42, head_sha="a"*40))
+            with patch("certification.fetch", return_value=json.dumps(dict(artifacts=[artifact]))):
+                self.assertEqual(provenance(bundle, 42, "a"*40, files), digest)
+                with self.assertRaises(RuntimeError):
+                    provenance(bundle, 42, "a"*40, {"desktop-kit.tgz": "0"*64})
+                bundle.write_bytes(b"otro")
+                with self.assertRaises(RuntimeError):
+                    provenance(bundle, 42, "a"*40, files)
+            doc = root/"desktop.json"
+            doc.write_text(json.dumps(dict(repository="ifonlob/Algora", version="1.2.3", certified=True,
+                desktop_protocol=1, platform="linux-x86_64", kit_sha256=files["desktop-kit.tgz"],
+                sha256=files["algora-1.2.3.tar.gz"])))
+            key, pub = root/"key", root/"pub"
+            sp.run(["openssl", "genpkey", "-algorithm", "Ed25519", "-out", key], check=True)
+            sp.run(["openssl", "pkey", "-in", key, "-pubout", "-out", pub], check=True)
+            sp.run(["openssl", "pkeyutl", "-sign", "-rawin", "-inkey", key,
+                    "-in", doc, "-out", root/"desktop.sig"], check=True)
+            verify(root, pub, "1.2.3")
+            with self.assertRaises(ValueError):
+                verify(root, pub, "1.2.4")
+            (root/"desktop-kit.tgz").write_bytes(b"otro")
+            with self.assertRaises(ValueError):
+                verify(root, pub, "1.2.3")

@@ -73,9 +73,18 @@ jobs:
           VERSION: ${{ inputs.version || (github.event_name == 'pull_request' && format('0.0.0-ci.{0}', github.run_number)) || github.ref_name }}
         run: |
           python3 scripts/tests/portable.py
+          if ! command -v desktop-file-validate; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends desktop-file-utils
+          fi
+          python3 -m unittest discover -s desktop
           shellcheck --severity=warning scripts/portable/*.sh scripts/portable/Algora.command scripts/package-extension.sh
           scripts/prepare-release.sh "$VERSION" "$RUNNER_TEMP/entrega"
           python3 scripts/portable/package.py "$RUNNER_TEMP"/entrega/algora-*.tar.gz "$RUNNER_TEMP/candidatos"
+          python3 desktop/package.py "$RUNNER_TEMP/entrega/desktop-kit.tgz"
+          python3 desktop/package.py "$RUNNER_TEMP/repeat.tgz"
+          cmp "$RUNNER_TEMP/entrega/desktop-kit.tgz" "$RUNNER_TEMP/repeat.tgz"
+          (cd "$RUNNER_TEMP/entrega" && sha256sum desktop-kit.tgz >> SHA256SUMS)
           ./scripts/package-extension.sh --out "$RUNNER_TEMP/extension"
           (cd "$RUNNER_TEMP/extension" && sha256sum --strict -c SHA256SUMS)
           python3 - "$RUNNER_TEMP/extension" <<'PY'

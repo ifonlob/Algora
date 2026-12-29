@@ -28,3 +28,5 @@ jobs:
           export TMPDIR="$RUNNER_TEMP"
           python3 -m unittest discover -s desktop -v
           python3 desktop/package.py "$RUNNER_TEMP/desktop-test.tar.gz"
+          python3 desktop/package.py "$RUNNER_TEMP/repeat.tar.gz"
+          cmp "$RUNNER_TEMP/desktop-test.tar.gz" "$RUNNER_TEMP/repeat.tar.gz"

@@ -490,6 +490,22 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
     setBusy(true); setError(''); setStatus(''); setWakeSlowHint(false);
     const source = code;
     const clientOperationId = prepareOperationId(`AUTO:${source}`);
+    const track = (intent: JudgeIntent, snapshot: string | null) => {
+      const submission: Submission = {
+        revisionId: intent.revisionId,
+        sessionId: intent.sessionId,
+        clientOperationId: intent.clientOperationId,
+        date: dateInput(),
+        language: intent.language,
+        codeSha256: intent.codeSha256,
+        sendUrl: safeSendUrl(intent.sendUrl, defaultUrl),
+        intent,
+      };
+      lastPolledVersionRef.current = `${intent.id}:${intent.version}`;
+      setLast(submission);
+      setLastCode(snapshot);
+      return persistOperation(submission);
+    };
     try {
       const intent = await api<JudgeIntent>(`${base}/judge-submissions`, {
         ...write,
@@ -502,26 +518,21 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
           autoSubmit: true,
         },
       });
-      const submission: Submission = {
-        revisionId: intent.revisionId,
-        sessionId: intent.sessionId,
-        clientOperationId: intent.clientOperationId,
-        date: dateInput(),
-        language: intent.language,
-        codeSha256: intent.codeSha256,
-        sendUrl: safeSendUrl(intent.sendUrl, defaultUrl),
-        intent,
-      };
       pendingPrepareRef.current = null;
-      lastPolledVersionRef.current = `${intent.id}:${intent.version}`;
-      setLast(submission);
-      setLastCode(source);
-      if (!persistOperation(submission)) {
+      if (!track(intent, source)) {
         setError('No se pudo recordar el envío al recargar. La revisión está en Historial.');
       }
       dispatchBridgeWake();
     } catch (issue) {
       setError(message(issue));
+      if (issue instanceof ApiError && issue.status === 409 && issue.code === 'envio_auto_en_curso') {
+        try {
+          const [blocking] = await api<JudgeIntent[]>(`${base}/judge-submissions?blockingAutoSubmit=true`);
+          if (blocking) track(blocking, null);
+        } catch {
+          /* Conservar el conflicto original si no se puede recuperar el intento. */
+        }
+      }
       if (issue instanceof ApiError && (issue.status === 403 || issue.status === 409)) {
         refreshBridgeStatus();
         onServicesChange?.();
@@ -678,7 +689,8 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
       }
       const revision = current ? await api<Revision>(
         `${base}/revisions/${encodeURIComponent(current.revisionId)}`) : null;
-      if (current && (!revision || revision.language !== language || revision.code == null)) {
+      if (current && (!revision || revision.language !== (current.intent?.language ?? current.language ?? language)
+          || revision.code == null)) {
         setError('No se pudo comprobar el código enviado. Comprueba la revisión en Historial.');
         return;
       }

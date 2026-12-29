@@ -280,10 +280,20 @@ class JudgeG2APlusPlusAutoSubmitTest {
         assertThat(disp.getResponse().getStatus()).isEqualTo(200);
         ver = json.readTree(disp.getResponse().getContentAsString()).path("version").asLong();
 
+        // El POST se autorizó a tiempo; la respuesta de la página puede llegar tras la caducidad.
+        jdbc.update("""
+                UPDATE judge_intent
+                SET prepared_at = statement_timestamp() - interval '11 minutes',
+                    expires_at = statement_timestamp() - interval '1 minute'
+                WHERE id = ?
+                """, prep.intent().id());
         MvcResult obsSub = bridgePost(h, "/api/v1/judge-bridge/intents/" + prep.intent().id() + "/observed",
                 new JudgeBridgeApi.ObservedRequest(nonce(), "ev-sub", ver, "991001", "UNCHANGED", "SUBMISSION_PAGE"));
         assertThat(obsSub.getResponse().getStatus()).isEqualTo(200);
-        ver = json.readTree(obsSub.getResponse().getContentAsString()).path("version").asLong();
+        JsonNode lateObserved = json.readTree(obsSub.getResponse().getContentAsString());
+        assertThat(lateObserved.path("applied").asBoolean()).isTrue();
+        assertThat(lateObserved.path("observedRemoteId").asText()).isEqualTo("991001");
+        ver = lateObserved.path("version").asLong();
 
         MvcResult obsAc = bridgePost(h, "/api/v1/judge-bridge/intents/" + prep.intent().id() + "/observed",
                 new JudgeBridgeApi.ObservedRequest(nonce(), "ev-ac", ver, "991001", "UNCHANGED", "PAGE_VERDICT_OBSERVED", "AC"));
@@ -401,6 +411,8 @@ class JudgeG2APlusPlusAutoSubmitTest {
         assertThat(uncIntent.state()).isEqualTo("RECONCILE");
         assertThat(uncIntent.observedPhase()).isEqualTo("AUTO_SUBMIT_UNCERTAIN");
         assertThat(uncIntent.remoteErrorCode()).isEqualTo("TAB_CLOSED_AFTER_AUTH");
+        assertThat(active.judge().blockingAutoSubmit(116)).extracting(JudgeSubmissions.Intent::id)
+                .containsExactly(uncIntent.id());
         assertThatThrownBy(() -> active.judge().prepare(116, workspaceGen, new JudgeSubmissions.PrepareRequest(
                 UUID.randomUUID(), null, CODE_JAVA, Language.JAVA, null, "BRIDGE", true)))
                 .isInstanceOf(Api.class)

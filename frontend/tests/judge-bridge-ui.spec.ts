@@ -211,11 +211,19 @@ async function installBridgeMocks(
       return rev ? fulfill(route, rev) : fulfill(route, { detail: 'No encontrada.' }, 404);
     }
     if (path === `/problems/${problemId}/judge-submissions` && method === 'GET') {
+      if (new URL(request.url()).searchParams.get('blockingAutoSubmit') === 'true') {
+        return fulfill(route, [...state.intents.values()]
+          .filter(intent => intent.state === 'RECONCILE' && intent.observedPhase === 'AUTO_SUBMIT_UNCERTAIN'));
+      }
       return fulfill(route, [...state.intents.values()]);
     }
     if (path === `/problems/${problemId}/judge-submissions` && method === 'POST') {
       const body = request.postDataJSON() as Record<string, unknown>;
       state.preparePayloads.push(body);
+      if (body.autoSubmit === true && [...state.intents.values()]
+        .some(intent => intent.state === 'RECONCILE' && intent.observedPhase === 'AUTO_SUBMIT_UNCERTAIN')) {
+        return fulfill(route, { code: 'envio_auto_en_curso', detail: 'Concilia el intento existente.' }, 409);
+      }
       state.nextSeq += 1;
       const seq = state.nextSeq;
       const intentId = `30000000-0000-4000-8000-${String(seq).padStart(12, '0')}`;
@@ -698,6 +706,7 @@ test('G2-A++ UI: envío en 1 clic sin abandonar Algora, progreso en vivo, bloque
 test('G2-A++ UI: cancelación pre-autorización, intervención requerida, envío incierto, capacidades parciales y Ajustes', async ({ page }) => {
   const state = createState();
   await installBridgeMocks(page, state, { autoSubmit: true, backgroundTab: true, lookup: false });
+  await page.addInitScript(() => { window.open = () => null; });
 
   await page.goto(`/#/reto/${problemId}`);
   await page.getByRole('button', { name: 'Enviar al juez' }).click();
@@ -727,6 +736,16 @@ test('G2-A++ UI: cancelación pre-autorización, intervención requerida, envío
   intent2.remoteErrorCode = 'BG_TAB_CLOSED_AFTER_AUTH';
   intent2.remoteErrorMessage = 'La pestaña secundaria se cerró tras autorizar el envío.';
   await expect(page.getByText(/Resultado incierto tras autorizar el envío \(sin reintento automático\)/)).toBeVisible({ timeout: 4000 });
+
+  await page.getByRole('button', { name: 'Envío manual (D+)' }).click();
+  await expect(page.getByRole('button', { name: 'Enviar al juez', exact: true })).toBeEnabled();
+  await expect.poll(() => state.intents.size).toBe(3);
+  await page.reload();
+  await page.getByRole('button', { name: 'Enviar al juez', exact: true }).click();
+  await page.getByRole('button', { name: 'Conciliar envío' }).click();
+  await expect(page.getByRole('dialog').getByRole('textbox', { name: /ID de envío/ }))
+    .toHaveAttribute('id', `remote-id-${intent2.id}`);
+  expect(state.intents.size).toBe(3);
 
   // Ajustes refleja las capacidades reales G2-A+ / G2-A++ y lookup=false
   await page.goto('/#/ajustes');

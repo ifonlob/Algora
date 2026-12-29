@@ -300,23 +300,7 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
             if (autoSubmitRequested) {
                 db.sql.query("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))",
                         (r, n) -> null, effectiveGeneration + ":auto-submit:" + problemId);
-                boolean activeAutoSubmit = Boolean.TRUE.equals(db.sql.queryForObject("""
-                        SELECT EXISTS (
-                            SELECT 1 FROM judge_intent
-                            WHERE generation = ? AND problem_id = ? AND channel = 'BRIDGE'
-                              AND (
-                                (state IN ('PREPARED', 'CLAIMED')
-                                  AND observed_phase IN ('AUTO_SUBMIT_PREPARED', 'BG_TAB_OPENING',
-                                      'FORM_RECOGNIZED', 'INTEGRITY_VERIFIED')
-                                  AND expires_at > statement_timestamp())
-                                OR (state = 'CLAIMED' AND observed_phase IN
-                                    ('AUTO_SUBMIT_AUTHORIZED', 'AUTO_SUBMIT_DISPATCHED'))
-                                OR (state = 'RECONCILE' AND observed_phase IN
-                                    ('AUTO_SUBMIT_AUTHORIZED', 'AUTO_SUBMIT_DISPATCHED', 'AUTO_SUBMIT_UNCERTAIN'))
-                              )
-                        )
-                        """, Boolean.class, effectiveGeneration, problemId));
-                if (activeAutoSubmit) {
+                if (!blockingAutoSubmit(problemId, effectiveGeneration).isEmpty()) {
                     throw new Api(409, "envio_auto_en_curso",
                             "Ya hay un envío automático pendiente para este problema. Revisa el intento existente.");
                 }
@@ -395,6 +379,28 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
                 SELECT * FROM judge_intent WHERE problem_id = ?
                 ORDER BY prepared_at DESC, id LIMIT 30 OFFSET ?
                 """, this::intentRow, problemId, page * 30L);
+    }
+
+    List<Intent> blockingAutoSubmit(int problemId, UUID generation) {
+        return db.sql.query("""
+                SELECT * FROM judge_intent
+                WHERE generation = ? AND problem_id = ? AND channel = 'BRIDGE'
+                  AND (
+                    (state IN ('PREPARED', 'CLAIMED')
+                      AND observed_phase IN ('AUTO_SUBMIT_PREPARED', 'BG_TAB_OPENING',
+                          'FORM_RECOGNIZED', 'INTEGRITY_VERIFIED')
+                      AND expires_at > statement_timestamp())
+                    OR (state = 'CLAIMED' AND observed_phase IN
+                        ('AUTO_SUBMIT_AUTHORIZED', 'AUTO_SUBMIT_DISPATCHED'))
+                    OR (state = 'RECONCILE' AND observed_phase IN
+                        ('AUTO_SUBMIT_AUTHORIZED', 'AUTO_SUBMIT_DISPATCHED', 'AUTO_SUBMIT_UNCERTAIN'))
+                  )
+                ORDER BY prepared_at, id LIMIT 1
+                """, this::intentRow, generation, problemId);
+    }
+
+    List<Intent> blockingAutoSubmit(int problemId) {
+        return blockingAutoSubmit(problemId, currentGeneration());
     }
 
     Intent reconcile(UUID intentId, UUID generation, ReconcileRequest request) {
@@ -1224,7 +1230,9 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
                         intent.observedRemoteId(), intent.observedChange(), intent.observedPhase(),
                         intent.remoteVerdictRaw(), intent.remoteVerdict());
             }
-            if ((intent.state().equals("PREPARED") || intent.state().equals("CLAIMED"))
+            boolean postAuth = "CLAIMED".equals(intent.state()) && intent.observedPhase() != null
+                    && POST_AUTH_AUTO_PHASES.contains(intent.observedPhase());
+            if (!postAuth && (intent.state().equals("PREPARED") || intent.state().equals("CLAIMED"))
                     && !intent.expiresAt().isAfter(db.snapshotTime())) {
                 Intent expired = db.one("""
                         UPDATE judge_intent SET state = 'EXPIRED', version = version + 1, updated_at = statement_timestamp()
@@ -1232,6 +1240,11 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
                         """, this::intentRow, intentId);
                 return new ObservedOutcome(false, false, expired.state(), expired.version(),
                         expired.observedRemoteId(), expired.observedChange(), expired.observedPhase());
+            }
+            if (postAuth && db.snapshotTime().isAfter(intent.expiresAt().plusMinutes(5))) {
+                return new ObservedOutcome(false, false, intent.state(), intent.version(),
+                        intent.observedRemoteId(), intent.observedChange(), intent.observedPhase(),
+                        intent.remoteVerdictRaw(), intent.remoteVerdict());
             }
             if (intent.version() != expectedVersion || TERMINAL_STATES.contains(intent.state())
                     || "PREPARED".equals(intent.state()) || "POLLING".equals(intent.state())

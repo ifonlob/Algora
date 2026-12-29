@@ -45,8 +45,10 @@ class JudgeApi {
     }
 
     @GetMapping("/problems/{id}/judge-submissions")
-    List<JudgeSubmissions.Intent> list(@PathVariable int id, @RequestParam(defaultValue = "0") int page) {
+    List<JudgeSubmissions.Intent> list(@PathVariable int id, @RequestParam(defaultValue = "0") int page,
+                                       @RequestParam(defaultValue = "false") boolean blockingAutoSubmit) {
         if (page < 0 || page > 40000) throw Api.invalid("La página no es válida.");
+        if (blockingAutoSubmit) return submissions.blockingAutoSubmit(id);
         return submissions.listByProblem(id, page);
     }
 

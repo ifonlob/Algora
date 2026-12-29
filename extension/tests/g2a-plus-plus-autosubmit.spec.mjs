@@ -188,6 +188,11 @@ function startJudgeFixture() {
         pendingHangs.push(res);
         return;
       }
+      if (submitMode === 'reload_send') {
+        res.writeHead(303, { Location: `/problem/send.php?id=${params.get('id') || '116'}` });
+        res.end();
+        return;
+      }
       const remoteId = (nextRemoteId++).toString();
       res.writeHead(303, { Location: `/problem/submission.php?id=${remoteId}` });
       res.end();
@@ -221,6 +226,10 @@ function startJudgeFixture() {
       const tamperHook = sendMode === 'cm_desync'
         ? `document.getElementById('send-form').addEventListener('submit', () => {
              document.getElementById('immediateCode').value = '// TAMPERED_BY_DESYNC';
+           });`
+        : sendMode === 'site_prevent'
+        ? `document.getElementById('send-form').addEventListener('submit', (e) => {
+             e.preventDefault();
            });`
         : '';
 
@@ -634,6 +643,64 @@ async function run() {
       assert.equal(st.remoteErrorCode, 'CODE_DESYNC_ON_SUBMIT');
       assert.equal(judge.getPosts().length, postsBefore, 'Compuerta preventDefault debe bloquear el POST');
       console.log('[OK] 3. Desincronización CodeMirror -> preventDefault(), 0 POST, AUTO_SUBMIT_UNCERTAIN');
+    }
+
+    // 3b) P2-2: sitio cancela submit con preventDefault() -> SUBMIT_NOT_DISPATCHED (0 POST, no falso positivo)
+    {
+      const postsBefore = judge.getPosts().length;
+      judge.setSendMode('site_prevent');
+      const prep = await apiJson(apiBase, '/problems/116/judge-submissions', {
+        method: 'POST',
+        headers: wsHdr,
+        body: {
+          clientOperationId: crypto.randomUUID(),
+          code: javaCode,
+          language: 'JAVA',
+          channel: 'BRIDGE',
+          autoSubmit: true,
+        },
+      });
+      assert.equal(prep.status, 201);
+      await algoraPage.click('#wake-btn');
+
+      await waitFor(async () => {
+        const st = (await apiJson(apiBase, `/judge-submissions/${prep.data.id}`)).data;
+        return st.state === 'RECONCILE' && st.observedPhase === 'AUTO_SUBMIT_UNCERTAIN';
+      }, { timeoutMs: 15000, label: 'SUBMIT_NOT_DISPATCHED' });
+
+      const st = (await apiJson(apiBase, `/judge-submissions/${prep.data.id}`)).data;
+      assert.equal(st.remoteErrorCode, 'SUBMIT_NOT_DISPATCHED');
+      assert.equal(judge.getPosts().length, postsBefore, '0 POST cuando el sitio cancela submit');
+      console.log('[OK] 3b. P2-2: preventDefault del sitio -> SUBMIT_NOT_DISPATCHED, 0 POST, pestaña cerrada');
+    }
+
+    // 3c) P2-3: recarga inesperada de send.php tras envío -> SEND_PAGE_RELOADED_AFTER_AUTH + cierre pestaña + desbloqueo
+    {
+      judge.setSendMode('codemirror_ok');
+      judge.setSubmitMode('reload_send');
+      const prep = await apiJson(apiBase, '/problems/116/judge-submissions', {
+        method: 'POST',
+        headers: wsHdr,
+        body: {
+          clientOperationId: crypto.randomUUID(),
+          code: javaCode,
+          language: 'JAVA',
+          channel: 'BRIDGE',
+          autoSubmit: true,
+        },
+      });
+      assert.equal(prep.status, 201);
+      await algoraPage.click('#wake-btn');
+
+      await waitFor(async () => {
+        const st = (await apiJson(apiBase, `/judge-submissions/${prep.data.id}`)).data;
+        return st.state === 'RECONCILE' && st.observedPhase === 'AUTO_SUBMIT_UNCERTAIN';
+      }, { timeoutMs: 15000, label: 'SEND_PAGE_RELOADED_AFTER_AUTH' });
+
+      const st = (await apiJson(apiBase, `/judge-submissions/${prep.data.id}`)).data;
+      assert.equal(st.remoteErrorCode, 'SEND_PAGE_RELOADED_AFTER_AUTH');
+      judge.setSubmitMode('normal_ac');
+      console.log('[OK] 3c. P2-3: recarga de send.php post-auth -> AUTO_SUBMIT_UNCERTAIN + pestaña cerrada');
     }
 
     // 4) Pestaña cerrada tras autorización antes de submission.php -> AUTO_SUBMIT_UNCERTAIN, 0 reintento

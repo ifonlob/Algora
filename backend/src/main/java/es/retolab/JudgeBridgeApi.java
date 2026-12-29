@@ -156,10 +156,15 @@ class JudgeBridgeApi {
         if (pending.isEmpty()) {
             return ResponseEntity.ok().contentType(MediaType.APPLICATION_JSON).body("null");
         }
-        JudgeBridgeIntentPort.PendingIntent first = pending.getFirst();
-        boolean autoSubmitAuthorized = JudgeSubmissions.PHASE_AUTO_SUBMIT_PREPARED.equals(first.observedPhase())
-                && security.isAutoSubmitEnabled()
-                && security.isBackgroundTabEnabled();
+        boolean canAutoSubmit = security.isAutoSubmitEnabled() && security.isBackgroundTabEnabled();
+        JudgeBridgeIntentPort.PendingIntent first = canAutoSubmit
+                ? pending.stream()
+                        .filter(p -> JudgeSubmissions.PHASE_AUTO_SUBMIT_PREPARED.equals(p.observedPhase()))
+                        .findFirst()
+                        .orElse(pending.getFirst())
+                : pending.getFirst();
+        boolean autoSubmitAuthorized = canAutoSubmit
+                && JudgeSubmissions.PHASE_AUTO_SUBMIT_PREPARED.equals(first.observedPhase());
         var summary = new PendingSummary(first.id(), first.problemId(), first.revisionId(), first.language(),
                 first.codeSha256(), first.codeBytes(), first.expectedAccount(),
                 first.state(), first.version(), first.preparedAt(), first.expiresAt(),

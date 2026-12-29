@@ -35,6 +35,8 @@ const SESSION_IDLE_TTL_MS = 10 * 60 * 1000;
 const DELIVERED_SUBMIT_GRACE_MS = 15_000;
 const BG_TAB_READY_TIMEOUT_MS = 15_000;
 const BG_TAB_LATE_MOUNT_WAIT_MS = 4_500;
+const AUTO_JOB_STALE_TTL_MS = 60_000;
+const EMPTY_WAKE_COOLDOWN_MS = 1_500;
 const ALGORA_UI_DEV_ORIGIN = 'http://127.0.0.1:5173';
 
 const MAX_CLAIM_RESPONSE_BYTES = 512 * 1024;
@@ -61,6 +63,8 @@ const POST_AUTH_AUTO_JOB_PHASES = new Set([
 
 const keyLocks = new Map();
 const pendingTabReadyWaiters = new Map();
+let lastEmptyWakeMs = 0;
+let consecutiveEmptyWakes = 0;
 let storageAccessPromise = null;
 let storageAccessReady = false;
 
@@ -353,7 +357,11 @@ async function waitForTabReady(tabId, expectedProblemId) {
 
 async function clearSessionStateUnlocked() {
   const existingJob = await readAutoJob();
-  if (existingJob && PRE_AUTH_AUTO_JOB_PHASES.has(existingJob.phase) && isNonNegativeInt(existingJob.tabId)) {
+  if (
+    existingJob &&
+    (PRE_AUTH_AUTO_JOB_PHASES.has(existingJob.phase) || existingJob.phase === 'AUTO_SUBMIT_AUTHORIZED') &&
+    isNonNegativeInt(existingJob.tabId)
+  ) {
     closeManagedTabQuietly(existingJob.tabId);
   }
   await chrome.storage.session.clear();
@@ -1323,30 +1331,46 @@ async function handleManagedAutoTabRemoved(tabId) {
   if (!pairCheck.ok || !pairCheck.pairing || pairCheck.pairing.pairEpoch !== transition.job.pairEpoch) {
     return;
   }
+  const sendRemovedReport = (version, phase, eventSuffix, errorCode, errorMessage) =>
+    reportAutoProgress({
+      config,
+      pairing: pairCheck.pairing,
+      intentId: transition.job.intentId,
+      version,
+      phase,
+      eventSuffix,
+      errorCode,
+      errorMessage,
+    });
+
+  const reportWithVersionRetry = async (phase, eventSuffix, errorCode, errorMessage) => {
+    const first = await sendRemovedReport(transition.job.version, phase, eventSuffix, errorCode, errorMessage);
+    if (
+      first.ok &&
+      first.data?.applied !== true &&
+      first.data?.duplicateEvent !== true &&
+      first.data?.state === 'CLAIMED' &&
+      typeof first.data?.version === 'number' &&
+      first.data.version > transition.job.version
+    ) {
+      await sendRemovedReport(first.data.version, phase, eventSuffix, errorCode, errorMessage);
+    }
+  };
+
   if (transition.kind === 'UNCERTAIN') {
-    await reportAutoProgress({
-      config,
-      pairing: pairCheck.pairing,
-      intentId: transition.job.intentId,
-      version: transition.job.version,
-      phase: 'AUTO_SUBMIT_UNCERTAIN',
-      eventSuffix: 'tab-closed-post-auth',
-      errorCode: 'BG_TAB_CLOSED_AFTER_AUTH',
-      errorMessage:
-        'La pestaña secundaria se cerró tras autorizar el envío. Comprueba tu historial en ¡Acepta el reto! antes de volver a enviar.',
-    });
+    await reportWithVersionRetry(
+      'AUTO_SUBMIT_UNCERTAIN',
+      'tab-closed-post-auth',
+      'BG_TAB_CLOSED_AFTER_AUTH',
+      'La pestaña secundaria se cerró tras autorizar el envío. Comprueba tu historial en ¡Acepta el reto! antes de volver a enviar.',
+    );
   } else if (transition.kind === 'INTERVENTION') {
-    await reportAutoProgress({
-      config,
-      pairing: pairCheck.pairing,
-      intentId: transition.job.intentId,
-      version: transition.job.version,
-      phase: 'INTERVENTION_REQUIRED',
-      eventSuffix: 'tab-closed-pre-auth',
-      errorCode: 'BG_TAB_CLOSED',
-      errorMessage:
-        'La pestaña secundaria del juez se cerró antes de completar la verificación. No se realizó ningún envío.',
-    });
+    await reportWithVersionRetry(
+      'INTERVENTION_REQUIRED',
+      'tab-closed-pre-auth',
+      'BG_TAB_CLOSED',
+      'La pestaña secundaria del juez se cerró antes de completar la verificación. No se realizó ningún envío.',
+    );
   }
 }
 
@@ -1379,6 +1403,10 @@ async function handleAlgoraWake(config) {
     return { ok: true, ignored: true, reason: 'AUTO_SUBMIT_NOT_ENABLED' };
   }
 
+  if (consecutiveEmptyWakes >= 3 && Date.now() - lastEmptyWakeMs < EMPTY_WAKE_COOLDOWN_MS) {
+    return { ok: true, ignored: true, reason: 'WAKE_COOLDOWN' };
+  }
+
   const pendingResult = await callBridge({
     bridgeOrigin: config.bridgeOrigin,
     path: '/api/v1/judge-bridge/pending',
@@ -1394,11 +1422,28 @@ async function handleAlgoraWake(config) {
 
   const summary = summarizePending(pendingResult.data);
   if (!summary || summary.autoSubmitAuthorized !== true) {
+    consecutiveEmptyWakes += 1;
+    lastEmptyWakeMs = Date.now();
     return { ok: true, ignored: true, reason: 'NO_AUTO_SUBMIT_INTENT' };
   }
+  consecutiveEmptyWakes = 0;
+  lastEmptyWakeMs = 0;
 
-  // Adquirir bloqueo exclusivo de trabajo G2-A++ (deduplicación y garantía at-most-once).
+  // Adquirir bloqueo exclusivo de trabajo G2-A++ (deduplicación, TTL de estancamiento y revalidación de sesión).
+  // Orden global de locks: AUTO_JOB_KEY -> PAIRING_KEY (sin ciclos).
+  let staleJobToReport = null;
   const acquired = await withKeyLock(AUTO_JOB_KEY, async () => {
+    const activePairCheck = await readMatchingPairing(config);
+    if (
+      !activePairCheck.ok ||
+      !activePairCheck.pairing ||
+      activePairCheck.pairing.bearerToken !== pairing.bearerToken ||
+      activePairCheck.pairing.pairEpoch !== pairing.pairEpoch ||
+      activePairCheck.pairing.autoSubmit !== true ||
+      activePairCheck.pairing.backgroundTab !== true
+    ) {
+      return { ok: false, error: 'SESSION_CLEARED' };
+    }
     const existing = await readAutoJob();
     if (existing && existing.intentId === summary.intentId) {
       return { ok: false, deduplicated: true };
@@ -1407,7 +1452,15 @@ async function handleAlgoraWake(config) {
       existing &&
       (PRE_AUTH_AUTO_JOB_PHASES.has(existing.phase) || POST_AUTH_AUTO_JOB_PHASES.has(existing.phase))
     ) {
-      return { ok: false, error: 'AUTO_JOB_IN_PROGRESS' };
+      const updatedMs = typeof existing.updatedAt === 'string' ? Date.parse(existing.updatedAt) : NaN;
+      const isStale = !Number.isFinite(updatedMs) || Date.now() - updatedMs > AUTO_JOB_STALE_TTL_MS;
+      if (!isStale) {
+        return { ok: false, error: 'AUTO_JOB_IN_PROGRESS' };
+      }
+      if (isNonNegativeInt(existing.tabId)) {
+        closeManagedTabQuietly(existing.tabId);
+      }
+      staleJobToReport = existing;
     }
     const nowIso = new Date().toISOString();
     await writeAutoJob({
@@ -1424,6 +1477,21 @@ async function handleAlgoraWake(config) {
     });
     return { ok: true };
   });
+  if (staleJobToReport && staleJobToReport.pairEpoch === pairing.pairEpoch) {
+    const wasPostAuth = POST_AUTH_AUTO_JOB_PHASES.has(staleJobToReport.phase);
+    void reportAutoProgress({
+      config,
+      pairing,
+      intentId: staleJobToReport.intentId,
+      version: staleJobToReport.version,
+      phase: wasPostAuth ? 'AUTO_SUBMIT_UNCERTAIN' : 'INTERVENTION_REQUIRED',
+      eventSuffix: 'stale-job-timeout',
+      errorCode: wasPostAuth ? 'AUTO_SUBMIT_STALE_TIMEOUT' : 'AUTO_JOB_STALE_TIMEOUT',
+      errorMessage: wasPostAuth
+        ? 'No se recibió confirmación del juez tras autorizar el envío. Comprueba tu historial antes de reintentar.'
+        : 'La operación anterior se interrumpió antes de enviar. No se realizó ningún envío.',
+    }).catch(() => {});
+  }
   if (!acquired.ok) {
     if (acquired.deduplicated) {
       return { ok: true, deduplicated: true, intentId: summary.intentId };
@@ -1434,7 +1502,7 @@ async function handleAlgoraWake(config) {
   const markJobTerminal = async (phase) => {
     await withKeyLock(AUTO_JOB_KEY, async () => {
       const cur = await readAutoJob();
-      if (cur && cur.intentId === summary.intentId) {
+      if (cur && cur.intentId === summary.intentId && cur.pairEpoch === pairing.pairEpoch) {
         await writeAutoJob({
           ...cur,
           phase,
@@ -1476,10 +1544,9 @@ async function handleAlgoraWake(config) {
     maxResponseBytes: MAX_CLAIM_RESPONSE_BYTES,
   });
   if (!claimResult.ok) {
+    await markJobTerminal('CLAIM_FAILED');
     if (claimResult.sessionInvalidated) {
       await clearSessionState(pairing.bearerToken);
-    } else {
-      await markJobTerminal('CLAIM_FAILED');
     }
     return { ok: false, status: claimResult.status, error: claimResult.error };
   }
@@ -1572,6 +1639,23 @@ async function handleAlgoraWake(config) {
     return { ok: false, error: 'SESSION_CLEARED' };
   }
   currentVersion = openProg.version;
+
+  // P2-1 y P3-4: persistir currentVersion antes de waitForTabReady y comprobar si la pestaña ya se cerró.
+  const tabStillOpen = await withKeyLock(AUTO_JOB_KEY, async () => {
+    const cur = await readAutoJob();
+    if (!cur || cur.intentId !== claimed.id || cur.tabId !== openedTabId) {
+      return false;
+    }
+    await writeAutoJob({
+      ...cur,
+      version: currentVersion,
+      updatedAt: new Date().toISOString(),
+    });
+    return true;
+  });
+  if (!tabStillOpen) {
+    return abortPreAuth(currentVersion, 'BG_TAB_CLOSED', { report: false });
+  }
 
   // Esperar a que el content script en la pestaña secundaria clasifique el formulario.
   const readyState = await waitForTabReady(openedTabId, claimedProblemId);
@@ -1828,6 +1912,33 @@ async function handleAlgoraWake(config) {
     return { ok: false, error: execCheck.reason };
   }
 
+  // P1-3: revalidar sesión activa y vigencia de AUTO_JOB_KEY inmediatamente antes de enviar EXECUTE_AUTO_SUBMIT.
+  const preExecValid = await withKeyLock(AUTO_JOB_KEY, async () => {
+    const pairNow = await readMatchingPairing(config);
+    if (
+      !pairNow.ok ||
+      !pairNow.pairing ||
+      pairNow.pairing.bearerToken !== pairing.bearerToken ||
+      pairNow.pairing.pairEpoch !== pairing.pairEpoch ||
+      pairNow.pairing.autoSubmit !== true ||
+      pairNow.pairing.backgroundTab !== true
+    ) {
+      return false;
+    }
+    const cur = await readAutoJob();
+    return Boolean(
+      cur &&
+      cur.intentId === claimed.id &&
+      cur.pairEpoch === pairing.pairEpoch &&
+      cur.phase === 'AUTO_SUBMIT_AUTHORIZED' &&
+      cur.tabId === openedTabId,
+    );
+  });
+  if (!preExecValid) {
+    closeManagedTabQuietly(openedTabId);
+    return { ok: false, error: 'SESSION_CLEARED' };
+  }
+
   let execResponse;
   try {
     execResponse = await chrome.tabs.sendMessage(openedTabId, execPayload, {
@@ -1955,6 +2066,46 @@ async function handleSendPageReady(senderInfo, msg) {
   });
 
   if (result.ok) {
+    // P2-3: si send.php se recarga en una pestaña gestionada ya en fase POST_AUTH (error del juez),
+    // pasar inmediatamente a AUTO_SUBMIT_UNCERTAIN sin reintentar y cerrar la pestaña secundaria.
+    const postAuthReload = await withKeyLock(AUTO_JOB_KEY, async () => {
+      const curJob = await readAutoJob();
+      if (
+        curJob &&
+        curJob.tabId === senderInfo.tabId &&
+        POST_AUTH_AUTO_JOB_PHASES.has(curJob.phase)
+      ) {
+        await writeAutoJob({
+          ...curJob,
+          phase: 'AUTO_SUBMIT_UNCERTAIN',
+          tabId: null,
+          updatedAt: new Date().toISOString(),
+        });
+        return curJob;
+      }
+      return null;
+    });
+    if (postAuthReload) {
+      closeManagedTabQuietly(senderInfo.tabId);
+      const cfg = resolveRuntimeConfig();
+      if (cfg.ok) {
+        const pairNow = await readMatchingPairing(cfg);
+        if (pairNow.ok && pairNow.pairing && pairNow.pairing.pairEpoch === postAuthReload.pairEpoch) {
+          void reportAutoProgress({
+            config: cfg,
+            pairing: pairNow.pairing,
+            intentId: postAuthReload.intentId,
+            version: postAuthReload.version,
+            phase: 'AUTO_SUBMIT_UNCERTAIN',
+            eventSuffix: 'send-page-reloaded-post-auth',
+            errorCode: 'SEND_PAGE_RELOADED_AFTER_AUTH',
+            errorMessage:
+              'El juez recargó el formulario tras autorizar el envío. Comprueba tu historial en ¡Acepta el reto! antes de volver a enviar.',
+          }).catch(() => {});
+        }
+      }
+      return result;
+    }
     notifyTabReadyWaiter(senderInfo.tabId, {
       pageState: msg.pageState,
       documentId: senderInfo.documentId,
@@ -2149,6 +2300,27 @@ async function handleSubmissionCandidate(config, senderInfo, msg) {
           });
         }
       });
+    }
+  }
+
+  // P3-5: si la pestaña secundaria gestionada llega a submission.php pero no procede observar
+  // el veredicto (error o verdictObserve=false), cerrarla para evitar pestañas huérfanas.
+  if (!observeVerdict) {
+    const orphanTabId = await withKeyLock(AUTO_JOB_KEY, async () => {
+      const curJob = await readAutoJob();
+      if (curJob && curJob.tabId === senderInfo.tabId) {
+        await writeAutoJob({
+          ...curJob,
+          phase: 'COMPLETED',
+          tabId: null,
+          updatedAt: new Date().toISOString(),
+        });
+        return senderInfo.tabId;
+      }
+      return null;
+    });
+    if (orphanTabId !== null) {
+      closeManagedTabQuietly(orphanTabId);
     }
   }
 

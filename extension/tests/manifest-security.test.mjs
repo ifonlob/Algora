@@ -116,7 +116,7 @@ function assertStrictManifest(manifest, expectedPort) {
     all_frames: false,
   });
   assert.deepEqual(algoraScript, {
-    matches: ['http://127.0.0.1:5173/*', `${expectedOrigin}/*`],
+    matches: expectedPort === 8741 ? ['http://127.0.0.1:5173/*', `${expectedOrigin}/*`] : [`${expectedOrigin}/*`],
     js: ['src/content_algora.js'],
     world: 'ISOLATED',
     run_at: 'document_idle',

@@ -625,11 +625,14 @@
     // Bloqueo de un solo disparo en memoria antes de invocar requestSubmit.
     filledSnapshot.autoSubmitConsumed = true;
     let gateFailure = null;
+    let gateExecuted = false;
+    let submitPrevented = false;
     // Compuerta bubble post-CodeMirror 3: se ejecuta DESPUÉS del listener submit de CodeMirror 3
     // (cm.save()) y ANTES de formdata/POST. Si el textarea oculto no coincide byte a byte con
     // expectedCode o falta alguna garantía, aborta con event.preventDefault() (0 POST enviados).
     const integrityGate = (event) => {
       if (event.target !== form) return;
+      gateExecuted = true;
       if (detectChallenge()) {
         gateFailure = 'CHALLENGE_DETECTED';
       } else if (detectLoginRequired()) {
@@ -647,6 +650,8 @@
       }
       if (gateFailure !== null) {
         event.preventDefault();
+      } else if (event.defaultPrevented) {
+        submitPrevented = true;
       }
     };
 
@@ -662,6 +667,9 @@
     }
     if (gateFailure !== null) {
       return { ok: false, reason: gateFailure, preSubmitAborted: true };
+    }
+    if (!gateExecuted || submitPrevented) {
+      return { ok: false, reason: 'SUBMIT_NOT_DISPATCHED', preSubmitAborted: true };
     }
     return { ok: true, submitted: true, intentId: msg.intentId };
   }

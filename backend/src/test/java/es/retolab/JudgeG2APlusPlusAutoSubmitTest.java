@@ -288,6 +288,73 @@ class JudgeG2APlusPlusAutoSubmitTest {
         assertThat(done.state()).isEqualTo("OBSERVED");
         assertThat(done.remoteEvidence()).isEqualTo("OBSERVED_ID");
         assertThat(done.remoteVerdict()).isEqualTo("AC");
+
+        // P2-5: tras avanzar a PAGE_VERDICT_OBSERVED, replay con autoSubmit=true sigue siendo idempotente
+        // y replay con autoSubmit=false sigue rechazándose con 409.
+        var lateReplay = h.judge().prepare(116, workspaceGen, new JudgeSubmissions.PrepareRequest(
+                opId, null, CODE_JAVA, Language.JAVA, null, "BRIDGE", true));
+        assertThat(lateReplay.created()).isFalse();
+        assertThat(lateReplay.intent().id()).isEqualTo(prep.intent().id());
+        assertThatThrownBy(() -> h.judge().prepare(116, workspaceGen, new JudgeSubmissions.PrepareRequest(
+                opId, null, CODE_JAVA, Language.JAVA, null, "BRIDGE", false)))
+                .isInstanceOf(Api.class)
+                .satisfies(e -> assertThat(((Api) e).status).isEqualTo(409));
+    }
+
+    @Test
+    void auditRegressionsCancelManualObservedOverwritePendingPriorityAndNulCheck() throws Exception {
+        Harness h = createHarness(true, true, true);
+
+        // P1-1: cancelar un intento BRIDGE manual (autoSubmit=false, observedPhase=null) en CLAIMED devuelve 200 CANCELED
+        var manual = h.judge().prepare(116, workspaceGen, new JudgeSubmissions.PrepareRequest(
+                UUID.randomUUID(), null, CODE_JAVA, Language.JAVA, null, "BRIDGE", false)).intent();
+        MvcResult mClaim = bridgePost(h, "/api/v1/judge-bridge/intents/" + manual.id() + "/claim",
+                new JudgeBridgeApi.ClaimRequest(nonce(), manual.version()));
+        assertThat(mClaim.getResponse().getStatus()).isEqualTo(200);
+        JudgeSubmissions.Intent canceledManual = h.judge().cancel(manual.id(), workspaceGen);
+        assertThat(canceledManual.state()).isEqualTo("CANCELED");
+
+        // P3-1: un intento manual PREPARED antiguo no bloquea un intento G2-A++ más reciente en /pending
+        var olderManual = h.judge().prepare(116, workspaceGen, new JudgeSubmissions.PrepareRequest(
+                UUID.randomUUID(), null, CODE_JAVA, Language.JAVA, null, "BRIDGE", false)).intent();
+        var newerAuto = h.judge().prepare(116, workspaceGen, new JudgeSubmissions.PrepareRequest(
+                UUID.randomUUID(), null, CODE_JAVA, Language.JAVA, null, "BRIDGE", true)).intent();
+        MvcResult pend = bridgePost(h, "/api/v1/judge-bridge/pending", new JudgeBridgeApi.PendingRequest(nonce()));
+        assertThat(pend.getResponse().getStatus()).isEqualTo(200);
+        JsonNode pendJson = json.readTree(pend.getResponse().getContentAsString());
+        assertThat(pendJson.path("id").asText()).isEqualTo(newerAuto.id().toString());
+        assertThat(pendJson.path("autoSubmitAuthorized").asBoolean()).isTrue();
+        h.judge().cancel(olderManual.id(), workspaceGen);
+
+        // P2-4: /observed con remoteId=null no puede sobrescribir AUTO_SUBMIT_AUTHORIZED ni evadir cancel()
+        MvcResult aClaim = bridgePost(h, "/api/v1/judge-bridge/intents/" + newerAuto.id() + "/claim",
+                new JudgeBridgeApi.ClaimRequest(nonce(), newerAuto.version()));
+        JsonNode aClaimJson = json.readTree(aClaim.getResponse().getContentAsString());
+        long ver = aClaimJson.path("version").asLong();
+        String sha = aClaimJson.path("codeSha256").asText();
+        MvcResult aAuth = bridgePost(h, "/api/v1/judge-bridge/intents/" + newerAuto.id() + "/authorize-submit",
+                new JudgeBridgeApi.AuthorizeSubmitRequest(nonce(), ver, 116, Language.JAVA, sha));
+        assertThat(aAuth.getResponse().getStatus()).isEqualTo(200);
+        ver = json.readTree(aAuth.getResponse().getContentAsString()).path("version").asLong();
+
+        MvcResult spoofObs = bridgePost(h, "/api/v1/judge-bridge/intents/" + newerAuto.id() + "/observed",
+                new JudgeBridgeApi.ObservedRequest(nonce(), "ev-spoof", ver, null, "UNKNOWN", "CUSTOM_PHASE"));
+        assertThat(spoofObs.getResponse().getStatus()).isEqualTo(200);
+        assertThat(json.readTree(spoofObs.getResponse().getContentAsString()).path("applied").asBoolean()).isFalse();
+        assertThat(h.judge().get(newerAuto.id()).observedPhase()).isEqualTo("AUTO_SUBMIT_AUTHORIZED");
+        assertThatThrownBy(() -> h.judge().cancel(newerAuto.id(), workspaceGen))
+                .isInstanceOf(Api.class)
+                .satisfies(e -> assertThat(((Api) e).code).isEqualTo("envio_ya_autorizado"));
+
+        // P3-3: byte NUL en errorMessage o eventId reservado se rechaza con 400 (nunca 500)
+        assertThat(bridgePost(h, "/api/v1/judge-bridge/intents/" + newerAuto.id() + "/progress",
+                new JudgeBridgeApi.ProgressRequest(nonce(), "ev-nul", ver, "AUTO_SUBMIT_UNCERTAIN",
+                        "ERR", "mensaje\u0000malicioso"))
+                .getResponse().getStatus()).isEqualTo(400);
+        assertThat(bridgePost(h, "/api/v1/judge-bridge/intents/" + newerAuto.id() + "/progress",
+                new JudgeBridgeApi.ProgressRequest(nonce(), "__algora_auto_submit__", ver, "AUTO_SUBMIT_UNCERTAIN",
+                        "ERR", "mensaje"))
+                .getResponse().getStatus()).isEqualTo(400);
     }
 
     @Test

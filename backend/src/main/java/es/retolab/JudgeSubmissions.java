@@ -62,6 +62,8 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
             PHASE_AUTO_SUBMIT_PREPARED, PHASE_BG_TAB_OPENING, PHASE_FORM_RECOGNIZED,
             PHASE_INTEGRITY_VERIFIED, PHASE_AUTO_SUBMIT_AUTHORIZED,
             PHASE_AUTO_SUBMIT_DISPATCHED, PHASE_AUTO_SUBMIT_UNCERTAIN, PHASE_INTERVENTION_REQUIRED);
+    private static final String RESERVED_EVENT_PREFIX = "__algora_";
+    private static final String AUTO_SUBMIT_MARKER_EVENT = "__algora_auto_submit__";
 
     record Profile(String judge, String accountId, long epoch, boolean lookupEnabled, OffsetDateTime updatedAt) {}
     record ProfileStatus(boolean configured, String judge, String accountId, long epoch,
@@ -326,6 +328,14 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
                     sha256, codeBytes.length, request.sessionId(), request.clientOperationId(),
                     channel, expectedAccount, initialPhase);
             if (inserted != null) {
+                if (autoSubmitRequested) {
+                    requireAutoSubmitEnabled();
+                    db.sql.update("""
+                            INSERT INTO judge_intent_event(intent_id, event_id, received_at)
+                            VALUES (?, ?, statement_timestamp())
+                            ON CONFLICT (intent_id, event_id) DO NOTHING
+                            """, inserted.id(), AUTO_SUBMIT_MARKER_EVENT);
+                }
                 if (activePairId != null && !bridgeSessionGuard.bindPreparedIntent(activePairId, inserted.id())) {
                     throw new Api(409, "puente_no_emparejado",
                             "La sesión del puente cambió durante la preparación. Vuelve a emparejar.");
@@ -568,7 +578,9 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
             if (TERMINAL_STATES.contains(intent.state())) {
                 throw Api.conflict("El intento ya está en estado terminal (" + intent.state() + ").");
             }
-            if ("CLAIMED".equals(intent.state()) && POST_AUTH_AUTO_PHASES.contains(intent.observedPhase())) {
+            if ("CLAIMED".equals(intent.state())
+                    && intent.observedPhase() != null
+                    && POST_AUTH_AUTO_PHASES.contains(intent.observedPhase())) {
                 throw new Api(409, "envio_ya_autorizado",
                         "El envío ya fue autorizado o despachado al juez; comprueba su estado en ¡Acepta el reto! antes de volver a enviar.");
             }
@@ -1105,7 +1117,8 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
             return recordObservedPageVerdict(generation, expectedEpoch, pairId, intentId, eventId,
                     expectedVersion, remoteId, phase, verdictRaw);
         }
-        if (eventId == null || eventId.isBlank() || eventId.length() > 80) {
+        if (eventId == null || eventId.isBlank() || eventId.length() > 80
+                || eventId.startsWith(RESERVED_EVENT_PREFIX)) {
             throw Api.invalid("El identificador de evento no es válido.");
         }
         String canonicalRemoteId = remoteId == null ? null : requireRemoteId(remoteId);
@@ -1164,6 +1177,8 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
                     || "PREPARED".equals(intent.state()) || "POLLING".equals(intent.state())
                     || "OBSERVED".equals(intent.state())
                     || "PAGE_VERDICT_OBSERVED".equals(intent.observedPhase())
+                    || (canonicalRemoteId == null && intent.observedPhase() != null
+                        && ALL_AUTO_SUBMIT_PHASES.contains(intent.observedPhase()))
                     || (intent.remoteVerdict() != null
                         && Objects.equals(intent.observedRemoteId(), canonicalRemoteId))) {
                 return new ObservedOutcome(false, false, intent.state(), intent.version(),
@@ -1348,7 +1363,8 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
     public ObservedOutcome recordAutoSubmitProgress(UUID generation, long expectedEpoch, UUID pairId,
                                                     UUID intentId, String eventId, long expectedVersion,
                                                     String phase, String errorCode, String errorMessage) {
-        if (eventId == null || eventId.isBlank() || eventId.length() > 80) {
+        if (eventId == null || eventId.isBlank() || eventId.length() > 80
+                || eventId.startsWith(RESERVED_EVENT_PREFIX)) {
             throw Api.invalid("El identificador de evento no es válido.");
         }
         boolean isPreProgress = PHASE_BG_TAB_OPENING.equals(phase)
@@ -1362,6 +1378,12 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
         }
         if (isPreProgress || isDispatched) {
             requireAutoSubmitEnabled();
+        }
+        if (errorCode != null) {
+            Db.checkedText(errorCode, 120, "El código de error");
+        }
+        if (errorMessage != null) {
+            Db.checkedText(errorMessage, 600, "El mensaje de error");
         }
         String cleanCode = truncate(errorCode, 60);
         if (cleanCode != null && cleanCode.isBlank()) cleanCode = null;
@@ -1471,7 +1493,8 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
                                                       UUID intentId, String eventId, long expectedVersion,
                                                       String remoteId, String phase, String verdictRaw) {
         requireVerdictObserveEnabled();
-        if (eventId == null || eventId.isBlank() || eventId.length() > 80) {
+        if (eventId == null || eventId.isBlank() || eventId.length() > 80
+                || eventId.startsWith(RESERVED_EVENT_PREFIX)) {
             throw Api.invalid("El identificador de evento no es válido.");
         }
         String canonicalRemoteId = requireRemoteId(remoteId);
@@ -1577,8 +1600,12 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
 
     private PrepareResult replayPrepared(Intent existing, int problemId, PrepareRequest request, String channel) {
         boolean requestedAuto = Boolean.TRUE.equals(request.autoSubmit());
-        boolean existingAuto = existing.observedPhase() != null
-                && ALL_AUTO_SUBMIT_PHASES.contains(existing.observedPhase());
+        boolean hasAutoMarker = Boolean.TRUE.equals(db.sql.queryForObject("""
+                SELECT EXISTS(SELECT 1 FROM judge_intent_event WHERE intent_id = ? AND event_id = ?)
+                """, Boolean.class, existing.id(), AUTO_SUBMIT_MARKER_EVENT));
+        boolean existingAuto = hasAutoMarker
+                || (existing.observedPhase() != null
+                    && ALL_AUTO_SUBMIT_PHASES.contains(existing.observedPhase()));
         boolean matches = existing.problemId() == problemId
                 && Objects.equals(existing.channel(), channel)
                 && Objects.equals(existing.sessionId(), request.sessionId())

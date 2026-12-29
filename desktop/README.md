@@ -7,7 +7,7 @@ directorio publica, fusiona, aprueba G1 ni habilita funciones del juez.
 
 ## Instalación personal
 
-Pop!_OS x86-64, Python 3.12+ con PyGObject GTK 4, OpenSSL 3, Java 21,
+Pop!_OS x86-64, `/proc` y pidfd, Python 3.12+ con PyGObject GTK 4.14+, OpenSSL 3, Java 21,
 OpenJDK 17 para las soluciones, GCC/G++, Bubblewrap, systemd de usuario y
 Docker Compose v2 con acceso a PostgreSQL 17. El acceso al daemon Docker tiene
 privilegios elevados; el instalador no cambia grupos ni solicita sudo.
@@ -17,7 +17,8 @@ Instala Brave, Chrome o Chromium nativo (por ese orden de detección).
 Una vez aprobado el canal, verifica por separado el kit del lanzador y la clave
 pública Ed25519 del certificador. Coloca la clave PEM pública con nombre
 `release.pub` en `$XDG_CONFIG_HOME/algora-desktop/` (directorio privado 0700,
-por defecto `~/.config/algora-desktop`). Ejecuta `desktop/install` una vez
+por defecto `~/.config/algora-desktop`; clave propia sin escritura de grupo
+ni de terceros). Ejecuta `desktop/install` una vez
 (`algora-desktop/install` dentro del kit extraído).
 La instalación estable falla de forma segura si aún no existen esos materiales.
 Repetir el instalador vuelve a registrar la instalación existente.
@@ -29,24 +30,35 @@ y al cierre de Spring antes de terminar el runner y detener el PostgreSQL que
 arrancó. No fuerces el cierre mientras espera. El navegador puede mantener
 abiertas ventanas secundarias. Una segunda apertura avisa si la sesión sigue
 ocupada. El arranque en frío necesita descargar la imagen si falta.
+Si el cierre está esperando trabajo, abre de nuevo para retomar la sesión.
+Tras 60 s de espera se puede aplazar el cierre. Los procesos se conservan:
+consulta **Versión y estado** y vuelve a abrir cuando termine la operación.
+Los plazos Docker se suman a esa espera. Si el navegador no responde, cierra
+las ventanas de su perfil y reintenta. No mates procesos por puerto.
 
 **Algora · Mantenimiento** está en Aplicaciones y en la acción contextual.
 Permite consultar estado y versión, ver novedades, activar o desactivar las
 actualizaciones al inicio, actualizar, crear copias, volver atrás, abrir los
 registros o desinstalar. Cierra antes la ventana principal para las operaciones
 exclusivas. Los diálogos usan botones GTK con texto, foco y navegación por
-teclado. Los errores de dependencia se muestran sin abrir terminal.
+teclado. Tab y Mayús+Tab recorren los controles, Intro o Espacio activan
+la acción y F6 vuelve al mensaje. Para actualizar, reparar, volver atrás
+o retirar el lanzador se pide confirmar con una segunda activación.
+Escape cancela la confirmación, solicita detener una tarea en el siguiente
+punto seguro o cierra la ventana inactiva. Una fase ya iniciada puede acabar
+antes de que se atienda la solicitud.
 
 ## Aislamiento y operación
 
 - `$XDG_DATA_HOME/algora-desktop` (`~/.local/share/algora-desktop`): lanzador,
-  versiones por SHA-256, selector atómico `current.json` y perfil de navegador.
+  versiones y tarballs por SHA-256, bloqueos, réplica `current.json` y perfil de navegador.
   Los accesos e iconos se instalan en `applications` e `icons/hicolor`.
 - Configuración: `installation` contiene el secreto de PostgreSQL y determina
-  el nombre de proyecto y volumen. **No lo borres**. `settings.json` opcional:
+  el nombre de proyecto y volumen. **No lo borres**. Guarda el directorio
+  completo, incluido `committed.json`, con cada volcado. `settings.json` opcional:
   `{"browser":"brave-browser","jdk":"/ruta/jdk-17","clangd":"/ruta/clangd"}`.
   Mantén el mismo navegador y perfil. Nunca apuntes al perfil de uso habitual.
-- `$XDG_STATE_HOME/algora-desktop` (`~/.local/state/algora-desktop`): bloqueo,
+- `$XDG_STATE_HOME/algora-desktop` (`~/.local/state/algora-desktop`): estado de los servicios,
   registros rotativos, último control, copias JSON y `pg_dump -Fc`.
   `$XDG_RUNTIME_DIR/algora-desktop`: temporales del runner, Java y navegador.
 - Spring sirve la web y API en `http://127.0.0.1:18741`, runner 28742,
@@ -66,6 +78,21 @@ teclado. Los errores de dependencia se muestran sin abrir terminal.
   recuperar el acceso repite `desktop/install`. Si se pierde el secreto,
   recupera su copia antes de intentar arrancar.
 
+### Reparar sin perder el cuaderno
+
+1. Cierra las ventanas de Algora. Si hay un cierre pendiente se comprueban
+   PID, tiempo de creación, directorio y marca privada de los hijos. Solo
+   se señalizan los procesos recuperados mediante pidfd. No borres
+   `services.json`, `database.json` ni los bloqueos durante la recuperación.
+2. Usa **Reparar instalación**. Verifica el SHA-256 del tarball local,
+   aparta la extracción dañada en `quarantine-*`, regenera binarios y
+   accesos y conserva la selección de base. Si el lanzador está dañado,
+   repite el instalador del kit verificado. Si falta el tarball, suministra
+   al instalador el archivo exacto y el SHA-256 de la versión instalada.
+3. La falta de `current.json` se resuelve desde `committed.json`. Si se
+   pierde el registro confirmado o cambia el secreto, restaura la configuración
+   privada del último estado confirmado. No improvises un selector.
+
 ## Arquitectura y juez
 
 Se usa el tarball de `scripts/prepare-release.sh`. `scripts/dev` necesita
@@ -81,6 +108,9 @@ Tauri con WebKitGTK no ofrece ese entorno de extensión; Electron incorpora otro
 motor y su propia política de parches y soporte parcial de extensiones. Un
 acceso web normal no garantiza la separación de perfil ni la ventana.
 No se añaden puentes JS nativos, permisos, proxies ni excepciones de seguridad.
+El navegador usa resolución de nombres limitada a loopback y
+`aceptaelreto.com`. Abre los demás enlaces en tu navegador habitual.
+Esta medida reduce conexiones de fondo; no constituye un cortafuegos.
 
 La edición portátil del puente es la única candidata en ese puerto. Se mantiene
 D+ manual; sin carga automática, credenciales, emparejamiento, consultas WS ni
@@ -93,8 +123,9 @@ cookies ni secretos en #125; nunca desactives el filtro.
 
 ## Canal estable y recuperación
 
-Como máximo una vez cada 24 horas al abrir se consulta la última release de
-GitHub. La opción automática está apagada inicialmente. La consulta manual
+Al activar la opción automática y provisionar la clave se consulta la última
+release de GitHub al abrir, como máximo una vez cada 24 horas. De fábrica
+no se consulta el canal durante el arranque. La consulta manual
 muestra notas publicadas; la activación requiere además firma válida, versión,
 digest del asset, ejecución `push` satisfactoria de `release.yml` para el tag
 y commit correspondientes, revisión del tarball y manifiesto interno. No hay
@@ -108,7 +139,8 @@ fuera de CI con Ed25519 (firma binaria `desktop.sig`, `openssl pkeyutl -sign -ra
 Adjunta ambos al tarball en la release estable. El workflow actual no produce
 esa aprobación ni custodia claves. El firmante acredita la correspondencia
 del digest con la CI y la aprobación forense; el cliente verifica su firma
-y contrasta la ejecución en GitHub. No aceptar una clave del propio asset.
+y contrasta la ejecución en GitHub. Se exige `desktop_protocol: 1`,
+`platform: linux-x86_64` y `report_sha256`. No aceptar una clave del propio asset.
 
 Se exporta el JSON y un volcado completo antes de migrar una copia restaurada.
 Se comparan las tablas, la generación, el esquema y los tres perfiles. Solo se
@@ -126,13 +158,18 @@ de JDK 17 real de tu sistema. Los tests no necesitan claves de publicación.
 
 ```sh
 python3 desktop/package.py "$TMPDIR/kit.tar.gz"
-python3 desktop/test_desktop.py
+python3 -m unittest discover -s desktop -v
 node --test extension/tests/*.test.mjs
 scripts/prepare-release.sh 1.2.0-desktop.205 "$TMPDIR/out"
 curl -fLsS https://github.com/ifonlob/Algora/releases/download/v1.1.1/algora-1.1.1.tar.gz -o "$TMPDIR/old.tar.gz"
 python3 desktop/integration.py "$TMPDIR"/out/*.tar.gz "$TMPDIR/old.tar.gz" /ruta/jdk-17
 python3 desktop/smoke.py "$TMPDIR"/out/*.tar.gz /ruta/jdk-17
 python3 desktop/wayland.py google-chrome brave-browser chromium
+python3 desktop/accessibility.py
+python3 desktop/dock.py
+python3 desktop/dev_probe.py /ruta/jdk-17
+scripts/prepare-release.sh 1.2.1 "$TMPDIR/segundo"
+python3 desktop/signed.py "$TMPDIR"/out/*.tar.gz "$TMPDIR"/segundo/*.tar.gz /ruta/jdk-17
 ```
 
 `integration.py` usa HOME temporal, puertos 29751/29752/59451 y destruye
@@ -145,3 +182,11 @@ y termina exclusivamente el navegador de esa prueba. `wayland.py` verifica
 la identidad del compositor con un servidor HTTP local efímero; admite rutas
 absolutas. Se registran alias `.desktop` ocultos para el ID que generan Chrome
 y Brave con el perfil `Algora`, además del lanzador visible `algora.desktop`.
+Para `signed.py` usa dos compilaciones locales distintas (la inicial de
+`b178695` y la segunda de `89166e8` o posterior, ambas V23). `1.2.1` es
+un identificador de prueba local. Se usan los puertos 29781/29782/59481.
+`dev_probe.py` requiere las dependencias de `frontend` y caché Maven ya
+preparadas. Usa una copia temporal de HEAD y puertos 29871–29873 y 59871.
+Orca, Xvfb, xdotool, AT-SPI, D-Bus, Pillow y COSMIC permiten las pruebas
+gráficas anidadas. Si ya hay otro Orca activo, posponer la prueba sin
+reemplazarlo. No ejecutes estas pruebas sobre un perfil personal.

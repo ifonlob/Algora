@@ -378,20 +378,21 @@ class Desktop(Installer):
             require(self.sql("postgres", """select count(*) from pg_stat_activity where
                     backend_type='client backend' and pid<>pg_backend_pid()""") == "0",
                     "PostgreSQL tiene conexiones activas. No se reiniciará.")
-            yield
-            return
-        free(int(self.env["RETOLAB_DB_PORT"]))
+        else:
+            free(int(self.env["RETOLAB_DB_PORT"]))
         snapshot = (self.root / "compose.yaml").read_bytes()
         write(self.config / "recovery.yaml", snapshot)
         write(self.db_intent, json.dumps(dict(project=self.env["COMPOSE_PROJECT_NAME"],
-              digest=hashlib.sha256(snapshot).hexdigest())).encode())
-        self.owns_db = True
+              owns_db=not running, digest=hashlib.sha256(snapshot).hexdigest())).encode())
+        self.owns_db = not running
         try:
-            self.compose("up", "-d", "--wait", "db")
+            if self.owns_db:
+                self.compose("up", "-d", "--wait", "db")
             yield
         finally:
             if not self.lease.exists():
-                self.compose("stop", "db")
+                if self.owns_db:
+                    self.compose("stop", "db")
                 self.db_intent.unlink(missing_ok=True)
             self.owns_db = False
 
@@ -408,7 +409,8 @@ class Desktop(Installer):
             self.env["COMPOSE_FILE"] = str(snapshot)
             self.root = self.config
             if not self.lease.exists():
-                self.compose("stop", "db")
+                if intent["owns_db"]:
+                    self.compose("stop", "db")
                 self.db_intent.unlink()
                 return
         record = json.loads(private(self.lease).read_text())
@@ -447,7 +449,7 @@ class Desktop(Installer):
                         continue
                     require(select.select([fd], [], [], 45)[0], "El servicio aún no ha terminado.")
             if record["owns_db"]:
-                require(self.db_intent.exists(), "Falta la identidad de la base.")
+                require(self.db_intent.exists() and intent["owns_db"], "Falta la identidad de la base.")
                 self.compose("stop", "db")
         self.lease.unlink()
         self.db_intent.unlink(missing_ok=True)
@@ -676,6 +678,8 @@ class Desktop(Installer):
         with self.lock():
             self.recover_services()
             if not self.current.exists() and not self.committed.exists():
+                require(not self.format.exists() and not (self.config / "registered.json").exists(),
+                        "Faltan los selectores de una instalación existente. Restaura committed.json.")
                 if args:
                     require(len(args) == 2, "Indica tarball candidato y SHA-256.")
                     file, digest = Path(args[0]), args[1]

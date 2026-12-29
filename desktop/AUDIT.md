@@ -1,5 +1,105 @@
 # Algora Desktop · continuidad y evaluación de #205
 
+## Continuación de #206 desde 89166e8 · 29-12-2026
+
+**NO-GO estable.** La [CI inicial](https://github.com/ifonlob/Algora/actions/runs/52595022257)
+pasó sus siete comprobaciones. Se incorpora `.github/workflows/desktop.yml`
+con CI propia de recuperación, integridad y empaquetado. La rama sigue sobre
+`b178695`; `origin/develop` avanzó a `1269d198` con #208 y #200 seguía abierta.
+No se integró esa base. Los apartados históricos siguientes describen el
+primer candidato y no sustituyen esta reevaluación.
+
+### Pruebas y fallos inducidos
+
+Reproducción en [README.md](README.md). La batería local de 37 pruebas
+incluye procesos concurrentes contra el bloqueo, permisos, enlaces,
+integridad, propietario de procesos, cancelación, selector y reparación.
+Las 50 pruebas Node de MV3 pasaron sin modificar la extensión.
+
+- `test_recovery.py`: salida abrupta del proceso hijo en siete puntos de
+  instalación y registro; reintento de instalación. Doce cortes por dirección
+  en actualización y rollback: apertura de base, servidor original, JSON,
+  volcado, creación, restauración, comparación, migración, salud, cierre,
+  publicación del selector y réplica. Servicios sustituidos, archivos y
+  procesos reales. Antes de la confirmación se conserva la selección previa;
+  después se reconstruye la réplica desde el registro confirmado. Se simula
+  también el corte tras apartar una extracción dañada.
+- `integration.py`: PostgreSQL 17 y procesos reales, V19→V23. SIGKILL del
+  supervisor desechable tras ejecutar Flyway sobre la copia y antes de
+  confirmar el cambio. Se recuperaron los servicios por pidfd; V19 y la
+  solución original continuaban intactas. La migración posterior pasó.
+  Una transacción breve de arranque provocó un rechazo conservador en un
+  ensayo anterior; ahora se espera a la inactividad con reintentos acotados.
+- `signed.py`: dos JAR V23 diferentes, prueba local `1.2.1` construida desde
+  `89166e8`, SHA-256 `5fc6ee22894fd4819644ac65c0fddee7e4cb6962df3d646681b8c5ccd68f5bbb`.
+  Claves Ed25519 efímeras reales y GitHub simulado. Rechazos: firmante
+  desconocido, firma inválida, tarball alterado, CI fallida, SHA de CI
+  distinto, protocolo, plataforma o versión incompatibles y falta de
+  certificación. Actualización correcta y vuelta al primer JAR conservando
+  una revisión creada después de actualizar. No se creó tag ni release.
+- `smoke.py` y `wayland.py`: arranque real con tres perfiles y los mismos
+  identificadores del ensayo inicial. `dock.py`: dos aperturas del favorito
+  tras reiniciar solo un panel dentro de cosmic-comp anidado en Xvfb.
+  Se sembró la lista de favoritos privada y se comprobó el icono y `Exec`
+  mediante un testigo. Algunos applets auxiliares registraron errores de
+  entorno en la sesión mínima. No se probó anclaje por menú ni reinicio
+  personal. [Evaluación de mantenimiento y Orca](WCAG.md).
+
+### Red y diagnóstico de #125
+
+Con `strace -f -qq -e trace=connect -o "$TMPDIR/connect.log"` delante de
+`python3 desktop/smoke.py ...`, Chrome abrió conexiones externas inicialmente
+incluso con `--disable-background-networking`. Se limitó la resolución de
+nombres en el perfil y se eliminó el chequeo automático sin consentimiento.
+En la repetición no hubo conexiones externas establecidas en los procesos
+trazados. Chrome intentó comprobar ruta IPv6 hacia `2001:4860:4860::8888`,
+con resultado `ENETUNREACH`. No se afirma ausencia de intentos ni se cubren
+con ese trazado daemon Docker, otros motores, systemd o un host con IPv6
+operativo. La imagen ya estaba disponible. Cero trabajos de importación
+en base nueva, sin consultas WS, cuentas ni envíos al juez.
+
+`dev_probe.py` usó `scripts/dev` real y observó las cabeceras salientes de Vite
+con `diagnostics_channel`, sin sustituir el proxy ni alterar el filtro. Ficha
+595: API directa 200; proxy con `same-origin` y Origin web o ausente 200.
+Host saliente `127.0.0.1:29872`, Origin `http://127.0.0.1:29871` si se envía.
+`same-site` directo y por proxy, Host incorrecto y Origin con puerto ajeno
+devolvieron 403 `solo_local`. [Coordinación en #125](https://github.com/ifonlob/Algora/issues/125#issuecomment-8197596159).
+Para atribuir la causa original falta capturar ese trío de cabeceras y los
+puertos efectivos durante el fallo, sin secretos.
+
+### Nueva auditoría independiente
+
+Tres lecturas del agente revisor, sin ejecutar servicios. Primera: fallos
+de drenaje, publicación tardía de identidad, recuperación dependiente del
+paquete y aceptación de réplica obsoleta. Correcciones: conservación de
+identidad ante incertidumbre, intención previa para Compose, compuerta de
+ejecución que espera el registro de cada hijo, instantánea independiente
+de Compose, marcador de formato y registro confirmado. También se restringieron
+las redirecciones y se añadieron puntos de cancelación.
+
+En la segunda lectura se detectaron pérdida simultánea de selectores y
+reparación con PostgreSQL preexistente y JAR dañado. Se rechazó el alta
+automática con marcadores previos y se extendió la instantánea a PostgreSQL
+preexistente sin asumir su parada. La tercera lectura confirmó el cierre
+estático de ambos casos. Las pruebas específicas pasaron; la segunda usa
+un hijo real y Compose/SQL simulados. No constituye certificación forense.
+
+### Qué queda
+
+1. **Humano o anfitrión desechable:** reinicio completo y pérdida de energía,
+   anclaje real desde el menú y asociación con ventana tras volver a entrar,
+   revisión sensorial de accesibilidad y comprobación de red con IPv6 y los
+   tres navegadores. No se autorizó reiniciar la sesión del propietario.
+2. **Autorización específica:** identidad y emparejamiento MV3 de extremo a
+   extremo, sin ampliar G1 ni permisos. Recoger evidencia original del 403.
+3. **Tras #200 y certificación transversal:** verificar la referencia definitiva,
+   integrarla en `feat/algora-desktop`, resolver conflictos, revisar versiones de
+   esquema, puerto y contratos y repetir la matriz y CI sobre ese SHA. Verificar
+   la clave por canal independiente y dos entregas reales de CI firmadas.
+   No marcar lista ni fusionar #206 antes de la aprobación.
+
+## Historial del primer candidato 89166e8
+
 **29 de diciembre de 2026 · NO-GO estable.** Base remota verificada:
 `b17869576cc244959106ff09bee41a7c1423ca59`. Worktree `Algora-desktop`,
 rama `feat/algora-desktop`. Sin `AGENTS.md` versionado en la base. El alcance

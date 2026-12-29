@@ -257,12 +257,43 @@ class Recovery(unittest.TestCase):
         d.select_release(self.old)
         (d.root / "backend/algora.jar").unlink()
         algora.write(d.config / "recovery.yaml", b"{}")
-        algora.write(d.db_intent, json.dumps(dict(project=d.env["COMPOSE_PROJECT_NAME"],
+        algora.write(d.db_intent, json.dumps(dict(project=d.env["COMPOSE_PROJECT_NAME"], owns_db=True,
                      digest=hashlib.sha256(b"{}").hexdigest())).encode())
         with patch.object(d, "compose") as command:
             d.action("repair")
             command.assert_called_once_with("stop", "db")
         d.validate(d.root)
+
+    def test_missing_both_selectors(self):
+        self.install()
+        self.d.current.unlink()
+        self.d.committed.unlink()
+        with self.assertRaisesRegex(RuntimeError, "selectores"):
+            self.install()
+        self.assertFalse(self.d.current.exists())
+
+    def test_preexisting_postgres_and_damaged_jar(self):
+        self.install()
+        d = self.d
+        d.select_release(self.old)
+        nonce = "only-this-test"
+        with subprocess.Popen(["sleep", "60"], cwd=d.root, env=dict(ALGORA_DESKTOP_OWNER=nonce)) as child:
+            try:
+                with patch.object(d, "compose") as command, patch("algora.free"), \
+                        patch.object(d, "sql", side_effect=["0", "t"]), patch.object(d, "busy", return_value=False):
+                    command.return_value.stdout = b"existing"
+                    with d.database():
+                        lease = dict(self.old, project=d.env["COMPOSE_PROJECT_NAME"], nonce=nonce, owns_db=False,
+                                     children=[dict(pid=child.pid, stamp=algora.process_stamp(child.pid))])
+                        algora.write(d.lease, json.dumps(lease).encode())
+                        (d.root / "backend/algora.jar").unlink()
+                    d.action("repair")
+                    self.assertEqual(child.wait(timeout=2), -15)
+                    self.assertEqual(command.call_count, 1)
+                    self.assertEqual(command.call_args.args[0], "ps")
+                    d.validate(d.root)
+            finally:
+                child.terminate()
 
     def test_gate_parent_failure(self):
         self.install()

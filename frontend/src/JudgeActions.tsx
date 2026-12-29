@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import {
-  ArrowDownToLine, CheckCircle2, Copy, ExternalLink, Hash, Link2, SearchCheck, ShieldAlert, XCircle,
+  ArrowDownToLine, CheckCircle2, Copy, ExternalLink, Hash, Link2, Loader2, RefreshCw, SearchCheck, Send, ShieldAlert, XCircle,
 } from 'lucide-react';
 import { api, ApiError, download, message, stored, writeStored } from './api';
 import { languages } from './languages';
@@ -59,6 +59,58 @@ function formatVerdictRaw(raw: string | null): string | null {
 
 function isMetricVerdict(verdict: string | null): boolean {
   return verdict === 'AC' || verdict === 'PE' || verdict === 'WA';
+}
+
+const AUTO_SUBMIT_PRE_AUTH_PHASES = new Set([
+  'AUTO_SUBMIT_PREPARED',
+  'BG_TAB_OPENING',
+  'FORM_RECOGNIZED',
+  'INTEGRITY_VERIFIED',
+]);
+const AUTO_SUBMIT_POST_AUTH_PHASES = new Set([
+  'AUTO_SUBMIT_AUTHORIZED',
+  'AUTO_SUBMIT_DISPATCHED',
+]);
+
+function isPostAuthLocked(intent: JudgeIntent | null): boolean {
+  return !!intent
+    && intent.state === 'CLAIMED'
+    && !!intent.observedPhase
+    && AUTO_SUBMIT_POST_AUTH_PHASES.has(intent.observedPhase);
+}
+
+function isAutoSubmitActiveFlight(intent: JudgeIntent | null): boolean {
+  if (!intent || intent.channel !== 'BRIDGE') return false;
+  if (intent.state === 'PREPARED' && intent.observedPhase === 'AUTO_SUBMIT_PREPARED') return true;
+  if (intent.state === 'CLAIMED' && !!intent.observedPhase
+      && (AUTO_SUBMIT_PRE_AUTH_PHASES.has(intent.observedPhase)
+          || AUTO_SUBMIT_POST_AUTH_PHASES.has(intent.observedPhase))) {
+    return true;
+  }
+  return false;
+}
+
+function describeAutoSubmitPhase(intent: JudgeIntent): string | null {
+  if (intent.state === 'PREPARED' && intent.observedPhase === 'AUTO_SUBMIT_PREPARED') {
+    return 'Preparando envío…';
+  }
+  if (intent.state === 'CLAIMED') {
+    switch (intent.observedPhase) {
+      case 'AUTO_SUBMIT_PREPARED':
+      case 'BG_TAB_OPENING':
+        return 'Conectando con el juez en segundo plano…';
+      case 'FORM_RECOGNIZED':
+        return 'Formulario reconocido en ¡Acepta el reto!…';
+      case 'INTEGRITY_VERIFIED':
+        return 'Verificando solución e integridad SHA-256…';
+      case 'AUTO_SUBMIT_AUTHORIZED':
+      case 'AUTO_SUBMIT_DISPATCHED':
+        return 'Enviando solución autorizada al juez…';
+      default:
+        return null;
+    }
+  }
+  return null;
 }
 
 function isPageObservedPending(intent: JudgeIntent | null): boolean {
@@ -192,6 +244,8 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [bridgePaired, setBridgePaired] = useState(false);
+  const [bridgeAutoReady, setBridgeAutoReady] = useState(false);
+  const [wakeSlowHint, setWakeSlowHint] = useState(false);
   const suggestedVerdictRef = useRef<string | null>(null);
   const userEditedVerdictRef = useRef(false);
   const dialog = useRef<HTMLDialogElement>(null);
@@ -203,17 +257,47 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
   useEffect(() => {
     if (!judgeStatus?.assist) {
       setBridgePaired(false);
+      setBridgeAutoReady(false);
       return;
     }
     let active = true;
-    void api<JudgeBridgeStatus>('/judge/bridge/pair')
-      .then(info => { if (active) setBridgePaired(!!info.enabled && !!info.paired); })
-      .catch(() => { if (active) setBridgePaired(false); });
-    return () => { active = false; };
-  }, [judgeStatus?.assist, generation]);
+    const loadBridge = () => {
+      void api<JudgeBridgeStatus>('/judge/bridge/pair')
+        .then(info => {
+          if (!active) return;
+          const paired = !!info.enabled && !!info.paired;
+          setBridgePaired(paired);
+          setBridgeAutoReady(paired && !!info.autoSubmit && !!info.backgroundTab && !!info.verdictObserve);
+        })
+        .catch(() => {
+          if (!active) return;
+          setBridgePaired(false);
+          setBridgeAutoReady(false);
+        });
+    };
+    loadBridge();
+    const onFocus = () => { if (document.visibilityState === 'visible') loadBridge(); };
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onFocus);
+    return () => {
+      active = false;
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onFocus);
+    };
+  }, [judgeStatus?.assist, judgeStatus?.autoSubmit, judgeStatus?.backgroundTab, judgeStatus?.verdictObserve, generation]);
+
+  const autoSubmitEnabled = Boolean(
+    judgeStatus?.assist
+    && judgeStatus?.verdictObserve
+    && judgeStatus?.autoSubmit
+    && judgeStatus?.backgroundTab
+    && bridgePaired
+    && bridgeAutoReady,
+  );
 
   const polledIntentId = last?.intent?.id ?? null;
   const polledIntentState = last?.intent?.state ?? null;
+  const polledObservedPhase = last?.intent?.observedPhase ?? null;
   const scopeStopNotifiedRef = useRef<string | null>(null);
   const lastPolledVersionRef = useRef<string | null>(null);
   const canPollVerdictObserve = Boolean(judgeStatus?.verdictObserve)
@@ -221,12 +305,25 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
     && (polledIntentState === 'CANDIDATE'
       || (polledIntentState === 'OBSERVED' && !isPageObservedVerdict(last?.intent ?? null)
         && last?.intent?.remoteEvidence !== 'WS_CONTRASTED'));
+  const fastAutoPolling = isAutoSubmitActiveFlight(last?.intent ?? null)
+    || (canPollVerdictObserve && last?.intent?.channel === 'BRIDGE' && autoSubmitEnabled);
+
+  useEffect(() => {
+    if (polledIntentState === 'PREPARED' && polledObservedPhase === 'AUTO_SUBMIT_PREPARED') {
+      const timer = window.setTimeout(() => setWakeSlowHint(true), 8000);
+      return () => window.clearTimeout(timer);
+    }
+    setWakeSlowHint(false);
+    return undefined;
+  }, [polledIntentId, polledIntentState, polledObservedPhase]);
+
   useEffect(() => {
     if (!polledIntentId || !polledIntentState) return;
     const isBridgePreCandidate = (polledIntentState === 'PREPARED' || polledIntentState === 'CLAIMED')
       && last?.intent?.channel === 'BRIDGE';
     if (!isBridgePreCandidate && polledIntentState !== 'POLLING' && !canPollVerdictObserve) return;
     let active = true;
+    const pollIntervalMs = fastAutoPolling ? 1000 : 2500;
     const timer = window.setInterval(() => {
       void api<JudgeIntent>(`/judge-submissions/${encodeURIComponent(polledIntentId)}`)
         .then(fresh => {
@@ -266,9 +363,9 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
           }
         })
         .catch(() => { /* Ignorar errores transitorios de sondeo local. */ });
-    }, 2500);
+    }, pollIntervalMs);
     return () => { active = false; window.clearInterval(timer); };
-  }, [polledIntentId, polledIntentState, last?.intent?.channel, canPollVerdictObserve, onServicesChange]);
+  }, [polledIntentId, polledIntentState, last?.intent?.channel, canPollVerdictObserve, fastAutoPolling, onServicesChange]);
 
   function persistOperation(submission: Submission): boolean {
     const okOp = writeStored(opPrefix + submission.clientOperationId, submission);
@@ -360,6 +457,77 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
       setStatus(`Código de la revisión ${last.revisionId.slice(0, 8)} copiado al portapapeles. El juez no certifica qué código recibió.`);
     } catch {
       setError(`No se pudo copiar al portapapeles. Descarga ${languages[targetLang].file}.`);
+    }
+  }
+
+  function dispatchBridgeWake() {
+    // Señal pura sin payload ni window.postMessage; el service worker consulta el backend autenticado.
+    document.dispatchEvent(new Event('algora:judge-bridge-wake'));
+  }
+
+  async function sendOneClick() {
+    if (busy || disabled || !code.trim() || isAutoSubmitActiveFlight(last?.intent ?? null)) return;
+    setBusy(true); setError(''); setStatus(''); setWakeSlowHint(false);
+    const source = code;
+    const clientOperationId = prepareOperationId(`AUTO:${source}`);
+    try {
+      const intent = await api<JudgeIntent>(`${base}/judge-submissions`, {
+        ...write,
+        data: {
+          clientOperationId,
+          code: source,
+          language,
+          sessionId: sessionId ?? null,
+          channel: 'BRIDGE',
+          autoSubmit: true,
+        },
+      });
+      const submission: Submission = {
+        revisionId: intent.revisionId,
+        sessionId: intent.sessionId,
+        clientOperationId: intent.clientOperationId,
+        date: dateInput(),
+        language: intent.language,
+        codeSha256: intent.codeSha256,
+        sendUrl: safeSendUrl(intent.sendUrl, defaultUrl),
+        intent,
+      };
+      pendingPrepareRef.current = null;
+      lastPolledVersionRef.current = `${intent.id}:${intent.version}`;
+      setLast(submission);
+      setLastCode(source);
+      if (!persistOperation(submission)) {
+        setError('No se pudo recordar el envío al recargar. La revisión está en Historial.');
+      }
+      dispatchBridgeWake();
+    } catch (issue) {
+      setError(message(issue));
+      if (issue instanceof ApiError && (issue.status === 403 || issue.status === 409)) {
+        onServicesChange?.();
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function cancelLiveIntent(submission: Submission) {
+    const intent = submission.intent;
+    if (!intent || busy || isTerminalState(intent.state) || isPostAuthLocked(intent)) return;
+    setBusy(true); setError('');
+    try {
+      const canceled = await api<JudgeIntent>(`/judge-submissions/${encodeURIComponent(intent.id)}`, {
+        generation,
+        method: 'DELETE',
+      });
+      clearOperation(submission);
+      setLast(null);
+      setLastCode(null);
+      setWakeSlowHint(false);
+      setStatus(`Seguimiento cancelado (${INTENT_STATE_LABEL[canceled.state]}). No se realizó ningún envío ni se borró la revisión ${intent.revisionId.slice(0, 8)}.`);
+    } catch (issue) {
+      setError(message(issue));
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -534,7 +702,7 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
   async function cancelIntent() {
     const submission = selected?.submission;
     const intent = submission?.intent;
-    if (!submission || !intent || busy || isTerminalState(intent.state)) return;
+    if (!submission || !intent || busy || isTerminalState(intent.state) || isPostAuthLocked(intent)) return;
     setBusy(true); setError('');
     try {
       const canceled = await api<JudgeIntent>(`/judge-submissions/${encodeURIComponent(intent.id)}`, {
@@ -705,38 +873,69 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
     ? `${SUBMISSION_URL_PREFIX}${activeIntent.observedRemoteId}`
     : null;
   const confirmDisabled = busy || (!!activeIntent && (!attested || intentTerminal));
+  const autoFlight = isAutoSubmitActiveFlight(lastIntent);
+  const autoPhaseLabel = lastIntent ? describeAutoSubmitPhase(lastIntent) : null;
+  const lastPostAuthLocked = isPostAuthLocked(lastIntent);
+  const lastInterventionRequired = lastIntent?.state === 'RECONCILE' && lastIntent.observedPhase === 'INTERVENTION_REQUIRED';
+  const lastAutoUncertain = lastIntent?.state === 'RECONCILE' && lastIntent.observedPhase === 'AUTO_SUBMIT_UNCERTAIN';
+  const showInlineCancel = !!last && !!lastIntent && !isTerminalState(lastIntent.state) && !lastPostAuthLocked
+    && (autoFlight || lastInterventionRequired);
 
   return <>
-    <button className="button" disabled={busy || disabled || !code.trim()} onClick={() => void prepare('D_PLUS')}>
-      <ExternalLink size={16} aria-hidden="true"/> Enviar al juez</button>
-    {bridgePaired && (
-      <button className="button" disabled={busy || disabled || !code.trim()} onClick={() => void prepare('BRIDGE')}>
-        <Link2 size={16} aria-hidden="true"/> Preparar con extensión</button>
-    )}
+    {autoSubmitEnabled ? <>
+      <button className="button primary" disabled={busy || disabled || !code.trim() || autoFlight}
+        onClick={() => void sendOneClick()}>
+        {autoFlight ? <Loader2 size={16} className="spin-icon" aria-hidden="true"/> : <Send size={16} aria-hidden="true"/>}{' '}
+        {autoFlight ? 'Enviando al juez…' : 'Enviar al juez'}
+      </button>
+      <button className="button" disabled={busy || disabled || !code.trim()} onClick={() => void prepare('D_PLUS')}>
+        <ExternalLink size={16} aria-hidden="true"/> Envío manual (D+)</button>
+    </> : <>
+      <button className="button" disabled={busy || disabled || !code.trim()} onClick={() => void prepare('D_PLUS')}>
+        <ExternalLink size={16} aria-hidden="true"/> Enviar al juez</button>
+      {bridgePaired && (
+        <button className="button" disabled={busy || disabled || !code.trim()} onClick={() => void prepare('BRIDGE')}>
+          <Link2 size={16} aria-hidden="true"/> Preparar con extensión</button>
+      )}
+    </>}
     <button className="button" disabled={busy || disabled || (!last && !code.trim())}
       title="Registrar manualmente la aceptación del juez" onClick={() => void choose(last)}>Confirmar AC</button>
-    {(status || last) && <Notice error={lastIntent?.state === 'RECONCILE' && !!lastIntent.remoteErrorMessage && !status}>
+    {(status || last) && <Notice error={lastIntent?.state === 'RECONCILE' && (!!lastIntent.remoteErrorMessage || lastAutoUncertain || lastInterventionRequired) && !status}>
       {status ? <p>{status}</p> : last && <>
-        <p>
-          Revisión <span className="mono">{last.revisionId.slice(0, 8)}</span>
-          {last.codeSha256 ? <> · <span className="mono">SHA-256 {last.codeSha256.slice(0, 12)}</span></> : null}
-          {lastIntent && <> · <strong>{INTENT_STATE_LABEL[lastIntent.state]}</strong></>}
-          {lastIntent?.state === 'POLLING' && (
-            <> · {lastIntent.remoteVerdictRaw === 'IQ' ? 'En cola de evaluación (IQ)' : 'Consultando veredicto oficial'} ({lastIntent.pollCount}/8)</>
+        <div className="judge-live-banner" role="status" aria-live="polite">
+          <p>
+            {autoPhaseLabel && <><Loader2 size={14} className="spin-icon" aria-hidden="true"/> <strong>{autoPhaseLabel}</strong>{' · '}</>}
+            Revisión <span className="mono">{last.revisionId.slice(0, 8)}</span>
+            {last.codeSha256 ? <> · <span className="mono">SHA-256 {last.codeSha256.slice(0, 12)}</span></> : null}
+            {lastIntent && !autoPhaseLabel && <> · <strong>{INTENT_STATE_LABEL[lastIntent.state]}</strong></>}
+            {lastIntent?.state === 'POLLING' && (
+              <> · {lastIntent.remoteVerdictRaw === 'IQ' ? 'En cola de evaluación (IQ)' : 'Consultando veredicto oficial'} ({lastIntent.pollCount}/8)</>
+            )}
+            {lastIntent?.state === 'CANDIDATE' && lastIntent.observedRemoteId && !isPageObservedPending(lastIntent) && (
+              <> · <Loader2 size={13} className="spin-icon" aria-hidden="true"/> Envío #{lastIntent.observedRemoteId} detectado · esperando veredicto (sin consulta WS)</>
+            )}
+            {isPageObservedPending(lastIntent) && lastIntent?.observedRemoteId && (
+              <> · <Loader2 size={13} className="spin-icon" aria-hidden="true"/> Envío #{lastIntent.observedRemoteId} · En cola en la página (IQ) · observación pasiva sin consulta WS</>
+            )}
+          </p>
+          {lastPostAuthLocked && (
+            <p className="muted">Envío autorizado en curso: Algora no reintentará automáticamente ni permite cancelar silenciosamente.</p>
           )}
-          {lastIntent?.state === 'CANDIDATE' && lastIntent.observedRemoteId && !isPageObservedPending(lastIntent) && (
-            <> · Envío #{lastIntent.observedRemoteId} detectado (sin consulta WS)</>
+          {wakeSlowHint && lastIntent?.state === 'PREPARED' && lastIntent.observedPhase === 'AUTO_SUBMIT_PREPARED' && (
+            <p className="muted">
+              La extensión aún no ha recogido el envío. Comprueba que <em>Algora Judge Bridge</em> está activa y emparejada, o usa el envío manual (D+).
+            </p>
           )}
-          {isPageObservedPending(lastIntent) && lastIntent?.observedRemoteId && (
-            <> · Envío #{lastIntent.observedRemoteId} · En cola en la página (IQ) · observación pasiva sin consulta WS</>
-          )}
-        </p>
+        </div>
         {isPageObservedVerdict(lastIntent) && lastIntent?.remoteVerdict && (
           <div className="actions wrap" role="status" aria-live="polite">
             <Chip tone="neutral">
               <Hash size={13} aria-hidden="true"/> {lastRawVerdictLabel ?? lastIntent.remoteVerdict} · Veredicto observado en la página (sin verificación WS ni criptográfica)
             </Chip>
             {lastIntent.observedRemoteId && <span className="mono">Envío #{lastIntent.observedRemoteId}</span>}
+            <button className="button compact primary" type="button" disabled={busy} onClick={() => void choose(last)}>
+              Confirmar resultado
+            </button>
             {lastIntent.remoteVerdict === 'CE' && lastSubmissionUrl && (
               <a className="inline-link" href={lastSubmissionUrl} target="_blank" rel="noopener noreferrer">
                 Ver error de compilación en Acepta el Reto <ExternalLink size={13} aria-hidden="true"/></a>
@@ -764,16 +963,39 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
             )}
           </div>
         )}
-        {lastIntent?.state === 'RECONCILE' && lastIntent.remoteErrorMessage && (
+        {lastInterventionRequired && (
+          <p>
+            <strong>Intervención requerida (no se realizó ningún envío):</strong>{' '}
+            {lastIntent.remoteErrorMessage || 'Inicia sesión o completa la verificación manualmente en ¡Acepta el reto!.'}
+          </p>
+        )}
+        {lastAutoUncertain && (
+          <p>
+            <strong>Resultado incierto tras autorizar el envío (sin reintento automático):</strong>{' '}
+            {lastIntent.remoteErrorMessage || 'Comprueba tu historial en ¡Acepta el reto! antes de volver a enviar.'}
+          </p>
+        )}
+        {lastIntent?.state === 'RECONCILE' && !lastInterventionRequired && !lastAutoUncertain && lastIntent.remoteErrorMessage && (
           <p>{lastIntent.remoteErrorMessage}</p>
         )}
         {lastIntent?.state !== 'POLLING'
+          && !autoFlight
+          && !lastInterventionRequired
+          && !lastAutoUncertain
           && lastIntent?.remoteEvidence !== 'WS_CONTRASTED'
           && !isPageObservedVerdict(lastIntent) && (
           <p className="muted">El juez no certifica qué código recibió; confirma manualmente cuando revises el veredicto.</p>
         )}
       </>}
       <div className="actions wrap">
+        {wakeSlowHint && lastIntent?.state === 'PREPARED' && lastIntent.observedPhase === 'AUTO_SUBMIT_PREPARED' && (
+          <button className="button compact" type="button" disabled={busy} onClick={() => { setWakeSlowHint(false); dispatchBridgeWake(); }}>
+            <RefreshCw size={14} aria-hidden="true"/> Reintentar despertar extensión</button>
+        )}
+        {showInlineCancel && (
+          <button className="button compact danger" type="button" disabled={busy} onClick={() => void cancelLiveIntent(last)}>
+            <XCircle size={14} aria-hidden="true"/> Cancelar</button>
+        )}
         {last && <>
           <button className="button compact" type="button" disabled={busy} onClick={() => void handleDownloadSnapshot()}>
             <ArrowDownToLine size={14} aria-hidden="true"/> Descargar {lastFile}</button>
@@ -781,7 +1003,7 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
             <Copy size={14} aria-hidden="true"/> Copiar código</button>
         </>}
         <a className="inline-link" href={lastSubmissionUrl ?? lastTargetUrl} target="_blank" rel="noopener noreferrer">
-          {lastSubmissionUrl ? 'Ver envío oficial' : 'Abrir juez'} <ExternalLink size={14} aria-hidden="true"/></a>
+          {lastSubmissionUrl ? 'Ver envío oficial' : lastInterventionRequired ? 'Abrir en ¡Acepta el reto!' : 'Abrir juez'} <ExternalLink size={14} aria-hidden="true"/></a>
       </div>
     </Notice>}
     {error && !dialog.current?.open && <Notice error>{error}</Notice>}
@@ -943,7 +1165,7 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
                 : 'Sí, registrar AC de esa fecha'}</button>
           {code.trim() && selected.submission && (selected.code !== code || selected.submission.sessionId !== sessionId) &&
             <button className="button" disabled={busy} onClick={() => void choose(null)}>Usar código actual</button>}
-          {activeIntent && !intentTerminal && (
+          {activeIntent && !intentTerminal && !isPostAuthLocked(activeIntent) && (
             <button className="button danger" disabled={busy} onClick={() => void cancelIntent()}>
               <XCircle size={14} aria-hidden="true"/> Cancelar seguimiento</button>
           )}

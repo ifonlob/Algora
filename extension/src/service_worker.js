@@ -1,6 +1,8 @@
 import {
+  ALGORA_ACTIONS,
   CHANGE_REPORTS,
   CONTENT_ACTIONS,
+  JUDGE_PROD_ORIGIN,
   MAX_BRIDGE_BODY_BYTES,
   POPUP_ACTIONS,
   isAllowedBridgeOrigin,
@@ -12,8 +14,10 @@ import {
   isValidLoopbackOrigin,
   isValidSha256Hex,
   isValidSourceCode,
+  parseJudgeSendUrl,
   sha256Hex,
   utf8ByteLength,
+  validateAlgoraMessage,
   validateContentMessage,
   validatePopupMessage,
   validateSender,
@@ -22,12 +26,18 @@ import {
 
 const PAIRING_KEY = 'session:pairing';
 const PENDING_KEY = 'session:pending';
+const AUTO_JOB_KEY = 'session:auto-job';
 const TAB_KEY_PREFIX = 'session:tab:';
 
 const BRIDGE_HEADER_NAME = 'X-RetoLab-Bridge';
 const BRIDGE_HEADER_VALUE = '1';
 const SESSION_IDLE_TTL_MS = 10 * 60 * 1000;
 const DELIVERED_SUBMIT_GRACE_MS = 15_000;
+const BG_TAB_READY_TIMEOUT_MS = 15_000;
+const BG_TAB_LATE_MOUNT_WAIT_MS = 4_500;
+const AUTO_JOB_STALE_TTL_MS = 60_000;
+const EMPTY_WAKE_COOLDOWN_MS = 1_500;
+const ALGORA_UI_DEV_ORIGIN = 'http://127.0.0.1:5173';
 
 const MAX_CLAIM_RESPONSE_BYTES = 512 * 1024;
 const MAX_DEFAULT_RESPONSE_BYTES = 16 * 1024;
@@ -38,8 +48,23 @@ const PROD_SEND_MATCH = 'https://aceptaelreto.com/problem/send.php*';
 const PROD_SUB_MATCH = 'https://aceptaelreto.com/problem/submission.php*';
 const CONTENT_LOOPBACK_SEND_RE = /^(http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4})\/problem\/send\.php\*$/;
 const CONTENT_LOOPBACK_SUB_RE = /^(http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4})\/problem\/submission\.php\*$/;
+const CONTENT_LOOPBACK_ALGORA_RE = /^(http:\/\/127\.0\.0\.1:([1-9][0-9]{0,4}))\/\*$/;
+
+const PRE_AUTH_AUTO_JOB_PHASES = new Set([
+  'STARTING',
+  'BG_TAB_OPENING',
+  'FORM_RECOGNIZED',
+  'INTEGRITY_VERIFIED',
+]);
+const POST_AUTH_AUTO_JOB_PHASES = new Set([
+  'AUTO_SUBMIT_AUTHORIZED',
+  'AUTO_SUBMIT_DISPATCHED',
+]);
 
 const keyLocks = new Map();
+const pendingTabReadyWaiters = new Map();
+let lastEmptyWakeMs = 0;
+let consecutiveEmptyWakes = 0;
 let storageAccessPromise = null;
 let storageAccessReady = false;
 
@@ -80,7 +105,7 @@ function resolveRuntimeConfig() {
 
   let allowedJudgeOrigin = undefined;
   const scripts = Array.isArray(manifest.content_scripts) ? manifest.content_scripts : [];
-  if (scripts.length !== 2) {
+  if (scripts.length !== 2 && scripts.length !== 3) {
     return { ok: false, reason: 'INVALID_CONTENT_SCRIPTS' };
   }
   const sendMatches = scripts[0]?.matches;
@@ -118,10 +143,48 @@ function resolveRuntimeConfig() {
     return { ok: false, reason: 'UNAPPROVED_BRIDGE_ORIGIN' };
   }
 
+  const allowedAlgoraOrigins = [];
+  if (scripts.length === 3) {
+    const algoraScript = scripts[2];
+    const algoraMatches = algoraScript?.matches;
+    const algoraJs = algoraScript?.js;
+    if (
+      !Array.isArray(algoraJs) ||
+      algoraJs.length !== 1 ||
+      algoraJs[0] !== 'src/content_algora.js' ||
+      algoraScript?.all_frames !== false ||
+      !Array.isArray(algoraMatches) ||
+      algoraMatches.length < 1 ||
+      algoraMatches.length > 4
+    ) {
+      return { ok: false, reason: 'INVALID_ALGORA_CONTENT_SCRIPT' };
+    }
+    for (const pattern of algoraMatches) {
+      if (typeof pattern !== 'string') {
+        return { ok: false, reason: 'INVALID_ALGORA_CONTENT_SCRIPT' };
+      }
+      const match = CONTENT_LOOPBACK_ALGORA_RE.exec(pattern);
+      if (!match || !isValidLoopbackOrigin(match[1])) {
+        return { ok: false, reason: 'INVALID_ALGORA_ORIGIN' };
+      }
+      if (
+        allowedJudgeOrigin === undefined &&
+        match[1] !== ALGORA_UI_DEV_ORIGIN &&
+        match[1] !== bridgeOrigin
+      ) {
+        return { ok: false, reason: 'UNAPPROVED_ALGORA_ORIGIN' };
+      }
+      if (!allowedAlgoraOrigins.includes(match[1])) {
+        allowedAlgoraOrigins.push(match[1]);
+      }
+    }
+  }
+
   return {
     ok: true,
     bridgeOrigin,
     allowedJudgeOrigin,
+    allowedAlgoraOrigins,
     extensionId: chrome.runtime.id,
     popupUrl: chrome.runtime.getURL('popup.html'),
   };
@@ -171,9 +234,11 @@ chrome.runtime.onStartup.addListener(() => {
 });
 chrome.tabs.onRemoved.addListener((tabId) => {
   if (!isNonNegativeInt(tabId)) return;
+  resolveTabReadyWaiter(tabId, { closed: true });
   void (async () => {
     const ready = await ensureTrustedContexts();
     if (!ready) return;
+    await handleManagedAutoTabRemoved(tabId);
     await withKeyLock(tabStorageKey(tabId), async () => {
       await chrome.storage.session.remove(tabStorageKey(tabId));
     });
@@ -196,7 +261,109 @@ chrome.tabs?.onUpdated?.addListener?.((tabId, changeInfo) => {
   })();
 });
 
+async function readAutoJob() {
+  const data = await chrome.storage.session.get(AUTO_JOB_KEY);
+  const job = data[AUTO_JOB_KEY];
+  return isPlainObject(job) ? job : null;
+}
+
+async function writeAutoJob(value) {
+  await chrome.storage.session.set({ [AUTO_JOB_KEY]: value });
+}
+
+function buildAutoEventId(intentId, suffix) {
+  const base = `${intentId}:auto:${suffix}`;
+  return base.replace(/[^A-Za-z0-9._:-]/g, '_').slice(0, 80);
+}
+
+function closeManagedTabQuietly(tabId) {
+  if (!isNonNegativeInt(tabId) || typeof chrome.tabs?.remove !== 'function') return;
+  void Promise.resolve(chrome.tabs.remove(tabId)).catch(() => {});
+}
+
+function resolveTabReadyWaiter(tabId, result) {
+  const entry = pendingTabReadyWaiters.get(tabId);
+  if (!entry) return;
+  if (entry.timer !== null) clearTimeout(entry.timer);
+  pendingTabReadyWaiters.delete(tabId);
+  entry.resolve(result);
+}
+
+function notifyTabReadyWaiter(tabId, payload) {
+  const entry = pendingTabReadyWaiters.get(tabId);
+  if (!entry) return;
+  if (payload.pageState === 'UNKNOWN_FORM') {
+    if (!entry.lateMountArmed) {
+      entry.lateMountArmed = true;
+      entry.lastPayload = payload;
+      if (entry.timer !== null) clearTimeout(entry.timer);
+      entry.timer = setTimeout(() => {
+        pendingTabReadyWaiters.delete(tabId);
+        entry.resolve(entry.lastPayload || { pageState: 'UNKNOWN_FORM' });
+      }, BG_TAB_LATE_MOUNT_WAIT_MS);
+    }
+    return;
+  }
+  resolveTabReadyWaiter(tabId, payload);
+}
+
+async function waitForTabReady(tabId, expectedProblemId) {
+  const existing = await readTabState(tabId);
+  const hasExistingUnknown =
+    existing &&
+    existing.problemId === expectedProblemId &&
+    existing.pageState === 'UNKNOWN_FORM';
+  if (
+    existing &&
+    existing.problemId === expectedProblemId &&
+    existing.pageState &&
+    existing.pageState !== 'UNKNOWN_FORM'
+  ) {
+    return {
+      pageState: existing.pageState,
+      documentId: existing.documentId,
+      navigationEpoch: existing.navigationEpoch,
+      detectedLanguage: existing.detectedLanguage ?? null,
+    };
+  }
+  return new Promise((resolve) => {
+    const prev = pendingTabReadyWaiters.get(tabId);
+    if (prev) {
+      if (prev.timer !== null) clearTimeout(prev.timer);
+      pendingTabReadyWaiters.delete(tabId);
+      prev.resolve({ superseded: true });
+    }
+    const initialUnknownPayload = hasExistingUnknown
+      ? {
+          pageState: 'UNKNOWN_FORM',
+          documentId: existing.documentId,
+          navigationEpoch: existing.navigationEpoch,
+          detectedLanguage: existing.detectedLanguage ?? null,
+        }
+      : null;
+    const entry = {
+      resolve,
+      lateMountArmed: Boolean(hasExistingUnknown),
+      lastPayload: initialUnknownPayload,
+      timer: null,
+    };
+    entry.timer = setTimeout(() => {
+      pendingTabReadyWaiters.delete(tabId);
+      resolve(entry.lastPayload || { timeout: true });
+    }, hasExistingUnknown ? BG_TAB_LATE_MOUNT_WAIT_MS : BG_TAB_READY_TIMEOUT_MS);
+    pendingTabReadyWaiters.set(tabId, entry);
+  });
+}
+
 async function clearSessionStateUnlocked() {
+  const existingJob = await readAutoJob();
+  if (
+    existingJob &&
+    (PRE_AUTH_AUTO_JOB_PHASES.has(existingJob.phase) || existingJob.phase === 'AUTO_SUBMIT_AUTHORIZED') &&
+    isNonNegativeInt(existingJob.tabId)
+  ) {
+    closeManagedTabQuietly(existingJob.tabId);
+  }
   await chrome.storage.session.clear();
 }
 
@@ -551,6 +718,7 @@ function summarizePending(rawIntent) {
     problemId,
     language: rawIntent.language,
     version,
+    autoSubmitAuthorized: rawIntent.autoSubmitAuthorized === true,
   };
   if (typeof rawIntent.codeSha256 === 'string' && isValidSha256Hex(rawIntent.codeSha256)) {
     summary.codeSha256 = rawIntent.codeSha256;
@@ -637,6 +805,8 @@ async function handleStatus(config, msg) {
     paired: Boolean(pairing),
     pairEpoch: pairing?.pairEpoch ?? null,
     verdictObserve: Boolean(pairing?.verdictObserve),
+    autoSubmit: Boolean(pairing?.autoSubmit),
+    backgroundTab: Boolean(pairing?.backgroundTab),
     expiresAt: computeEffectiveExpiresAt(pairing),
     idleExpiresAt: pairing?.idleExpiresAt ?? null,
     pendingIntent: pending,
@@ -658,7 +828,8 @@ async function handlePair(config, msg) {
       return { ok: false, status: result.status, error: result.error };
     }
 
-    const { token, pairEpoch, expiresAt, idleExpiresAt, verdictObserve } = result.data || {};
+    const { token, pairEpoch, expiresAt, idleExpiresAt, verdictObserve, autoSubmit, backgroundTab } =
+      result.data || {};
     const absMs = typeof expiresAt === 'string' ? Date.parse(expiresAt) : NaN;
     const hasIdle = idleExpiresAt !== undefined && idleExpiresAt !== null;
     const idleMs = typeof idleExpiresAt === 'string' ? Date.parse(idleExpiresAt) : NaN;
@@ -685,6 +856,8 @@ async function handlePair(config, msg) {
       pairEpoch,
       bridgeOrigin: config.bridgeOrigin,
       verdictObserve: verdictObserve === true,
+      autoSubmit: autoSubmit === true,
+      backgroundTab: backgroundTab === true,
       expiresAt,
       ...(normalizedIdle ? { idleExpiresAt: normalizedIdle } : {}),
       pairedAt: new Date().toISOString(),
@@ -697,6 +870,8 @@ async function handlePair(config, msg) {
       paired: true,
       pairEpoch,
       verdictObserve: verdictObserve === true,
+      autoSubmit: autoSubmit === true,
+      backgroundTab: backgroundTab === true,
       expiresAt: computeEffectiveExpiresAt(pairing),
       idleExpiresAt: normalizedIdle ?? null,
     };
@@ -1085,12 +1260,781 @@ async function handleDeliverIntent(config, msg) {
   });
 }
 
+async function reportAutoProgress({
+  config,
+  pairing,
+  intentId,
+  version,
+  phase,
+  eventSuffix,
+  errorCode = null,
+  errorMessage = null,
+}) {
+  const res = await callBridge({
+    bridgeOrigin: config.bridgeOrigin,
+    path: `/api/v1/judge-bridge/intents/${encodeURIComponent(intentId)}/progress`,
+    body: {
+      nonce: generateNonce(),
+      eventId: buildAutoEventId(intentId, eventSuffix),
+      version,
+      phase,
+      errorCode,
+      errorMessage,
+    },
+    bearerToken: pairing.bearerToken,
+  });
+  if (res.sessionInvalidated) {
+    await clearSessionState(pairing.bearerToken);
+  }
+  const nextVersion =
+    res.ok && typeof res.data?.version === 'number' ? res.data.version : version;
+  return { ...res, version: nextVersion };
+}
+
+async function handleManagedAutoTabRemoved(tabId) {
+  const transition = await withKeyLock(AUTO_JOB_KEY, async () => {
+    const job = await readAutoJob();
+    if (!job || job.tabId !== tabId) return null;
+    if (POST_AUTH_AUTO_JOB_PHASES.has(job.phase)) {
+      await writeAutoJob({
+        ...job,
+        phase: 'AUTO_SUBMIT_UNCERTAIN',
+        tabId: null,
+        updatedAt: new Date().toISOString(),
+      });
+      return { kind: 'UNCERTAIN', job };
+    }
+    if (PRE_AUTH_AUTO_JOB_PHASES.has(job.phase)) {
+      await writeAutoJob({
+        ...job,
+        phase: 'INTERVENTION_REQUIRED',
+        tabId: null,
+        updatedAt: new Date().toISOString(),
+      });
+      return { kind: 'INTERVENTION', job };
+    }
+    if (job.phase === 'SUBMISSION_PAGE') {
+      await writeAutoJob({
+        ...job,
+        phase: 'COMPLETED',
+        tabId: null,
+        updatedAt: new Date().toISOString(),
+      });
+    }
+    return null;
+  });
+  if (!transition) return;
+
+  const config = resolveRuntimeConfig();
+  if (!config.ok) return;
+  const pairCheck = await readMatchingPairing(config);
+  if (!pairCheck.ok || !pairCheck.pairing || pairCheck.pairing.pairEpoch !== transition.job.pairEpoch) {
+    return;
+  }
+  const sendRemovedReport = (version, phase, eventSuffix, errorCode, errorMessage) =>
+    reportAutoProgress({
+      config,
+      pairing: pairCheck.pairing,
+      intentId: transition.job.intentId,
+      version,
+      phase,
+      eventSuffix,
+      errorCode,
+      errorMessage,
+    });
+
+  const reportWithVersionRetry = async (phase, eventSuffix, errorCode, errorMessage) => {
+    const first = await sendRemovedReport(transition.job.version, phase, eventSuffix, errorCode, errorMessage);
+    if (
+      first.ok &&
+      first.data?.applied !== true &&
+      first.data?.duplicateEvent !== true &&
+      first.data?.state === 'CLAIMED' &&
+      typeof first.data?.version === 'number' &&
+      first.data.version > transition.job.version
+    ) {
+      await sendRemovedReport(first.data.version, phase, eventSuffix, errorCode, errorMessage);
+    }
+  };
+
+  if (transition.kind === 'UNCERTAIN') {
+    await reportWithVersionRetry(
+      'AUTO_SUBMIT_UNCERTAIN',
+      'tab-closed-post-auth',
+      'BG_TAB_CLOSED_AFTER_AUTH',
+      'La pestaña secundaria se cerró tras autorizar el envío. Comprueba tu historial en ¡Acepta el reto! antes de volver a enviar.',
+    );
+  } else if (transition.kind === 'INTERVENTION') {
+    await reportWithVersionRetry(
+      'INTERVENTION_REQUIRED',
+      'tab-closed-pre-auth',
+      'BG_TAB_CLOSED',
+      'La pestaña secundaria del juez se cerró antes de completar la verificación. No se realizó ningún envío.',
+    );
+  }
+}
+
+function interventionMessageForPageState(reason) {
+  switch (reason) {
+    case 'LOGIN_REQUIRED':
+      return 'Inicia sesión manualmente en ¡Acepta el reto! en tu navegador y vuelve a intentarlo desde Algora.';
+    case 'CHALLENGE_DETECTED':
+      return 'El juez muestra una verificación anti-bot o CAPTCHA. Completa el envío manualmente en ¡Acepta el reto!.';
+    case 'UNKNOWN_FORM':
+      return 'No se reconoció de forma inequívoca el formulario oficial de envío. Usa el flujo manual en Algora.';
+    case 'FILE_INPUT_OCCUPIED':
+      return 'El formulario ya tiene un archivo adjunto; el envío automático se canceló por seguridad.';
+    case 'BG_TAB_TIMEOUT':
+      return 'La pestaña secundaria del juez tardó demasiado en responder. No se realizó ningún envío.';
+    case 'BG_TAB_CLOSED':
+      return 'La pestaña secundaria del juez se cerró antes de completar la verificación. No se realizó ningún envío.';
+    default:
+      return 'No se pudo verificar de forma segura el formulario del juez. No se realizó ningún envío.';
+  }
+}
+
+async function handleAlgoraWake(config) {
+  const pairCheck = await readMatchingPairing(config);
+  if (!pairCheck.ok || !pairCheck.pairing) {
+    return { ok: true, ignored: true, reason: pairCheck.error || 'NOT_PAIRED' };
+  }
+  const { pairing } = pairCheck;
+  if (pairing.autoSubmit !== true || pairing.backgroundTab !== true || pairing.verdictObserve !== true) {
+    return { ok: true, ignored: true, reason: 'AUTO_SUBMIT_NOT_ENABLED' };
+  }
+
+  if (consecutiveEmptyWakes >= 3 && Date.now() - lastEmptyWakeMs < EMPTY_WAKE_COOLDOWN_MS) {
+    return { ok: true, ignored: true, reason: 'WAKE_COOLDOWN' };
+  }
+
+  const pendingResult = await callBridge({
+    bridgeOrigin: config.bridgeOrigin,
+    path: '/api/v1/judge-bridge/pending',
+    body: { nonce: generateNonce() },
+    bearerToken: pairing.bearerToken,
+  });
+  if (!pendingResult.ok) {
+    if (pendingResult.sessionInvalidated) {
+      await clearSessionState(pairing.bearerToken);
+    }
+    return { ok: false, status: pendingResult.status, error: pendingResult.error };
+  }
+
+  const summary = summarizePending(pendingResult.data);
+  if (!summary || summary.autoSubmitAuthorized !== true) {
+    consecutiveEmptyWakes += 1;
+    lastEmptyWakeMs = Date.now();
+    return { ok: true, ignored: true, reason: 'NO_AUTO_SUBMIT_INTENT' };
+  }
+  consecutiveEmptyWakes = 0;
+  lastEmptyWakeMs = 0;
+
+  // Adquirir bloqueo exclusivo de trabajo G2-A++ (deduplicación, TTL de estancamiento y revalidación de sesión).
+  // Orden global de locks: AUTO_JOB_KEY -> PAIRING_KEY (sin ciclos).
+  let staleJobToReport = null;
+  const acquired = await withKeyLock(AUTO_JOB_KEY, async () => {
+    const activePairCheck = await readMatchingPairing(config);
+    if (
+      !activePairCheck.ok ||
+      !activePairCheck.pairing ||
+      activePairCheck.pairing.bearerToken !== pairing.bearerToken ||
+      activePairCheck.pairing.pairEpoch !== pairing.pairEpoch ||
+      activePairCheck.pairing.autoSubmit !== true ||
+      activePairCheck.pairing.backgroundTab !== true
+    ) {
+      return { ok: false, error: 'SESSION_CLEARED' };
+    }
+    const existing = await readAutoJob();
+    if (existing && existing.intentId === summary.intentId) {
+      return { ok: false, deduplicated: true };
+    }
+    if (
+      existing &&
+      (PRE_AUTH_AUTO_JOB_PHASES.has(existing.phase) || POST_AUTH_AUTO_JOB_PHASES.has(existing.phase))
+    ) {
+      const updatedMs = typeof existing.updatedAt === 'string' ? Date.parse(existing.updatedAt) : NaN;
+      const isStale = !Number.isFinite(updatedMs) || Date.now() - updatedMs > AUTO_JOB_STALE_TTL_MS;
+      if (!isStale) {
+        return { ok: false, error: 'AUTO_JOB_IN_PROGRESS' };
+      }
+      if (isNonNegativeInt(existing.tabId)) {
+        closeManagedTabQuietly(existing.tabId);
+      }
+      staleJobToReport = existing;
+    }
+    const nowIso = new Date().toISOString();
+    await writeAutoJob({
+      intentId: summary.intentId,
+      pairEpoch: pairing.pairEpoch,
+      problemId: summary.problemId,
+      language: summary.language,
+      tabId: null,
+      phase: 'STARTING',
+      version: summary.version,
+      authorizedAt: null,
+      startedAt: nowIso,
+      updatedAt: nowIso,
+    });
+    return { ok: true };
+  });
+  if (staleJobToReport && staleJobToReport.pairEpoch === pairing.pairEpoch) {
+    const wasPostAuth = POST_AUTH_AUTO_JOB_PHASES.has(staleJobToReport.phase);
+    void reportAutoProgress({
+      config,
+      pairing,
+      intentId: staleJobToReport.intentId,
+      version: staleJobToReport.version,
+      phase: wasPostAuth ? 'AUTO_SUBMIT_UNCERTAIN' : 'INTERVENTION_REQUIRED',
+      eventSuffix: 'stale-job-timeout',
+      errorCode: wasPostAuth ? 'AUTO_SUBMIT_STALE_TIMEOUT' : 'AUTO_JOB_STALE_TIMEOUT',
+      errorMessage: wasPostAuth
+        ? 'No se recibió confirmación del juez tras autorizar el envío. Comprueba tu historial antes de reintentar.'
+        : 'La operación anterior se interrumpió antes de enviar. No se realizó ningún envío.',
+    }).catch(() => {});
+  }
+  if (!acquired.ok) {
+    if (acquired.deduplicated) {
+      return { ok: true, deduplicated: true, intentId: summary.intentId };
+    }
+    return { ok: false, error: acquired.error };
+  }
+
+  const markJobTerminal = async (phase) => {
+    await withKeyLock(AUTO_JOB_KEY, async () => {
+      const cur = await readAutoJob();
+      if (cur && cur.intentId === summary.intentId && cur.pairEpoch === pairing.pairEpoch) {
+        await writeAutoJob({
+          ...cur,
+          phase,
+          tabId: null,
+          updatedAt: new Date().toISOString(),
+        });
+      }
+    });
+  };
+
+  let openedTabId = null;
+  const abortPreAuth = async (version, reason, { report = true } = {}) => {
+    if (openedTabId !== null) {
+      closeManagedTabQuietly(openedTabId);
+      openedTabId = null;
+    }
+    await markJobTerminal('INTERVENTION_REQUIRED');
+    if (report && typeof version === 'number') {
+      await reportAutoProgress({
+        config,
+        pairing,
+        intentId: summary.intentId,
+        version,
+        phase: 'INTERVENTION_REQUIRED',
+        eventSuffix: `abort-${reason}`,
+        errorCode: sanitizeErrorCode(reason),
+        errorMessage: interventionMessageForPageState(reason),
+      });
+    }
+    return { ok: false, error: sanitizeErrorCode(reason) };
+  };
+
+  // Reclamar el intento una sola vez; el código fuente permanece solo en RAM transitoria.
+  const claimResult = await callBridge({
+    bridgeOrigin: config.bridgeOrigin,
+    path: `/api/v1/judge-bridge/intents/${encodeURIComponent(summary.intentId)}/claim`,
+    body: { nonce: generateNonce(), version: summary.version },
+    bearerToken: pairing.bearerToken,
+    maxResponseBytes: MAX_CLAIM_RESPONSE_BYTES,
+  });
+  if (!claimResult.ok) {
+    await markJobTerminal('CLAIM_FAILED');
+    if (claimResult.sessionInvalidated) {
+      await clearSessionState(pairing.bearerToken);
+    }
+    return { ok: false, status: claimResult.status, error: claimResult.error };
+  }
+
+  const claimed = claimResult.data;
+  const claimedProblemId = normalizeCanonicalProblemId(claimed?.problemId);
+  const validClaim =
+    isPlainObject(claimed) &&
+    claimed.id === summary.intentId &&
+    claimed.autoSubmitAuthorized === true &&
+    isNonNegativeInt(claimed.pairEpoch) &&
+    claimed.pairEpoch === pairing.pairEpoch &&
+    typeof claimed.version === 'number' &&
+    Number.isSafeInteger(claimed.version) &&
+    claimed.version >= 1 &&
+    claimedProblemId === summary.problemId &&
+    isValidLanguage(claimed.language) &&
+    claimed.language === summary.language &&
+    isValidSourceCode(claimed.code) &&
+    isNonNegativeInt(claimed.codeBytes) &&
+    utf8ByteLength(claimed.code) === claimed.codeBytes &&
+    isValidSha256Hex(claimed.codeSha256);
+
+  if (!validClaim) {
+    return abortPreAuth(claimed?.version ?? null, 'INVALID_CLAIMED_INTENT', { report: false });
+  }
+  const computedDigest = await sha256Hex(claimed.code);
+  if (computedDigest !== claimed.codeSha256) {
+    return abortPreAuth(claimed.version, 'DIGEST_MISMATCH');
+  }
+
+  let currentVersion = claimed.version;
+  await removePendingIfMatching(claimed.id);
+
+  // Revalidar sesión antes de abrir la pestaña secundaria.
+  const recheckPair1 = await readMatchingPairing(config);
+  if (
+    !recheckPair1.ok ||
+    !recheckPair1.pairing ||
+    recheckPair1.pairing.bearerToken !== pairing.bearerToken ||
+    recheckPair1.pairing.pairEpoch !== pairing.pairEpoch ||
+    recheckPair1.pairing.autoSubmit !== true ||
+    recheckPair1.pairing.backgroundTab !== true
+  ) {
+    await markJobTerminal('SESSION_CLEARED');
+    return { ok: false, error: 'SESSION_CLEARED' };
+  }
+  await withKeyLock(PAIRING_KEY, () => touchPairingIdleUnlocked(pairing));
+
+  const judgeOrigin = config.allowedJudgeOrigin ?? JUDGE_PROD_ORIGIN;
+  const sendUrl = `${judgeOrigin}/problem/send.php?id=${encodeURIComponent(claimedProblemId)}`;
+  if (!parseJudgeSendUrl(sendUrl, config.allowedJudgeOrigin).ok) {
+    return abortPreAuth(currentVersion, 'INVALID_SEND_URL');
+  }
+
+  let createdTab;
+  try {
+    createdTab = await chrome.tabs.create({ url: sendUrl, active: false });
+  } catch {
+    return abortPreAuth(currentVersion, 'BG_TAB_CREATE_FAILED');
+  }
+  if (!isNonNegativeInt(createdTab?.id)) {
+    return abortPreAuth(currentVersion, 'BG_TAB_CREATE_FAILED');
+  }
+  openedTabId = createdTab.id;
+
+  await withKeyLock(AUTO_JOB_KEY, async () => {
+    const cur = await readAutoJob();
+    if (cur && cur.intentId === claimed.id) {
+      await writeAutoJob({
+        ...cur,
+        tabId: openedTabId,
+        phase: 'BG_TAB_OPENING',
+        version: currentVersion,
+        updatedAt: new Date().toISOString(),
+      });
+    }
+  });
+
+  const openProg = await reportAutoProgress({
+    config,
+    pairing,
+    intentId: claimed.id,
+    version: currentVersion,
+    phase: 'BG_TAB_OPENING',
+    eventSuffix: 'bg-tab-opening',
+  });
+  if (openProg.sessionInvalidated) {
+    closeManagedTabQuietly(openedTabId);
+    return { ok: false, error: 'SESSION_CLEARED' };
+  }
+  currentVersion = openProg.version;
+
+  // P2-1 y P3-4: persistir currentVersion antes de waitForTabReady y comprobar si la pestaña ya se cerró.
+  const tabStillOpen = await withKeyLock(AUTO_JOB_KEY, async () => {
+    const cur = await readAutoJob();
+    if (!cur || cur.intentId !== claimed.id || cur.tabId !== openedTabId) {
+      return false;
+    }
+    await writeAutoJob({
+      ...cur,
+      version: currentVersion,
+      updatedAt: new Date().toISOString(),
+    });
+    return true;
+  });
+  if (!tabStillOpen) {
+    return abortPreAuth(currentVersion, 'BG_TAB_CLOSED', { report: false });
+  }
+
+  // Esperar a que el content script en la pestaña secundaria clasifique el formulario.
+  const readyState = await waitForTabReady(openedTabId, claimedProblemId);
+  if (readyState.closed) {
+    return abortPreAuth(currentVersion, 'BG_TAB_CLOSED', { report: false });
+  }
+  if (readyState.timeout || readyState.superseded) {
+    return abortPreAuth(currentVersion, 'BG_TAB_TIMEOUT');
+  }
+  if (readyState.pageState !== 'FORM_READY') {
+    return abortPreAuth(currentVersion, readyState.pageState || 'UNKNOWN_FORM');
+  }
+
+  const expectedDocumentId = readyState.documentId;
+  const expectedNavEpoch = readyState.navigationEpoch;
+  if (typeof expectedDocumentId !== 'string' || expectedDocumentId.length === 0) {
+    return abortPreAuth(currentVersion, 'MISSING_DOCUMENT_ID');
+  }
+
+  const formProg = await reportAutoProgress({
+    config,
+    pairing,
+    intentId: claimed.id,
+    version: currentVersion,
+    phase: 'FORM_RECOGNIZED',
+    eventSuffix: 'form-recognized',
+  });
+  if (formProg.sessionInvalidated) {
+    closeManagedTabQuietly(openedTabId);
+    return { ok: false, error: 'SESSION_CLEARED' };
+  }
+  currentVersion = formProg.version;
+
+  await withKeyLock(AUTO_JOB_KEY, async () => {
+    const cur = await readAutoJob();
+    if (cur && cur.intentId === claimed.id) {
+      await writeAutoJob({
+        ...cur,
+        phase: 'FORM_RECOGNIZED',
+        version: currentVersion,
+        updatedAt: new Date().toISOString(),
+      });
+    }
+  });
+
+  // Persistir correlación DELIVERED antes de rellenar la pestaña (invariante S8).
+  const deliveredCorrelation = {
+    pairEpoch: pairing.pairEpoch,
+    intentId: claimed.id,
+    intentVersion: currentVersion,
+    tabId: openedTabId,
+    documentId: expectedDocumentId,
+    navigationEpoch: expectedNavEpoch,
+    problemId: claimedProblemId,
+    expectedLanguage: claimed.language,
+    pageState: 'FORM_READY',
+    state: 'DELIVERED',
+    managedAutoSubmit: true,
+    detectedLanguage: readyState.detectedLanguage ?? null,
+    changeReport: null,
+    submitObservedAt: null,
+    observedError: null,
+    remoteId: null,
+    updatedAt: new Date().toISOString(),
+  };
+
+  const fillPayload = {
+    type: 'FILL_INTENT',
+    intentId: claimed.id,
+    problemId: claimedProblemId,
+    language: claimed.language,
+    sourceCode: claimed.code,
+    sha256: claimed.codeSha256,
+    pairEpoch: pairing.pairEpoch,
+    navigationEpoch: expectedNavEpoch,
+  };
+  const fillCheck = validateSwToContentMessage(fillPayload);
+  if (!fillCheck.ok) {
+    return abortPreAuth(currentVersion, fillCheck.reason);
+  }
+
+  const preparedTab = await withKeyLock(tabStorageKey(openedTabId), async () => {
+    const currentTab = await readTabState(openedTabId);
+    if (
+      !currentTab ||
+      currentTab.documentId !== expectedDocumentId ||
+      currentTab.navigationEpoch !== expectedNavEpoch ||
+      currentTab.pageState !== 'FORM_READY'
+    ) {
+      return false;
+    }
+    await writeTabState(openedTabId, deliveredCorrelation);
+    return true;
+  });
+  if (!preparedTab) {
+    return abortPreAuth(currentVersion, 'DOCUMENT_CHANGED_BEFORE_FILL');
+  }
+
+  let fillResponse;
+  try {
+    fillResponse = await chrome.tabs.sendMessage(openedTabId, fillPayload, {
+      frameId: 0,
+      documentId: expectedDocumentId,
+    });
+  } catch {
+    return abortPreAuth(currentVersion, 'FILL_COMMUNICATION_FAILED');
+  }
+  if (!fillResponse?.ok) {
+    return abortPreAuth(
+      currentVersion,
+      typeof fillResponse?.reason === 'string' ? fillResponse.reason : 'FILL_REJECTED',
+    );
+  }
+
+  await withKeyLock(tabStorageKey(openedTabId), async () => {
+    const cur = await readTabState(openedTabId);
+    if (cur && cur.documentId === expectedDocumentId && cur.intentId === claimed.id) {
+      await writeTabState(openedTabId, {
+        ...cur,
+        entryId: fillResponse.entryId,
+        receipts: fillResponse.receipts,
+      });
+    }
+  });
+
+  const intProg = await reportAutoProgress({
+    config,
+    pairing,
+    intentId: claimed.id,
+    version: currentVersion,
+    phase: 'INTEGRITY_VERIFIED',
+    eventSuffix: 'integrity-verified',
+  });
+  if (intProg.sessionInvalidated) {
+    closeManagedTabQuietly(openedTabId);
+    return { ok: false, error: 'SESSION_CLEARED' };
+  }
+  currentVersion = intProg.version;
+
+  await withKeyLock(AUTO_JOB_KEY, async () => {
+    const cur = await readAutoJob();
+    if (cur && cur.intentId === claimed.id) {
+      await writeAutoJob({
+        ...cur,
+        phase: 'INTEGRITY_VERIFIED',
+        version: currentVersion,
+        updatedAt: new Date().toISOString(),
+      });
+    }
+  });
+
+  // Revalidar sesión + correlación exacta inmediatamente antes de solicitar /authorize-submit.
+  const recheckPair2 = await readMatchingPairing(config);
+  if (
+    !recheckPair2.ok ||
+    !recheckPair2.pairing ||
+    recheckPair2.pairing.bearerToken !== pairing.bearerToken ||
+    recheckPair2.pairing.pairEpoch !== pairing.pairEpoch ||
+    recheckPair2.pairing.autoSubmit !== true ||
+    recheckPair2.pairing.backgroundTab !== true
+  ) {
+    closeManagedTabQuietly(openedTabId);
+    await markJobTerminal('SESSION_CLEARED');
+    return { ok: false, error: 'SESSION_CLEARED' };
+  }
+  const stillSameTab = await withKeyLock(tabStorageKey(openedTabId), async () => {
+    const cur = await readTabState(openedTabId);
+    return Boolean(
+      cur &&
+      cur.state === 'DELIVERED' &&
+      cur.intentId === claimed.id &&
+      cur.documentId === expectedDocumentId &&
+      cur.navigationEpoch === expectedNavEpoch &&
+      cur.pairEpoch === pairing.pairEpoch,
+    );
+  });
+  if (!stillSameTab) {
+    return abortPreAuth(currentVersion, 'DOCUMENT_CHANGED_BEFORE_AUTH');
+  }
+
+  // Autorización atómica de UN SOLO USO en backend antes de ejecutar el envío.
+  const authRes = await callBridge({
+    bridgeOrigin: config.bridgeOrigin,
+    path: `/api/v1/judge-bridge/intents/${encodeURIComponent(claimed.id)}/authorize-submit`,
+    body: {
+      nonce: generateNonce(),
+      version: currentVersion,
+      problemId: Number(claimedProblemId),
+      language: claimed.language,
+      codeSha256: claimed.codeSha256,
+    },
+    bearerToken: pairing.bearerToken,
+  });
+  if (!authRes.ok || authRes.data?.authorized !== true) {
+    if (authRes.sessionInvalidated) {
+      closeManagedTabQuietly(openedTabId);
+      await clearSessionState(pairing.bearerToken);
+      return { ok: false, status: authRes.status, error: 'SESSION_CLEARED' };
+    }
+    const skipReport =
+      authRes.error === 'ambito_detenido' || authRes.error === 'envio_expirado';
+    return abortPreAuth(currentVersion, authRes.error || 'AUTO_SUBMIT_NOT_AUTHORIZED', {
+      report: !skipReport,
+    });
+  }
+
+  currentVersion =
+    typeof authRes.data.version === 'number' ? authRes.data.version : currentVersion;
+
+  // PUNTO DE NO RETORNO: persistir AUTO_SUBMIT_AUTHORIZED y nueva versión ANTES de disparar requestSubmit.
+  // A partir de aquí jamás se reintenta el envío automáticamente.
+  await withKeyLock(AUTO_JOB_KEY, async () => {
+    const cur = await readAutoJob();
+    if (cur && cur.intentId === claimed.id) {
+      await writeAutoJob({
+        ...cur,
+        phase: 'AUTO_SUBMIT_AUTHORIZED',
+        version: currentVersion,
+        authorizedAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      });
+    }
+  });
+  await withKeyLock(tabStorageKey(openedTabId), async () => {
+    const cur = await readTabState(openedTabId);
+    if (cur && cur.documentId === expectedDocumentId && cur.intentId === claimed.id) {
+      await writeTabState(openedTabId, { ...cur, intentVersion: currentVersion });
+    }
+  });
+
+  const execPayload = {
+    type: 'EXECUTE_AUTO_SUBMIT',
+    intentId: claimed.id,
+    problemId: claimedProblemId,
+    language: claimed.language,
+    sha256: claimed.codeSha256,
+    pairEpoch: pairing.pairEpoch,
+    navigationEpoch: expectedNavEpoch,
+  };
+  const execCheck = validateSwToContentMessage(execPayload);
+  if (!execCheck.ok) {
+    closeManagedTabQuietly(openedTabId);
+    await markJobTerminal('AUTO_SUBMIT_UNCERTAIN');
+    await reportAutoProgress({
+      config,
+      pairing,
+      intentId: claimed.id,
+      version: currentVersion,
+      phase: 'AUTO_SUBMIT_UNCERTAIN',
+      eventSuffix: 'invalid-exec-payload',
+      errorCode: execCheck.reason,
+      errorMessage: 'No se pudo confirmar el disparo del envío tras la autorización. Revisa tu historial en el juez.',
+    });
+    return { ok: false, error: execCheck.reason };
+  }
+
+  // P1-3: revalidar sesión activa y vigencia de AUTO_JOB_KEY inmediatamente antes de enviar EXECUTE_AUTO_SUBMIT.
+  const preExecValid = await withKeyLock(AUTO_JOB_KEY, async () => {
+    const pairNow = await readMatchingPairing(config);
+    if (
+      !pairNow.ok ||
+      !pairNow.pairing ||
+      pairNow.pairing.bearerToken !== pairing.bearerToken ||
+      pairNow.pairing.pairEpoch !== pairing.pairEpoch ||
+      pairNow.pairing.autoSubmit !== true ||
+      pairNow.pairing.backgroundTab !== true
+    ) {
+      return false;
+    }
+    const cur = await readAutoJob();
+    return Boolean(
+      cur &&
+      cur.intentId === claimed.id &&
+      cur.pairEpoch === pairing.pairEpoch &&
+      cur.phase === 'AUTO_SUBMIT_AUTHORIZED' &&
+      cur.tabId === openedTabId,
+    );
+  });
+  if (!preExecValid) {
+    closeManagedTabQuietly(openedTabId);
+    return { ok: false, error: 'SESSION_CLEARED' };
+  }
+
+  let execResponse;
+  try {
+    execResponse = await chrome.tabs.sendMessage(openedTabId, execPayload, {
+      frameId: 0,
+      documentId: expectedDocumentId,
+    });
+  } catch {
+    closeManagedTabQuietly(openedTabId);
+    await markJobTerminal('AUTO_SUBMIT_UNCERTAIN');
+    await reportAutoProgress({
+      config,
+      pairing,
+      intentId: claimed.id,
+      version: currentVersion,
+      phase: 'AUTO_SUBMIT_UNCERTAIN',
+      eventSuffix: 'exec-comm-error',
+      errorCode: 'AUTO_SUBMIT_COMMUNICATION_ERROR',
+      errorMessage:
+        'Se perdió la comunicación con la pestaña del juez tras autorizar el envío. Comprueba si se registró en ¡Acepta el reto! antes de reintentar.',
+    });
+    return { ok: false, error: 'AUTO_SUBMIT_COMMUNICATION_ERROR' };
+  }
+
+  if (!execResponse?.ok) {
+    const errCode = sanitizeErrorCode(execResponse?.reason || 'AUTO_SUBMIT_REJECTED');
+    closeManagedTabQuietly(openedTabId);
+    await markJobTerminal('AUTO_SUBMIT_UNCERTAIN');
+    await reportAutoProgress({
+      config,
+      pairing,
+      intentId: claimed.id,
+      version: currentVersion,
+      phase: 'AUTO_SUBMIT_UNCERTAIN',
+      eventSuffix: `exec-failed-${errCode}`,
+      errorCode: errCode,
+      errorMessage: execResponse?.preSubmitAborted
+        ? 'La verificación previa al envío detectó una discrepancia y detuvo el formulario sin enviar. Revisa y prepara un nuevo intento.'
+        : 'No se pudo confirmar si el formulario se envió al juez. Comprueba tu historial en ¡Acepta el reto! antes de volver a enviar.',
+    });
+    return { ok: false, error: errCode };
+  }
+
+  await withKeyLock(AUTO_JOB_KEY, async () => {
+    const cur = await readAutoJob();
+    if (cur && cur.intentId === claimed.id && cur.phase === 'AUTO_SUBMIT_AUTHORIZED') {
+      await writeAutoJob({
+        ...cur,
+        phase: 'AUTO_SUBMIT_DISPATCHED',
+        updatedAt: new Date().toISOString(),
+      });
+    }
+  });
+
+  const dispProg = await reportAutoProgress({
+    config,
+    pairing,
+    intentId: claimed.id,
+    version: currentVersion,
+    phase: 'AUTO_SUBMIT_DISPATCHED',
+    eventSuffix: 'dispatched',
+  });
+  if (dispProg.ok && dispProg.data?.applied === true && typeof dispProg.data?.version === 'number') {
+    const dispVersion = dispProg.data.version;
+    await withKeyLock(AUTO_JOB_KEY, async () => {
+      const cur = await readAutoJob();
+      if (cur && cur.intentId === claimed.id && cur.phase === 'AUTO_SUBMIT_DISPATCHED') {
+        await writeAutoJob({ ...cur, version: dispVersion, updatedAt: new Date().toISOString() });
+      }
+    });
+    await withKeyLock(tabStorageKey(openedTabId), async () => {
+      const cur = await readTabState(openedTabId);
+      if (
+        cur &&
+        cur.state === 'DELIVERED' &&
+        cur.documentId === expectedDocumentId &&
+        cur.intentId === claimed.id
+      ) {
+        await writeTabState(openedTabId, { ...cur, intentVersion: dispVersion });
+      }
+    });
+  }
+
+  return {
+    ok: true,
+    dispatched: true,
+    intentId: claimed.id,
+    tabId: openedTabId,
+  };
+}
+
 async function handleSendPageReady(senderInfo, msg) {
   if (senderInfo.parsedUrl.remoteId !== msg.problemId) {
     return { ok: false, error: 'PROBLEM_ID_URL_MISMATCH' };
   }
 
-  return withKeyLock(tabStorageKey(senderInfo.tabId), async () => {
+  const result = await withKeyLock(tabStorageKey(senderInfo.tabId), async () => {
     const existing = await readTabState(senderInfo.tabId);
     // E-03: preservar idempotentemente una entrega activa o fallida en el mismo documento.
     if (
@@ -1120,6 +2064,56 @@ async function handleSendPageReady(senderInfo, msg) {
     await writeTabState(senderInfo.tabId, record);
     return { ok: true, pageState: msg.pageState };
   });
+
+  if (result.ok) {
+    // P2-3: si send.php se recarga en una pestaña gestionada ya en fase POST_AUTH (error del juez),
+    // pasar inmediatamente a AUTO_SUBMIT_UNCERTAIN sin reintentar y cerrar la pestaña secundaria.
+    const postAuthReload = await withKeyLock(AUTO_JOB_KEY, async () => {
+      const curJob = await readAutoJob();
+      if (
+        curJob &&
+        curJob.tabId === senderInfo.tabId &&
+        POST_AUTH_AUTO_JOB_PHASES.has(curJob.phase)
+      ) {
+        await writeAutoJob({
+          ...curJob,
+          phase: 'AUTO_SUBMIT_UNCERTAIN',
+          tabId: null,
+          updatedAt: new Date().toISOString(),
+        });
+        return curJob;
+      }
+      return null;
+    });
+    if (postAuthReload) {
+      closeManagedTabQuietly(senderInfo.tabId);
+      const cfg = resolveRuntimeConfig();
+      if (cfg.ok) {
+        const pairNow = await readMatchingPairing(cfg);
+        if (pairNow.ok && pairNow.pairing && pairNow.pairing.pairEpoch === postAuthReload.pairEpoch) {
+          void reportAutoProgress({
+            config: cfg,
+            pairing: pairNow.pairing,
+            intentId: postAuthReload.intentId,
+            version: postAuthReload.version,
+            phase: 'AUTO_SUBMIT_UNCERTAIN',
+            eventSuffix: 'send-page-reloaded-post-auth',
+            errorCode: 'SEND_PAGE_RELOADED_AFTER_AUTH',
+            errorMessage:
+              'El juez recargó el formulario tras autorizar el envío. Comprueba tu historial en ¡Acepta el reto! antes de volver a enviar.',
+          }).catch(() => {});
+        }
+      }
+      return result;
+    }
+    notifyTabReadyWaiter(senderInfo.tabId, {
+      pageState: msg.pageState,
+      documentId: senderInfo.documentId,
+      navigationEpoch: msg.navigationEpoch,
+      detectedLanguage: msg.detectedLanguage ?? null,
+    });
+  }
+  return result;
 }
 
 async function handleSendChangeReport(senderInfo, msg) {
@@ -1209,23 +2203,50 @@ async function handleSubmissionCandidate(config, senderInfo, msg) {
   let observedIntentId = null;
   if (pairing && candidateRecord.isCorrelated && candidateRecord.record.intentVersion) {
     const rec = candidateRecord.record;
-    const obsResult = await callBridge({
+    const sendCandidateCall = (version) => callBridge({
       bridgeOrigin: config.bridgeOrigin,
       path: `/api/v1/judge-bridge/intents/${encodeURIComponent(rec.intentId)}/observed`,
       body: {
         nonce: generateNonce(),
         eventId: buildObservedEventId(rec.intentId, msg.remoteId, msg.navigationEpoch),
-        version: rec.intentVersion,
+        version,
         remoteId: msg.remoteId,
         change: rec.changeReport,
         phase: 'SUBMISSION_PAGE',
       },
       bearerToken: pairing.bearerToken,
     });
+
+    let obsResult = await sendCandidateCall(rec.intentVersion);
+    // Reintento único de versión si AUTO_SUBMIT_DISPATCHED actualizó la versión concurrentemente.
+    if (
+      obsResult.ok &&
+      obsResult.data?.applied !== true &&
+      obsResult.data?.duplicateEvent !== true &&
+      typeof obsResult.data?.version === 'number' &&
+      obsResult.data.version > rec.intentVersion &&
+      obsResult.data.state === 'CLAIMED'
+    ) {
+      const retryPair = await readMatchingPairing(config);
+      if (retryPair.ok && retryPair.pairing?.pairEpoch === pairing.pairEpoch) {
+        obsResult = await sendCandidateCall(obsResult.data.version);
+      }
+    }
     if (obsResult.sessionInvalidated) {
       await clearSessionState(pairing.bearerToken);
     } else if (obsResult.ok && typeof obsResult.data?.version === 'number') {
       await withKeyLock(PAIRING_KEY, () => touchPairingIdleUnlocked(pairing));
+      await withKeyLock(AUTO_JOB_KEY, async () => {
+        const curJob = await readAutoJob();
+        if (curJob && curJob.intentId === rec.intentId && curJob.tabId === senderInfo.tabId) {
+          await writeAutoJob({
+            ...curJob,
+            phase: 'SUBMISSION_PAGE',
+            version: obsResult.data.version,
+            updatedAt: new Date().toISOString(),
+          });
+        }
+      });
       const remoteMatches =
         obsResult.data.observedRemoteId == null || obsResult.data.observedRemoteId === msg.remoteId;
       const canObserve =
@@ -1279,6 +2300,27 @@ async function handleSubmissionCandidate(config, senderInfo, msg) {
           });
         }
       });
+    }
+  }
+
+  // P3-5: si la pestaña secundaria gestionada llega a submission.php pero no procede observar
+  // el veredicto (error o verdictObserve=false), cerrarla para evitar pestañas huérfanas.
+  if (!observeVerdict) {
+    const orphanTabId = await withKeyLock(AUTO_JOB_KEY, async () => {
+      const curJob = await readAutoJob();
+      if (curJob && curJob.tabId === senderInfo.tabId) {
+        await writeAutoJob({
+          ...curJob,
+          phase: 'COMPLETED',
+          tabId: null,
+          updatedAt: new Date().toISOString(),
+        });
+        return senderInfo.tabId;
+      }
+      return null;
+    });
+    if (orphanTabId !== null) {
+      closeManagedTabQuietly(orphanTabId);
     }
   }
 
@@ -1472,6 +2514,27 @@ async function handleSubmissionVerdict(config, senderInfo, msg) {
     await withKeyLock(PAIRING_KEY, () => touchPairingIdleUnlocked(pairing));
   }
 
+  // En G2-A++, cerrar automáticamente la pestaña secundaria al llegar a un veredicto terminal
+  // o detenerse la observación de forma definitiva.
+  if (outcome.stopObserving === true) {
+    const closeTabId = await withKeyLock(AUTO_JOB_KEY, async () => {
+      const curJob = await readAutoJob();
+      if (curJob && curJob.intentId === msg.intentId && curJob.tabId === senderInfo.tabId) {
+        await writeAutoJob({
+          ...curJob,
+          phase: 'COMPLETED',
+          tabId: null,
+          updatedAt: new Date().toISOString(),
+        });
+        return senderInfo.tabId;
+      }
+      return null;
+    });
+    if (closeTabId !== null) {
+      closeManagedTabQuietly(closeTabId);
+    }
+  }
+
   return outcome;
 }
 
@@ -1496,9 +2559,16 @@ async function dispatchMessage(msg, sender) {
     extensionId: config.extensionId,
     popupUrl: config.popupUrl,
     allowedJudgeOrigin: config.allowedJudgeOrigin,
+    allowedAlgoraOrigins: config.allowedAlgoraOrigins,
   });
   if (!senderCheck.ok) {
     return { ok: false, error: senderCheck.reason };
+  }
+
+  if (ALGORA_ACTIONS.includes(msg.type)) {
+    const validated = validateAlgoraMessage(msg);
+    if (!validated.ok) return { ok: false, error: validated.reason };
+    return handleAlgoraWake(config);
   }
 
   if (POPUP_ACTIONS.includes(msg.type)) {

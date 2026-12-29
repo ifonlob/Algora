@@ -13,6 +13,7 @@ import {
   parseJudgeSubmissionUrl,
   parseVisibleVerdictLabel,
   sha256Hex,
+  validateAlgoraMessage,
   validateContentMessage,
   validatePopupMessage,
   validateSender,
@@ -419,4 +420,62 @@ test('G2-A+: parseVisibleVerdictLabel y SUBMISSION_VERDICT aplican vocabulario c
     }).ok,
     false,
   );
+});
+
+test('G2-A++: ALGORA_WAKE (señal pura loopback) y EXECUTE_AUTO_SUBMIT validan contrato cerrado', async () => {
+  assert.equal(validateAlgoraMessage({ type: 'ALGORA_WAKE' }).ok, true);
+  assert.equal(validateAlgoraMessage({ type: 'ALGORA_WAKE', intentId: 'x' }).ok, false);
+  assert.equal(validateAlgoraMessage({ type: 'OTHER' }).ok, false);
+
+  assert.equal(
+    validateSender({
+      sender: {
+        id: EXT_ID,
+        url: 'http://127.0.0.1:5173/problems/116',
+        tab: { id: 9 },
+        frameId: 0,
+        documentId: 'DOC-ALGORA',
+      },
+      messageType: 'ALGORA_WAKE',
+      extensionId: EXT_ID,
+      popupUrl: POPUP_URL,
+      allowedAlgoraOrigins: ['http://127.0.0.1:5173', 'http://127.0.0.1:8741'],
+    }).ok,
+    true,
+  );
+
+  // Rechaza orígenes externos, localhost, iframes y falta de lista permitida
+  for (const badSender of [
+    { id: EXT_ID, url: 'https://aceptaelreto.com/problem/send.php?id=116', tab: { id: 9 }, frameId: 0, documentId: 'D' },
+    { id: EXT_ID, url: 'http://localhost:5173/', tab: { id: 9 }, frameId: 0, documentId: 'D' },
+    { id: EXT_ID, url: 'http://127.0.0.1:9999/', tab: { id: 9 }, frameId: 0, documentId: 'D' },
+    { id: EXT_ID, url: 'http://127.0.0.1:5173/', tab: { id: 9 }, frameId: 1, documentId: 'D' },
+    { id: EXT_ID, url: 'http://127.0.0.1:5173/', tab: { id: 9 }, frameId: 0 },
+  ]) {
+    assert.equal(
+      validateSender({
+        sender: badSender,
+        messageType: 'ALGORA_WAKE',
+        extensionId: EXT_ID,
+        popupUrl: POPUP_URL,
+        allowedAlgoraOrigins: ['http://127.0.0.1:5173', 'http://127.0.0.1:8741'],
+      }).ok,
+      false,
+    );
+  }
+
+  const digest = await sha256Hex('class Main {}');
+  const validExec = {
+    type: 'EXECUTE_AUTO_SUBMIT',
+    intentId: 'intent-1',
+    problemId: '116',
+    language: 'JAVA',
+    sha256: digest,
+    pairEpoch: 1,
+    navigationEpoch: 1,
+  };
+  assert.equal(validateSwToContentMessage(validExec).ok, true);
+  assert.equal(validateSwToContentMessage({ ...validExec, extra: 1 }).ok, false);
+  assert.equal(validateSwToContentMessage({ ...validExec, sha256: 'bad' }).ok, false);
+  assert.equal(validateSwToContentMessage({ ...validExec, language: 'PYTHON' }).ok, false);
 });

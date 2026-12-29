@@ -37,6 +37,10 @@ export const CONTENT_ACTIONS = Object.freeze([
   'SUBMISSION_VERDICT',
 ]);
 
+export const ALGORA_ACTIONS = Object.freeze([
+  'ALGORA_WAKE',
+]);
+
 export const VERDICT_RAW_CODES = Object.freeze([
   'IQ',
   'AC',
@@ -472,8 +476,58 @@ export function validateContentMessage(msg) {
   }
 }
 
+export function validateAlgoraMessage(msg) {
+  if (!isPlainObject(msg) || msg.type !== 'ALGORA_WAKE') {
+    return { ok: false, reason: 'INVALID_MESSAGE' };
+  }
+  if (!hasExactAllowedKeys(msg, ['type'])) {
+    return { ok: false, reason: 'INVALID_KEYS' };
+  }
+  return { ok: true, value: msg };
+}
+
 export function validateSwToContentMessage(msg) {
-  if (!isPlainObject(msg) || msg.type !== 'FILL_INTENT') {
+  if (!isPlainObject(msg) || typeof msg.type !== 'string') {
+    return { ok: false, reason: 'INVALID_MESSAGE' };
+  }
+  if (msg.type === 'EXECUTE_AUTO_SUBMIT') {
+    if (
+      !hasExactAllowedKeys(msg, [
+        'type',
+        'intentId',
+        'problemId',
+        'language',
+        'sha256',
+        'pairEpoch',
+        'navigationEpoch',
+      ])
+    ) {
+      return { ok: false, reason: 'INVALID_KEYS' };
+    }
+    if (!isSafeId(msg.intentId)) {
+      return { ok: false, reason: 'INVALID_INTENT_ID' };
+    }
+    if (!isCanonicalRemoteId(msg.problemId)) {
+      return { ok: false, reason: 'INVALID_PROBLEM_ID' };
+    }
+    if (!isValidLanguage(msg.language)) {
+      return { ok: false, reason: 'INVALID_LANGUAGE' };
+    }
+    if (!isValidSha256Hex(msg.sha256)) {
+      return { ok: false, reason: 'INVALID_SHA256' };
+    }
+    if (!isNonNegativeInt(msg.pairEpoch)) {
+      return { ok: false, reason: 'INVALID_PAIR_EPOCH' };
+    }
+    if (!isNonNegativeInt(msg.navigationEpoch)) {
+      return { ok: false, reason: 'INVALID_NAVIGATION_EPOCH' };
+    }
+    if (containsForbiddenEvidence(msg)) {
+      return { ok: false, reason: 'FORBIDDEN_EVIDENCE_TERM' };
+    }
+    return { ok: true, value: msg };
+  }
+  if (msg.type !== 'FILL_INTENT') {
     return { ok: false, reason: 'INVALID_MESSAGE' };
   }
   if (
@@ -523,6 +577,7 @@ export function validateSender({
   extensionId,
   popupUrl,
   allowedJudgeOrigin,
+  allowedAlgoraOrigins,
 }) {
   if (!isPlainObject(sender)) {
     return { ok: false, reason: 'INVALID_SENDER' };
@@ -568,6 +623,49 @@ export function validateSender({
       tabId: sender.tab.id,
       documentId: sender.documentId,
       parsedUrl,
+    };
+  }
+
+  if (ALGORA_ACTIONS.includes(messageType)) {
+    if (!sender.tab || !isNonNegativeInt(sender.tab.id)) {
+      return { ok: false, reason: 'INVALID_SENDER_TAB' };
+    }
+    if (sender.frameId !== 0) {
+      return { ok: false, reason: 'SUBFRAME_FORBIDDEN' };
+    }
+    if (typeof sender.documentId !== 'string' || sender.documentId.length === 0) {
+      return { ok: false, reason: 'MISSING_DOCUMENT_ID' };
+    }
+    if (
+      typeof sender.url !== 'string' ||
+      sender.url.length === 0 ||
+      sender.url.length > 512 ||
+      /[\s\\\u0000-\u001f\u007f]/.test(sender.url)
+    ) {
+      return { ok: false, reason: 'INVALID_ALGORA_URL' };
+    }
+    let parsed;
+    try {
+      parsed = new URL(sender.url);
+    } catch {
+      return { ok: false, reason: 'INVALID_ALGORA_URL' };
+    }
+    if (parsed.username !== '' || parsed.password !== '') {
+      return { ok: false, reason: 'CREDENTIALS_NOT_ALLOWED' };
+    }
+    if (
+      !isValidLoopbackOrigin(parsed.origin) ||
+      !Array.isArray(allowedAlgoraOrigins) ||
+      !allowedAlgoraOrigins.includes(parsed.origin)
+    ) {
+      return { ok: false, reason: 'ALGORA_ORIGIN_MISMATCH' };
+    }
+    return {
+      ok: true,
+      source: 'ALGORA',
+      tabId: sender.tab.id,
+      documentId: sender.documentId,
+      origin: parsed.origin,
     };
   }
 

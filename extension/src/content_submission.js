@@ -175,6 +175,12 @@
       const codeB = VERDICT_LABELS[normalizeToken(pairMatch[2])];
       if (codeA && codeB && codeA === codeB) return codeA;
     }
+    const labelFirstMatch = /^([^()]{1,64})\s*\(([A-Za-z]{2,3})\)$/.exec(trimmed);
+    if (labelFirstMatch) {
+      const codeA = VERDICT_LABELS[normalizeToken(labelFirstMatch[1])];
+      const codeB = VERDICT_LABELS[normalizeToken(labelFirstMatch[2])];
+      if (codeA && codeB && codeA === codeB) return codeA;
+    }
     return null;
   }
 
@@ -253,6 +259,27 @@
         if (dd && dd.tagName === 'DD') {
           addFromElement(dd);
         }
+      }
+    }
+
+    const groups = document.querySelectorAll('.form-group');
+    for (const group of groups) {
+      if (isExcludedNode(group) || !isVisibleElement(group)) continue;
+      const labels = group.querySelectorAll(':scope > label');
+      if (labels.length !== 1) continue;
+      const label = labels[0];
+      if (isExcludedNode(label) || !isVisibleElement(label)) continue;
+      const labelText = (label.textContent || '').trim();
+      if (!VERDICT_LABEL_RE.test(labelText)) continue;
+      const valueContainer = label.nextElementSibling;
+      if (!valueContainer || isExcludedNode(valueContainer) || !isVisibleElement(valueContainer)) continue;
+      const staticNodes = valueContainer.querySelectorAll(':scope > .form-control-static');
+      if (staticNodes.length === 1) {
+        addFromElement(staticNodes[0]);
+      } else if (staticNodes.length > 1) {
+        sawConflict = true;
+      } else {
+        addFromElement(valueContainer);
       }
     }
 

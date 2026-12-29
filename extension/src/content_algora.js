@@ -28,7 +28,11 @@
     if (debounceTimer !== null) return;
     debounceTimer = setTimeout(() => {
       debounceTimer = null;
-      void chrome.runtime.sendMessage({ type: 'ALGORA_WAKE' }).catch(() => {});
+      try {
+        void chrome.runtime.sendMessage({ type: 'ALGORA_WAKE' })?.catch?.(() => {});
+      } catch {
+        // Contexto invalidado tras recargar la extensión; ignorar hasta recargar la pestaña.
+      }
     }, DEBOUNCE_MS);
   });
 })();

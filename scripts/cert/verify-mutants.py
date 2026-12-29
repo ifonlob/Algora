@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Ejecuta la suite permanente de mutantes (M1-M72) sobre una copia limpia de git archive HEAD.
+"""Ejecuta la suite permanente de mutantes (M1-M74) sobre una copia limpia de git archive HEAD.
 
 No modifica el árbol de trabajo ni el repositorio. Comprueba primero que la línea base
 pasa sin fallos y después que cada mutante es detectado por su prueba objetivo.
@@ -526,6 +526,22 @@ EXTENSION_MUTANTS = [
         "      if (gateFailure !== null) {\n        event.preventDefault();\n      } else if (event.defaultPrevented) {",
         "      if (gateFailure !== null) {\n      } else if (event.defaultPrevented) {",
         ["node", "--test", "extension/tests/pairing-lock.test.mjs"],
+    ),
+    (
+        "M73-g2aplus-label-first-verdict-order",
+        "extension/src/protocol.js",
+        """  const labelFirstMatch = /^([^()]{1,64})\\s*\\(([A-Za-z]{2,3})\\)$/.exec(trimmed);
+  if (labelFirstMatch) {""",
+        """  const labelFirstMatch = null;
+  if (labelFirstMatch) {""",
+        ["node", "--test", "extension/tests/protocol.test.mjs"],
+    ),
+    (
+        "M74-g2aplus-bootstrap-form-group-verdict",
+        "extension/src/content_submission.js",
+        "    const groups = document.querySelectorAll('.form-group');",
+        "    const groups = [];",
+        ["node", "extension/tests/g2a-plus-verdict.spec.mjs", "--dom-only"],
     ),
 ]
 

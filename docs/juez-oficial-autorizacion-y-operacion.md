@@ -2,10 +2,10 @@
 
 > **Estado actual (28-12-2026):**
 > - **G0:** ratificada por el propietario (26-12-2026), sin ampliación.
-> - **G1 (fase experimental G2-A, `lookup=false`):** **ACREDITADA CON CONDICIONES** mediante respuesta oficial del operador recibida el 28-12-2026 vía `https://aceptaelreto.com/doc/contact.php` (vigencia inicial de 90 días; cota conservadora `2027-03-28`; pruebas con cuentas propias en Chrome, Chromium y Brave para Java, C y C++; asistencia de formulario y captura pasiva de ID).
-> - **G1 (consulta automatizada WS / G2-B, `lookup=true`):** **BLOQUEADA OPERATIVAMENTE** hasta acordar con el operador un mecanismo de acreditación previa de titularidad (`JudgeOwnership`).
-> - **Uso permanente y publicación pública de `v1.2.0`:** **`NO-GO`** (sujetos a informe anonimizado post-pruebas, resolución de G2-B o enmienda formal de G0, validación G2 real y auditoría G3).
-> - Los flags `retolab.judge.bridge-enabled` y `retolab.judge.lookup-enabled` permanecen en **`false`** por defecto. El flujo manual **`D+`** funciona siempre sin cuenta vinculada, sin extensión y sin red.
+> - **G1 (fase experimental G2-A, `lookup=false`):** **ACREDITADA Y CONFIRMADA** mediante respuestas oficiales del operador recibidas el 28-12-2026 vía `https://aceptaelreto.com/doc/contact.php` (vigencia definitiva de 90 días: `28-12-2026` hasta `28-03-2027 00:00 CET` / `2027-03-27T23:00:00Z`; pruebas con cuentas propias en Chrome, Chromium y Brave para Java, C y C++; asistencia de formulario y captura pasiva de ID; envío exclusivamente manual).
+> - **G1 (consulta automatizada WS / G2-B, `lookup=true`, `receipt=true`):** **DISEÑO ACEPTADO EN PRINCIPIO (28-12-2026), PERO SIN AUTORIZACIÓN OPERATIVA EFECTIVA.** El operador consideró adecuado el mecanismo de recibos JWS compactos firmados con Ed25519, pero formuló la entrega de claves públicas, la consulta `GET /ws/submission/{id}` y la fase experimental en condicional. Permanecen obligatoriamente **`lookup=false`**, **`receipt=false`**, `hasOwnershipSource() == false` y **`#136` abierta** hasta recibir claves públicas oficiales, detalles definitivos de interoperabilidad y autorización expresa de inicio.
+> - **Uso permanente y publicación pública de `v1.2.0`:** **`NO-GO`** (sujetos a informe anonimizado post-pruebas, resolución efectiva de G2-B o enmienda formal de G0, validación G2 real y auditoría G3).
+> - Los flags `retolab.judge.bridge-enabled`, `retolab.judge.lookup-enabled` y `retolab.judge.receipt.enabled` permanecen en **`false`** por defecto. El flujo manual **`D+`** funciona siempre sin cuenta vinculada, sin extensión y sin red.
 > - Para instalar, emparejar y operar la extensión en Chrome o Brave, consulta la [Guía de instalación y uso de Algora Judge Bridge](guia-extension-juez-bridge.md).
 
 ---
@@ -92,10 +92,24 @@ La evidencia íntegra original contiene un saludo con nombre personal del propie
 |---|---|---|
 | **G2-A** (asistencia al envío + captura pasiva de ID, `lookup=false`) | **SUPERADA (experimental, 90 días)** | Requiere integrar la modalidad segura `--assist` de `scripts/g2.py` y autorización expresa del propietario para ejecutar pruebas interactivas reales. |
 | **Pruebas interactivas con cuentas propias** (Chrome, Chromium, Brave; Java, C, C++; `lookup=false`) | **AUTORIZADAS (experimental, 90 días)** | Pendiente de integración de PR y autorización expresa del propietario (Fase 7). |
-| **G2-B** (seguimiento WS `/ws/submission/{id}`, `lookup=true`) | **BLOQUEADA POR CONDICIÓN PREVIA** | Bloqueada por ausencia de mecanismo acordado e implementado de `JudgeOwnership` (`hasOwnershipSource() == false`) e issue `#136` abierta. |
-| **Consulta automatizada de resultados (`lookup=true`)** | **NO AUTORIZADA** hasta acordar `JudgeOwnership` | `retolab.judge.lookup-enabled=false` obligatorio y fail-closed. |
+| **G2-B** (seguimiento WS `/ws/submission/{id}`, `lookup=true`, `receipt=true`) | **DISEÑO ACEPTADO EN PRINCIPIO (28-12-2026) · SIN AUTORIZACIÓN OPERATIVA** | Acuerdo conceptual sobre recibos JWS Ed25519; siguen pendientes claves públicas oficiales (`kid`/rotación/revocación), detalles definitivos de interoperabilidad (incluido `sub` y entrega en `submission.php`), autorización expresa de la fase experimental y la issue `#136` abierta (`hasOwnershipSource() == false`). |
+| **Consulta automatizada de resultados (`lookup=true`)** | **NO AUTORIZADA** hasta fase experimental expresa de G2-B | `retolab.judge.lookup-enabled=false` y `retolab.judge.receipt.enabled=false` obligatorios y *fail-closed*. |
 | **Uso personal permanente** | **NO AUTORIZADO TODAVÍA** | Requiere completar pruebas experimentales y remitir informe anonimizado al operador para valorar autorización permanente. |
 | **Distribución pública (`v1.2.0`)** | **NO AUTORIZADA** | Requiere autorización permanente del operador, G2 real, G3 independiente y resolución de G2-B (o enmienda formal de G0). |
+
+### Actualizaciones verificadas del operador (28-12-2026)
+
+1. **Confirmación definitiva de G2-A (`lookup=false`):** el 28-12-2026 se recibió confirmación definitiva por el mismo canal (`https://aceptaelreto.com/doc/contact.php`) que fija la vigencia de 90 días desde el `28-12-2026` hasta el `28-03-2027 00:00 CET` (`2027-03-27T23:00:00Z`) sin trámites adicionales, autorizando la matriz de 9 combinaciones (Chrome, Chromium y Brave × Java, C y C++) con envío exclusivamente manual.
+2. **Acuerdo técnico de principio sobre G2-B — Recibos Ed25519 (sin autorización operativa):** el 28-12-2026 se recibió respuesta auténtica del **Equipo de ¡Acepta el reto!** (procedencia: `https://aceptaelreto.com/doc/contact.php`; evidencia original íntegra archivada en privado fuera del repositorio Git por contener saludo personal) en la que consideran adecuado el mecanismo de acreditación de titularidad mediante recibos criptográficos **JWS compactos firmados con Ed25519**:
+   - Obtenidos únicamente por el usuario autenticado propietario del envío desde la página de su envío tras un envío manual, sin compartir credenciales ni cookies.
+   - Validez máxima de **5 minutos** y los 9 campos: `iss`, `aud` (`algora-judge-ownership`), `sub`, `submission_id`, `problem_id`, `language`, `jti`, `iat` y `exp`.
+   - Verificación con claves públicas oficiales identificadas por `kid` (con procedimiento documentado de rotación y revocación) y rechazo de recibos caducados, manipulados, reutilizados, de clave desconocida o de contexto no coincidente.
+   - Envío exclusivamente manual y separación expresa entre titularidad del envío e identidad del código almacenado en Algora.
+   - Disposición condicional a autorizar experimentalmente `GET /ws/submission/{id}` respetando límites acordados, `HTTP 429`/`Retry-After` y parada ante `HTTP 403`.
+   - **Límite normativo estricto:** los términos sobre entrega de claves, lectura WS y fase experimental están formulados en condicional (*«Proporcionaríamos»*, *«contemplaríamos autorizar experimentalmente»*, *«acordaríamos una fase experimental controlada»*). Por tanto, **aceptar el diseño NO habilita la operación real**: `lookup=false`, `receipt=false`, `hasOwnershipSource() == false` y la issue **`#136` abierta** se mantienen hasta recibir:
+     1. Claves públicas oficiales (`kid`, material Ed25519) y procedimiento documentado de rotación y revocación.
+     2. Detalles definitivos de interoperabilidad: valor literal de `iss`, formato y visibilidad de `sub` para el usuario (el perfil web actual no muestra un ID numérico), tipos exactos de claims/`typ` en cabecera JWS y mecanismo oficial de entrega en `submission.php`.
+     3. Confirmación escrita de límites y autorización expresa de inicio y vigencia de la fase experimental controlada de G2-B.
 
 ### Presupuesto WS por envío (V23, verificación local)
 

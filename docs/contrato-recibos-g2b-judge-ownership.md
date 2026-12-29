@@ -1,16 +1,17 @@
 # Contrato técnico propuesto G2-B — Recibos criptográficos de titularidad (`JudgeOwnership`) y recepción automática de veredictos
 
-> **Estado actual (28-12-2026):** **PROPUESTA TÉCNICA OFFLINE — DESACTIVADA EN PRODUCCIÓN (`retolab.judge.lookup-enabled=false`, `retolab.judge.receipt.enabled=false`).**
-> Este documento define el contrato verificable offline implementado en Algora para estudiar conjuntamente con el Equipo de ¡Acepta el reto! antes de activar cualquier consulta real a `GET /ws/submission/{id}` (issue `#136`).
+> **Estado actual (28-12-2026):** **DISEÑO ACEPTADO EN PRINCIPIO POR EL OPERADOR (28-12-2026) — SIN AUTORIZACIÓN OPERATIVA NI ACTIVACIÓN EN PRODUCCIÓN (`retolab.judge.lookup-enabled=false`, `retolab.judge.receipt.enabled=false`, `#136` abierta).**
+> Este documento especifica el contrato técnico offline de recibos JWS compactos firmados con Ed25519. La aceptación conceptual del operador (`https://aceptaelreto.com/doc/contact.php`, evidencia original conservada en privado fuera de Git) **no** equivale a autorización efectiva para consultar `GET /ws/submission/{id}` hasta recibir las claves públicas oficiales, los detalles definitivos de interoperabilidad y la autorización expresa de inicio de la fase experimental controlada.
 
 ---
 
 ## 1. Principio de seguridad y precondición G1
 
-Conforme a la respuesta oficial del operador del 28-12-2026:
-- La consulta automática a `GET /ws/submission/{id}` solo está permitida para envíos cuya **titularidad haya sido acreditada previamente**.
+Conforme a las respuestas oficiales del operador del **28-12-2026** (`https://aceptaelreto.com/doc/contact.php`):
+- La consulta automática a `GET /ws/submission/{id}` solo podrá autorizarse para envíos cuya **titularidad haya sido acreditada previamente**.
+- El operador **aceptó en principio** este diseño de recibos JWS compactos Ed25519 (obtenibles únicamente por el propietario autenticado desde la página de su envío tras envío manual, sin credenciales ni cookies, TTL ≤ 5 min, 9 campos, verificación con `kid` y rotación/revocación, envío exclusivamente manual y separación entre titularidad del envío e identidad del código).
+- **Aceptación de diseño ≠ autorización operativa:** las cláusulas sobre claves públicas, lectura WS y fase experimental están formuladas en condicional. Por ello `lookup=false`, `receipt=false`, `hasOwnershipSource() == false` y la issue **`#136` abierta** permanecen intactos (*fail-closed*) hasta completar la interoperabilidad y recibir autorización expresa de inicio.
 - Un `accountId` autodeclarado, una URL `/problem/submission.php?id=<num>`, el emparejamiento MV3 o la correlación `S8` **no prueban titularidad**.
-- Mientras no exista un acuerdo firmado y el operador no emita los recibos o credenciales acordados, Algora mantiene `lookup=false` y `receipt=false` (*fail-closed*).
 - Los errores de compilación (`CE`) no se raspan: la interfaz muestra únicamente un enlace directo a `https://aceptaelreto.com/problem/submission.php?id=<num>`.
 
 ---
@@ -110,10 +111,17 @@ Separación estricta en la interfaz (`JudgeActions.tsx`):
 
 ## 5. Requisitos pendientes con el operador para activar G2-B
 
-1. Acuerdo escrito del mecanismo elegido (recibos Ed25519 aquí especificados o API autenticada por cuenta).
-2. Especificación oficial de entrega del recibo tras el envío humano (sin cookies ni credenciales).
-3. Publicación de clave(s) pública(s) iniciales y procedimiento de rotación/revocación de `kid`.
-4. Confirmación explícita de los límites vigentes y habilitación de la fase experimental de lectura WS (`#136`).
+Habiendo aceptado en principio el operador los recibos Ed25519 el **28-12-2026**, quedan pendientes exclusivamente estos requisitos externos antes de habilitar `lookup` o `receipt` y avanzar en `#136`:
+
+1. **Claves públicas oficiales y rotación/revocación:** publicación de la(s) clave(s) pública(s) Ed25519 iniciales con su `kid` y procedimiento documentado de rotación y revocación.
+2. **Detalles definitivos de interoperabilidad:**
+   - Valor literal de `iss`.
+   - Formato y visibilidad de `sub` para el usuario (actualmente `user/profile.php` no muestra un ID numérico, mientras que el verificador exige actualmente `^[1-9][0-9]{0,15}$`).
+   - Tipos exactos de los 9 claims (`submission_id`, `problem_id`, `language`, `jti`, `iat`/`exp`) y uso opcional de `typ` en la cabecera JWS.
+   - Mecanismo oficial de entrega del recibo en `submission.php` (copia manual por el usuario o elemento oficial documentado; sin cookies ni credenciales).
+3. **Confirmación escrita de límites y autorización expresa de la fase experimental controlada:** fecha de inicio, vigencia, cuentas autorizadas y activación explícita de `GET /ws/submission/{id}`.
+
+> **Nota sobre la interfaz de entrega:** el backend ya expone `POST /api/v1/judge-submissions/{id}/ownership-receipt`, pero el control de interfaz para pegar el recibo (o su lectura pasiva si se autoriza expresamente) se añadirá una vez confirmados los detalles definitivos de interoperabilidad, manteniendo mientras tanto `lookup=false` y `receipt=false`.
 
 ## 6. Riesgos residuales
 

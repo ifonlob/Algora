@@ -1,7 +1,7 @@
 # Dossier técnico G2-B — Integración oficial de consulta automática de veredictos (`JudgeOwnership`)
 
-> **Estado (28-12-2026):** **Implementación offline completa y desactivada por defecto (`lookup=false`, `receipt=false`).**
-> Este dossier está preparado para remitirse al **Equipo de ¡Acepta el reto!** (`https://aceptaelreto.com/doc/contact.php`) como propuesta técnica concreta tras completar satisfactoriamente el piloto real G2-A (`Chromium × Java`, problema `#116`, sin perfil numérico y con `0` consultas WS).
+> **Estado (28-12-2026):** **Diseño Ed25519 (Opción A) aceptado en principio por el operador — SIN autorización operativa (`lookup=false`, `receipt=false`, `#136` abierta).**
+> Tras completar satisfactoriamente el piloto real G2-A (`Chromium × Java`, problema `#116`, sin perfil numérico y con `0` consultas WS), el **Equipo de ¡Acepta el reto!** respondió el **28-12-2026** vía `https://aceptaelreto.com/doc/contact.php` (evidencia original íntegra archivada en privado fuera del repositorio Git por contener saludo personal) considerando adecuado el mecanismo de recibos JWS compactos firmados con Ed25519. **Aceptar el diseño no autoriza operar `GET /ws/submission/{id}`:** el operador dejó claves públicas, consulta WS y fase experimental en condicional.
 
 ---
 
@@ -14,11 +14,12 @@ Hoy Algora ya dispone de todo el lado cliente/servidor probado de forma offline 
 - Cuota persistente compartida (`JudgeRequestQuota`, Flyway V23: `1` en vuelo, `>= 10 s` entre peticiones desde el cierre anterior, `<= 8` consultas/envío, ventana `<= 5 min`, parada global ante `403`/`429`).
 - Interfaz reactiva (`JudgeActions.tsx`) que muestra progreso `IQ` y veredictos `WS_CONTRASTED` sin recargar la página, manteniendo separadas evidencia remota, integridad del código, confirmación humana y valoración FSRS.
 
-**Lo único que falta son acuerdos externos con el operador:**
-1. Confirmar el mecanismo elegido (recibos Ed25519 **Opción A** o API autenticada por cuenta **Opción B**).
-2. Especificar cómo se entrega el recibo o token al usuario tras su envío manual (sin compartir cookies ni contraseñas).
-3. Publicar la(s) clave(s) pública(s) iniciales (`kid`) y la política de rotación/revocación.
-4. Autorizar por escrito el inicio de la fase experimental de lectura `GET /ws/submission/{id}`.
+**Lo único que falta son acuerdos externos concretos con el operador (la Opción A —recibos Ed25519— ya fue aceptada en principio el 28-12-2026):**
+1. **Claves públicas oficiales y ciclo de vida:** publicar la(s) clave(s) pública(s) iniciales (`kid`, material Ed25519) y documentar el procedimiento de rotación y revocación.
+2. **Detalles definitivos de interoperabilidad:** confirmar el valor literal de `iss`, el formato y visibilidad de `sub` para el usuario (el perfil web actual no muestra un ID numérico), los tipos exactos de claims/`typ` en cabecera JWS y el mecanismo oficial de entrega del recibo en `submission.php` (sin cookies ni contraseñas).
+3. **Autorización expresa de la fase experimental controlada:** confirmar por escrito los límites aplicables, la fecha de inicio y la vigencia para habilitar `GET /ws/submission/{id}`.
+
+> **Nota sobre la separación entre diseño y operación:** mientras estos tres puntos no queden resueltos y confirmados por escrito, Algora mantiene obligatoriamente **`lookup=false`**, **`receipt=false`**, `hasOwnershipSource() == false` y la issue **`#136` abierta**.
 
 ---
 
@@ -78,46 +79,55 @@ Si ¡Acepta el reto! prefiere no emitir recibos JWS por envío, Algora puede ada
 
 ---
 
-## 5. Solicitud profesional lista para enviar (`https://aceptaelreto.com/doc/contact.php`)
+## 5. Seguimiento profesional listo para enviar (`https://aceptaelreto.com/doc/contact.php`)
 
-> *No enviada automáticamente. Revisa los datos y remítela manualmente cuando decidas iniciar la coordinación de G2-B.*
+> *No enviado automáticamente. Revisa los datos y remítelo manualmente para concretar los cinco puntos pendientes tras la aceptación de principio del 28-12-2026.*
 
 ```text
-Asunto: Propuesta técnica para acreditación de titularidad en G2-B (Algora)
+Asunto: Concreción técnica para iniciar la fase experimental de recibos Ed25519 (Algora)
 
 Hola, equipo de ¡Acepta el reto!:
 
-Gracias de nuevo por la autorización experimental de asistencia al envío (G2-A). Confirmamos que
-ya hemos completado la primera prueba piloto real en Chromium con Java de forma satisfactoria
-(autorrelleno exacto tras clic expreso, envío manual, captura pasiva del identificador y cero
-consultas a /ws/submission/{id}).
+Muchas gracias por revisar la propuesta y confirmar que el mecanismo de recibos criptográficos
+Ed25519 (JWS compacto) resulta adecuado. Confirmamos también que el envío seguirá siendo
+exclusivamente manual y que Algora mantendrá separada la acreditación de titularidad del envío
+respecto a la integridad del código.
 
-Siguiendo vuestra recomendación, hemos mantenido deshabilitada la consulta automática de resultados
-y hemos desarrollado de forma exclusivamente offline la infraestructura propuesta para acreditar la
-titularidad previa de cada envío sin compartir credenciales ni cookies de sesión.
+Para alinear exactamente la interoperabilidad antes de preparar la fase experimental controlada,
+¿podríais confirmarnos estos cinco puntos?
 
-Nos gustaría consultaros qué alternativa os resulta más sencilla y segura para vuestra plataforma:
+1. Formato exacto de los claims y cabecera JWS:
+   - Valor literal de `iss` (por ejemplo, `https://aceptaelreto.com`).
+   - Cabecera JWS: `alg: "EdDSA"`, `kid` y si incluiréis `typ` (opcionalmente
+     `algora-judge-receipt+jwt`, sin `crit` ni cabeceras adicionales).
+   - `sub`: formato exacto del identificador de cuenta (numérico u otro) y dónde puede
+     consultarlo el usuario en su perfil para vincularlo en Algora.
+   - `submission_id` (cadena numérica), `problem_id` (entero positivo), `language`
+     (`"JAVA"`, `"C"` o `"CPP"`), `jti` (identificador único anti-replay) e `iat`/`exp`
+     (enteros Unix epoch en segundos, con `exp - iat <= 300`).
 
-1. Opción A (recibos firmados efímeros Ed25519 / JWS):
-   - Un recibo compacto (<= 4 KiB, alg="EdDSA", TTL <= 5 min) asociado al envío aceptado con los
-     campos (iss, aud, sub, submission_id, problem_id, language, jti, iat, exp).
-   - Verificación 100 % offline en Algora mediante vuestra clave pública (con soporte de rotación y
-     revocación por kid).
-   - Entrega oficial tras el envío manual (por ejemplo, un valor copiable por el usuario o un campo
-     específico autorizado para lectura pasiva).
+2. Entrega del recibo en la página del envío:
+   - ¿El usuario lo copiará manualmente desde un campo/botón en `submission.php` para pegarlo
+     en Algora, o preferís además un elemento/atributo oficial documentado que la extensión
+     pueda leer de forma pasiva (sin cookies ni credenciales)?
 
-2. Opción B (API autenticada por cuenta / token personal de solo lectura):
-   - Un token revocable por el usuario que solo permita consultar sus propios envíos (403/404 ante
-     envíos ajenos).
+3. Claves públicas iniciales y rotación/revocación:
+   - Clave pública Ed25519 inicial con su `kid` (en formato JWK, SPKI o 32 bytes Base64URL)
+     y el procedimiento/canal que utilizaremos para rotación y revocación de claves.
 
-En cualquiera de los dos casos mantenemos intactos los límites acordados: 1 petición simultánea,
->= 10 s entre consultas, máximo 8 consultas por envío, ventana <= 5 min, parada inmediata ante
-HTTP 403/429 respetando Retry-After, sin scraping de errores de compilación y almacenamiento local
-y privado únicamente de envíos propios.
+4. Límites de la fase experimental controlada:
+   - Confirmación de los límites ya establecidos: 1 petición simultánea, >= 10 s entre
+     consultas, máximo 8 consultas por envío, ventana <= 5 min, parada inmediata ante
+     HTTP 403/429 respetando Retry-After y consulta directa de errores de compilación (CE)
+     en vuestra web.
 
-Quedamos a vuestra disposición para adaptar Algora al formato y procedimiento de entrega/rotación
-que consideréis oportunos. Una vez completada la matriz restante de pruebas G2-A os enviaremos
-también el informe anonimizado correspondiente.
+5. Activación de la fase experimental controlada:
+   - Fecha de inicio, vigencia y criterios que deseéis para esa fase controlada con cuentas
+     propias (mantendremos `GET /ws/submission/{id}` deshabilitado hasta vuestra confirmación
+     expresa).
+
+Mientras tanto seguimos completando las pruebas de la matriz G2-A con consulta automática
+desactivada para enviaros el informe anonimizado completo.
 
 Un saludo,
 ```

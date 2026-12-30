@@ -749,6 +749,20 @@ EXTENSION_MUTANTS = [
         "      } else if (staticNodes.length > 1) {\n        addFromElement(staticNodes[0]);",
         ["node", "extension/tests/g2a-plus-verdict.spec.mjs", "--dom-only"],
     ),
+    (
+        "M104-content-submission-ping-keys",
+        "extension/src/content_submission.js",
+        "    if (keys.length === 1 && keys[0] === 'type') {",
+        "    if (msg.type === 'PING_DOCUMENT') {",
+        ["node", "extension/tests/g2a-plus-verdict.spec.mjs", "--dom-only"],
+    ),
+    (
+        "M105-sw-managed-tab-progressive-grace",
+        "extension/src/service_worker.js",
+        "  const MANAGED_TAB_PING_RETRY_DELAYS_MS = [150, 300, 500, 750, 1000];",
+        "  const MANAGED_TAB_PING_RETRY_DELAYS_MS = [400, 400, 400];",
+        ["node", "--test", "extension/tests/pairing-lock.test.mjs"],
+    ),
 ]
 
 CODEMIRROR_MUTANTS = [

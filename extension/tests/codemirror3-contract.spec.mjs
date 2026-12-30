@@ -1092,6 +1092,60 @@ async function runSuiteForBrowser({ name, executablePath }) {
     assert.equal(twoBtnFill.submitControlReason, 'AMBIGUOUS_SUBMIT_CONTROL');
     await twoBtnPage.close();
     console.log(`[${name}] CM11 OK: H-16 (ancestros ocultos vs visibles) y R1 (hasUniqueSubmitControl pre-auth)`);
+
+    // CM12 (RES-05): reemplazo con cabecera común (>16 chars) y tab/espacios, asegurando absorción multilínea.
+    const cm12Old = 'import java.util.*;\nclass Main {\n\tint oldVal = 1;\n}\n';
+    const cm12New = 'import java.util.*;\nclass Main {\n\tint replacedVal = 2;\n}\n';
+    const cm12Page = await context.newPage();
+    await cm12Page.goto(`${judge.origin}/problem/send.php?id=740`, { waitUntil: 'load' });
+    const cm12Entry = await waitForFormClassification(serviceWorker, 740);
+    await cm12Page.evaluate((prev) => {
+      document.getElementById('inlineSentCode').click();
+      window.__cm.setValue(prev);
+      window.__cm.save();
+    }, cm12Old);
+    const cm12Fill = await serviceWorker.evaluate(async (payload) => {
+      return chrome.tabs.sendMessage(payload.tabId, {
+        type: 'FILL_INTENT',
+        intentId: 'cm12-shared-header',
+        problemId: '740',
+        language: 'JAVA',
+        sourceCode: payload.code,
+        sha256: payload.sha,
+        pairEpoch: payload.pairEpoch,
+        navigationEpoch: payload.navEpoch,
+      });
+    }, {
+      tabId: cm12Entry.tabId,
+      code: cm12New,
+      sha: sha256(cm12New),
+      pairEpoch: bridge.state.pairEpoch,
+      navEpoch: cm12Entry.navigationEpoch ?? 1,
+    });
+    assert.equal(cm12Fill.ok, true, `CM12 fill fallo: ${JSON.stringify(cm12Fill)}`);
+    assert.equal(await cm12Page.evaluate(() => window.__cm.getValue()), cm12New);
+    const cm12Dom = await cm12Page.evaluate(() => (document.querySelector('.CodeMirror-code')?.textContent || ''));
+    assert.ok(cm12Dom.includes('replacedVal = 2'), 'CM12: DOM visible de CodeMirror debe reflejar la línea reemplazada');
+    const cm12Auto = await serviceWorker.evaluate(async (payload) => {
+      return chrome.tabs.sendMessage(payload.tabId, {
+        type: 'EXECUTE_AUTO_SUBMIT',
+        intentId: 'cm12-shared-header',
+        problemId: '740',
+        language: 'JAVA',
+        sha256: payload.sha,
+        pairEpoch: payload.pairEpoch,
+        navigationEpoch: payload.navEpoch,
+        deadlineMs: Date.now() + 5000,
+      });
+    }, {
+      tabId: cm12Entry.tabId,
+      sha: sha256(cm12New),
+      pairEpoch: bridge.state.pairEpoch,
+      navEpoch: cm12Entry.navigationEpoch ?? 1,
+    });
+    assert.equal(cm12Auto.ok, true, `CM12 auto-submit fallo: ${JSON.stringify(cm12Auto)}`);
+    await cm12Page.close();
+    console.log(`[${name}] CM12 OK: RES-05 absorción multilínea con cabecera compartida`);
   } finally {
     await context?.close().catch(() => {});
     await bridge.close();

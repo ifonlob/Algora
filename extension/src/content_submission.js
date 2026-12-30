@@ -495,16 +495,18 @@
   });
 
   chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
-    if (
-      msg &&
-      typeof msg === 'object' &&
-      msg.type === 'PING_DOCUMENT' &&
-      !sender?.tab &&
-      sender?.id === chrome.runtime.id
-    ) {
-      sendResponse({ ok: true, alive: true });
+    if (!sender || sender.id !== chrome.runtime.id || sender.tab !== undefined) {
       return false;
     }
+    if (!msg || typeof msg !== 'object' || msg.type !== 'PING_DOCUMENT') {
+      return false;
+    }
+    const keys = Object.keys(msg);
+    if (keys.length === 1 && keys[0] === 'type') {
+      sendResponse({ ok: true, alive: true, navigationEpoch });
+      return false;
+    }
+    sendResponse({ ok: false, reason: 'INVALID_PING_KEYS' });
     return false;
   });
 

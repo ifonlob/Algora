@@ -330,8 +330,10 @@ test('el teclado conserva el foco al aplicar; un fallo de revisión protege el t
   await expect(scheme).toBeFocused();
   await editor.fill('// pendiente');
   await expect(editor).toContainText('// pendiente');
-  page.once('dialog', dialog => void dialog.accept());
   await scheme.press('Home');
+  const dlg = page.getByRole('dialog');
+  await expect(dlg).toBeVisible();
+  await dlg.getByRole('button', { name: 'Aplicar plantilla' }).click();
   await expect(page.getByText('No se pudo guardar la revisión previa.')).toBeVisible();
   await expect(editor).toContainText('// pendiente');
   await expect(scheme).toHaveValue(String(state.studyPuts[0].inputScheme));
@@ -353,11 +355,14 @@ test('con borrador "" guardado en el servidor NO se aplica la plantilla sin conf
   await expect(editor).toBeVisible();
   await expect.poll(async () => (await editor.textContent())?.trim()).toBe('');
   const dialogs: string[] = [];
-  page.on('dialog', dialog => { dialogs.push(dialog.message()); void dialog.accept(); });
+  page.on('dialog', dialog => { dialogs.push(dialog.message()); void dialog.dismiss(); });
   await page.getByText('Plantillas', { exact: true }).click();
   await page.getByRole('combobox', { name: 'Esquema' }).selectOption('EOF');
+  const dlg = page.getByRole('dialog');
+  await expect(dlg).toBeVisible();
+  await dlg.getByRole('button', { name: 'Aplicar plantilla' }).click();
   await expect(editor).toContainText('if (!in.hasNext())');
-  expect(dialogs).toHaveLength(1);
+  expect(dialogs).toEqual([]);
   expect(state.revisions).toEqual([{ name: 'Antes de aplicar plantilla', code: '', language: 'JAVA' }]);
 });
 
@@ -385,7 +390,7 @@ test('aplicar manualmente otra plantilla pide confirmación, guarda revisión pr
   });
   await installMocks(page, state);
   const dialogs: string[] = [];
-  page.on('dialog', dialog => { dialogs.push(dialog.message()); void dialog.accept(); });
+  page.on('dialog', dialog => { dialogs.push(dialog.message()); void dialog.dismiss(); });
 
   await page.goto(`/#/reto/${problemId}`);
   const editor = page.getByRole('textbox', { name: 'Código Java' });
@@ -394,9 +399,11 @@ test('aplicar manualmente otra plantilla pide confirmación, guarda revisión pr
   await page.getByText('Plantillas', { exact: true }).click();
   await page.locator('.editor-foot').getByRole('combobox', { name: 'Esquema' }).selectOption('SENTINEL_MULTI');
 
-  await expect.poll(() => dialogs).toEqual([
-    'Se sustituirá el contenido del editor de este lenguaje; antes se guardará una revisión con tu código actual.',
-  ]);
+  const dlg = page.getByRole('dialog');
+  await expect(dlg).toBeVisible();
+  await expect(dlg).toContainText('Se sustituirá el contenido del editor de este lenguaje; antes se guardará una revisión con tu código actual.');
+  await dlg.getByRole('button', { name: 'Aplicar plantilla' }).click();
+  expect(dialogs).toEqual([]);
   await expect.poll(() => state.revisions).toHaveLength(1);
   expect(state.revisions[0]).toMatchObject({
     name: 'Antes de aplicar plantilla', code: '// MI CODIGO PREVIO', language: 'JAVA',
@@ -424,7 +431,11 @@ test('cancelar la confirmación conserva el código y no guarda revisión ni fic
 
   await page.getByText('Plantillas', { exact: true }).click();
   await page.locator('.editor-foot').getByRole('combobox', { name: 'Esquema' }).selectOption('SENTINEL');
-  expect(dialogs).toHaveLength(1);
+  const dlg = page.getByRole('dialog');
+  await expect(dlg).toBeVisible();
+  await dlg.getByRole('button', { name: 'Cancelar' }).click();
+  await expect(dlg).toHaveCount(0);
+  expect(dialogs).toEqual([]);
   await expect(page.getByRole('combobox', { name: 'Esquema' })).toHaveValue('');
 
   await expect(page.getByText('Plantilla aplicada. Revisa el formato de entrada antes de resolver el caso.')).toHaveCount(0);
@@ -438,7 +449,7 @@ test('en repaso aplicar una plantilla solo edita el respaldo local: sin revisió
   const state = makeState({ activeSession: reviewSession(sessionA) });
   await installMocks(page, state);
   const dialogs: string[] = [];
-  page.on('dialog', dialog => { dialogs.push(dialog.message()); void dialog.accept(); });
+  page.on('dialog', dialog => { dialogs.push(dialog.message()); void dialog.dismiss(); });
 
   await page.goto(`/#/reto/${problemId}?repaso=1`);
   const editor = page.getByRole('textbox', { name: 'Código Java' });
@@ -448,17 +459,24 @@ test('en repaso aplicar una plantilla solo edita el respaldo local: sin revisió
   await page.getByText('Plantillas', { exact: true }).click();
   await page.locator('.editor-foot').getByRole('combobox', { name: 'Esquema' }).selectOption('SENTINEL_MULTI');
 
-  await expect.poll(() => dialogs).toEqual([
+  const dlg = page.getByRole('dialog');
+  await expect(dlg).toBeVisible();
+  await expect(dlg).toContainText(
     'Se sustituirá el contenido del editor de este lenguaje en este repaso; '
     + 'no se guardará una revisión en tu historial y tu código actual solo quedará '
     + 'en el respaldo local de esta sesión.',
-  ]);
+  );
+  await dlg.getByRole('button', { name: 'Aplicar plantilla' }).click();
+  expect(dialogs).toEqual([]);
   await expect(editor).toContainText('static boolean casoDePrueba()');
   await expect(editor).toContainText('if (primero == 0 && segundo == 0)');
   await page.reload();
   await expect(editor).toContainText('if (primero == 0 && segundo == 0)');
   await page.getByText('Plantillas', { exact: true }).click();
   await page.getByRole('button', { name: /Recuperar código anterior/ }).click();
+  await expect(dlg).toBeVisible();
+  await dlg.getByRole('button', { name: 'Recuperar código' }).click();
+  await expect(dlg).toHaveCount(0);
   await expect(editor).toContainText('// CODIGO PREVIO DEL REPASO');
   expect(state.revisions).toHaveLength(0);
   expect(state.studyPuts).toHaveLength(0);
@@ -480,9 +498,11 @@ test('sin espacio para otra copia en repaso, se conserva el respaldo original', 
       write.call(this, key, value);
     };
   });
-  page.once('dialog', dialog => void dialog.accept());
   await page.getByText('Plantillas', { exact: true }).click();
   await page.getByRole('combobox', { name: 'Esquema' }).selectOption('EOF');
+  const dlg = page.getByRole('dialog');
+  await expect(dlg).toBeVisible();
+  await dlg.getByRole('button', { name: 'Aplicar plantilla' }).click();
   await expect(page.getByText(/No se pudo respaldar el código anterior del repaso/)).toBeVisible();
   await expect(editor).toContainText('// trabajo sin copia adicional');
   await page.reload();

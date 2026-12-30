@@ -72,8 +72,10 @@ test('Inicio → cambiar de sesión → plantilla → ejecución → declaració
   expect((await get('/dashboard')).active.id).toBe(a.id);
   expect(await get('/learning-observations?problemId=116')).toEqual([]);
   await page.getByText('Plantillas', { exact: true }).click();
-  page.once('dialog', dialog => dialog.accept());
   await page.locator('.editor-foot').getByRole('combobox', { name: 'Esquema' }).selectOption('COUNT');
+  const confirmDlg = page.getByRole('dialog');
+  await expect(confirmDlg).toBeVisible();
+  await confirmDlg.getByRole('button', { name: 'Aplicar plantilla' }).click();
   await expect(editor).toContainText('numeroCasos');
   const saved = (await get('/problems/116/revisions'))[0];
   expect((await get(`/problems/116/revisions/${saved.id}`)).code).toBe('// trabajo de A');
@@ -156,7 +158,7 @@ test('plantillas en los tres lenguajes y recuperación de vacío intencional', a
   const language = page.getByRole('combobox', { name: 'Lenguaje' });
   const editor = page.getByRole('textbox', { name: /^Código / });
   const dialogs: string[] = [];
-  page.on('dialog', async d => { dialogs.push(d.message()); await d.accept(); });
+  page.on('dialog', async d => { dialogs.push(d.message()); await d.dismiss(); });
   for (const lang of ['JAVA', 'C', 'CPP']) {
     await language.selectOption(lang);
     for (const [value, java, c] of [
@@ -168,16 +170,25 @@ test('plantillas en los tres lenguajes y recuperación de vacío intencional', a
       ['COUNT', 'int numeroCasos', 'int casos'],
     ]) {
       await scheme.selectOption(value);
+      const confirmDlg = page.getByRole('dialog');
+      if (await confirmDlg.isVisible().catch(() => false)) {
+        await confirmDlg.getByRole('button', { name: 'Aplicar plantilla' }).click();
+      }
       await expect(scheme).toHaveValue(value);
       await expect(editor).toContainText(lang === 'JAVA' ? java : c);
       if (value === 'SINGLE') await expect(editor).not.toContainText('Revisa cómo termina');
     }
     if (lang === 'JAVA') {
       await page.getByLabel(/BufferedReader/).check();
+      const confirmDlg = page.getByRole('dialog');
+      if (await confirmDlg.isVisible().catch(() => false)) {
+        await confirmDlg.getByRole('button', { name: 'Aplicar plantilla' }).click();
+      }
       await expect(editor).toContainText('static Lector in;');
     }
     await expect.poll(async () => (await drafts())[lang].code).toContain(lang === 'JAVA' ? 'static Lector in;' : 'int casos');
   }
+  expect(dialogs).toEqual([]);
   expect(dialogs.length).toBeLessThanOrEqual(1);
   await page.reload();
   await expect(editor).toContainText('std::cin');
@@ -255,10 +266,15 @@ test('sesión abandonada, Inicio, Catálogo, repaso suspendido y pestaña obsole
   await page.keyboard.insertText('// SOLO REPASO 621');
   await expect(editor).toContainText('SOLO REPASO 621');
   await page.getByText('Plantillas', { exact: true }).click();
-  page.once('dialog', d => d.accept());
   await page.getByRole('combobox', { name: 'Esquema' }).selectOption('EOF');
+  const reviewDlg = page.getByRole('dialog');
+  await expect(reviewDlg).toBeVisible();
+  await reviewDlg.getByRole('button', { name: 'Aplicar plantilla' }).click();
   await expect(editor).toContainText('!in.hasNext()');
   await page.getByRole('button', { name: /Recuperar código anterior/ }).click();
+  await expect(reviewDlg).toBeVisible();
+  await reviewDlg.getByRole('button', { name: 'Recuperar código' }).click();
+  await expect(reviewDlg).toHaveCount(0);
   await expect(editor).toContainText('SOLO REPASO 621');
   await page.reload();
   await expect(editor).toContainText('SOLO REPASO 621');

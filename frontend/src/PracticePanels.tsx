@@ -7,7 +7,7 @@ import type {
   TestCase, TutorAction, TutorReview, Verdict, Workspace,
 } from './types';
 import { profileCompatibility } from './types';
-import { Chip, CodeDiff, Empty, LoadState, Notice, Pagination, dateInput, levels, originName, outcomeName,
+import { Chip, CodeDiff, ConfirmDialog, Empty, LoadState, Notice, Pagination, dateInput, levels, originName, outcomeName,
   runName, schemeName, timestamp, workName } from './ui';
 
 export function Notebook({ study, onSave, detail, blind, savingStudy }: {
@@ -130,6 +130,7 @@ export function History({ id, workspace, language, draftCode, canRestore, onRest
   const [status, setStatus] = useState<{ error: boolean; text: string }>();
   const [working, setWorking] = useState(false);
   const [confirmQuickAc, setConfirmQuickAc] = useState(false);
+  const [pendingRestore, setPendingRestore] = useState<Revision | null>(null);
   const write = { method: 'POST', generation: workspace.generation };
   // Fase A (AUDITORIA-ASTRA): cada declaración lógica tiene su clientOperationId.
   // Si la respuesta se pierde se conserva para el reintento de la MISMA
@@ -203,9 +204,7 @@ export function History({ id, workspace, language, draftCode, canRestore, onRest
           <h3><GitCompare size={17}/> Revisión frente al borrador de {languages[selected.language].label}</h3>
           <CodeDiff before={selected.code} after={draftCode(selected.language)}/>
           {!reviewMode && <button className="button" disabled={working || !canRestore(selected.language)} onClick={() => {
-            if (window.confirm(`¿Restaurar este código en el borrador de ${languages[selected.language].label}? Se creará una revisión nueva.`)) void perform(async () => {
-              await onRestore(selected); revisions.reload();
-            }, 'Código restaurado en una revisión nueva.');
+            setPendingRestore(selected);
           }}><RotateCcw size={16}/> Restaurar esta revisión</button>}
         </div>)}
       <h3>Ejecuciones registradas</h3>
@@ -290,6 +289,25 @@ export function History({ id, workspace, language, draftCode, canRestore, onRest
       </form>
     </details>}
     {status && <Notice error={status.error}>{status.text}</Notice>}
+    <ConfirmDialog
+      open={pendingRestore !== null}
+      title="Restaurar revisión"
+      message={pendingRestore
+        ? `¿Restaurar este código en el borrador de ${languages[pendingRestore.language].label}? Se creará una revisión nueva.`
+        : ''}
+      confirmLabel="Restaurar"
+      busy={working}
+      onCancel={() => { if (!working) setPendingRestore(null); }}
+      onConfirm={() => {
+        const target = pendingRestore;
+        setPendingRestore(null);
+        if (!target) return;
+        void perform(async () => {
+          await onRestore(target);
+          revisions.reload();
+        }, 'Código restaurado en una revisión nueva.');
+      }}
+    />
   </div>;
 }
 

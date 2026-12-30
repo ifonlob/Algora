@@ -3,7 +3,7 @@
 [Aceptación, retirada de UAT y migración personal](UAT.md) (en el repositorio).
 
 **NO-GO para uso estable.** Rama independiente `feat/algora-desktop`.
-Se incorporó `1269d198`, base certificada al cerrar #200. Continúan pendientes
+Se incorporaron la base RES `f1c2929` y la corrección de restauración de #215. Continúan pendientes
 las comprobaciones de usuario y la cadena real de firma y publicación.
 Ningún comando de este
 directorio publica, fusiona, aprueba G1 ni habilita funciones del juez.
@@ -16,6 +16,14 @@ Docker Compose v2 con acceso a PostgreSQL 17. El acceso al daemon Docker tiene
 privilegios elevados; el instalador no cambia grupos ni solicita sudo.
 Para las prestaciones adicionales de clangd y GDB consulta `docs/distribucion.md`.
 Instala Brave, Chrome o Chromium nativo (por ese orden de detección).
+
+En Historial, selecciona una revisión y activa **Restaurar esta revisión**.
+El foco comienza en **Cancelar**. Escape conserva tu borrador. Tab y Entrar
+confirman la restauración; espera a que se cierre el diálogo antes de volver
+a editar. Si aparece un error, revisa el borrador y el historial antes de
+reintentar. En Plantillas, sustituir trabajo propio en práctica guarda una
+revisión previa. En repaso la copia solo dura en el almacenamiento local de
+esa sesión: usa **Recuperar código anterior** antes de terminar el repaso.
 
 Una vez aprobado el canal, verifica por separado el kit del lanzador y la clave
 pública Ed25519 del certificador según el procedimiento de abajo. Obtén por

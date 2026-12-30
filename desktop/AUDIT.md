@@ -1,5 +1,20 @@
 # Algora Desktop · continuidad y evaluación de #205
 
+## Integración RES · 30-12-2026
+
+Desde `a537378`, integración de `f1c2929` sin conflictos, 16 rutas nuevas o
+modificadas por RES, ninguna compartida con Desktop. Revisión focalizada
+[#215](https://github.com/ifonlob/Algora/pull/215): TDD reprodujo dos POST
+en un turno y cierre prematuro del diálogo. Tras el bloqueo síncrono y la
+espera de respuesta, pasaron los 21 casos de diálogos y plantillas.
+`browser.sh` incorpora `confirm-dialog-a11y`. `flujo-real` requiere un
+runner operativo, generación válida y las particiones PostgreSQL específicas
+de `scripts/ci/editor-browser.sh`. Se mantiene separado del fixture de
+`browser.sh`, donde quedaría omitido. Se reprodujeron y corrigieron las
+expectativas sobre el borrador vacío y la recuperación tras una edición.
+La revisión independiente de `a537378` cerró el último P1 de arranque.
+Para la certificación del nuevo SHA consultar el acta de [#205](https://github.com/ifonlob/Algora/issues/205).
+
 ## Base certificada incorporada · 29-12-2026
 
 **NO-GO para publicación de Desktop.** Durante la última ronda de CI se cerró

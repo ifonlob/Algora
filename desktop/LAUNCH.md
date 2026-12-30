@@ -1,5 +1,42 @@
 # Algora Desktop · expediente de aceptación y lanzamiento
 
+## Candidato integrado · PR #206
+
+Base `f1c29293c70c4981aec8c21bf8d0e1c92b9e5393` (RES-01 a RES-06,
+[CI 7/7](https://github.com/ifonlob/Algora/actions/runs/52725881477)) integrada
+en `50c18a2`. El commit `2f07699` de [#215](https://github.com/ifonlob/Algora/pull/215)
+se incorporó en `6acb87d` sin fusionar ninguna PR desde Desktop. La versión
+de ensayo `1.2.0` no implica reserva ni publicación. El acta con el SHA
+completo, ID del ZIP, hashes y resultados se adjunta a
+[#205](https://github.com/ifonlob/Algora/issues/205) y
+[#206](https://github.com/ifonlob/Algora/pull/206) para mantener intactos
+el commit y los bytes evaluados. Una reconstrucción tras la fusión requiere
+su propia aceptación y auditoría.
+
+### Decisiones separadas del titular
+
+Cada paso exige una autorización explícita nueva. Parar ante discrepancias.
+
+1. Acordar custodios y generar la raíz oficial fuera de línea según el
+   procedimiento de firma. Conservar la privada y su respaldo cifrado fuera
+   de Git, CI, chats y expedientes públicos.
+2. Autorizar el registro de la huella pública corroborada por dos medios.
+   El `trust pin` de cada instalación espera el digest certificado.
+3. Aprobar la fusión de #206 tras revisar el estado de #215 y la CI.
+4. Aprobar referencia y tag protegido. Contrastar el árbol integrado, CI
+   de push, KVM, corpus congelado manual en el mismo SHA, segunda máquina
+   y aceptación de los archivos del ZIP del tag. Archivar el original.
+5. Aprobar por separado la firma del manifiesto del acta GO y la publicación.
+   Verificar de nuevo las descargas, firma y procedencia desde un cliente limpio.
+6. Aprobar instalación estable en perfil nuevo sin tocar instalaciones previas.
+7. Autorizar lectura del origen y copia cifrada verificable; confirmar el
+   destino y realizar un ensayo de restauración independiente.
+8. Autorizar migración de la copia sin escrituras en el origen.
+9. Autorizar verificación y, después de reconciliar el inventario completo,
+   conmutación al destino. No habilitar el puente ni migrar autorizaciones.
+10. Ante fallo, pedir aprobación para volver al entorno anterior tras preservar
+    los cambios posteriores. No borrar instalaciones, volúmenes ni copias.
+
 ## Continuidad de #205 · 30 de diciembre de 2026
 
 **NO-GO estable.** La UAT `.207` sigue separada. No actualizar su lanzador,
@@ -22,7 +59,7 @@ real de Actions. Simula el tag y la publicación dentro de un HOME temporal;
 la firma efímera se desecha. La VM prueba el arranque con un selector de
 laboratorio. Ninguno de estos ensayos autoriza una raíz oficial.
 
-RES-01/02 en `96f8579` (#210) y RES-03/04/05 en `a19c684` (#212) no se
+Histórico previo a la integración: RES-01/02 en `96f8579` (#210) y RES-03/04/05 en `a19c684` (#212) no se
 solapan con las rutas Desktop; `git merge-tree` sobre `07b3879` y `a19c684`
 sin conflictos. RES-06 (#213) afecta a diálogos de práctica. Tras recibir
 el SHA certificado: revisar diff, repetir controles, incluir teclado/foco

@@ -131,6 +131,7 @@ export function History({ id, workspace, language, draftCode, canRestore, onRest
   const [working, setWorking] = useState(false);
   const [confirmQuickAc, setConfirmQuickAc] = useState(false);
   const [pendingRestore, setPendingRestore] = useState<Revision | null>(null);
+  const restoreInFlight = useRef(false);
   const write = { method: 'POST', generation: workspace.generation };
   // Fase A (AUDITORIA-ASTRA): cada declaración lógica tiene su clientOperationId.
   // Si la respuesta se pierde se conserva para el reintento de la MISMA
@@ -297,15 +298,20 @@ export function History({ id, workspace, language, draftCode, canRestore, onRest
         : ''}
       confirmLabel="Restaurar"
       busy={working}
-      onCancel={() => { if (!working) setPendingRestore(null); }}
-      onConfirm={() => {
+      onCancel={() => { if (!working && !restoreInFlight.current) setPendingRestore(null); }}
+      onConfirm={async () => {
         const target = pendingRestore;
-        setPendingRestore(null);
-        if (!target) return;
-        void perform(async () => {
-          await onRestore(target);
-          revisions.reload();
-        }, 'Código restaurado en una revisión nueva.');
+        if (!target || working || restoreInFlight.current) return;
+        restoreInFlight.current = true;
+        try {
+          await perform(async () => {
+            await onRestore(target);
+            revisions.reload();
+          }, 'Código restaurado en una revisión nueva.');
+        } finally {
+          setPendingRestore(null);
+          restoreInFlight.current = false;
+        }
       }}
     />
   </div>;

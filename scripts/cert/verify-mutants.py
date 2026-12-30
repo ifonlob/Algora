@@ -953,6 +953,13 @@ G2_MUTANTS = [
         "            or False",
         ["python3", "-m", "unittest", "scripts/tests/test_g2.py"],
     ),
+    (
+        "M103-g2-reject-json-nonstandard-constants",
+        "scripts/g2.py",
+        "            parse_constant=_reject_nonstandard_json_constant,",
+        "            parse_constant=None,",
+        ["python3", "-m", "unittest", "scripts/tests/test_g2.py"],
+    ),
 ]
 
 
@@ -1020,7 +1027,9 @@ def validate_registry(
             raise RuntimeError(f"Mutante {name}: clase de prueba no localizada inequívocamente: {cls_name}")
         if method:
             test_text = matches[0].read_text(encoding="utf-8")
-            if not re.search(rf"\b{re.escape(method)}\s*\(", test_text):
+            uncommented = re.sub(r"//[^\n]*|/\*.*?\*/", "", test_text, flags=re.DOTALL)
+            decl_re = rf"(?:^|[\s{{;])(?:(?:public|protected|private|static|final)\s+)*void\s+{re.escape(method)}\s*\("
+            if not re.search(decl_re, uncommented):
                 raise RuntimeError(f"Mutante {name}: método de prueba no encontrado: {target}")
 
     for name, rel_path, old, new, cmd in other_mutants:
@@ -1074,14 +1083,34 @@ def classify_non_maven_result(cmd: list[str] | tuple[str, ...], returncode: int,
     """Distingue supervivencia, fallo de aserción verificable y fallo de infraestructura."""
     if returncode == 0:
         return "SURVIVED"
-    assertion = (
-        re.search(r"^AssertionError:", output, re.MULTILINE)
-        if cmd and Path(cmd[0]).name.startswith("python")
-        else re.search(r"\b(?:ERR_ASSERTION|AssertionError)\b", output)
+    if returncode != 1:
+        return "INFRA_ERROR"
+    is_python = bool(cmd and Path(cmd[0]).name.startswith("python"))
+    if is_python:
+        fatal = re.search(
+            r"^(?:SyntaxError|ImportError|ModuleNotFoundError|IndentationError|NameError|TypeError):"
+            r"|^ERROR:\s"
+            r"|FAILED\s*\([^)]*\berrors=[1-9]\d*",
+            output,
+            re.MULTILINE,
+        )
+        if fatal:
+            return "INFRA_ERROR"
+        assertion = re.search(r"^AssertionError(?::|$)", output, re.MULTILINE)
+        return "DETECTED" if assertion else "INFRA_ERROR"
+    fatal = re.search(
+        r"^(?:SyntaxError|ReferenceError|RangeError|TypeError):|\bERR_MODULE_NOT_FOUND\b",
+        output,
+        re.MULTILINE,
     )
-    if returncode == 1 and assertion:
-        return "DETECTED"
-    return "INFRA_ERROR"
+    if fatal:
+        return "INFRA_ERROR"
+    assertion = re.search(
+        r"(?:^|\s)(?:AssertionError(?:\s*\[ERR_ASSERTION\])?:|code:\s*'ERR_ASSERTION')",
+        output,
+        re.MULTILINE,
+    )
+    return "DETECTED" if assertion else "INFRA_ERROR"
 
 
 def extract_archive(ref: str, dest: Path) -> None:

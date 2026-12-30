@@ -277,6 +277,21 @@
       "override": {"api-key": "none"}
     },
     {
+      "id": "reject-raw-extra-nan",
+      "expectValid": false,
+      "raw": "{\"schemaVersion\":1,\"gate\":\"G1\",\"status\":\"ACTIVE\",\"revoked\":false,\"revokedAt\":null,\"mode\":\"G2_A_EXPERIMENTAL\",\"operator\":\"aceptaelreto.com\",\"provenance\":\"https://aceptaelreto.com/doc/contact.php\",\"manualSubmitOnly\":true,\"lookupAllowed\":false,\"receivedDate\":\"2026-12-28\",\"validUntil\":\"2027-03-27T23:00:00Z\",\"scopes\":[\"form_autofill\",\"passive_submission_id\",\"local_private_storage\",\"direct_ce_only\"],\"browsers\":[\"chromium\"],\"languages\":[\"JAVA\"],\"allowedExtensionIds\":[\"liokkefmgjlcllmdpdggpofhofifmbho\"],\"extra\":NaN}"
+    },
+    {
+      "id": "reject-raw-extra-infinity",
+      "expectValid": false,
+      "raw": "{\"schemaVersion\":1,\"gate\":\"G1\",\"status\":\"ACTIVE\",\"revoked\":false,\"revokedAt\":null,\"mode\":\"G2_A_EXPERIMENTAL\",\"operator\":\"aceptaelreto.com\",\"provenance\":\"https://aceptaelreto.com/doc/contact.php\",\"manualSubmitOnly\":true,\"lookupAllowed\":false,\"receivedDate\":\"2026-12-28\",\"validUntil\":\"2027-03-27T23:00:00Z\",\"scopes\":[\"form_autofill\",\"passive_submission_id\",\"local_private_storage\",\"direct_ce_only\"],\"browsers\":[\"chromium\"],\"languages\":[\"JAVA\"],\"allowedExtensionIds\":[\"liokkefmgjlcllmdpdggpofhofifmbho\"],\"extra\":Infinity}"
+    },
+    {
+      "id": "reject-raw-extra-neg-infinity",
+      "expectValid": false,
+      "raw": "{\"schemaVersion\":1,\"gate\":\"G1\",\"status\":\"ACTIVE\",\"revoked\":false,\"revokedAt\":null,\"mode\":\"G2_A_EXPERIMENTAL\",\"operator\":\"aceptaelreto.com\",\"provenance\":\"https://aceptaelreto.com/doc/contact.php\",\"manualSubmitOnly\":true,\"lookupAllowed\":false,\"receivedDate\":\"2026-12-28\",\"validUntil\":\"2027-03-27T23:00:00Z\",\"scopes\":[\"form_autofill\",\"passive_submission_id\",\"local_private_storage\",\"direct_ce_only\"],\"browsers\":[\"chromium\"],\"languages\":[\"JAVA\"],\"allowedExtensionIds\":[\"liokkefmgjlcllmdpdggpofhofifmbho\"],\"extra\":-Infinity}"
+    },
+    {
       "id": "valid-until-exact-now",
       "expectValid": true,
       "manifest": {

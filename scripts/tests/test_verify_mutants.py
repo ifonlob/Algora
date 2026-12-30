@@ -154,6 +154,128 @@ class VerifyMutantsRegistryTest(unittest.TestCase):
             VM.classify_non_maven_result(["python3", "-m", "unittest"], 2, "AssertionError: boom"),
             "INFRA_ERROR",
         )
+        # RES-02: falsos positivos (errores fatales junto a texto de fuente/traceback con AssertionError/ERR_ASSERTION).
+        self.assertEqual(
+            VM.classify_non_maven_result(
+                ["node", "--test", "x.test.mjs"],
+                1,
+                "SyntaxError: Unexpected token '}'\n  assert.throws(..., /AssertionError/);\n  code: 'ERR_ASSERTION'",
+            ),
+            "INFRA_ERROR",
+        )
+        self.assertEqual(
+            VM.classify_non_maven_result(
+                ["node", "--test", "x.test.mjs"],
+                1,
+                "ReferenceError: foo is not defined\nAssertionError [ERR_ASSERTION]: misleading source echo",
+            ),
+            "INFRA_ERROR",
+        )
+        self.assertEqual(
+            VM.classify_non_maven_result(
+                ["node", "--test", "x.test.mjs"],
+                1,
+                "Error [ERR_MODULE_NOT_FOUND]: Cannot find module './missing.js'\nAssertionError:",
+            ),
+            "INFRA_ERROR",
+        )
+        self.assertEqual(
+            VM.classify_non_maven_result(
+                ["python3", "-m", "unittest"],
+                1,
+                "SyntaxError: invalid syntax\nAssertionError: misleading snippet\nFAILED (errors=1)",
+            ),
+            "INFRA_ERROR",
+        )
+        self.assertEqual(
+            VM.classify_non_maven_result(
+                ["python3", "-m", "unittest"],
+                1,
+                "ImportError: cannot import name 'x'\nAssertionError: misleading snippet",
+            ),
+            "INFRA_ERROR",
+        )
+        self.assertEqual(
+            VM.classify_non_maven_result(
+                ["python3", "-m", "unittest"],
+                1,
+                "ERROR: test_foo (test_mod.Foo)\nAssertionError: inside error\nFAILED (errors=1)",
+            ),
+            "INFRA_ERROR",
+        )
+        # RES-02: sin falsos negativos en formatos reales de Node y Python unittest.
+        self.assertEqual(
+            VM.classify_non_maven_result(
+                ["python3", "-m", "unittest"],
+                1,
+                "AssertionError\nFAILED (failures=1)",
+            ),
+            "DETECTED",
+        )
+        self.assertEqual(
+            VM.classify_non_maven_result(
+                ["python3", "-m", "unittest"],
+                1,
+                "AssertionError: 1 != 2\nFAILED (failures=1)",
+            ),
+            "DETECTED",
+        )
+        self.assertEqual(
+            VM.classify_non_maven_result(
+                ["node", "--test", "x.test.mjs"],
+                1,
+                "AssertionError: expected true to be false",
+            ),
+            "DETECTED",
+        )
+        self.assertEqual(
+            VM.classify_non_maven_result(
+                ["node", "--test", "x.test.mjs"],
+                1,
+                "  failureType: 'testCodeFailure'\n  code: 'ERR_ASSERTION'\n",
+            ),
+            "DETECTED",
+        )
+        # Un AssertionError con TypeError en un test real solo debe rechazarse si es top-level fatal.
+        self.assertEqual(
+            VM.classify_non_maven_result(
+                ["node", "--test", "x.test.mjs"],
+                1,
+                "TypeError: cannot read properties of undefined\nAssertionError: quoted",
+            ),
+            "INFRA_ERROR",
+        )
+
+    def test_validate_registry_requires_java_method_declaration(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            self._build_fixture(root)
+            test_file = root / "backend/src/test/java/es/retolab/FooTest.java"
+            # Solo invocación y comentario (incluido comentario con 'void'), sin declaración real
+            test_file.write_text(
+                "class FooTest { void helper() { checksA(); // void checksA()\n /* void checksA() {} */ } }\n",
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(RuntimeError, "método de prueba"):
+                VM.validate_registry(
+                    root,
+                    [("M1-call-only", "backend/src/main/java/es/retolab/Foo.java", "int a = 1;", "int a = 0;", "FooTest#checksA")],
+                    [],
+                )
+            # Declaraciones válidas (package-private, public, anotada con @Test, con parámetros)
+            for decl in (
+                "class FooTest { void checksA() {} }\n",
+                "class FooTest { public void checksA(Path p) {} }\n",
+                "class FooTest { @Test\n    void checksA() {} }\n",
+                "class FooTest { @ParameterizedTest\n  protected static void checksA(String s) {} }\n",
+            ):
+                test_file.write_text(decl, encoding="utf-8")
+                summary = VM.validate_registry(
+                    root,
+                    [("M1-decl-ok", "backend/src/main/java/es/retolab/Foo.java", "int a = 1;", "int a = 0;", "FooTest#checksA")],
+                    [],
+                )
+                self.assertEqual(summary["active"], 1)
 
     def test_surefire_parser_rejects_non_assertion_failure(self) -> None:
         with tempfile.TemporaryDirectory() as td:

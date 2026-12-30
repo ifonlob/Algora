@@ -187,6 +187,10 @@ def _reject_duplicate_json_keys(pairs: list[tuple[str, object]]) -> dict:
     return result
 
 
+def _reject_nonstandard_json_constant(token: str) -> object:
+    raise G2ConfigError(f"Constante JSON no estándar prohibida en manifiesto G1: {token!r}.")
+
+
 def validate_g1_authorization(
     path: Path | str,
     *,
@@ -213,7 +217,11 @@ def validate_g1_authorization(
     if len(raw_bytes) == 0 or len(raw_bytes) > G1_MAX_FILE_BYTES:
         raise G2ConfigError("Manifiesto G1 vacío o excede el tamaño máximo permitido.")
     try:
-        data = json.loads(raw_bytes.decode("utf-8"), object_pairs_hook=_reject_duplicate_json_keys)
+        data = json.loads(
+            raw_bytes.decode("utf-8"),
+            object_pairs_hook=_reject_duplicate_json_keys,
+            parse_constant=_reject_nonstandard_json_constant,
+        )
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise G2ConfigError("Manifiesto G1 no es un JSON UTF-8 válido.") from exc
     if not isinstance(data, dict):

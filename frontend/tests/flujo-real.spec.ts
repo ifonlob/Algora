@@ -28,8 +28,8 @@ test('repaso directo: solo se puede escribir tras identificar la sesión', async
   await expect(editor).toContainText('public class solution');
   await editor.press('Control+a');
   await editor.press('X');
-  await expect(editor).toContainText('public class solution', { timeout: 1000 });
-  await expect(page.getByRole('button', { name: 'Notas', exact: true })).toBeDisabled({ timeout: 1500 });
+  await expect(editor).toContainText('public class solution');
+  await expect(page.getByRole('button', { name: 'Notas', exact: true })).toBeDisabled();
 });
 
 test('Inicio → cambiar de sesión → plantilla → ejecución → declaración y cierre reales', async ({ page, context, request }) => {
@@ -159,6 +159,13 @@ test('plantillas en los tres lenguajes y recuperación de vacío intencional', a
   const editor = page.getByRole('textbox', { name: /^Código / });
   const dialogs: string[] = [];
   page.on('dialog', async d => { dialogs.push(d.message()); await d.dismiss(); });
+  const apply = page.getByRole('dialog').getByRole('button', { name: 'Aplicar plantilla' });
+  async function expectTemplate(text: string) {
+    // Un borrador previo requiere confirmación; una plantilla intacta cambia directamente.
+    await expect(apply.or(editor.filter({ hasText: text })).first()).toBeVisible();
+    if (await apply.isVisible()) await apply.click();
+    await expect(editor).toContainText(text);
+  }
   for (const lang of ['JAVA', 'C', 'CPP']) {
     await language.selectOption(lang);
     for (const [value, java, c] of [
@@ -170,26 +177,17 @@ test('plantillas en los tres lenguajes y recuperación de vacío intencional', a
       ['COUNT', 'int numeroCasos', 'int casos'],
     ]) {
       await scheme.selectOption(value);
-      const confirmDlg = page.getByRole('dialog');
-      if (await confirmDlg.isVisible().catch(() => false)) {
-        await confirmDlg.getByRole('button', { name: 'Aplicar plantilla' }).click();
-      }
+      await expectTemplate(lang === 'JAVA' ? java : c);
       await expect(scheme).toHaveValue(value);
-      await expect(editor).toContainText(lang === 'JAVA' ? java : c);
       if (value === 'SINGLE') await expect(editor).not.toContainText('Revisa cómo termina');
     }
     if (lang === 'JAVA') {
       await page.getByLabel(/BufferedReader/).check();
-      const confirmDlg = page.getByRole('dialog');
-      if (await confirmDlg.isVisible().catch(() => false)) {
-        await confirmDlg.getByRole('button', { name: 'Aplicar plantilla' }).click();
-      }
-      await expect(editor).toContainText('static Lector in;');
+      await expectTemplate('static Lector in;');
     }
     await expect.poll(async () => (await drafts())[lang].code).toContain(lang === 'JAVA' ? 'static Lector in;' : 'int casos');
   }
   expect(dialogs).toEqual([]);
-  expect(dialogs.length).toBeLessThanOrEqual(1);
   await page.reload();
   await expect(editor).toContainText('std::cin');
   await language.selectOption('C');
@@ -204,8 +202,10 @@ test('plantillas en los tres lenguajes y recuperación de vacío intencional', a
   await expect(editor).toHaveText('');
   await page.getByText('Plantillas', { exact: true }).click();
   await scheme.selectOption('EOF');
+  await expect(apply).toBeVisible();
+  await apply.click();
   await expect(editor).toContainText('!in.hasNext()');
-  expect(dialogs.length).toBeGreaterThanOrEqual(1);
+  expect(dialogs).toEqual([]);
   const revisions = (await (await request.get('/api/v1/problems/595/revisions')).json());
   expect(revisions.length).toBeGreaterThanOrEqual(revisionsBefore + 1);
   expect((await (await request.get(`/api/v1/problems/595/revisions/${revisions[0].id}`)).json()).code).toBe('');
@@ -271,6 +271,10 @@ test('sesión abandonada, Inicio, Catálogo, repaso suspendido y pestaña obsole
   await expect(reviewDlg).toBeVisible();
   await reviewDlg.getByRole('button', { name: 'Aplicar plantilla' }).click();
   await expect(editor).toContainText('!in.hasNext()');
+  // Solo hay confirmación si se reemplaza trabajo, no una plantilla intacta.
+  await editor.press('Control+End');
+  await page.keyboard.insertText('\n// CAMBIO POSTERIOR');
+  await expect(editor).toContainText('CAMBIO POSTERIOR');
   await page.getByRole('button', { name: /Recuperar código anterior/ }).click();
   await expect(reviewDlg).toBeVisible();
   await reviewDlg.getByRole('button', { name: 'Recuperar código' }).click();

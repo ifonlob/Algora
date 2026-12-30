@@ -793,8 +793,26 @@ async function runDomOnly() {
       await c.tab.close();
     }
 
+    // RES-03: validación estricta de claves y respuesta navigationEpoch en PING_DOCUMENT de content_submission.js.
+    const pingCase = await submitCase('bootstrap_real_direct');
+    const pingTabInfo = await sw.evaluate(async (expectedIntentId) => {
+      const all = await chrome.storage.session.get(null);
+      const entry = Object.entries(all).find(
+        ([k, v]) => k.startsWith('session:tab:') && v && v.intentId === expectedIntentId && Number.isInteger(v.tabId),
+      );
+      if (!entry) return { ok: false, error: 'NO_SUB_TAB' };
+      const tabId = entry[1].tabId;
+      const valid = await chrome.tabs.sendMessage(tabId, { type: 'PING_DOCUMENT' }, { frameId: 0 });
+      const extra = await chrome.tabs.sendMessage(tabId, { type: 'PING_DOCUMENT', extra: 1 }, { frameId: 0 });
+      return { ok: true, valid, extra };
+    }, pingCase.id);
+    await pingCase.tab.close();
+    assert.equal(pingTabInfo.ok, true, 'RES-03: debe localizar pestaña submission.php por session:tab:*');
+    assert.deepEqual(pingTabInfo.valid, { ok: true, alive: true, navigationEpoch: 1 }, 'RES-03: PING_DOCUMENT válido debe devolver navigationEpoch');
+    assert.deepEqual(pingTabInfo.extra, { ok: false, reason: 'INVALID_PING_KEYS' }, 'RES-03: claves extra deben rechazarse con INVALID_PING_KEYS');
+
     assert.equal(judge.getWsHits(), 0);
-    console.log('[OK] G2-A+ --dom-only: IQ->AC, IQ->CE (sin CE privado), Bootstrap 11/11 códigos (R3), ambiguo rechazado, mismatch rechazado, exclusión simétrica y 0 WS');
+    console.log('[OK] G2-A+ --dom-only: IQ->AC, IQ->CE (sin CE privado), Bootstrap 11/11 códigos (R3), PING_DOCUMENT estricto (RES-03), ambiguo rechazado, mismatch rechazado, exclusión simétrica y 0 WS');
   } finally {
     await context?.close().catch(() => {});
     await new Promise((r) => bridgeSrv.close(r));

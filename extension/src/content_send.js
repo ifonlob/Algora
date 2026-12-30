@@ -517,18 +517,17 @@
     if (!validateStillValid()) {
       return { ok: false, reason: 'FILL_ABORTED' };
     }
-    // R2: en pestañas en segundo plano con throttling, esperar confirmación de absorción
-    // mediante polling acotado antes de aceptar la entrega.
+    // RES-05: en pestañas en segundo plano con throttling, esperar confirmación de absorción
+    // multilínea (hasta 3 líneas deduplicadas de la ventana superior con espacios normalizados).
+    // La garantía autoritativa byte a byte sigue siendo integrityGate tras cm.save().
     const cmLines = cm.cmContainer?.querySelector?.('.CodeMirror-code');
     if (cmLines && sourceCode.length > 0) {
       const deadline = Date.now() + 1050;
-      const expectedFirstLine = sourceCode
-        .split('\n')
-        .map((line) => line.trim())
-        .find((line) => line.length > 0) || '';
+      const probeLines = buildCodeMirrorProbeLines(sourceCode);
       const isAbsorbed = () => {
-        const text = cmLines.textContent || '';
-        return expectedFirstLine.length === 0 || text.includes(expectedFirstLine.slice(0, 16));
+        if (probeLines.length === 0) return true;
+        const text = normalizeCodeMirrorText(cmLines.textContent || '');
+        return probeLines.every((probe) => text.includes(probe));
       };
       while (!isAbsorbed() && Date.now() < deadline) {
         await delay(50);
@@ -538,6 +537,22 @@
       }
     }
     return { ok: true };
+  }
+
+  function normalizeCodeMirrorText(text) {
+    return String(text || '').replace(/[\u00a0\t ]+/g, ' ');
+  }
+
+  function buildCodeMirrorProbeLines(sourceCode) {
+    const probes = [];
+    const lines = String(sourceCode || '').split('\n').slice(0, 12);
+    for (const rawLine of lines) {
+      const normalized = normalizeCodeMirrorText(rawLine).trim().slice(0, 64);
+      if (!normalized || probes.includes(normalized)) continue;
+      probes.push(normalized);
+      if (probes.length >= 3) break;
+    }
+    return probes;
   }
 
   function computeChangeReport(form, snapshot) {

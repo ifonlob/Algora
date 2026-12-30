@@ -187,6 +187,10 @@ def _reject_duplicate_json_keys(pairs: list[tuple[str, object]]) -> dict:
     return result
 
 
+def _reject_nonstandard_json_constant(token: str) -> object:
+    raise G2ConfigError(f"Constante JSON no estándar prohibida en manifiesto G1: {token!r}.")
+
+
 def validate_g1_authorization(
     path: Path | str,
     *,
@@ -213,7 +217,11 @@ def validate_g1_authorization(
     if len(raw_bytes) == 0 or len(raw_bytes) > G1_MAX_FILE_BYTES:
         raise G2ConfigError("Manifiesto G1 vacío o excede el tamaño máximo permitido.")
     try:
-        data = json.loads(raw_bytes.decode("utf-8"), object_pairs_hook=_reject_duplicate_json_keys)
+        data = json.loads(
+            raw_bytes.decode("utf-8"),
+            object_pairs_hook=_reject_duplicate_json_keys,
+            parse_constant=_reject_nonstandard_json_constant,
+        )
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise G2ConfigError("Manifiesto G1 no es un JSON UTF-8 válido.") from exc
     if not isinstance(data, dict):
@@ -847,7 +855,11 @@ def revoke(
             if auth_path.stat().st_size > G1_MAX_FILE_BYTES:
                 raise G2ConfigError("Manifiesto G1 a revocar excede el tamaño máximo permitido.")
             try:
-                data = json.loads(auth_path.read_text(encoding="utf-8"))
+                data = json.loads(
+                    auth_path.read_text(encoding="utf-8"),
+                    object_pairs_hook=_reject_duplicate_json_keys,
+                    parse_constant=_reject_nonstandard_json_constant,
+                )
             except (UnicodeDecodeError, json.JSONDecodeError) as exc:
                 raise G2ConfigError("Manifiesto G1 inválido al revocar.") from exc
             if not isinstance(data, dict):
@@ -858,7 +870,7 @@ def revoke(
             data["revoked"] = True
             data["revokedAt"] = now_iso
             data["revocationReason"] = reason.strip()
-            encoded = (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+            encoded = (json.dumps(data, indent=2, ensure_ascii=False, allow_nan=False) + "\n").encode("utf-8")
             tmp_path = auth_path.with_suffix(auth_path.suffix + f".tmp.{secrets.token_hex(6)}")
             fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             try:

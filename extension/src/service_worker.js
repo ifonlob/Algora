@@ -301,11 +301,10 @@ async function handleManagedTabLoadComplete(tabId) {
   if (initialTabState?.state === 'SUBMISSION_CANDIDATE' && initialTabState.intentId === job.intentId) {
     return;
   }
-  // Grace acotada para permitir inyección document_idle (send.php/submission.php) y transición S8
-  // antes de interpretar un fallo de PING_DOCUMENT como redirección inesperada.
-  const MAX_PING_ATTEMPTS = 4;
-  const PING_RETRY_MS = 400;
-  for (let attempt = 0; attempt < MAX_PING_ATTEMPTS; attempt += 1) {
+  // RES-04: gracia progresiva acotada (6 intentos: 0, 150, 450, 950, 1700, 2700 ms; techo < 3 s)
+  // para tolerar equipos saturados / document_idle tardío conservando cierre fail-closed.
+  const MANAGED_TAB_PING_RETRY_DELAYS_MS = [150, 300, 500, 750, 1000];
+  for (let attempt = 0; attempt <= MANAGED_TAB_PING_RETRY_DELAYS_MS.length; attempt += 1) {
     const curJob = await readAutoJob();
     if (!curJob || curJob.intentId !== job.intentId || curJob.tabId !== tabId || curJob.phase !== job.phase) {
       return;
@@ -322,8 +321,8 @@ async function handleManagedTabLoadComplete(tabId) {
     } catch {
       // Puede estar esperando document_idle o haber redirigido fuera del juez.
     }
-    if (attempt < MAX_PING_ATTEMPTS - 1) {
-      await new Promise((r) => setTimeout(r, PING_RETRY_MS));
+    if (attempt < MANAGED_TAB_PING_RETRY_DELAYS_MS.length) {
+      await new Promise((r) => setTimeout(r, MANAGED_TAB_PING_RETRY_DELAYS_MS[attempt]));
     }
   }
   const latestState = await readTabState(tabId);

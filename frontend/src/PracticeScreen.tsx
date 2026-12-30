@@ -1,5 +1,5 @@
 import { Activity, lazy, Suspense, useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent } from 'react';
+import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent, RefObject } from 'react';
 import { ArrowDownToLine, ArrowLeft, BookOpen, Braces, CodeXml, Copy, GitBranch, NotebookPen,
   Play, RotateCw, Save, Star, Terminal } from 'lucide-react';
 import type { Display } from './App';
@@ -13,7 +13,7 @@ import { useSessionSwitch } from './SessionSwitch';
 import { AddTest, History, isActive, Notebook, Results, TestText, TutorPanel } from './PracticePanels';
 import type { Dashboard, Draft, ImportJob, Language, Official, ProblemDetail, Revision, Run, RunDetail, Scheme, Services,
   Session, Study, TestCase, Workspace } from './types';
-import { Chip, CodeDiff, Difficulty, External, LoadState, Notice, originName, schemeName, timestamp, workName } from './ui';
+import { Chip, CodeDiff, ConfirmDialog, Difficulty, External, LoadState, Notice, originName, schemeName, timestamp, workName } from './ui';
 
 type MobilePane = 'read' | 'code' | 'results';
 const CodeEditor = lazy(() => import('./CodeEditor'));
@@ -113,6 +113,30 @@ function WorkbenchInner({ detail, refresh, importJob, pollImport, id, workspace,
   const { scheme: templateScheme, fast } = templates[language] ?? { scheme: '', fast: false };
   const effectiveTemplateScheme = templateScheme || automaticScheme;
   const [applying, setApplying] = useState(false);
+  const [confirmState, setConfirmState] = useState<{ title: string; message: string; confirmLabel: string } | null>(null);
+  const confirmResolverRef = useRef<((accepted: boolean) => void) | null>(null);
+  const confirmTriggerRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => () => {
+    confirmResolverRef.current?.(false);
+    confirmResolverRef.current = null;
+  }, []);
+
+  function requestConfirm(title: string, text: string, confirmLabel: string, trigger?: HTMLElement | null): Promise<boolean> {
+    confirmResolverRef.current?.(false);
+    confirmTriggerRef.current = trigger ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
+    return new Promise(resolve => {
+      confirmResolverRef.current = resolve;
+      setConfirmState({ title, message: text, confirmLabel });
+    });
+  }
+
+  function settleConfirm(accepted: boolean) {
+    const resolve = confirmResolverRef.current;
+    confirmResolverRef.current = null;
+    setConfirmState(null);
+    resolve?.(accepted);
+  }
   const templateDisabled = applying || restoring || savingStudy || draft.templateBlocked;
   const [testsPage, setTestsPage] = useState(1);
   const [moreTests, setMoreTests] = useState(detail.tests.length >= 30);
@@ -229,7 +253,7 @@ function WorkbenchInner({ detail, refresh, importJob, pollImport, id, workspace,
     } finally { setRestoring(false); }
   }
 
-  async function applyTemplate(nextScheme: Scheme | '', nextFast: boolean, previousCode?: string) {
+  async function applyTemplate(nextScheme: Scheme | '', nextFast: boolean, previousCode?: string, trigger?: HTMLElement | null) {
     if (templateDisabled) return;
     const recovering = previousCode !== undefined;
     const target = previousCode ?? solutionTemplate(language, nextScheme || automaticScheme, nextFast);
@@ -238,12 +262,17 @@ function WorkbenchInner({ detail, refresh, importJob, pollImport, id, workspace,
     if (savePreference) setSavingStudy(true);
     try {
       const applied = await draft.replaceCode(target, !recovering, async (current, protect) => {
-        if (protect && !window.confirm(review
-          ? 'Se sustituirá el contenido del editor de este lenguaje en este repaso; '
-            + 'no se guardará una revisión en tu historial y tu código actual solo quedará '
-            + 'en el respaldo local de esta sesión.'
-          : 'Se sustituirá el contenido del editor de este lenguaje; '
-            + 'antes se guardará una revisión con tu código actual.')) return false;
+        if (protect && !(await requestConfirm(
+          recovering ? 'Recuperar código anterior' : 'Sustituir código del editor',
+          review
+            ? 'Se sustituirá el contenido del editor de este lenguaje en este repaso; '
+              + 'no se guardará una revisión en tu historial y tu código actual solo quedará '
+              + 'en el respaldo local de esta sesión.'
+            : 'Se sustituirá el contenido del editor de este lenguaje; '
+              + 'antes se guardará una revisión con tu código actual.',
+          recovering ? 'Recuperar código' : 'Aplicar plantilla',
+          trigger,
+        ))) return false;
         if (protect && !review) {
           await api(`${base}/revisions`, { method: 'POST', generation: workspace.generation,
             data: { name: 'Antes de aplicar plantilla', code: current, language } });
@@ -426,19 +455,19 @@ function WorkbenchInner({ detail, refresh, importJob, pollImport, id, workspace,
                 {review && !reviewSessionId && <Notice error>Abre una sesión de repaso para poder respaldar el código antes de cambiar de plantilla.</Notice>}
                 {/* Los bloqueos transitorios se validan en applyTemplate sin quitar el foco de teclado. */}
                 <label>Esquema<select value={templateScheme} aria-disabled={templateDisabled} aria-describedby="template-help"
-                  onChange={e => void applyTemplate(e.target.value as Scheme | '', fast)}>
+                  onChange={e => void applyTemplate(e.target.value as Scheme | '', fast, undefined, e.currentTarget)}>
                   <option value="">Automática · {schemeName[automaticScheme]}</option>
                   {Object.entries(schemeName).map(([key, name]) => <option value={key} key={key}>{name}</option>)}
                 </select></label>
                 {language === 'JAVA' && <label className="check"><input type="checkbox" checked={fast} aria-disabled={templateDisabled}
-                  aria-describedby="template-help" onChange={e => void applyTemplate(templateScheme, e.target.checked)}/> Usar lector por tokens con BufferedReader</label>}
+                  aria-describedby="template-help" onChange={e => void applyTemplate(templateScheme, e.target.checked, undefined, e.currentTarget)}/> Usar lector por tokens con BufferedReader</label>}
                 <p className="muted">Automática: {schemeName[automaticScheme]}. {study.inputScheme
                   ? 'Es tu elección guardada en la ficha.'
                   : 'Se detecta del enunciado solo para elegir la plantilla inicial; no se guarda sola.'} La plantilla prepara la lectura.</p>
                 <details><summary>Previsualizar plantilla</summary><pre className="code-diff" tabIndex={0} role="region" aria-label="Previsualización de la plantilla">{solutionTemplate(language, effectiveTemplateScheme, fast)}</pre></details>
-                <button className="button" aria-disabled={templateDisabled} onClick={() => void applyTemplate(templateScheme, fast)}>Restablecer plantilla</button>
+                <button className="button" aria-disabled={templateDisabled} onClick={e => void applyTemplate(templateScheme, fast, undefined, e.currentTarget)}>Restablecer plantilla</button>
                 {review && draft.reviewCopies.map((item, index) => <button key={item.at + index} className="button compact"
-                  disabled={templateDisabled} onClick={() => void applyTemplate('', false, item.code)}>
+                  disabled={templateDisabled} onClick={e => void applyTemplate('', false, item.code, e.currentTarget)}>
                   Recuperar código anterior · {timestamp(new Date(item.at).toISOString())}
                 </button>)}
               </div>
@@ -470,6 +499,15 @@ function WorkbenchInner({ detail, refresh, importJob, pollImport, id, workspace,
         </section>
       </div>
     </div>
+    <ConfirmDialog
+      open={confirmState !== null}
+      title={confirmState?.title ?? ''}
+      message={confirmState?.message ?? ''}
+      confirmLabel={confirmState?.confirmLabel ?? 'Confirmar'}
+      returnFocusRef={confirmTriggerRef as RefObject<HTMLElement | null>}
+      onCancel={() => settleConfirm(false)}
+      onConfirm={() => settleConfirm(true)}
+    />
   </div>;
 }
 

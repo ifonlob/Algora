@@ -1,4 +1,5 @@
 import { AlertCircle, ArrowRight, BookOpen, Check, ChevronLeft, ChevronRight, ExternalLink, RotateCw } from 'lucide-react';
+import { useEffect, useId, useRef } from 'react';
 import type { PropsWithChildren, ReactNode } from 'react';
 import { diffLines } from 'diff';
 import type { Origin, Outcome, RunState, Scheme, Work } from './types';
@@ -96,4 +97,90 @@ export function CodeDiff({ before, after }: { before: string; after: string }) {
 
 export function ProblemLink({ id, children, review = false }: PropsWithChildren<{ id: number; review?: boolean }>) {
   return <a className="inline-link" href={`#/reto/${id}${review ? '?repaso=1' : ''}`}>{children ?? `Reto #${id}`} <ArrowRight size={15} aria-hidden="true" /></a>;
+}
+
+function focusReturnTarget(target: HTMLElement | null) {
+  if (!target || target === document.body || !target.isConnected) return;
+  if (!target.matches('button, a[href], input, select, textarea, [tabindex]')) return;
+  if ((target as HTMLButtonElement).disabled) return;
+  target.focus();
+}
+
+export function ConfirmDialog({
+  open,
+  title,
+  message,
+  confirmLabel,
+  cancelLabel = 'Cancelar',
+  busy = false,
+  returnFocusRef: externalReturnFocusRef,
+  onConfirm,
+  onCancel,
+}: {
+  open: boolean;
+  title: string;
+  message: string;
+  confirmLabel: string;
+  cancelLabel?: string;
+  busy?: boolean;
+  returnFocusRef?: React.RefObject<HTMLElement | null>;
+  onConfirm: () => void;
+  onCancel: () => void;
+}) {
+  const titleId = useId();
+  const descId = useId();
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const cancelBtnRef = useRef<HTMLButtonElement>(null);
+  const returnFocusRef = useRef<HTMLElement | null>(null);
+  const wasOpenRef = useRef(false);
+
+  useEffect(() => {
+    const el = dialogRef.current;
+    if (open && !wasOpenRef.current) {
+      wasOpenRef.current = true;
+      const active = document.activeElement;
+      returnFocusRef.current =
+        externalReturnFocusRef?.current
+        ?? (active instanceof HTMLElement && active !== document.body ? active : null);
+      if (el && !el.open) el.showModal();
+      cancelBtnRef.current?.focus();
+    } else if (!open && wasOpenRef.current) {
+      wasOpenRef.current = false;
+      if (el?.open) el.close();
+      const target = returnFocusRef.current;
+      returnFocusRef.current = null;
+      requestAnimationFrame(() => {
+        if (target && (target as HTMLButtonElement).disabled) {
+          requestAnimationFrame(() => focusReturnTarget(target));
+        } else {
+          focusReturnTarget(target);
+        }
+      });
+    }
+  }, [open, externalReturnFocusRef]);
+
+  if (!open) return null;
+  return (
+    <dialog
+      ref={dialogRef}
+      className="practice-dialog"
+      aria-labelledby={titleId}
+      aria-describedby={descId}
+      onCancel={event => {
+        event.preventDefault();
+        if (!busy) onCancel();
+      }}
+    >
+      <h2 id={titleId}>{title}</h2>
+      <p id={descId}>{message}</p>
+      <div className="actions wrap">
+        <button ref={cancelBtnRef} className="button" type="button" disabled={busy} onClick={onCancel}>
+          {cancelLabel}
+        </button>
+        <button className="button primary" type="button" disabled={busy} onClick={onConfirm}>
+          {confirmLabel}
+        </button>
+      </div>
+    </dialog>
+  );
 }

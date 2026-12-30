@@ -2768,9 +2768,11 @@ test('PR C auditoría: P1 PING_DOCUMENT/grace S8, P2 SUBMISSION_PAGE activa al l
   await new Promise((r) => setTimeout(r, 500));
   assert.equal(closedCand.includes(62), false, 'P1: SUBMISSION_CANDIDATE durante la gracia debe preservar la pestaña S8');
 
-  // (3) P1: redirección inesperada real (4 intentos fallidos) sí cierra y reporta AUTO_SUBMIT_UNCERTAIN.
+  // (3) P1 + RES-04: redirección inesperada real (6 intentos fallidos, gracia progresiva <= 3 s) sí cierra y reporta AUTO_SUBMIT_UNCERTAIN.
   const closedRedir = [];
   const redirProgress = [];
+  let redirPingCount = 0;
+  const redirStart = Date.now();
   const p1Redir = await loadSw({
     initialSession: {
       'session:pairing': { ...makePairing('tok-p1r', 1, 60_000), verdictObserve: true, autoSubmit: true, backgroundTab: true },
@@ -2782,7 +2784,7 @@ test('PR C auditoría: P1 PING_DOCUMENT/grace S8, P2 SUBMISSION_PAGE activa al l
       },
     },
     removeTabImpl: async (id) => { closedRedir.push(id); },
-    sendMessageImpl: async () => { throw new Error('Receiving end does not exist.'); },
+    sendMessageImpl: async () => { redirPingCount += 1; throw new Error('Receiving end does not exist.'); },
     fetchImpl: async (url, init) => {
       if (url.endsWith('/progress')) {
         redirProgress.push(JSON.parse(init.body));
@@ -2794,10 +2796,54 @@ test('PR C auditoría: P1 PING_DOCUMENT/grace S8, P2 SUBMISSION_PAGE activa al l
   for (const fn of p1Redir.events.onUpdatedListeners) {
     fn(63, { status: 'complete' });
   }
-  await new Promise((r) => setTimeout(r, 1500));
-  assert.equal(closedRedir.includes(63), true, 'P1: redirección real persistente debe cerrar pestaña gestionada');
+  const redirDeadline = Date.now() + 3300;
+  while (!closedRedir.includes(63) && Date.now() < redirDeadline) {
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  const redirElapsed = Date.now() - redirStart;
+  assert.equal(closedRedir.includes(63), true, 'P1/RES-04: redirección real persistente debe cerrar pestaña gestionada');
+  assert.equal(redirPingCount, 6, 'RES-04: debe ejecutar exactamente 6 intentos con backoff progresivo');
+  assert.ok(redirElapsed >= 2500 && redirElapsed <= 3300, `RES-04: techo acotado esperado [2500..3300] ms, real=${redirElapsed}`);
   assert.equal(redirProgress.at(-1)?.phase, 'AUTO_SUBMIT_UNCERTAIN');
   assert.equal(redirProgress.at(-1)?.errorCode, 'UNEXPECTED_REDIRECT_AFTER_AUTH');
+
+  // (3b) RES-04: equipo saturado donde document_idle responde en el intento 5 (~1,7 s) preserva la pestaña sin falso positivo.
+  const closedSlow = [];
+  const slowProgress = [];
+  let slowPingCount = 0;
+  const p1Slow = await loadSw({
+    initialSession: {
+      'session:pairing': { ...makePairing('tok-p1s', 1, 60_000), verdictObserve: true, autoSubmit: true, backgroundTab: true },
+      'session:auto-job': {
+        intentId: intentA, pairEpoch: 1, problemId: '116', tabId: 64, phase: 'AUTO_SUBMIT_DISPATCHED', version: 4, updatedAt: new Date().toISOString(),
+      },
+      'session:tab:64': {
+        pairEpoch: 1, intentId: intentA, tabId: 64, state: 'DELIVERED', managedAutoSubmit: true,
+      },
+    },
+    removeTabImpl: async (id) => { closedSlow.push(id); },
+    sendMessageImpl: async () => {
+      slowPingCount += 1;
+      if (slowPingCount < 5) {
+        throw new Error('Receiving end does not exist.');
+      }
+      return { ok: true, alive: true, navigationEpoch: 1 };
+    },
+    fetchImpl: async (url, init) => {
+      if (url.endsWith('/progress')) {
+        slowProgress.push(JSON.parse(init.body));
+        return new Response(JSON.stringify({ applied: true, state: 'RECONCILE', version: 5 }), { status: 200 });
+      }
+      return new Response(null, { status: 204 });
+    },
+  });
+  for (const fn of p1Slow.events.onUpdatedListeners) {
+    fn(64, { status: 'complete' });
+  }
+  await new Promise((r) => setTimeout(r, 2000));
+  assert.equal(slowPingCount, 5, 'RES-04: debe recuperar en el intento 5');
+  assert.deepEqual(closedSlow, [], 'RES-04: recuperación en intento 5 no debe cerrar la pestaña');
+  assert.deepEqual(slowProgress, [], 'RES-04: recuperación en intento 5 no debe emitir UNEXPECTED_REDIRECT_*');
 
   // (4) P2: lanzar trabajo B con A en SUBMISSION_PAGE no cierra tab A; veredicto terminal de A cierra tab A sin tocar AUTO_JOB_KEY de B.
   const closedP2 = [];

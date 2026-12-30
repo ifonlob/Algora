@@ -1,5 +1,36 @@
 # Algora Desktop · expediente de aceptación y lanzamiento
 
+## Continuidad de #205 · 30 de diciembre de 2026
+
+**NO-GO estable.** La UAT `.207` sigue separada. No actualizar su lanzador,
+perfil ni volumen. Los números `1.2.0` de los ensayos manuales son entradas
+del workflow sin publicación, tag ni aprobación de versión.
+
+| Prueba | Evidencia y límite |
+|---|---|
+| Portátil `0833335` | [KVM congelado](https://github.com/ifonlob/Algora/actions/runs/52719821403): éxito, reinicio, V18/V19, recuperación y corpus `18228474393` (juez local 64/64, refactorización 78/78). |
+| Desktop `ce5b5ef` | [Primer arranque](https://github.com/ifonlob/Algora/actions/runs/52720493688): faltaba `docker-cli` en Debian 13. El invitado portátil sí pasó. |
+| Desktop `78c6f6b` | [VM limpia y segunda máquina](https://github.com/ifonlob/Algora/actions/runs/52721673254): éxito. Núcleo `becf30015ef0af3a6a775dc44da9c8fc06e3ec489d5ee5f5ae7b4c495b17c47d`, kit de `.207`. Chromium/Xvfb y GTK; sin validación visual COSMIC. |
+| Desktop `07b3879` | [Distribución manual](https://github.com/ifonlob/Algora/actions/runs/52722826644): ZIP `18229098579`, SHA-256 `760598886dd185247ea0ac17ebacf0ea6fea695d8e5737e16067828903ad8fc6`. Dos máquinas coinciden: núcleo `d3036806fb2bbf60004dceb32d2248d67e24a742942a8ed7eb751fd53dbc0f32`, kit `b010cfeae635f09d5a8eeafe06b54f23d641dd23699f4d1e9b316d30e688fd0a`. Ensayo inicial con firma de laboratorio, respuesta truncada y revocación correctos. |
+| Identidad entre entornos | Para `ce5b5ef`, núcleo local `37c2bdbaa78daa22b932644496cda8be8e13c82a9405e6eaaddae5bd377be6c3`, Actions `153f3eb84b6b519038af58129612d5949a7a68e0a7ec297b260d9ff9b3237900`. No sustituir el ZIP de Actions por una recompilación local. |
+| Actualizador y migración | 13 rechazos de laboratorio. Prueba `.208` → núcleo de CI `ce5b5ef` → `.208`, escritura posterior, tres borradores, preferencias, sesiones, BKT, Elo y FSRS. Fallos de espacio y permisos inyectados. Se conservan bases de preparación para inspección; prever espacio adicional por reintento. |
+| Juez | [Matriz MV3](MV3.md), sin emparejamiento, permisos nuevos ni envío. |
+
+Para repetir con el checkout revisado del mismo SHA: `python3 desktop/rehearse.py
+ORIGINAL.zip RUN SHA_COMPLETO VERSION`. Comprueba ZIP y archivos contra la API
+real de Actions. Simula el tag y la publicación dentro de un HOME temporal;
+la firma efímera se desecha. La VM prueba el arranque con un selector de
+laboratorio. Ninguno de estos ensayos autoriza una raíz oficial.
+
+RES-01/02 en `96f8579` (#210) y RES-03/04/05 en `a19c684` (#212) no se
+solapan con las rutas Desktop; `git merge-tree` sobre `07b3879` y `a19c684`
+sin conflictos. RES-06 (#213) afecta a diálogos de práctica. Tras recibir
+el SHA certificado: revisar diff, repetir controles, incluir teclado/foco
+y cancelación de restauración y plantilla, reconstruir y aceptar ambos
+archivos exactos. Reabrir auditoría con la base y binarios definitivos.
+Mantener bloqueados firma oficial, fusión, publicación, sustitución de la
+instalación anterior, migración personal y juez hasta sus aprobaciones.
+
 ## Identidad de la entrega de ensayo
 
 Fuente congelada: `a2f157ea895c70b941760a0828013c82794bdc2d`. La combinación

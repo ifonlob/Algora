@@ -1,5 +1,6 @@
 """Ataques simulados exclusivamente con claves efímeras y XDG desechable."""
 import errno
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -10,6 +11,7 @@ import unittest
 from unittest.mock import patch
 
 import algora
+from recover_config import recover
 from test_recovery import crash, fixture
 
 
@@ -123,8 +125,31 @@ class Channel(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "identidad"):
             self.d.check_cluster()
 
+    def test_interrupted_first_start_leaves_unidentified_service_alone(self):
+        d = self.d
+        algora.write(d.config/"recovery.yaml", b"{}")
+        algora.write(d.db_intent, json.dumps(dict(project=d.env["COMPOSE_PROJECT_NAME"],
+                     owns_db=True, digest=hashlib.sha256(b"{}").hexdigest())).encode())
+        with patch.object(d, "compose") as command, patch.object(d, "sql", side_effect=AssertionError):
+            command.return_value.stdout = b"unknown"
+            with self.assertRaisesRegex(RuntimeError, "Primer arranque"):
+                d.action("open")
+            self.assertEqual(command.call_count, 1)
+            self.assertEqual(command.call_args.args[0], "ps")
+            with self.assertRaisesRegex(RuntimeError, "Primer arranque"):
+                d.action("open")
+        self.assertEqual(d.cluster.read_text(), "new")
+        self.assertTrue(d.db_intent.exists())
+
+    def test_tutoring_drain(self):
+        self.d.select_release(self.old)
+        with patch.object(self.d, "sql", return_value="t") as sql:
+            self.assertTrue(self.d.busy())
+            self.assertIn("from tutoring where state in ('QUEUED','RUNNING')", sql.call_args.args[1])
+
     def test_backup_corruption(self):
         self.d.select_release(self.old)
+        algora.write(self.d.cluster, b"123")
         def pg(command, *args, **kw):
             if command == "pg_dump":
                 kw["stdout"].write(b"test")
@@ -133,6 +158,19 @@ class Channel(unittest.TestCase):
                 patch.object(self.d, "identity", return_value={}):
             dump = self.d.backup()
             self.d.verified_backup(dump)
+            inventory = dump.with_suffix(".inventory")
+            digest = hashlib.sha256(inventory.read_bytes()).hexdigest()
+            destination = self.home/"recovered"
+            with self.assertRaises(RuntimeError):
+                recover(inventory, "0"*64, destination)
+            recover(inventory, digest, destination)
+            for name in ("committed.json", "installation", "cluster"):
+                self.assertEqual(algora.private(destination/"inspection"/name).read_bytes(),
+                                 (self.d.config/name).read_bytes())
+            with self.assertRaises(RuntimeError):
+                recover(inventory, digest, destination)
             dump.write_bytes(b"wrong")
+            with self.assertRaises(RuntimeError):
+                recover(inventory, digest, self.home/"other")
             with self.assertRaisesRegex(RuntimeError, "alterada"):
                 self.d.verified_backup(dump)

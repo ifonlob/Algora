@@ -382,6 +382,7 @@ class Desktop(Installer):
         return self.sql(self.db, """
             select exists(select from execution where state in ('QUEUED','COMPILING','RUNNING','CANCELING')
             union all select from import_job where state in ('QUEUED','RUNNING')
+            union all select from tutoring where state in ('QUEUED','RUNNING')
             union all select from pg_stat_activity where datname=current_database()
                 and pid<>pg_backend_pid() and xact_start is not null)""") != "f" or (
             self.sql(self.db, "select to_regclass('judge_intent') is not null") == "t" and
@@ -389,12 +390,13 @@ class Desktop(Installer):
                 state in ('CLAIMED','CANDIDATE','POLLING') or
                 (channel='BRIDGE' and state='PREPARED'))""") != "f")
 
-    def check_cluster(self):
+    def check_cluster(self, recovering=False):
         require(self.cluster.exists(), "Falta la identidad del clúster. Recupera la configuración privada.")
         expected = private(self.cluster).read_text()
         actual = self.sql("postgres", "select system_identifier from pg_control_system()")
         require(re.fullmatch("[0-9]{1,20}", actual), "Identidad PostgreSQL inválida.")
         if expected == "new":
+            require(not recovering, "Primer arranque interrumpido: verifica el volumen antes de continuar.")
             require(self.sql("retolab", "select to_regclass('workspace') is null") == "t",
                     "Volumen ocupado en una instalación nueva.")
             write(self.cluster, actual.encode())
@@ -407,6 +409,8 @@ class Desktop(Installer):
             free(int(self.env[f"RETOLAB_{name}_PORT"]))
         running = self.compose("ps", "-q", "db", stdout=sp.PIPE).stdout.strip()
         if running:
+            require(private(self.cluster).read_text() != "new",
+                    "Clúster activo sin identidad registrada. Verifica el volumen antes de continuar.")
             require(self.sql("postgres", """select count(*) from pg_stat_activity where
                     backend_type='client backend' and pid<>pg_backend_pid()""") == "0",
                     "PostgreSQL tiene conexiones activas. No se reiniciará.")
@@ -441,8 +445,13 @@ class Desktop(Installer):
                     "No se puede confirmar la identidad de PostgreSQL.")
             self.env["COMPOSE_FILE"] = str(snapshot)
             self.root = self.config
+            active = self.compose("ps", "-q", "db", stdout=sp.PIPE).stdout.strip()
+            if active:
+                require(private(self.cluster).read_text() != "new",
+                        "Primer arranque interrumpido: verifica el volumen antes de continuar.")
+                self.check_cluster(recovering=True)
             if not self.lease.exists():
-                if intent["owns_db"]:
+                if active and intent["owns_db"]:
                     self.compose("stop", "db")
                 self.db_intent.unlink()
                 return
@@ -454,6 +463,7 @@ class Desktop(Installer):
         service_root = self.base / record["digest"]
         with contextlib.ExitStack() as stack:
             handles = []
+            roles = []
             for entry in reversed(record["children"]):
                 pid = entry["pid"]
                 try:
@@ -466,14 +476,24 @@ class Desktop(Installer):
                             (b"ALGORA_DESKTOP_OWNER=" + record["nonce"].encode()) in
                             (proc / "environ").read_bytes().split(b"\0"), "Proceso sin identidad confirmada.")
                     handles.append(fd)
+                    roles.append(entry.get("role"))
                 except (FileNotFoundError, ProcessLookupError):
                     continue
             if handles:
                 if not self.db_intent.exists():
                     # PostgreSQL ya estaba activo y no nos pertenece su ciclo de vida.
                     self.select_release(record)
+                    self.check_cluster(recovering=True)
+                else:
+                    require(active, "PostgreSQL detenido durante la recuperación.")
                 # Sin respuesta del motor o trabajo crítico: no tocar los procesos.
-                if self.sql(self.db, "select to_regclass('workspace') is not null") == "t":
+                if roles == ["runner"]:
+                    # Sin Spring nadie puede resolver las filas RUNNING hasta el reinicio.
+                    free(int(self.env["RETOLAB_API_PORT"]))
+                    require(self.sql("postgres", """select count(*) from pg_stat_activity where
+                        backend_type='client backend' and pid<>pg_backend_pid()""") == "0",
+                        "Aún hay conexiones al clúster. Reintenta más tarde.")
+                elif self.sql(self.db, "select to_regclass('workspace') is not null") == "t":
                     require(not self.busy(), "Cierre pendiente: operación activa. Reintenta más tarde.")
                 for fd in handles:
                     try:
@@ -483,7 +503,8 @@ class Desktop(Installer):
                     require(select.select([fd], [], [], 45)[0], "El servicio aún no ha terminado.")
             if record["owns_db"]:
                 require(self.db_intent.exists() and intent["owns_db"], "Falta la identidad de la base.")
-                self.compose("stop", "db")
+                if active:
+                    self.compose("stop", "db")
         self.lease.unlink()
         self.db_intent.unlink(missing_ok=True)
         (self.state / "backend.pid").unlink(missing_ok=True)
@@ -521,7 +542,8 @@ class Desktop(Installer):
                                     ALGORA_DESKTOP_OWNER=session["nonce"]), pass_fds=(read_fd,),
                                     stdout=log, stderr=sp.STDOUT, start_new_session=True)
                     children.append(proc)
-                    session["children"].append(dict(pid=proc.pid, stamp=process_stamp(proc.pid)))
+                    session["children"].append(dict(pid=proc.pid, stamp=process_stamp(proc.pid),
+                                                    role="backend" if command[0] == "java" else "runner"))
                     write(self.lease, json.dumps(session).encode())
                     os.write(send_fd, b"1")
                 def stop():
@@ -694,7 +716,8 @@ class Desktop(Installer):
                 self.postgres("pg_restore", "-1", "--no-owner", "-d", stage, stdin=stream)
             baseline = self.contents(self.db)
             require(self.contents(stage) == baseline, "La restauración difiere del original.")
-            require(self.sequences(stage) == self.sequences(self.db), "Secuencias restauradas diferentes.")
+            sequences = self.sequences(self.db)
+            require(self.sequences(stage) == sequences, "Secuencias restauradas diferentes.")
             self.checkpoint()
             target = dict(target, db=stage)
             self.select_release(target)
@@ -706,6 +729,8 @@ class Desktop(Installer):
             rows = {line for line in baseline.splitlines() if not line.startswith("flyway_schema_history|")}
             require(rows <= set(self.contents(stage).splitlines()) and self.contents(old["db"]) == baseline,
                     "Datos modificados durante la migración. Se conserva el origen.")
+            require(set(sequences.splitlines()) <= set(self.sequences(stage).splitlines())
+                    and self.sequences(old["db"]) == sequences, "Secuencias modificadas durante la migración.")
         target["previous"] = {k: old[k] for k in ("digest", "version", "db")}
         if rollback:
             target["highest"] = old.get("highest", old["version"].split("-")[0])

@@ -218,3 +218,38 @@ anteriores corresponden al agente implementador. Resumen de los dictámenes:
   Desktop, revisar contratos, resolver conflictos y repetir todas las pruebas.
   Acreditar dos entregas compatibles firmadas y la procedencia de la clave.
   No promover el borrador ni publicar hasta obtener el visto bueno.
+
+## Preparación de estable · revisión del 30 de diciembre de 2026
+
+Alcance de las dos primeras lecturas independientes: cambios posteriores a
+`0833335`, incluida la revisión de `07b3879`. Evidencia y límites de cada
+artefacto en [LAUNCH.md](LAUNCH.md). Sin autorización de producción.
+
+1. La primera lectura detectó la posible apertura de un volumen vacío,
+   falta de materiales de recuperación y de comprobación posterior a Flyway,
+   incompatibilidad RC en KVM y falta de vinculación del acta. La segunda
+   confirmó las correcciones y la eliminación del reenvío del puerto.
+2. La segunda señaló un bloqueo si muere Spring, la falta de acreditación
+   del clúster al recuperar, la omisión de `tutoring` al drenar y la falta
+   de comparación de secuencias después de Flyway. Se han añadido comprobaciones
+   y roles de hijos. Con solo el runner acreditado, puerto API libre y cero
+   clientes ajenos, se permite reiniciar para que Spring resuelva el trabajo
+   interrumpido. Un clúster distinto impide completar la recuperación.
+3. Ensayo local en proyecto Compose sintético: fallo de `ALTER TABLE` en V20,
+   transacción revertida; SIGKILL del supervisor tras Flyway, V19 intacta;
+   SIGKILL de Spring y fila sintética `RUNNING`, retirada del runner y
+   `FAILED` al reiniciar. Datos, preferencias y modelos reconciliados tras
+   retorno compatible. Se probó la lógica del invitado en el host aislando
+   HOME, proyecto y puertos; la acreditación KVM se registra por separado.
+4. Recuperación del selector probada sobre ficheros temporales: hash externo
+   del inventario, tres archivos privados, rechazo de destino existente,
+   inventario diferente y volcado modificado. La herramienta solo prepara
+   una copia para inspección. No restaura datos en una instalación activa.
+5. La tercera lectura confirmó las cuatro correcciones y señaló la posible
+   adopción de un motor ya activo tras un primer arranque interrumpido.
+   Se bloquea la apertura completa, conservando la intención de Compose;
+   dos intentos consecutivos deben fallar sin adoptar ni detener el clúster.
+
+Pendientes: revisión del SHA RES definitivo y del conjunto final de entrega,
+aceptación de los bytes del tag, autorización independiente de las claves,
+firma, distribución y comprobación humana en COSMIC del candidato definitivo.

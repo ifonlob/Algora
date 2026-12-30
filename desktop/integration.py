@@ -127,11 +127,33 @@ def verify(d, package, legacy, installed=False):
                 assert error.code == 403 and b"solo_local" in error.read()
             else:
                 raise AssertionError("Filtro local inactivo")
+        print("V23, persistencia, ficha y filtro confirmados", flush=True)
+        # Spring desaparece con trabajo en curso. El runner sobrevive al supervisor.
+        child = os.fork()
+        if child == 0:
+            try:
+                with d.database(), d.server():
+                    lease = json.loads(d.lease.read_bytes())
+                    backend, = [c for c in lease["children"] if c["role"] == "backend"]
+                    os.kill(backend["pid"], signal.SIGKILL)
+                    os.waitpid(backend["pid"], 0)
+                    d.sql(d.db, """insert into execution(id,problem_id,revision_id,request_hash,state,comparator)
+                          select gen_random_uuid(),problem_id,id,'synthetic','RUNNING','EXACT'
+                          from revision where code='// desktop' limit 1""")
+                    assert d.busy()
+                    os._exit(91)
+            finally:
+                os._exit(26)
+        assert os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]) == 91
+        d.recover_services()
+        d.select_release(active)
+        with d.database(), d.server():
+            assert d.sql(d.db, "select state from execution where request_hash='synthetic'") == "FAILED"
             if installed:
                 from migration import seed, snapshot, compare
                 seed(d)
                 export, models = snapshot(d)
-        print("V23, persistencia, ficha y filtro confirmados", flush=True)
+        print("Spring interrumpido: runner recuperado y ejecución marcada FAILED", flush=True)
         try:
             d.activate(active, old, rollback=True)
         except RuntimeError as error:

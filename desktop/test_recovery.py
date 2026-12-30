@@ -260,9 +260,17 @@ class Recovery(unittest.TestCase):
         algora.write(d.config / "recovery.yaml", b"{}")
         algora.write(d.db_intent, json.dumps(dict(project=d.env["COMPOSE_PROJECT_NAME"], owns_db=True,
                      digest=hashlib.sha256(b"{}").hexdigest())).encode())
-        with patch.object(d, "compose") as command:
+        algora.write(d.cluster, b"123")
+        with patch.object(d, "compose") as command, patch.object(d, "sql", return_value="456"):
+            command.return_value.stdout = b"other"
+            with self.assertRaisesRegex(RuntimeError, "distinto"):
+                d.action("repair")
+            self.assertEqual(command.call_count, 1)
+            self.assertTrue(d.db_intent.exists())
+        with patch.object(d, "compose") as command, patch.object(d, "sql", return_value="123"):
+            command.return_value.stdout = b"original"
             d.action("repair")
-            command.assert_called_once_with("stop", "db")
+            command.assert_called_with("stop", "db")
         d.validate(d.root)
 
     def test_missing_both_selectors(self):
@@ -306,10 +314,11 @@ class Recovery(unittest.TestCase):
         d = self.d
         d.select_release(self.old)
         nonce = "only-this-test"
+        algora.write(d.cluster, b"123")
         with subprocess.Popen(["sleep", "60"], cwd=d.root, env=dict(ALGORA_DESKTOP_OWNER=nonce)) as child:
             try:
                 with patch.object(d, "compose") as command, patch("algora.free"), \
-                        patch.object(d, "sql", side_effect=["0", "123", "t", "t"]), patch.object(d, "busy", return_value=False):
+                        patch.object(d, "sql", side_effect=["0", "123", "123", "t"]), patch.object(d, "busy", return_value=False):
                     command.return_value.stdout = b"existing"
                     with d.database():
                         lease = dict(self.old, project=d.env["COMPOSE_PROJECT_NAME"], nonce=nonce, owns_db=False,
@@ -318,7 +327,7 @@ class Recovery(unittest.TestCase):
                         (d.root / "backend/algora.jar").unlink()
                     d.action("repair")
                     self.assertEqual(child.wait(timeout=2), -15)
-                    self.assertEqual(command.call_count, 1)
+                    self.assertEqual(command.call_count, 2)
                     self.assertEqual(command.call_args.args[0], "ps")
                     d.validate(d.root)
             finally:
@@ -399,11 +408,12 @@ class Recovery(unittest.TestCase):
                 with self.assertRaises(algora.Deferred), d.server():
                     pass
             self.assertTrue(d.lease.exists())
-            with patch.object(d, "sql", return_value="t"), patch.object(d, "busy", return_value=True):
+            algora.write(d.cluster, b"123")
+            with patch.object(d, "sql", side_effect=["123", "t"]), patch.object(d, "busy", return_value=True):
                 with self.assertRaisesRegex(RuntimeError, "activa"):
                     d.recover_services()
             self.assertTrue(all(c.poll() is None for c in children))
-            with patch.object(d, "sql", return_value="t"), patch.object(d, "busy", return_value=False):
+            with patch.object(d, "sql", side_effect=["123", "t"]), patch.object(d, "busy", return_value=False):
                 d.recover_services()
             self.assertFalse(d.lease.exists())
             self.assertEqual([p.wait(timeout=2) for p in children], [-15, -15])

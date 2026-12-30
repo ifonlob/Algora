@@ -108,6 +108,21 @@ antes de que se atienda la solicitud.
 3. La falta de `current.json` se resuelve desde `committed.json`. Si se
    pierde el registro confirmado o cambia el secreto, restaura la configuración
    privada del último estado confirmado. No improvises un selector.
+   Desde el checkout revisado, con el hash del inventario custodiado por separado:
+
+   ```sh
+   python3 desktop/recover_config.py COPIA.inventory SHA256_INVENTARIO DIRECTORIO_NUEVO
+   ```
+
+   El programa valida el conjunto y deja tres ficheros en `inspection/`.
+   No arranca PostgreSQL ni cambia el perfil. Antes de usar esos ficheros
+   comprueba identidad del volumen, fecha, base activa, versión máxima y
+   escrituras posteriores. No reemplaces una configuración más reciente.
+4. Si Spring murió durante un trabajo, cierra las ventanas y vuelve a abrir.
+   Cuando solo quede el runner propio y no haya otros clientes ni API activa,
+   el lanzador lo detendrá. Spring marcará las ejecuciones interrumpidas al
+   reiniciar. Comprueba el historial antes de repetirlas. Si persiste el aviso
+   de volumen o identidad, conserva las copias y solicita revisión.
 
 ## Arquitectura y juez
 

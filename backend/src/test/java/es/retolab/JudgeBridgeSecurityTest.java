@@ -171,6 +171,8 @@ class JudgeBridgeSecurityTest {
         assertThat(new JudgeBridgeSecurity(db, true, Set.of(EXT_A), clock, PORT, file,
                 false, false, false, "   ").isEnabled()).isFalse();
         assertThat(new JudgeBridgeSecurity(db, true, Set.of(EXT_A), clock, PORT, file,
+                false, false, false, hash.toUpperCase(java.util.Locale.ROOT)).isEnabled()).isFalse();
+        assertThat(new JudgeBridgeSecurity(db, true, Set.of(EXT_A), clock, PORT, file,
                 false, false, false, "0".repeat(64)).isEnabled()).isFalse();
         assertThat(new JudgeBridgeSecurity(db, true, Set.of(EXT_A), clock, PORT, file,
                 false, false, false, null).isEnabled()).isTrue();

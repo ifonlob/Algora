@@ -112,6 +112,53 @@ class Desktop(unittest.TestCase):
             self.assertIn("--retolab.judge.bridge-auto-submit-enabled=true", d.bridge_args())
             app.write(d.config/"bridge.json", json.dumps(approval).encode())
             app.write(d.config/"g1.json", raw)
+            # Rechazar permisos inseguros, enlaces simbólicos, enlaces duros, tamaño excedido y claves duplicadas
+            os.chmod(d.config/"g1.json", 0o644)
+            with self.assertRaises(RuntimeError):
+                d.bridge_args()
+            os.chmod(d.config/"g1.json", 0o600)
+            dup_link = d.config / "g1-hardlink.json"
+            os.link(d.config/"g1.json", dup_link)
+            try:
+                with self.assertRaises(RuntimeError):
+                    d.bridge_args()
+            finally:
+                dup_link.unlink()
+            (d.config/"bridge.json").unlink()
+            os.symlink(d.config/"missing.json", d.config/"bridge.json")
+            with self.assertRaises(OSError):
+                d.bridge_args()
+            (d.config/"bridge.json").unlink()
+            app.write(d.config/"bridge.json", b" " * 4097)
+            with self.assertRaises(RuntimeError):
+                d.bridge_args()
+            dup_approval = (json.dumps(approval)[:-1] + ', "mode":"G2-A"}').encode()
+            app.write(d.config/"bridge.json", dup_approval)
+            with self.assertRaises(RuntimeError):
+                d.bridge_args()
+            # Rechazar revocación y alcances insuficientes para G2-A+ / G2-A++
+            for bad_g1 in (
+                dict(auth, revoked=True),
+                dict(auth, revokedAt="2026-12-30T10:00:00Z"),
+                dict(auth, scopes=["form_autofill","passive_submission_id","direct_ce_only","local_private_storage"]),
+            ):
+                bad_bytes = json.dumps(bad_g1).encode()
+                app.write(d.config/"g1.json", bad_bytes)
+                app.write(d.config/"bridge.json", json.dumps(dict(approval, mode="G2-A+",
+                          g1Sha256=hashlib.sha256(bad_bytes).hexdigest())).encode())
+                with self.assertRaises(RuntimeError):
+                    d.bridge_args()
+            app.write(d.config/"bridge.json", json.dumps(approval).encode())
+            app.write(d.config/"g1.json", raw)
+            # Rechazar runtime ajeno o puerto distinto de 18741
+            d.runtime_name = "algora-uat"
+            with self.assertRaises(RuntimeError):
+                d.bridge_args()
+            d.runtime_name = "algora-desktop"
+            d.env["RETOLAB_API_PORT"] = "29641"
+            with self.assertRaises(RuntimeError):
+                d.bridge_args()
+            d.env["RETOLAB_API_PORT"] = "18741"
         with patch("algora.time.time", return_value=1810000000), self.assertRaises(RuntimeError):
             d.bridge_args()
 
@@ -151,6 +198,28 @@ class Desktop(unittest.TestCase):
         with patch("algora.sp.run") as run:
             with self.assertRaisesRegex(RuntimeError, "Abre Algora"):
                 self.d.action("bridge")
+            # Incluso con SingletonLock vivo y backend.pid, exige session.lock ocupado y ausencia de close-pending/draining
+            os.symlink(f"{socket.gethostname()}-{os.getpid()}", self.d.profile / "SingletonLock")
+            app.write(self.d.state / "backend.pid", str(os.getpid()).encode())
+            with self.assertRaisesRegex(RuntimeError, "Abre Algora"):
+                self.d.action("bridge")
+            # Con session.lock ocupado desde otro proceso (simulado por BlockingIOError) pero close-pending o draining -> rechaza
+            app.write(self.d.state / "close-pending", b"1")
+            with patch.object(self.d, "lock", side_effect=[app.contextlib.nullcontext(), BlockingIOError()]):
+                with self.assertRaisesRegex(RuntimeError, "Abre Algora"):
+                    self.d.action("bridge")
+            (self.d.state / "close-pending").unlink()
+            app.write(self.d.draining, b"1")
+            with patch.object(self.d, "lock", side_effect=[app.contextlib.nullcontext(), BlockingIOError()]):
+                with self.assertRaisesRegex(RuntimeError, "Abre Algora"):
+                    self.d.action("bridge")
+            self.d.draining.unlink()
+            # PID obsoleto en SingletonLock -> rechaza
+            (self.d.profile / "SingletonLock").unlink()
+            os.symlink(f"{socket.gethostname()}-99999999", self.d.profile / "SingletonLock")
+            with patch.object(self.d, "lock", side_effect=[app.contextlib.nullcontext(), BlockingIOError()]):
+                with self.assertRaisesRegex(RuntimeError, "Abre Algora"):
+                    self.d.action("bridge")
             run.assert_not_called()
         self.d.url = "http://127.0.0.1:18741"
         with patch("algora.shutil.which", return_value="/usr/bin/chromium"):

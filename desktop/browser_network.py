@@ -56,12 +56,13 @@ const app = server(), other = server();
   try {
     const page = await browser.newPage();
     assert.equal((await page.goto('http://127.0.0.1:18741/')).status(), 200);
-    for (const target of ['127.0.0.1:18742','127.0.0.2:18741','localhost:18741',
-                          '192.0.2.1','[::1]:18741','deny.invalid'])
-      await assert.rejects(page.goto('http://'+target+'/',{timeout:3000}), /ERR_(PROXY|SOCKS)_CONNECTION_FAILED/);
+    for (const url of ['http://127.0.0.1:18742/','http://127.0.0.2:18741/','http://localhost:18741/',
+                       'http://192.0.2.1/','http://[::1]:18741/','http://deny.invalid/',
+                       'http://aceptaelreto.com/','https://127.0.0.1:18741/'])
+      await assert.rejects(page.goto(url,{timeout:3000}), /ERR_(PROXY|SOCKS)_CONNECTION_FAILED/);
     assert.deepEqual(hits.filter(([,url])=>url!=='/favicon.ico'),[['127.0.0.1:18741','/']]);
     assert(hits.every(([host])=>host==='127.0.0.1:18741'));
-    console.log(process.argv[1].split('/').pop(),browser.version(),'origen permitido y 6 rechazos');
+    console.log(process.argv[1].split('/').pop(),browser.version(),'origen permitido y 8 rechazos');
   } finally { await browser.close(); }
 })().catch(err => {console.error(err);process.exitCode=1}).finally(()=>{app.close();other.close()});
 """

@@ -56,6 +56,24 @@ def private(path):
     return path
 
 
+def read_private_bounded(path, limit):
+    """Leer un archivo privado sin seguir enlaces y con cota de tamaño en el propio descriptor."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    try:
+        info = os.fstat(fd)
+        require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_uid == os.getuid()
+                and not info.st_mode & 0o077, f"Archivo no privado: {path.name}")
+        require(info.st_size <= limit, "Configuración del puente demasiado grande.")
+        with os.fdopen(fd, "rb") as stream:
+            fd = -1
+            data = stream.read(limit + 1)
+        require(len(data) <= limit, "Configuración del puente demasiado grande.")
+        return data
+    finally:
+        if fd >= 0:
+            os.close(fd)
+
+
 class Deferred(RuntimeError):
     """La sesión sigue siendo propietaria de los procesos hasta el siguiente intento."""
 
@@ -935,9 +953,9 @@ class Desktop(Installer):
         approval = self.config / "bridge.json"
         if not os.path.lexists(approval):
             return []
-        auth = private(self.config / "g1.json")
-        require(private(approval).stat().st_size <= 4096 and auth.stat().st_size <= 16384,
-                "Configuración del puente demasiado grande.")
+        auth = self.config / "g1.json"
+        approval_raw = read_private_bounded(approval, 4096)
+        raw = read_private_bounded(auth, 16384)
         def unique(pairs):
             obj = dict(pairs)
             require(len(obj) == len(pairs), "Clave duplicada en la configuración del puente.")
@@ -946,8 +964,7 @@ class Desktop(Installer):
         def reject_constant(token):
             raise RuntimeError(f"Constante JSON no estándar en la configuración del puente: {token}")
 
-        opt = json.loads(approval.read_bytes(), object_pairs_hook=unique, parse_constant=reject_constant)
-        raw = auth.read_bytes()
+        opt = json.loads(approval_raw, object_pairs_hook=unique, parse_constant=reject_constant)
         require(isinstance(opt, dict) and set(opt) == {"mode", "browser", "extensionId", "g1Sha256", "coreSha256"}
                 and opt["coreSha256"] == self.root.name
                 and opt["g1Sha256"] == hashlib.sha256(raw).hexdigest(),
@@ -1054,14 +1071,30 @@ class Desktop(Installer):
         if cmd == "bridge":
             # El popup MV3 requiere una barra real. No abrir popup.html en
             # una pestaña: el protocolo rechaza deliberadamente ese remitente.
+            def session_running():
+                if (self.runtime_name != "algora-desktop" or self.draining.exists()
+                        or (self.state / "close-pending").exists()
+                        or not (self.state / "backend.pid").is_file()):
+                    return False
+                singleton = self.profile / "SingletonLock"
+                if not singleton.is_symlink():
+                    return False
+                host, _, spid = os.readlink(singleton).rpartition("-")
+                if host != socket.gethostname() or not re.fullmatch("[1-9][0-9]*", spid) or not (Path("/proc") / spid).exists():
+                    return False
+                try:
+                    with self.lock("session"):
+                        return False
+                except BlockingIOError:
+                    return True
+
             with self.lock("toolbar"):
-                require(self.runtime_name == "algora-desktop" and (self.profile / "SingletonLock").is_symlink()
-                        and not self.draining.exists() and (self.state / "backend.pid").is_file(),
-                        "Abre Algora antes de acceder a la extensión.")
+                require(session_running(), "Abre Algora antes de acceder a la extensión.")
                 self.select_release(self.selected())
                 pid = int(private(self.state / "backend.pid").read_text())
                 require(listening(pid, self.env["RETOLAB_API_PORT"]) and self.healthy(),
                         "Espera a que Algora esté disponible.")
+                require(session_running(), "Algora se está cerrando. Vuelve a abrirla primero.")
                 sp.run(self.browser(toolbar=True), env=dict(os.environ, TMPDIR=str(self.tmp)),
                        check=True, timeout=15, stdout=sp.DEVNULL, stderr=sp.DEVNULL)
             return ""

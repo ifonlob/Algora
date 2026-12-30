@@ -1,6 +1,7 @@
 #!/usr/bin/python3
 """Adaptador personal del tarball Linux de Algora."""
 import contextlib
+from datetime import date, datetime, timezone
 import fcntl
 import hashlib
 import json
@@ -510,7 +511,7 @@ class Desktop(Installer):
         (self.state / "backend.pid").unlink(missing_ok=True)
 
     @contextlib.contextmanager
-    def server(self, reopen=None):
+    def server(self, reopen=None, *, bridge=()):
         for name in ("API", "RUNNER"):
             free(int(self.env[f"RETOLAB_{name}_PORT"]))
         if self.log.exists() and self.log.stat().st_size > 2**20:
@@ -569,7 +570,7 @@ class Desktop(Installer):
             runner_env["RETOLAB_RUNNER_LOG"] = str(self.state / "runner.log")
             runner = start(["python3", "-B", "runner/server.py"], runner_env)
             backend = start(["java", "-jar", "backend/algora.jar",
-                             "--spring.web.resources.static-locations=file:./frontend/"],
+                              "--spring.web.resources.static-locations=file:./frontend/", *bridge],
                             dict(self.env, LOGGING_FILE_NAME=str(self.state / "backend.log")))
             for _ in range(120):
                 require(runner.poll() is None and backend.poll() is None, "Falló el arranque. Consulta el registro.")
@@ -925,7 +926,80 @@ class Desktop(Installer):
             if (self.config / "automatic").exists():
                 dialog("Actualización aplazada: " + str(error))
 
-    def browser(self):
+    def bridge_args(self):
+        """Aprobación privada independiente de settings.json y del laboratorio V23.
+
+        Spring valida el manifiesto completo y vuelve a comprobar la revocación.
+        No copiarlo a una instantánea: dejaría de observar su retirada.
+        """
+        approval = self.config / "bridge.json"
+        if not os.path.lexists(approval):
+            return []
+        auth = private(self.config / "g1.json")
+        require(private(approval).stat().st_size <= 4096 and auth.stat().st_size <= 16384,
+                "Configuración del puente demasiado grande.")
+        def unique(pairs):
+            obj = dict(pairs)
+            require(len(obj) == len(pairs), "Clave duplicada en la configuración del puente.")
+            return obj
+
+        def reject_constant(token):
+            raise RuntimeError(f"Constante JSON no estándar en la configuración del puente: {token}")
+
+        opt = json.loads(approval.read_bytes(), object_pairs_hook=unique, parse_constant=reject_constant)
+        raw = auth.read_bytes()
+        require(isinstance(opt, dict) and set(opt) == {"mode", "browser", "extensionId", "g1Sha256", "coreSha256"}
+                and opt["coreSha256"] == self.root.name
+                and opt["g1Sha256"] == hashlib.sha256(raw).hexdigest(),
+                "Revisa la aprobación específica de Desktop y la huella de G1.")
+        g1 = json.loads(raw, object_pairs_hook=unique, parse_constant=reject_constant)
+        require(isinstance(g1, dict), "Manifiesto G1 inválido.")
+        browsers = {"google-chrome": "chrome", "brave-browser": "brave",
+                    "chromium": "chromium", "chromium-browser": "chromium"}
+        ext, mode, browser = opt["extensionId"], opt["mode"], opt["browser"]
+        g1_browsers, g1_langs, g1_scopes = g1.get("browsers"), g1.get("languages"), g1.get("scopes")
+        require(self.env["RETOLAB_API_PORT"] == self.env["RETOLAB_WEB_PORT"] == "18741"
+                and self.runtime_name == "algora-desktop"
+                and mode in ("G2-A", "G2-A+", "G2-A++")
+                and browser == self.options.get("browser") and browser in browsers
+                and isinstance(g1_browsers, list) and browsers[browser] in g1_browsers
+                and isinstance(g1_langs, list) and set(g1_langs) == {"JAVA", "C", "CPP"}
+                and isinstance(g1_scopes, list) and all(isinstance(s, str) for s in g1_scopes)
+                and isinstance(ext, str) and re.fullmatch("[a-p]{32}", ext)
+                and g1.get("allowedExtensionIds") == [ext],
+                "Perfil, puerto, modalidad o extensión fuera de la aprobación Desktop.")
+        received, until = g1.get("receivedDate"), g1.get("validUntil")
+        now_ts = time.time()
+        today_utc = datetime.fromtimestamp(now_ts, tz=timezone.utc).date()
+        require(isinstance(received, str) and re.fullmatch(r"\d{4}-\d\d-\d\d", received)
+                and isinstance(until, str) and re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", until),
+                "Fechas de autorización experimental inválidas.")
+        received_date = date.fromisoformat(received)
+        until_dt = datetime.fromisoformat(until)
+        received_start = datetime(received_date.year, received_date.month, received_date.day, tzinfo=timezone.utc)
+        require(received_date <= today_utc
+                and until_dt >= received_start
+                and (until_dt.date() - received_date).days <= 90
+                and now_ts < until_dt.timestamp()
+                and g1.get("status") == "ACTIVE" and g1.get("revoked") is False and g1.get("revokedAt") is None
+                and g1.get("lookupAllowed") is False and g1.get("manualSubmitOnly") is True,
+                "Autorización experimental ausente, revocada o fuera de plazo.")
+        scopes = {"form_autofill", "passive_submission_id", "local_private_storage", "direct_ce_only"}
+        args = ["--retolab.judge.lookup-enabled=false", "--retolab.judge.receipt.enabled=false",
+                "--retolab.judge.bridge-enabled=true", "--retolab.judge.bridge-extension-ids=" + ext,
+                "--retolab.judge.bridge-g1-sha256=" + opt["g1Sha256"],
+                "--retolab.judge.bridge-g1-auth-file=" + str(auth)]
+        if mode != "G2-A":
+            scopes.add("passive_submission_verdict")
+            args.append("--retolab.judge.bridge-verdict-observe-enabled=true")
+        if mode == "G2-A++":
+            scopes.update(("background_submission_tab", "user_initiated_auto_submit"))
+            args.extend(("--retolab.judge.bridge-background-tab-enabled=true",
+                         "--retolab.judge.bridge-auto-submit-enabled=true"))
+        require(scopes <= set(g1_scopes), "Faltan alcances G1 para la modalidad solicitada.")
+        return args
+
+    def browser(self, *, toolbar=False):
         names = ("brave-browser", "google-chrome", "chromium", "chromium-browser")
         pref = self.options.get("browser")
         require(not pref or pref in names, "Navegador no admitido.")
@@ -933,10 +1007,14 @@ class Desktop(Installer):
         require(exe, "Instala Brave, Google Chrome o Chromium.")
         return [exe, f"--user-data-dir={self.profile}", "--profile-directory=Algora",
                 "--no-first-run", "--no-default-browser-check", "--disable-background-networking",
-                "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost, EXCLUDE aceptaelreto.com",
+                # SOCKS5 resuelve en el proxy. El puerto 0 no admite un servidor
+                # TCP local; sin proxy alternativo ni fallback DIRECT.
+                "--proxy-server=socks5://127.0.0.1:0",
+                "--proxy-bypass-list=<-loopback>;" + self.url + ";https://aceptaelreto.com:443",
+                "--disable-quic", "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
                 "--disable-background-mode", "--class=algora", "--name=algora",
                 "--ozone-platform=wayland" if os.getenv("WAYLAND_DISPLAY") else "--ozone-platform=x11",
-                "--app=" + self.url]
+                *(["--new-window", self.url + "/#/ajustes"] if toolbar else ["--app=" + self.url])]
 
     def launch(self):
         for name in ("java", "docker", "bwrap", "systemd-run", "gcc", "g++"):
@@ -960,11 +1038,33 @@ class Desktop(Installer):
                         write(self.state / "close-pending", b"1")
                         raise Deferred("El navegador sigue activo. Cierra las ventanas de Algora y vuelve a abrirla.")
                     raise
-        with self.database(), self.server(reopen=window):
+        bridge = self.bridge_args()
+        with self.database(), self.server(reopen=window, bridge=bridge):
+            if bridge:
+                status = self.api("services")["judge"]
+                auto = "--retolab.judge.bridge-auto-submit-enabled=true" in bridge
+                observe = "--retolab.judge.bridge-verdict-observe-enabled=true" in bridge
+                require(status["assist"] is True and status["lookup"] is False and status["receipt"] is False
+                        and status["autoSubmit"] is auto and status["backgroundTab"] is auto
+                        and status["verdictObserve"] is observe, "Capacidades del puente distintas a las aprobadas.")
             window()
         return ""
 
     def action(self, cmd, args=()):
+        if cmd == "bridge":
+            # El popup MV3 requiere una barra real. No abrir popup.html en
+            # una pestaña: el protocolo rechaza deliberadamente ese remitente.
+            with self.lock("toolbar"):
+                require(self.runtime_name == "algora-desktop" and (self.profile / "SingletonLock").is_symlink()
+                        and not self.draining.exists() and (self.state / "backend.pid").is_file(),
+                        "Abre Algora antes de acceder a la extensión.")
+                self.select_release(self.selected())
+                pid = int(private(self.state / "backend.pid").read_text())
+                require(listening(pid, self.env["RETOLAB_API_PORT"]) and self.healthy(),
+                        "Espera a que Algora esté disponible.")
+                sp.run(self.browser(toolbar=True), env=dict(os.environ, TMPDIR=str(self.tmp)),
+                       check=True, timeout=15, stdout=sp.DEVNULL, stderr=sp.DEVNULL)
+            return ""
         if cmd == "install":
             return self.install(args)
         if cmd == "logs":

@@ -53,8 +53,8 @@ def main():
             self.options["browser"] = "google-chrome"
 
         def browser(self):
-            return [arg.replace("=Algora", "=AlgoraUAT206").replace(", EXCLUDE aceptaelreto.com", "")
-                    for arg in super().browser()] + ["--disable-extensions", "--no-proxy-server"]
+            return [arg.replace("=Algora", "=AlgoraUAT206").replace(";https://aceptaelreto.com:443", "")
+                    for arg in super().browser()] + ["--disable-extensions"]
 
         def periodic(self):
             pass

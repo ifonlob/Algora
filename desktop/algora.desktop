@@ -7,7 +7,11 @@ Exec=@COMMAND@ open
 Terminal=false
 Categories=Education;
 StartupWMClass=algora
-Actions=Manage;
+Actions=Manage;Bridge;
+
+[Desktop Action Bridge]
+Name=Ajustes con barra de extensiones
+Exec=@COMMAND@ bridge
 
 [Desktop Action Manage]
 Name=Mantenimiento de Algora

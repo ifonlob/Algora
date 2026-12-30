@@ -146,14 +146,16 @@ Chromium en modo aplicación usa el motor ya instalado y el perfil MV3 nativo.
 Tauri con WebKitGTK no ofrece ese entorno de extensión; Electron incorpora otro
 motor y su propia política de parches y soporte parcial de extensiones. Un
 acceso web normal no garantiza la separación de perfil ni la ventana.
-No se añaden puentes JS nativos, permisos, proxies ni excepciones de seguridad.
-El navegador usa resolución de nombres limitada a loopback y
-`aceptaelreto.com`. Abre los demás enlaces en tu navegador habitual.
+El navegador usa un proxy SOCKS5 sin servidor (`127.0.0.1:0`), sin alternativa
+directa salvo `http://127.0.0.1:18741` y `https://aceptaelreto.com:443`.
+Abre los demás enlaces en tu navegador habitual.
 Esta medida reduce conexiones de fondo; no constituye un cortafuegos.
 
 La edición portátil del puente es la única candidata en ese puerto. Se mantiene
-D+ manual; sin carga automática, credenciales, emparejamiento, consultas WS ni
-flags G1. Una extensión descomprimida puede cambiar de ID al cambiar de ruta:
+D+ manual; el puente experimental requiere aprobación privada específica.
+La acción «Ajustes con barra de extensiones» abre otra ventana del perfil
+Algora mientras está en marcha. Ciérrala al terminar para permitir el cierre
+de los servicios. Una extensión descomprimida puede cambiar de ID al cambiar de ruta:
 no se traslada ni empareja automáticamente. Consultar
 `docs/guia-extension-juez-bridge.md` y `docs/juez-oficial-autorizacion-y-operacion.md`.
 Los ensayos del juez requieren su protocolo autorizado independiente. Si aparece

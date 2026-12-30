@@ -47,8 +47,10 @@ def main():
                    "timeout", "-k", "10", "8", "google-chrome", "--user-data-dir="+home+"/profile",
                    "--profile-directory=AlgoraUAT206", "--no-first-run", "--no-default-browser-check",
                    "--disable-background-networking", "--disable-background-mode", "--disable-extensions",
-                   "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost",
-                   "--no-proxy-server", "--ozone-platform=wayland", f"--app=http://127.0.0.1:{server.server_port}"]
+                   "--proxy-server=socks5://127.0.0.1:0", "--disable-quic",
+                   "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+                   f"--proxy-bypass-list=<-loopback>;http://127.0.0.1:{server.server_port}",
+                   "--ozone-platform=wayland", f"--app=http://127.0.0.1:{server.server_port}"]
             result = sp.run(cmd, env=env, capture_output=True, timeout=30)
             server.shutdown()
             if result.returncode != 124:

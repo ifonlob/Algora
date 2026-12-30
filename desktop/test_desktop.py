@@ -40,6 +40,81 @@ class Desktop(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "Puerto"):
                 app.free(sock.getsockname()[1])
 
+    def test_browser_isolation(self):
+        self.d.url = "http://127.0.0.1:18741"
+        with patch("algora.shutil.which", return_value="/usr/bin/chromium"):
+            cmd = self.d.browser()
+        self.assertFalse(any(arg.startswith(("--host-resolver-rules", "--no-sandbox",
+                                             "--test-type", "--disable-infobars")) for arg in cmd))
+        self.assertIn("--proxy-server=socks5://127.0.0.1:0", cmd)
+        self.assertIn("--proxy-bypass-list=<-loopback>;http://127.0.0.1:18741;https://aceptaelreto.com:443", cmd)
+        self.assertIn("--force-webrtc-ip-handling-policy=disable_non_proxied_udp", cmd)
+
+    def test_desktop_bridge_opt_in(self):
+        d = self.d
+        self.assertEqual(d.bridge_args(), [])
+        ext = "a" * 32
+        d.options["browser"] = "brave-browser"
+        auth = dict(status="ACTIVE", revoked=False, lookupAllowed=False, manualSubmitOnly=True,
+                    allowedExtensionIds=[ext], browsers=["brave"], languages=["JAVA","C","CPP"],
+                    receivedDate="2026-12-28", validUntil="2027-03-27T23:00:00Z",
+                    scopes=["form_autofill","passive_submission_id",
+                    "direct_ce_only","local_private_storage","passive_submission_verdict",
+                    "user_initiated_auto_submit","background_submission_tab"])
+        raw = json.dumps(auth).encode()
+        d.root = d.base / ("1"*64)
+        approval = dict(mode="G2-A++", browser="brave-browser", extensionId=ext, coreSha256=d.root.name,
+                        g1Sha256=hashlib.sha256(raw).hexdigest())
+        app.write(d.config/"bridge.json", json.dumps(approval).encode())
+        with self.assertRaises(FileNotFoundError):
+            d.bridge_args()
+        app.write(d.config/"g1.json", raw)
+        with patch("algora.time.time", return_value=1798675200):
+            args = d.bridge_args()
+            self.assertIn("--retolab.judge.bridge-g1-sha256=" + approval["g1Sha256"], args)
+            self.assertIn("--retolab.judge.bridge-auto-submit-enabled=true", args)
+            self.assertIn("--retolab.judge.lookup-enabled=false", args)
+            self.assertIn("--retolab.judge.receipt.enabled=false", args)
+            for mode in ("G2-A", "G2-A+"):
+                app.write(d.config/"bridge.json", json.dumps(dict(approval, mode=mode)).encode())
+                self.assertNotIn("--retolab.judge.bridge-auto-submit-enabled=true", d.bridge_args())
+                self.assertEqual("--retolab.judge.bridge-verdict-observe-enabled=true" in d.bridge_args(),
+                                 mode == "G2-A+")
+            for changes in (dict(extensionId="b"*32), dict(browser="chromium"),
+                            dict(mode="G2-B"), dict(lookup=True), dict(coreSha256="2"*64)):
+                app.write(d.config/"bridge.json", json.dumps(dict(approval, **changes)).encode())
+                with self.assertRaises(RuntimeError):
+                    d.bridge_args()
+            app.write(d.config/"bridge.json", json.dumps(approval).encode())
+            app.write(d.config/"g1.json", raw+b" ")
+            with self.assertRaises(RuntimeError):
+                d.bridge_args()
+            # Rechazar constantes JSON no estándar (NaN/Infinity) y ventanas > 90 días o receivedDate futuro
+            for bad_raw in (
+                raw[:-1] + b', "extra": NaN}',
+                json.dumps(dict(auth, validUntil="2027-03-29T23:00:00Z")).encode(),
+                json.dumps(dict(auth, receivedDate="2027-01-05")).encode(),
+                json.dumps({k: v for k, v in auth.items() if k != "receivedDate"}).encode(),
+            ):
+                app.write(d.config/"g1.json", bad_raw)
+                app.write(d.config/"bridge.json", json.dumps(dict(approval,
+                          g1Sha256=hashlib.sha256(bad_raw).hexdigest())).encode())
+                with self.assertRaises(RuntimeError):
+                    d.bridge_args()
+            app.write(d.config/"bridge.json", (json.dumps(approval)[:-1] + ', "x": Infinity}').encode())
+            with self.assertRaises(RuntimeError):
+                d.bridge_args()
+            # Una nueva autorización de 90 días emitida posteriormente también se acepta dentro del techo de 90 días
+            fresh = json.dumps(dict(auth, receivedDate="2026-12-30", validUntil="2027-03-30T23:00:00Z")).encode()
+            app.write(d.config/"g1.json", fresh)
+            app.write(d.config/"bridge.json", json.dumps(dict(approval,
+                      g1Sha256=hashlib.sha256(fresh).hexdigest())).encode())
+            self.assertIn("--retolab.judge.bridge-auto-submit-enabled=true", d.bridge_args())
+            app.write(d.config/"bridge.json", json.dumps(approval).encode())
+            app.write(d.config/"g1.json", raw)
+        with patch("algora.time.time", return_value=1810000000), self.assertRaises(RuntimeError):
+            d.bridge_args()
+
     def test_archive(self):
         file = self.home / "a.tar.gz"
         with tarfile.open(file, "w:gz") as tar:
@@ -71,6 +146,18 @@ class Desktop(unittest.TestCase):
         self.d.register(remove=True)
         self.assertTrue((self.d.config / "installation").exists())
         self.assertFalse((self.d.bin / "algora.py").exists())
+
+    def test_pairing_window_needs_live_desktop(self):
+        with patch("algora.sp.run") as run:
+            with self.assertRaisesRegex(RuntimeError, "Abre Algora"):
+                self.d.action("bridge")
+            run.assert_not_called()
+        self.d.url = "http://127.0.0.1:18741"
+        with patch("algora.shutil.which", return_value="/usr/bin/chromium"):
+            cmd = self.d.browser(toolbar=True)
+            self.assertEqual(self.d.browser()[:-1], cmd[:-2])
+            self.assertEqual(cmd[-2:], ["--new-window", self.d.url + "/#/ajustes"])
+            self.assertIn("--profile-directory=Algora", cmd)
 
     def test_foreign_desktop_entry(self):
         self.d.register()

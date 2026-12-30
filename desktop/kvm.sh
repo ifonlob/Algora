@@ -22,7 +22,7 @@ test "$(systemd-detect-virt --vm)" = kvm
 grep -q "VERSION_ID=\"13\"" /etc/os-release
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
-apt-get install -y --no-install-recommends docker.io docker-compose dbus-user-session \
+apt-get install -y --no-install-recommends docker.io docker-cli docker-compose dbus-user-session \
  python3-gi gir1.2-gtk-4.0 xvfb xauth chromium chromium-sandbox bubblewrap gdb \
  openjdk-21-jre-headless build-essential desktop-file-utils
 systemctl start docker
@@ -49,5 +49,5 @@ runuser -u trial -- env XDG_RUNTIME_DIR=/run/user/$uid DBUS_SESSION_BUS_ADDRESS=
 test -z "$(docker ps -aq)"
 test -z "$(docker volume ls -q)"
 test -z "$(docker network ls -q --filter type=custom)"
-! pgrep -u trial -f "algora.jar|runner/server.py|chromium.*--app="
+if pgrep -u trial -f "algora.jar|runner/server.py|chromium.*--app="; then exit 1; fi
 '

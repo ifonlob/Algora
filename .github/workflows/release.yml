@@ -122,6 +122,38 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  reproduce:
+    name: Segunda máquina · identidad binaria Desktop
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'push'
+    needs: paquete
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/preparar-maven
+        with:
+          cache-read-only: 'true'
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53
+        with:
+          name: algora-distribucion
+          path: ${{ runner.temp }}/original
+      - env:
+          VERSION: ${{ inputs.version || github.ref_name }}
+        run: |
+          scripts/prepare-release.sh "$VERSION" "$RUNNER_TEMP/second"
+          python3 desktop/package.py "$RUNNER_TEMP/second/desktop-kit.tgz"
+          cd "$RUNNER_TEMP"
+          cmp original/algora-*.tar.gz second/algora-*.tar.gz
+          cmp original/desktop-kit.tgz second/desktop-kit.tgz
+          sha256sum second/algora-*.tar.gz second/desktop-kit.tgz
+
   desktop-kvm:
     name: Desktop · KVM limpio con artefactos de distribución
     if: github.event_name == 'workflow_dispatch' || github.event_name == 'push'

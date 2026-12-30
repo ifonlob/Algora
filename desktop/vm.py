@@ -50,15 +50,18 @@ def main():
                 raise AssertionError("No detectó dependencia ausente")
         try:
             real = sp.Popen
+            opened = []
 
             def window(cmd, **kwargs):
                 proc = real(cmd, **kwargs)
                 if "--app="+d.url in cmd:
+                    opened.append(proc.pid)
                     try:
                         time.sleep(5)
                         assert proc.poll() is None and d.healthy()
                         status = d.api("services")["judge"]
-                        assert not any(status[k] for k in ("lookup", "receipt", "assist", "autoSubmit"))
+                        assert not any(status[k] for k in ("lookup", "receipt", "assist", "autoSubmit",
+                                                          "verdictObserve", "backgroundTab"))
                     finally:
                         proc.terminate()
                         proc.wait(timeout=20)
@@ -66,7 +69,7 @@ def main():
 
             with patch("algora.sp.Popen", side_effect=window):
                 d.action("open")
-            assert not d.lease.exists() and not d.db_intent.exists()
+            assert len(opened) == 1 and not d.lease.exists() and not d.db_intent.exists()
             for port in (18741, 28742, 58435):
                 algora.free(port)
             # La matriz V19 necesita un volumen vacío, sin el esquema del arranque limpio.

@@ -15,7 +15,8 @@ echo "7689effbf7725295236084c620d8f6c53e3a5a8d262f14c92fd2e19459e51f13  $tmp/lim
 tar -xzf "$tmp/lima.tgz" -C "$tmp"
 lima="$tmp/bin/limactl"
 trap '"$lima" delete --force desktop' EXIT
-"$lima" start --tty=false --mount-none --name=desktop ./scripts/portable/debian.yaml
+sed '/^- guestPort: 18741$/,+2d' scripts/portable/debian.yaml > "$tmp/desktop.yaml"
+"$lima" start --tty=false --mount-none --name=desktop "$tmp/desktop.yaml"
 guest() { "$lima" shell --workdir / desktop sudo -n "$@"; }
 guest bash -euc '
 test "$(systemd-detect-virt --vm)" = kvm
@@ -35,7 +36,7 @@ mkdir /lab
 curl -fLsS --retry 3 -o "$tmp/jdk.tgz" 'https://github.com/adoptium/temurin17-binaries/releases/download/jdk-17.0.21.1%2B2/OpenJDK17U-jdk_x64_linux_hotspot_17.0.21.1_2.tar.gz'
 echo "0b0ac5eab6db6abaec68c9913bcddb31321e5da411c45073d520d9c125e6f7b4  $tmp/jdk.tgz" | sha256sum -c -
 curl -fLsS --retry 3 -o "$tmp/old.tar.gz" https://github.com/ifonlob/Algora/releases/download/v1.1.1/algora-1.1.1.tar.gz
-tar -cf - desktop/{vm.py,integration.py} entrega -C "$tmp" jdk.tgz old.tar.gz | guest tar xf - -C /lab
+tar -cf - desktop/{vm.py,integration.py,migration.py} scripts/ci/upgrade.py entrega -C "$tmp" jdk.tgz old.tar.gz | guest tar xf - -C /lab
 guest bash -euc '
 cd /lab
 (cd entrega && sha256sum --strict -c SHA256SUMS)

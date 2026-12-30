@@ -26,6 +26,8 @@ def signed_update(d, package):
     for path in (key, other):
         sp.run(["openssl", "genpkey", "-algorithm", "Ed25519", "-out", path], check=True)
     sp.run(["openssl", "pkey", "-in", key, "-pubout", "-out", d.config / "release.pub"], check=True)
+    pub = d.config/"release.pub"
+    d.trust("pin", algora.public_key(pub)[1], pub, v, digest)
     run = dict(id=14, path=".github/workflows/release.yml", event="push", head_branch="v"+v,
                head_sha=sha, status="completed", conclusion="success", repository=dict(full_name=algora.REPO))
     release = dict(tag_name="v"+v, draft=False, prerelease=False,
@@ -33,14 +35,16 @@ def signed_update(d, package):
                            dict(name="desktop-kit.tgz", digest="sha256:" + "c"*64)])
     manifest = dict(certified=True, version=v, repository=algora.REPO, commit=sha, run=14,
                     desktop_protocol=1, platform="linux-x86_64", sha256=digest, report_sha256="b"*64,
-                    kit_sha256="c"*64)
+                    kit_sha256="c"*64, artifact_sha256="d"*64)
 
     def attempt(signer=key, change=None, ci=run, corrupt=False, bad_sig=False):
         doc = d.tmp / "manifest"
         doc.write_text(json.dumps({**manifest, **(change or {})}))
         signature = sp.check_output(["openssl", "pkeyutl", "-sign", "-rawin", "-inkey", signer, "-in", doc])
+        artifact = dict(name="algora-distribucion", workflow_run=run, digest="sha256:"+"d"*64)
         responses = [json.dumps(release), doc.read_bytes(), signature[::-1] if bad_sig else signature,
-                     json.dumps(ci), data+b"!" if corrupt else data]
+                     json.dumps(ci), json.dumps(dict(total_count=1, artifacts=[artifact])),
+                     data+b"!" if corrupt else data]
         with patch("algora.fetch", side_effect=responses):
             return d.action("update")
 
@@ -49,14 +53,15 @@ def signed_update(d, package):
                  dict(ci=dict(run, conclusion="failure")), dict(ci=dict(run, head_sha="0"*40)),
                  dict(change={"desktop_protocol": 2}), dict(change={"platform": "other"}),
                  dict(change={"version": "0.0.1"}), dict(change={"certified": False}),
-                 dict(change={"kit_sha256": "d"*64})):
+                 dict(change={"artifact_sha256": ""}), dict(change={"artifact_sha256": "e"*64}),
+                 dict(change={"desktop_protocol": True}), dict(change={"kit_sha256": "d"*64})):
         try:
             attempt(**case)
         except (RuntimeError, sp.CalledProcessError):
             assert d.committed.read_bytes() == before
         else:
             raise AssertionError("El canal aceptó un candidato inválido")
-    print("10 rechazos, selector original intacto", flush=True)
+    print("13 rechazos, selector original intacto", flush=True)
     print(attempt(), flush=True)
     assert d.selected()["digest"] == digest
 

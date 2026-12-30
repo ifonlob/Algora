@@ -158,12 +158,12 @@ y alcance de cada decisión. No generar la raíz dentro de Actions.
    material público revisado. Prohibido incluir la clave privada en copias
    de la aplicación, registros, argumentos de contraseñas o artefactos.
 5. Antes de extraer, ejecutar desde una copia independiente revisada
-   `python3 -I desktop/verify_kit.py DIRECTORIO CLAVE_PUBLICA VERSION`.
+   `python3 -I desktop/verify_kit.py DIRECTORIO CLAVE_PUBLICA VERSION HUELLA`.
    Con aprobación de publicación, adjuntar núcleo, `desktop-kit.tgz`,
    `desktop.json` y `desktop.sig`, contrastar los hashes publicados y repetir
-   verificación desde un cliente limpio. La instalación normal consulta la
-   última entrega estable: revisar otra vez que sea la prevista. Extraer
-   el kit en directorio privado, instalar `release.pub` y ejecutar
+   verificación desde un cliente limpio. Extraer
+   el kit en directorio privado, fijar la raíz, versión y digest con
+   `trust pin` según [README.md](README.md) y ejecutar
    `algora-desktop/install`. Comprobar servicios, editor y selector antes
    de importar datos. Activar actualización automática solo por elección.
 6. La actualización comprueba firma y CI, restaura en otra base, compara
@@ -172,10 +172,10 @@ y alcance de cada decisión. No generar la raíz dentro de Actions.
    esquema difiere, restaurar la copia con su versión en un destino separado
    y reconciliar cambios posteriores antes de volver. No forzar downgrade.
 7. Rotación programada: verificar nueva huella por los canales iniciales,
-   detener actualizaciones y sustituir atómicamente la clave fijada en cada
+   detener actualizaciones y ejecutar `trust rotate` en cada
    perfil después de probar la transición. Mantener inventario de clientes.
    No hay revocación remota automática. Ante sospecha de compromiso bloquear
-   publicaciones y actualizaciones, retirar el ancla local, avisar por canal
+   publicaciones y actualizaciones, ejecutar `trust revoke`, avisar por canal
    independiente y considerar sospechoso todo artefacto desde la última
    custodia verificada. Reinstalar desde fuente limpia y auditar copias.
    Nunca confiar solo en una transición firmada por la clave comprometida.
@@ -198,7 +198,7 @@ local, borradores de tres lenguajes, revisiones, sesiones, preferencias,
 JSON y modelos BKT, Elo y FSRS tras restaurar `.206 → .207 → .206`.
 Incluye una revisión nueva escrita en `.207` antes de volver. El segundo
 comprueba V19→V23, SIGKILL tras Flyway, persistencia, rechazo de downgrade
-y reinstalación. El tercero verifica diez rechazos, firma efímera, simulación
+y reinstalación. El tercero verifica trece rechazos, firma efímera, simulación
 de GitHub, actualización y rollback con pausa automática. Los tres eliminan
 solo sus proyectos de ensayo. No reciben un volumen personal.
 

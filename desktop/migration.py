@@ -1,5 +1,6 @@
 """Ensayo V23 sintético en un proyecto nuevo; nunca acepta una base origen."""
 from datetime import date
+import argparse
 import hashlib
 import json
 import os
@@ -12,8 +13,6 @@ from unittest.mock import patch
 import uuid
 
 import algora
-from uat import DIGEST
-from acceptance_upgrade import RELEASE, VERSION
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/"scripts/ci"))
 from upgrade import compare
@@ -78,23 +77,25 @@ def snapshot(d):
     return d.api("backup"), (d.api("workspace"), states, elo, fsrs)
 
 
-def verify(d, package, jdk, candidate=None):
+def verify(d, package, jdk, candidate, source_sha, target_sha):
     d.env.update(RETOLAB_API_PORT="29651", RETOLAB_WEB_PORT="29651",
                  RETOLAB_DB_PORT="59651", RETOLAB_RUNNER_PORT="29652", RETOLAB_SANDBOX_JDK=str(jdk))
-    d.install([package, DIGEST])
+    d.install([package, source_sha])
     d.select_release(d.selected())
     try:
         with d.database(), d.server():
             judge = d.api("services")["judge"]
-            assert not any(judge[k] for k in ("lookup", "receipt", "assist", "autoSubmit", "verdictObserve"))
+            assert not any(judge[k] for k in ("lookup", "receipt", "assist", "autoSubmit", "verdictObserve",
+                                               "backgroundTab"))
             seed(d)
             before, models = snapshot(d)
             print("MATCH local; 3 borradores, BKT, Elo y FSRS con evidencia", flush=True)
         original = d.selected()
         target = original
         if candidate:
-            d.unpack(candidate, VERSION, RELEASE)
-            target = dict(version=VERSION, digest=RELEASE, db=original["db"])
+            version = candidate.name.removeprefix("algora-").removesuffix(".tar.gz")
+            d.unpack(candidate, version, target_sha)
+            target = dict(version=version, digest=target_sha, db=original["db"])
         d.activate(original, target)
         seen = {original["db"]}
         for expected in ([target, original] if candidate else [target]):
@@ -109,7 +110,7 @@ def verify(d, package, jdk, candidate=None):
                 compare(before, after)
                 for name, a, b in zip(("workspace", "BKT", "Elo", "FSRS"), models, restored):
                     assert a == b, name
-                if candidate and active["digest"] == RELEASE:
+                if candidate and active["digest"] == target_sha:
                     d.sql(d.db, """insert into revision(problem_id,code,name,kind)
                           values(116,'// UAT posterior','posterior','MANUAL')""")
                     before, models = snapshot(d)
@@ -123,13 +124,22 @@ def verify(d, package, jdk, candidate=None):
 
 
 if __name__ == "__main__":
+    from uat import DIGEST
+    from acceptance_upgrade import RELEASE
     if not __debug__:
         sys.exit("Se requieren aserciones")
     os.umask(0o077)
-    package, jdk, *candidate = (Path(arg).resolve() for arg in sys.argv[1:])
+    parser = argparse.ArgumentParser(description=__doc__)
+    for arg in ("package", "jdk"):
+        parser.add_argument(arg, type=Path)
+    parser.add_argument("candidate", type=Path, nargs="?")
+    parser.add_argument("--source-sha", default=DIGEST)
+    parser.add_argument("--target-sha", default=RELEASE)
+    args = parser.parse_args()
     with tempfile.TemporaryDirectory() as home, patch.dict(os.environ, {
             "HOME": home, "PATH": "/usr/bin:/bin", "XDG_RUNTIME_DIR": os.environ["XDG_RUNTIME_DIR"],
             "DBUS_SESSION_BUS_ADDRESS": os.environ["DBUS_SESSION_BUS_ADDRESS"]}, clear=True):
         with tempfile.TemporaryDirectory(dir=os.environ["XDG_RUNTIME_DIR"]) as runtime:
             algora.Desktop.runtime_name = Path(runtime).name
-            verify(algora.Desktop(), package, jdk, *candidate)
+            verify(algora.Desktop(), args.package.resolve(), args.jdk.resolve(),
+                   args.candidate.resolve() if args.candidate else None, args.source_sha, args.target_sha)

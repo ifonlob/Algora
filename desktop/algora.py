@@ -70,6 +70,21 @@ def version(v):
     return tuple(map(int, v.split(".")))
 
 
+def public_key(path):
+    """Canonical SubjectPublicKeyInfo. Never accept another key type."""
+    info = path.lstat()
+    require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid()
+            and not info.st_mode & 0o022 and info.st_size <= 4096,
+            "Clave de certificación insegura.")
+    pem = path.read_bytes()
+    require(pem.startswith(b"-----BEGIN PUBLIC KEY-----") and pem.count(b"-----BEGIN") == 1,
+            "Se necesita una clave pública PEM.")
+    der = sp.check_output(["openssl", "pkey", "-pubin", "-outform", "DER"], input=pem)
+    require(len(der) == 44 and der.startswith(bytes.fromhex("302a300506032b6570032100")),
+            "La clave debe ser Ed25519.")
+    return der, hashlib.sha256(der).hexdigest()
+
+
 def free(port):
     with socket.socket() as sock:
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -159,11 +174,13 @@ class Desktop(Installer):
             require(not folder.is_symlink() and folder.stat().st_uid == os.getuid()
                     and not folder.stat().st_mode & 0o077, f"Directorio no privado: {folder}")
         secret = self.config / "installation"
+        self.cluster = self.config / "cluster"
         with self.lock("init"):
             if not secret.exists():
                 require(not self.current.exists() and not self.committed.exists() and
                         not any(self.base.glob("[a-f0-9]" * 64)),
                         "Falta la configuración original. Recupera installation.")
+                write(self.cluster, b"new")
                 write(secret, secrets.token_hex(32).encode())
         password = private(secret).read_text()
         require(re.fullmatch("[0-9a-f]{64}", password), "Configuración incompleta.")
@@ -212,7 +229,8 @@ class Desktop(Installer):
         return record["release"]
 
     def unpack(self, file, v, digest, repair=False):
-        require(re.fullmatch(r"\d+\.\d+\.\d+(?:-desktop\.\d+)?", v), "Versión no admitida.")
+        require(re.fullmatch(r"\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?", v, re.ASCII),
+                "Versión no admitida.")
         with file.open("rb") as stream:
             data = stream.read(180*1024**2 + 1)
         require(len(data) <= 180*1024**2 and hashlib.sha256(data).hexdigest() == digest, "SHA-256 incorrecto.")
@@ -371,6 +389,18 @@ class Desktop(Installer):
                 state in ('CLAIMED','CANDIDATE','POLLING') or
                 (channel='BRIDGE' and state='PREPARED'))""") != "f")
 
+    def check_cluster(self):
+        require(self.cluster.exists(), "Falta la identidad del clúster. Recupera la configuración privada.")
+        expected = private(self.cluster).read_text()
+        actual = self.sql("postgres", "select system_identifier from pg_control_system()")
+        require(re.fullmatch("[0-9]{1,20}", actual), "Identidad PostgreSQL inválida.")
+        if expected == "new":
+            require(self.sql("retolab", "select to_regclass('workspace') is null") == "t",
+                    "Volumen ocupado en una instalación nueva.")
+            write(self.cluster, actual.encode())
+        else:
+            require(expected == actual, "Clúster PostgreSQL distinto. Recupera el volumen original.")
+
     @contextlib.contextmanager
     def database(self):
         for name in ("API", "RUNNER"):
@@ -390,6 +420,7 @@ class Desktop(Installer):
         try:
             if self.owns_db:
                 self.compose("up", "-d", "--wait", "db")
+            self.check_cluster()
             yield
         finally:
             if not self.lease.exists():
@@ -577,18 +608,61 @@ class Desktop(Installer):
             self.draining.unlink(missing_ok=True)
             self.reopen.unlink(missing_ok=True)
 
+    def sequences(self, db):
+        return self.sql(db, r"""
+            SELECT format('SELECT %L, last_value, is_called FROM public.%I', sequencename, sequencename)
+            FROM pg_sequences WHERE schemaname='public' ORDER BY sequencename
+            \gexec
+        """)
+
+    def inventory(self):
+        size = int(self.sql(self.db, "select pg_database_size(current_database())"))
+        df = self.postgres("df", "-Pk", "/var/lib/postgresql/data", stdout=sp.PIPE).stdout
+        volume_free = int(df.splitlines()[-1].split()[-3])*1024
+        state_free = shutil.disk_usage(self.state).free
+        # Los volcados, la copia restaurada y el WAL pueden compartir disco.
+        required = 5*size + 256*1024**2
+        require(min(state_free, volume_free) >= required,
+                f"Espacio insuficiente para copias y restauración. Se necesitan {required} bytes libres.")
+        return dict(database_bytes=size, volume_free=volume_free, state_free=state_free,
+                    required=required, identity=self.identity(self.db))
+
     def backup(self):
         self.checkpoint()
+        inventory = self.inventory()
         prefix = self.state / ("backup-" + time.strftime("%Y%m%d-%H%M%S-") + secrets.token_hex(4))
-        write(prefix.with_suffix(".json"), json.dumps(self.api("backup")).encode())
+        data = self.api("backup")
+        inventory["rows"] = {name: len(rows) for name, rows in data["tables"].items()}
+        document = prefix.with_suffix(".json")
+        write(document, json.dumps(data).encode())
         partial = prefix.with_suffix(".part")
         with partial.open("xb") as stream:
+            os.fchmod(stream.fileno(), 0o600)
             self.postgres("pg_dump", "-Fc", self.db, stdout=stream)
             os.fsync(stream.fileno())
         dump = prefix.with_suffix(".dump")
         partial.rename(dump)
+        with dump.open("rb") as stream:
+            self.postgres("pg_restore", "--list", stdin=stream, stdout=sp.DEVNULL)
+        sums = {}
+        recovery = prefix.with_suffix(".recovery")
+        write(recovery, json.dumps({name: private(self.config/name).read_text()
+                                    for name in ("committed.json", "installation", "cluster")}).encode())
+        for path in (document, dump, recovery):
+            with path.open("rb") as stream:
+                sums[path.name] = hashlib.file_digest(stream, "sha256").hexdigest()
+        inventory["sha256"] = sums
+        write(prefix.with_suffix(".inventory"), json.dumps(inventory, sort_keys=True).encode())
         sync(self.state)
         return dump
+
+    def verified_backup(self, dump):
+        inventory = json.loads(private(dump.with_suffix(".inventory")).read_bytes())
+        require(inventory["identity"] == self.identity(self.db), "La copia pertenece a otra base.")
+        for path in (dump.with_suffix(".json"), dump, dump.with_suffix(".recovery")):
+            with private(path).open("rb") as stream:
+                require(hashlib.file_digest(stream, "sha256").hexdigest() == inventory["sha256"][path.name],
+                        "Copia de seguridad alterada.")
 
     def activate(self, old, target, rollback=False):
         self.checkpoint()
@@ -613,11 +687,14 @@ class Desktop(Installer):
                 dump = self.backup()
             self.checkpoint()
             require(not self.busy(), "Hay operaciones pendientes.")
+            self.verified_backup(dump)
             stage = "stage_" + secrets.token_hex(8)
             self.sql("postgres", f"CREATE DATABASE {stage} TEMPLATE template0")
             with dump.open("rb") as stream:
                 self.postgres("pg_restore", "-1", "--no-owner", "-d", stage, stdin=stream)
-            require(self.contents(stage) == self.contents(self.db), "La restauración difiere del original.")
+            baseline = self.contents(self.db)
+            require(self.contents(stage) == baseline, "La restauración difiere del original.")
+            require(self.sequences(stage) == self.sequences(self.db), "Secuencias restauradas diferentes.")
             self.checkpoint()
             target = dict(target, db=stage)
             self.select_release(target)
@@ -625,9 +702,14 @@ class Desktop(Installer):
                 actual = self.identity(stage)
                 require(actual["generation"] == original["generation"] == self.api("workspace")["generation"]
                         and actual["version"] == schema(jar), "Migración no verificada.")
+            # V19→V23 añade tablas y restricciones, sin reescribir filas existentes.
+            rows = {line for line in baseline.splitlines() if not line.startswith("flyway_schema_history|")}
+            require(rows <= set(self.contents(stage).splitlines()) and self.contents(old["db"]) == baseline,
+                    "Datos modificados durante la migración. Se conserva el origen.")
         target["previous"] = {k: old[k] for k in ("digest", "version", "db")}
         if rollback:
             target["highest"] = old.get("highest", old["version"].split("-")[0])
+            target["highest_digest"] = old.get("highest_digest", old["digest"])
             target["paused_after_rollback"] = True
         elif "-" not in target["version"]:
             target["highest"] = target["version"]
@@ -642,11 +724,54 @@ class Desktop(Installer):
         version(tag[1:])
         return tag[1:], release
 
+    def trust(self, operation, fingerprint, source=None, minimum=None, digest=None):
+        """Local, explicit ceremony. Never learn a key from release metadata."""
+        with self.lock():
+            path = self.config / "trust.json"
+            require(re.fullmatch("[0-9a-f]{64}", fingerprint), "Huella incorrecta.")
+            if operation == "pin":
+                require(not os.path.lexists(path), "Ya existe una raíz. Usa rotación explícita.")
+                policy = dict(revoked=[], active=None)
+            else:
+                policy = json.loads(private(path).read_bytes())
+            previous = policy["active"]
+            automatic = self.config/"automatic"
+            if operation == "revoke":
+                require(fingerprint == previous, "La huella no coincide con la raíz activa.")
+                automatic.unlink(missing_ok=True)
+                policy.update(active=None, revoked=policy["revoked"]+[previous])
+                write(path, json.dumps(policy).encode())
+            else:
+                require(operation in ("pin", "rotate") and source and minimum and digest,
+                        "Indica huella, clave pública, versión mínima y SHA-256.")
+                der, actual = public_key(Path(source))
+                require(actual == fingerprint and actual not in policy["revoked"] and actual != previous,
+                        "Huella diferente, repetida o revocada.")
+                require(re.fullmatch("[0-9a-f]{64}", digest), "SHA-256 incorrecto.")
+                floor = version(minimum)
+                if operation == "rotate":
+                    require(floor >= version(policy["minimum"]) and
+                            (minimum != policy["minimum"] or digest == policy["digest"]),
+                            "No se permite retroceder o sustituir una versión.")
+                if previous:
+                    policy["revoked"].append(previous)
+                policy.update(active=actual, minimum=minimum, digest=digest)
+                pem = sp.check_output(["openssl", "pkey", "-pubin", "-inform", "DER"], input=der)
+                automatic.unlink(missing_ok=True)
+                # Entre ambas escrituras cualquier discrepancia bloquea el canal.
+                write(self.config/"release.pub", pem)
+                write(path, json.dumps(policy).encode())
+
+    def trusted(self, v):
+        policy = json.loads(private(self.config/"trust.json").read_bytes())
+        der, actual = public_key(self.config/"release.pub")
+        require(actual == policy["active"] and actual not in policy["revoked"],
+                "Canal revocado o clave sustituida.")
+        require(version(v) >= version(policy["minimum"]), "Versión por debajo de la raíz de confianza.")
+        return der, policy
+
     def verified(self, v, release):
-        # La clave se distribuye fuera del repositorio de artefactos.
-        key = self.config / "release.pub"
-        require(key.is_file() and not key.is_symlink() and key.stat().st_uid == os.getuid()
-                and not key.stat().st_mode & 0o022, "Canal sin clave de certificación segura.")
+        key, policy = self.trusted(v)
         version(v)
         require(release.get("tag_name") == "v" + v and release.get("draft") is False
                 and release.get("prerelease") is False, "Entrega incompatible.")
@@ -656,29 +781,43 @@ class Desktop(Installer):
         signature = fetch(url + "desktop.sig", 512)
         with tempfile.TemporaryDirectory(dir=self.tmp) as tmp:
             doc, sig = Path(tmp)/"m", Path(tmp)/"s"
+            pub = Path(tmp)/"public.der"
+            pub.write_bytes(key)
             doc.write_bytes(manifest)
             sig.write_bytes(signature)
-            sp.run(["openssl", "pkeyutl", "-verify", "-pubin", "-inkey", key, "-rawin",
+            sp.run(["openssl", "pkeyutl", "-verify", "-pubin", "-keyform", "DER", "-inkey", pub, "-rawin",
                     "-in", doc, "-sigfile", sig], check=True, capture_output=True)
         m = json.loads(manifest)
         name = f"algora-{v}.tar.gz"
-        require(m.get("desktop_protocol") == 1 and m.get("platform") == "linux-x86_64"
+        require(type(m.get("desktop_protocol")) is int and m["desktop_protocol"] == 1
+                and m.get("platform") == "linux-x86_64"
                 and os.uname().machine == "x86_64" and re.fullmatch("[0-9a-f]{64}", m.get("report_sha256", ""))
                 and m["repository"] == REPO and m["version"] == v and m["certified"] is True
                 and re.fullmatch("[0-9a-f]{40}", m["commit"])
                 and re.fullmatch("[0-9a-f]{64}", m["sha256"])
+                and re.fullmatch("[0-9a-f]{64}", m.get("artifact_sha256", ""))
+                and (v != policy["minimum"] or m["sha256"] == policy["digest"])
                 and type(m["run"]) is int and m["run"] > 0
                 and re.fullmatch("[0-9a-f]{64}", m.get("kit_sha256", ""))
-                and any(a["name"] == "desktop-kit.tgz" and a["digest"] == "sha256:" + m["kit_sha256"]
-                        for a in release["assets"])
-                and any(a["name"] == name and a["digest"] == "sha256:" + m["sha256"]
-                        for a in release["assets"]), "Certificación incompatible.")
+                and [a["digest"] for a in release["assets"] if a["name"] == "desktop-kit.tgz"]
+                    == ["sha256:" + m["kit_sha256"]]
+                and [a["digest"] for a in release["assets"] if a["name"] == name]
+                    == ["sha256:" + m["sha256"]], "Certificación incompatible.")
         run = json.loads(fetch(API + f"/actions/runs/{m['run']}"))
         self.checkpoint()
         require(run.get("id") == m["run"] and run["path"] == ".github/workflows/release.yml" and run["event"] == "push"
                 and run["head_branch"] == "v" + v and run["head_sha"] == m["commit"]
                 and run["status"] == "completed" and run["conclusion"] == "success"
                 and run["repository"]["full_name"] == REPO, "CI de distribución no acreditada.")
+        listing = json.loads(fetch(API + f"/actions/runs/{m['run']}/artifacts?name=algora-distribucion"))
+        # Tras la retención de Actions quedan la firma y los hashes de los assets.
+        if listing["total_count"] or listing["artifacts"]:
+            require(listing["total_count"] == len(listing["artifacts"]) == 1,
+                    "Artefacto de CI ambiguo.")
+            item = listing["artifacts"][0]
+            require(item["name"] == "algora-distribucion" and item["workflow_run"]["id"] == m["run"]
+                    and item["workflow_run"]["head_sha"] == m["commit"]
+                    and item["digest"] == "sha256:" + m["artifact_sha256"], "ZIP de CI diferente.")
         with tempfile.TemporaryDirectory(dir=self.tmp) as tmp:
             file = Path(tmp) / name
             file.write_bytes(fetch(url + name, 180*1024**2))
@@ -686,6 +825,7 @@ class Desktop(Installer):
             root = self.unpack(file, v, m["sha256"])
             require((root / "CHANGELOG.md").read_text().startswith(
                 f"# Algora {v}\n\nRevisión: {m['commit']}."), "El paquete no corresponde a la CI.")
+        require(self.trusted(v) == (key, policy), "La raíz cambió durante la descarga.")
         return {"version": v, "digest": m["sha256"], "db": "retolab"}
 
     def install(self, args):
@@ -702,7 +842,10 @@ class Desktop(Installer):
                     self.unpack(file, match[1], digest)
                     release = dict(version=match[1], digest=digest, db="retolab")
                 else:
-                    release = self.verified(*self.latest())
+                    policy = json.loads(private(self.config/"trust.json").read_bytes())
+                    first = policy["minimum"]
+                    self.trusted(first)
+                    release = self.verified(first, json.loads(fetch(API + "/releases/tags/v" + first)))
                 self.commit_release(release)
             else:
                 selected = self.selected()
@@ -729,7 +872,10 @@ class Desktop(Installer):
             return "No hay una versión estable posterior."
         if not install:
             return f"Disponible: {v}\n{release['body'][:1500]}"
-        self.activate(old, self.verified(v, release))
+        target = self.verified(v, release)
+        if old.get("highest") == v and "highest_digest" in old:
+            require(old["highest_digest"] == target["digest"], "La versión ya aceptada ha cambiado.")
+        self.activate(old, target)
         return f"Actualización verificada: {v}."
 
     def periodic(self):
@@ -1033,6 +1179,9 @@ def main():
         signal.signal(sig, interrupted)
     cmd = sys.argv[1] if len(sys.argv) > 1 else "open"
     try:
+        if cmd == "trust":
+            Desktop().trust(*sys.argv[2:])
+            return
         if cmd == "manage":
             return dialog("Cierra la ventana de práctica antes de hacer cambios. F6 vuelve al mensaje de estado.", MENU)
         msg = Desktop().action(cmd, sys.argv[2:])

@@ -125,9 +125,10 @@ class Recovery(unittest.TestCase):
                         d.busy = lambda: False
                         d.identity = lambda db: dict(generation="test", version=23)
                         d.api = lambda route: cut("json" if route == "backup" else "health",
-                                                  dict(generation="test"))
+                                                  dict(generation="test", tables={}))
+                        d.inventory = lambda: dict(identity=d.identity(d.db))
                         d.sql = lambda db, sql: cut("create" if "CREATE" in sql else "read", "t")
-                        d.postgres = postgres
+                        d.postgres = lambda cmd, *args, **kw: None if "--list" in args else postgres(cmd, *args, **kw)
                         d.contents = lambda db: cut("compare", "test")
                         with patch("algora.write", publish):
                             d.activate(old, new, rollback=backward)
@@ -308,7 +309,7 @@ class Recovery(unittest.TestCase):
         with subprocess.Popen(["sleep", "60"], cwd=d.root, env=dict(ALGORA_DESKTOP_OWNER=nonce)) as child:
             try:
                 with patch.object(d, "compose") as command, patch("algora.free"), \
-                        patch.object(d, "sql", side_effect=["0", "t"]), patch.object(d, "busy", return_value=False):
+                        patch.object(d, "sql", side_effect=["0", "123", "t", "t"]), patch.object(d, "busy", return_value=False):
                     command.return_value.stdout = b"existing"
                     with d.database():
                         lease = dict(self.old, project=d.env["COMPOSE_PROJECT_NAME"], nonce=nonce, owns_db=False,

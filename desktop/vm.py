@@ -74,6 +74,13 @@ def main():
                 algora.free(port)
             # La matriz V19 necesita un volumen vacío, sin el esquema del arranque limpio.
             d.compose("down", "-v")
+            try:
+                with d.database():
+                    raise AssertionError("El clúster sustituido se aceptó")
+            except RuntimeError as err:
+                assert "Clúster PostgreSQL distinto" in str(err)
+            # Solo el invitado desechable ha destruido su volumen y lo reinicializa.
+            algora.write(d.cluster, b"new")
             integration.verify(d, package, Path("/lab/old.tar.gz"), installed=True)
             d.action("uninstall")
             assert not list((d.data/"applications").glob("*.desktop"))

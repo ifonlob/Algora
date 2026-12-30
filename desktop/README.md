@@ -18,11 +18,19 @@ Para las prestaciones adicionales de clangd y GDB consulta `docs/distribucion.md
 Instala Brave, Chrome o Chromium nativo (por ese orden de detección).
 
 Una vez aprobado el canal, verifica por separado el kit del lanzador y la clave
-pública Ed25519 del certificador. Coloca la clave PEM pública con nombre
-`release.pub` en `$XDG_CONFIG_HOME/algora-desktop/` (directorio privado 0700,
-por defecto `~/.config/algora-desktop`; clave propia sin escritura de grupo
-ni de terceros). Ejecuta `desktop/install` una vez
-(`algora-desktop/install` dentro del kit extraído).
+pública Ed25519 del certificador según el procedimiento de abajo. Obtén por
+canales independientes la huella SHA-256 del SPKI DER, la versión y el SHA-256
+del núcleo (hexadecimal en minúsculas). La clave PEM debe ser propia y sin
+escritura de grupo ni de terceros. Tras verificar y extraer en privado:
+
+```sh
+python3 -I algora-desktop/algora.py trust pin HUELLA CLAVE_PUBLICA VERSION SHA256_NUCLEO
+algora-desktop/install
+```
+
+La primera instalación descarga la versión fijada. `trust.json` y `release.pub`
+residen en `$XDG_CONFIG_HOME/algora-desktop/` (0700, por defecto
+`~/.config/algora-desktop`). Conserva ambos con la configuración privada.
 La instalación estable falla de forma segura si aún no existen esos materiales.
 Repetir el instalador vuelve a registrar la instalación existente.
 
@@ -58,7 +66,12 @@ antes de que se atienda la solicitud.
   Los accesos e iconos se instalan en `applications` e `icons/hicolor`.
 - Configuración: `installation` contiene el secreto de PostgreSQL y determina
   el nombre de proyecto y volumen. **No lo borres**. Guarda el directorio
-  completo, incluido `committed.json`, con cada volcado. `settings.json` opcional:
+  completo, incluidos `committed.json` y `cluster`, con cada volcado.
+  El primer arranque registra el identificador de PostgreSQL antes de iniciar
+  Spring. Si falta o cambia, detén la operación y recupera el volumen y la
+  configuración originales. No adoptes automáticamente un volumen nuevo ni
+  copies el lanzador sobre perfiles antiguos sin identidad registrada.
+  `settings.json` opcional:
   `{"browser":"brave-browser","jdk":"/ruta/jdk-17","clangd":"/ruta/clangd"}`.
   Mantén el mismo navegador y perfil. Nunca apuntes al perfil de uso habitual.
 - `$XDG_STATE_HOME/algora-desktop` (`~/.local/state/algora-desktop`): estado de los servicios,
@@ -139,6 +152,11 @@ El responsable, **solo tras la certificación**, coteja el artefacto con la sali
 de la CI del tag, prepara `desktop.json` con `desktop/certification.py ARCHIVO RUN INFORME
 --ci-zip ORIGINAL.zip --certification-approved`, revisa sus campos y firma exactamente esos bytes
 fuera de CI con Ed25519 (firma binaria `desktop.sig`, `openssl pkeyutl -sign -rawin`).
+El informe es un acta JSON con `decision` igual a `GO`, `evidence` (referencia
+al expediente revisado), `repository`, `version`, `commit`, `run` numérico,
+`kit_sha256`, `artifact_sha256` y `sha256` del núcleo aceptado. El certificador
+exige coincidencia exacta. La autenticidad del acta y la suficiencia de las
+pruebas son responsabilidad de los revisores y del firmante.
 El ZIP debe ser la descarga original de Actions, sin recomprimir, del artefacto
 `algora-distribucion` de ese run. El certificador verifica su digest y compara
 los bytes del núcleo y `desktop-kit.tgz` con los del ZIP. En una publicación
@@ -146,10 +164,12 @@ autorizada se adjuntarían ambos junto a `desktop.json` y `desktop.sig`. El work
 esa aprobación ni custodia claves. El firmante acredita la correspondencia
 del digest con la CI y la aprobación forense; el cliente verifica su firma
 y contrasta la ejecución en GitHub. Se exige `desktop_protocol: 1`,
-`platform: linux-x86_64`, `kit_sha256` y `report_sha256`. No aceptar una clave del propio asset.
+`platform: linux-x86_64`, `kit_sha256`, `artifact_sha256` y `report_sha256`.
+Si Actions aún lista el ZIP debe coincidir; cuando devuelve una lista vacía,
+la evidencia del ZIP es la certificación firmada. No aceptar una clave del propio asset.
 
 Antes de extraer, usar una copia independiente y revisada del verificador:
-`python3 -I desktop/verify_kit.py DIRECTORIO CLAVE_PUBLICA VERSION_ESPERADA`.
+`python3 -I desktop/verify_kit.py DIRECTORIO CLAVE_PUBLICA VERSION_ESPERADA HUELLA`.
 El directorio privado debe contener los cuatro archivos. Contrastar la versión
 por un canal independiente para impedir la reproducción de una entrega vieja.
 Conservar la clave privada fuera de GitHub, preferiblemente en dispositivo de
@@ -159,7 +179,38 @@ clave pública por vía independiente antes de reactivarlo. Un rollback explíci
 conserva el máximo de versión conocido en el selector; el instalador no protege
 contra un atacante que controle el perfil y restaure a la vez todo su estado.
 
+Con la aplicación cerrada y desde un kit independiente de confianza:
+
+```sh
+python3 -I algora-desktop/algora.py trust revoke HUELLA_ACTIVA
+python3 -I algora-desktop/algora.py trust rotate NUEVA_HUELLA NUEVA_PUBLICA VERSION SHA256_NUCLEO
+```
+
+`revoke` corta la confianza de ese cliente. `rotate` también sirve directamente
+para una rotación programada: revoca la anterior y rechaza huellas revocadas,
+versiones inferiores al mínimo y cambios de hash para el mismo mínimo.
+Una interrupción entre ficheros bloquea la verificación por discrepancia;
+comprueba la política y repite la rotación si aún consta la raíz anterior.
+Las actualizaciones automáticas requieren nueva activación. No hay revocación
+remota ni retirada automática de binarios instalados: si pudo ejecutarse
+código comprometido, aísla el equipo y recupera desde un entorno limpio.
+
 Se exporta el JSON y un volcado completo antes de migrar una copia restaurada.
+Reserva como mínimo cinco veces el tamaño de la base más 256 MiB tanto en
+estado como en el volumen PostgreSQL. Es una estimación; conserva el origen
+si el espacio se agota. Cada conjunto completo contiene `.json`, `.dump` y
+`.inventory` con identidad, recuentos, espacio y hashes. Descarta como fuente
+de restauración cualquier `.part` o conjunto incompleto. También es imprescindible
+el archivo privado `.recovery`: contiene **el secreto de PostgreSQL**, `cluster`
+y `committed.json` del instante de la copia. Mantén todo el conjunto cifrado
+al trasladarlo. No lo adjuntes a incidencias. Si falta el selector, verifica
+los hashes del inventario contra una copia externa fiable y recupera las tres
+cadenas con sus nombres originales y permisos 0600 en un entorno separado.
+Examina primero las escrituras posteriores: volver al selector de una copia
+anterior puede ocultar progreso y rebajar el máximo de versión conocido.
+Valida de nuevo la política de confianza desde un canal independiente.
+El lanzador comprueba
+los hashes antes de migrar y coteja la base restaurada con la original.
 Se comparan las tablas, la generación, el esquema y los tres perfiles. Solo se
 reemplaza el selector después del cierre satisfactorio. Una interrupción
 anterior deja el selector previo. Al volver atrás se clonan **los datos actuales**;

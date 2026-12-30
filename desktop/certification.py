@@ -29,6 +29,17 @@ def provenance(bundle, run_id, sha, files):
     return digest
 
 
+def accepted(report, identity):
+    """El acta de aceptación identifica exactamente los binarios ensayados."""
+    raw = report.read_bytes()
+    record = json.loads(raw)
+    require(record.get("decision") == "GO" and type(record.get("run")) is int
+            and all(record.get(k) == v for k, v in identity.items())
+            and isinstance(record.get("evidence"), str) and record["evidence"].strip(),
+            "Acta de aceptación ausente o de otro candidato.")
+    return hashlib.sha256(raw).hexdigest()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archive", type=Path)
@@ -57,10 +68,10 @@ def main():
     require(kit.is_file() and not kit.is_symlink() and kit.stat().st_size, "Falta el kit de la CI.")
     kit_hash = hashlib.sha256(kit.read_bytes()).hexdigest()
     bundle = provenance(args.ci_zip, args.run, sha, {kit.name: kit_hash, args.archive.name: digest})
-    data = dict(repository=REPO, version=v, commit=sha, run=args.run, certified=True,
-                kit_sha256=kit_hash, artifact_sha256=bundle,
-                desktop_protocol=1, platform="linux-x86_64",
-                sha256=digest, report_sha256=hashlib.sha256(args.report.read_bytes()).hexdigest())
+    identity = dict(repository=REPO, version=v, commit=sha, run=args.run,
+                    kit_sha256=kit_hash, artifact_sha256=bundle, sha256=digest)
+    data = dict(identity, certified=True, desktop_protocol=1, platform="linux-x86_64",
+                report_sha256=accepted(args.report, identity))
     with (args.archive.parent / "desktop.json").open("x") as stream:
         json.dump(data, stream, sort_keys=True)
 

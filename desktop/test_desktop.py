@@ -107,10 +107,13 @@ class Desktop(unittest.TestCase):
                         "-out", self.d.config / "release.pub"], check=True)
         (self.d.config / "release.pub").chmod(0o600)
         digest = "f"*64
+        pub = self.d.config/"release.pub"
+        self.d.trust("pin", app.public_key(pub)[1], pub, "1.2.0", digest)
         sha = "a"*40
         doc.write_text(json.dumps(dict(certified=True, version="1.2.0", repository=app.REPO,
                                        desktop_protocol=1, platform="linux-x86_64", report_sha256=sha[:1]*64,
-                                       commit=sha, run=12, sha256=digest, kit_sha256="c"*64)))
+                                       commit=sha, run=12, sha256=digest, kit_sha256="c"*64,
+                                       artifact_sha256="b"*64)))
         sig = subprocess.check_output(["openssl", "pkeyutl", "-sign", "-rawin", "-inkey", key, "-in", doc])
         run = dict(id=12, path=".github/workflows/release.yml", event="push", head_branch="v1.2.0",
                    head_sha=sha, status="completed", conclusion="success", repository=dict(full_name=app.REPO))
@@ -123,11 +126,12 @@ class Desktop(unittest.TestCase):
         with patch("algora.fetch", side_effect=[doc.read_bytes(), sig, json.dumps(dict(run, conclusion="failure"))]):
             with self.assertRaisesRegex(RuntimeError, "CI"):
                 self.d.verified("1.2.0", release)
-        with patch("algora.fetch", side_effect=[doc.read_bytes(), sig, json.dumps(run), b"alterado"]):
+        listing = json.dumps(dict(total_count=0, artifacts=[]))
+        with patch("algora.fetch", side_effect=[doc.read_bytes(), sig, json.dumps(run), listing, b"alterado"]):
             with self.assertRaisesRegex(RuntimeError, "SHA"):
                 self.d.verified("1.2.0", release)
         (self.home / "CHANGELOG.md").write_text(f"# Algora 1.2.0\n\nRevisión: {sha}.")
-        with patch("algora.fetch", side_effect=[doc.read_bytes(), sig, json.dumps(run), b"tar"]), \
+        with patch("algora.fetch", side_effect=[doc.read_bytes(), sig, json.dumps(run), listing, b"tar"]), \
              patch.object(self.d, "unpack", return_value=self.home):
             self.assertEqual(self.d.verified("1.2.0", release)["digest"], digest)
 

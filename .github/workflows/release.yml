@@ -102,6 +102,14 @@ jobs:
                   manifest = json.loads(zf.read("manifest.json"))
                   assert manifest["permissions"] == ["storage"], manifest["permissions"]
                   assert manifest["host_permissions"] == [f"http://127.0.0.1:{port}/*"], manifest["host_permissions"]
+                  assert "key" not in manifest and manifest["manifest_version"] == 3
+                  assert not manifest.get("optional_permissions") and not manifest.get("optional_host_permissions")
+                  scripts = manifest["content_scripts"]
+                  assert all(s["world"] == "ISOLATED" and not s["all_frames"] for s in scripts)
+                  dev = ["http://127.0.0.1:5173/*"] if profile == "native" else []
+                  assert sorted(m for s in scripts for m in s["matches"]) == dev + [
+                      f"http://127.0.0.1:{port}/*", "https://aceptaelreto.com/problem/send.php*",
+                      "https://aceptaelreto.com/problem/submission.php*"]
           PY
           cd "$RUNNER_TEMP/entrega"
           cp "$RUNNER_TEMP"/candidatos/*-linux-x86_64.zip .

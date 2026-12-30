@@ -1,5 +1,6 @@
 """Prueba destructiva confinada a un HOME nuevo y un proyecto Compose aleatorio."""
 import hashlib
+import contextlib
 import json
 import os
 import signal
@@ -53,6 +54,39 @@ def verify(d, package, legacy, installed=False):
                 raise AssertionError("Falta interrupción")
         assert d.current.read_bytes() == original
         print("Interrupción antes de migrar: selector intacto", flush=True)
+        # Solo en la copia desechable: interrumpir la transacción V20 al
+        # terminar su primer ALTER TABLE, antes de registrar la migración.
+        server = d.server
+        failed = []
+
+        @contextlib.contextmanager
+        def abort_ddl():
+            if d.db.startswith("stage_"):
+                failed.append(d.db)
+                d.sql(d.db, """
+                    CREATE FUNCTION interrupt_ddl() RETURNS event_trigger LANGUAGE plpgsql AS $$
+                    BEGIN RAISE EXCEPTION 'UAT_STOP_DDL'; END $$;
+                    CREATE EVENT TRIGGER stop_ddl ON ddl_command_end
+                    WHEN TAG IN ('ALTER TABLE') EXECUTE FUNCTION interrupt_ddl();
+                """)
+            with server():
+                yield
+
+        with patch.object(d, "server", abort_ddl):
+            try:
+                d.activate(old, target)
+            except RuntimeError:
+                assert failed and "UAT_STOP_DDL" in d.log.read_text(errors="replace")
+            else:
+                raise AssertionError("El corte DDL no se produjo")
+        assert d.selected() == old
+        d.select_release(old)
+        with d.database():
+            assert d.identity(failed[0])["version"] == 19
+            assert d.sql(failed[0], """select count(*) from pg_constraint where
+                         conname='revision_problem_id_language_unique'""") == "0"
+            assert d.sql(d.db, "select count(*) from revision where code='// desktop'") == "1"
+        print("V20 interrumpida en DDL: transacción revertida; original intacto", flush=True)
         # Corte real del supervisor desechable tras Flyway, con procesos aún vivos.
         child = os.fork()
         if child == 0:
@@ -93,6 +127,10 @@ def verify(d, package, legacy, installed=False):
                 assert error.code == 403 and b"solo_local" in error.read()
             else:
                 raise AssertionError("Filtro local inactivo")
+            if installed:
+                from migration import seed, snapshot, compare
+                seed(d)
+                export, models = snapshot(d)
         print("V23, persistencia, ficha y filtro confirmados", flush=True)
         try:
             d.activate(active, old, rollback=True)
@@ -103,6 +141,12 @@ def verify(d, package, legacy, installed=False):
         d.activate(active, target, rollback=True)
         with d.database():
             assert d.sql(d.db, "select count(*) from revision where code='// desktop'") == "1"
+            if installed:
+                with d.server():
+                    restored, current = snapshot(d)
+                    compare(export, restored)
+                    assert models == current
+                    print("KVM: datos, ajustes, BKT, Elo y FSRS reconciliados", flush=True)
         d.action("uninstall")
         assert d.current.exists() and not (d.bin / "algora.py").exists()
         d.install([])

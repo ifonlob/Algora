@@ -224,7 +224,7 @@ class VerifyMutantsRegistryTest(unittest.TestCase):
             VM.classify_non_maven_result(
                 ["node", "--test", "x.test.mjs"],
                 1,
-                "AssertionError: expected true to be false",
+                "AssertionError [ERR_ASSERTION]: expected true to be false",
             ),
             "DETECTED",
         )
@@ -236,7 +236,55 @@ class VerifyMutantsRegistryTest(unittest.TestCase):
             ),
             "DETECTED",
         )
-        # Un AssertionError con TypeError en un test real solo debe rechazarse si es top-level fatal.
+        # Un AssertionError citado dentro de TypeError/ReferenceError/Error/console.log (formato real node --test v24).
+        self.assertEqual(
+            VM.classify_non_maven_result(
+                ["node", "--test", "x.test.mjs"],
+                1,
+                "  TypeError [Error]: AssertionError: misleading\n    at foo (x.test.mjs:1:1)",
+            ),
+            "INFRA_ERROR",
+        )
+        self.assertEqual(
+            VM.classify_non_maven_result(
+                ["node", "--test", "x.test.mjs"],
+                1,
+                "  ReferenceError [Error]: AssertionError: fake\n    at foo (x.test.mjs:1:1)",
+            ),
+            "INFRA_ERROR",
+        )
+        self.assertEqual(
+            VM.classify_non_maven_result(
+                ["node", "--test", "x.test.mjs"],
+                1,
+                "  Error: AssertionError: embedded\n    at foo (x.test.mjs:1:1)",
+            ),
+            "INFRA_ERROR",
+        )
+        self.assertEqual(
+            VM.classify_non_maven_result(
+                ["node", "--test", "x.test.mjs"],
+                1,
+                "AssertionError: just a log\n  Error [ERR_GENERIC]: boom",
+            ),
+            "INFRA_ERROR",
+        )
+        self.assertEqual(
+            VM.classify_non_maven_result(
+                ["node", "standalone-spec.mjs"],
+                1,
+                "AssertionError: expected true to be false",
+            ),
+            "DETECTED",
+        )
+        self.assertEqual(
+            VM.classify_non_maven_result(
+                ["node", "--test", "x.test.mjs"],
+                1,
+                "  stdout: 'AssertionError: just a log'\n  Error: boom",
+            ),
+            "INFRA_ERROR",
+        )
         self.assertEqual(
             VM.classify_non_maven_result(
                 ["node", "--test", "x.test.mjs"],
@@ -262,12 +310,14 @@ class VerifyMutantsRegistryTest(unittest.TestCase):
                     [("M1-call-only", "backend/src/main/java/es/retolab/Foo.java", "int a = 1;", "int a = 0;", "FooTest#checksA")],
                     [],
                 )
-            # Declaraciones válidas (package-private, public, anotada con @Test, con parámetros)
+            # Declaraciones válidas (package-private, public, anotada con @Test, con parámetros, comentario en línea y URL)
             for decl in (
                 "class FooTest { void checksA() {} }\n",
                 "class FooTest { public void checksA(Path p) {} }\n",
                 "class FooTest { @Test\n    void checksA() {} }\n",
                 "class FooTest { @ParameterizedTest\n  protected static void checksA(String s) {} }\n",
+                "class FooTest { void/*c*/checksA() {} }\n",
+                'class FooTest { String u = "http://example.com/*"; void checksA() {} }\n',
             ):
                 test_file.write_text(decl, encoding="utf-8")
                 summary = VM.validate_registry(

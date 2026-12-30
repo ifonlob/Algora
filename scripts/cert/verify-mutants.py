@@ -956,8 +956,12 @@ G2_MUTANTS = [
     (
         "M103-g2-reject-json-nonstandard-constants",
         "scripts/g2.py",
-        "            parse_constant=_reject_nonstandard_json_constant,",
-        "            parse_constant=None,",
+        """            raw_bytes.decode("utf-8"),
+            object_pairs_hook=_reject_duplicate_json_keys,
+            parse_constant=_reject_nonstandard_json_constant,""",
+        """            raw_bytes.decode("utf-8"),
+            object_pairs_hook=_reject_duplicate_json_keys,
+            parse_constant=None,""",
         ["python3", "-m", "unittest", "scripts/tests/test_g2.py"],
     ),
 ]
@@ -1027,7 +1031,12 @@ def validate_registry(
             raise RuntimeError(f"Mutante {name}: clase de prueba no localizada inequívocamente: {cls_name}")
         if method:
             test_text = matches[0].read_text(encoding="utf-8")
-            uncommented = re.sub(r"//[^\n]*|/\*.*?\*/", "", test_text, flags=re.DOTALL)
+            # Elimina comentarios // y /* */ sin tocar text blocks ni literales de cadena/char.
+            uncommented = re.sub(
+                r'("""[\s\S]*?"""|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\')|//[^\n]*|/\*[\s\S]*?\*/',
+                lambda m: m.group(1) if m.group(1) is not None else " ",
+                test_text,
+            )
             decl_re = rf"(?:^|[\s{{;])(?:(?:public|protected|private|static|final)\s+)*void\s+{re.escape(method)}\s*\("
             if not re.search(decl_re, uncommented):
                 raise RuntimeError(f"Mutante {name}: método de prueba no encontrado: {target}")
@@ -1099,17 +1108,24 @@ def classify_non_maven_result(cmd: list[str] | tuple[str, ...], returncode: int,
         assertion = re.search(r"^AssertionError(?::|$)", output, re.MULTILINE)
         return "DETECTED" if assertion else "INFRA_ERROR"
     fatal = re.search(
-        r"^(?:SyntaxError|ReferenceError|RangeError|TypeError):|\bERR_MODULE_NOT_FOUND\b",
+        r"^\s*(?:SyntaxError|ReferenceError|RangeError|TypeError)(?:\s*\[[^\]]+\])?:|\bERR_MODULE_NOT_FOUND\b",
         output,
         re.MULTILINE,
     )
     if fatal:
         return "INFRA_ERROR"
-    assertion = re.search(
-        r"(?:^|\s)(?:AssertionError(?:\s*\[ERR_ASSERTION\])?:|code:\s*'ERR_ASSERTION')",
-        output,
-        re.MULTILINE,
-    )
+    if "--test" in cmd:
+        assertion = re.search(
+            r"^\s*(?:AssertionError\s*\[ERR_ASSERTION\]:|code:\s*'ERR_ASSERTION')",
+            output,
+            re.MULTILINE,
+        )
+    else:
+        assertion = re.search(
+            r"^\s*(?:AssertionError(?:\s*\[ERR_ASSERTION\])?:|code:\s*'ERR_ASSERTION')",
+            output,
+            re.MULTILINE,
+        )
     return "DETECTED" if assertion else "INFRA_ERROR"
 
 

@@ -13,10 +13,13 @@ from unittest.mock import patch
 import algora
 
 
-def verify(d, package, legacy):
+def verify(d, package, legacy, installed=False):
     digest = hashlib.sha256(package.read_bytes()).hexdigest()
-    d.install([package, digest])
-    d.install([package, digest])
+    if installed:
+        assert d.selected()["digest"] == digest
+    else:
+        d.install([package, digest])
+        d.install([package, digest])
     for path in (d.data / "applications").glob("*.desktop"):
         sp.run(["desktop-file-validate", path], check=True)
     target = json.loads(d.current.read_text())

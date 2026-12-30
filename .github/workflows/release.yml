@@ -4,6 +4,7 @@ on:
     branches: [develop, main]
     paths:
       - '.github/workflows/release.yml'
+      - 'desktop/**'
       - '.github/actions/preparar-maven/**'
       - 'backend/pom.xml'
       - 'backend/mvnw'
@@ -80,6 +81,8 @@ jobs:
           python3 -m unittest discover -s desktop
           shellcheck --severity=warning scripts/portable/*.sh scripts/portable/Algora.command scripts/package-extension.sh
           scripts/prepare-release.sh "$VERSION" "$RUNNER_TEMP/entrega"
+          scripts/prepare-release.sh "$VERSION" "$RUNNER_TEMP/rebuild"
+          cmp "$RUNNER_TEMP"/entrega/algora-*.tar.gz "$RUNNER_TEMP"/rebuild/algora-*.tar.gz
           python3 scripts/portable/package.py "$RUNNER_TEMP"/entrega/algora-*.tar.gz "$RUNNER_TEMP/candidatos"
           python3 desktop/package.py "$RUNNER_TEMP/entrega/desktop-kit.tgz"
           python3 desktop/package.py "$RUNNER_TEMP/repeat.tgz"
@@ -118,6 +121,22 @@ jobs:
           path: ${{ runner.temp }}/entrega/
           if-no-files-found: error
           retention-days: 7
+
+  desktop-kvm:
+    name: Desktop · KVM limpio con artefactos de distribución
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'push'
+    needs: paquete
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53
+        with:
+          name: algora-distribucion
+          path: entrega
+      - run: bash desktop/kvm.sh
 
   rollback:
     name: PostgreSQL · rollback desde ${{ matrix.version }}

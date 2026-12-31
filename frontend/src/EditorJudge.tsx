@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef } from 'react';
+import { isAutonomousDesktop, openExternalUrl } from './desktopRuntime';
 import type { JudgeReport } from './editorJudge';
 
 type Range = { from: number; to: number };
@@ -49,7 +50,13 @@ export default function EditorJudge({ report, locate, go, close, refresh, cancel
             aria-describedby={`${panelId}-message-${index}`} onClick={() => go(finding)}>
             {locate(finding)}
           </button>
-          <a href={finding.url} target="_blank" rel="noreferrer">Documentación oficial</a>
+          <a href={finding.url} target="_blank" rel="noreferrer"
+            onClick={event => {
+              if (isAutonomousDesktop()) {
+                event.preventDefault();
+                void openExternalUrl(finding.url);
+              }
+            }}>Documentación oficial</a>
         </div>
         <p id={`${panelId}-message-${index}`}>{finding.message}</p>
       </li>)}

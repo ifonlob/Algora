@@ -204,16 +204,17 @@ class Desktop(unittest.TestCase):
         self.assertFalse(self.d.current.exists())
 
     def test_registration(self):
-        self.d.register()
-        self.d.register()
-        for path in (self.d.data / "applications").glob("*.desktop"):
-            subprocess.run(["desktop-file-validate", path], check=True)
-        self.d.register(remove=True)
+        with patch.object(self.d, "shell_binary", return_value=None):
+            self.d.register()
+            self.d.register()
+            for path in (self.d.data / "applications").glob("*.desktop"):
+                subprocess.run(["desktop-file-validate", path], check=True)
+            self.d.register(remove=True)
         self.assertTrue((self.d.config / "installation").exists())
         self.assertFalse((self.d.bin / "algora.py").exists())
 
     def test_pairing_window_needs_live_desktop(self):
-        with patch("algora.sp.run") as run:
+        with patch.object(self.d, "shell_binary", return_value=None), patch("algora.sp.run") as run:
             with self.assertRaisesRegex(RuntimeError, "Abre Algora"):
                 self.d.action("bridge")
             # Incluso con SingletonLock vivo y backend.pid, exige session.lock ocupado y ausencia de close-pending/draining

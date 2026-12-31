@@ -3,6 +3,7 @@ import {
   ArrowDownToLine, CheckCircle2, Copy, ExternalLink, Hash, Link2, Loader2, RefreshCw, SearchCheck, Send, ShieldAlert, XCircle,
 } from 'lucide-react';
 import { api, ApiError, download, message, stored, writeStored } from './api';
+import { isAutonomousDesktop, openExternalUrl } from './desktopRuntime';
 import { languages } from './languages';
 import type {
   Dashboard, JudgeBridgeStatus, JudgeConfirmResult, JudgeIntent, JudgeIntentState, JudgeStatus,
@@ -667,8 +668,9 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
     setBusy(true); setError(''); setStatus('');
     const source = code;
     const clientOperationId = prepareOperationId(`${channel}:${source}`);
-    // Reservar la pestaña con el gesto del usuario; no enviar código al juez.
-    const tab = window.open('about:blank', '_blank');
+    // En el shell autónomo (Tauri 2) no abrimos pestañas dentro de Algora; delegamos al navegador externo.
+    const autonomous = isAutonomousDesktop();
+    const tab = autonomous ? null : window.open('about:blank', '_blank');
     if (tab) tab.opener = null;
     try {
       let submission: Submission;
@@ -720,12 +722,22 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
         setError('No se pudo recordar el envío al recargar. La revisión está en Historial.');
       }
       const targetUrl = safeSendUrl(submission.sendUrl, defaultUrl);
-      if (tab && !tab.closed) tab.location.replace(targetUrl);
+      let externalOpenFailed = false;
+      if (autonomous) {
+        externalOpenFailed = !(await openExternalUrl(targetUrl));
+      } else if (tab && !tab.closed) {
+        tab.location.replace(targetUrl);
+      }
       const shaLabel = submission.codeSha256 ? ` · SHA-256 ${submission.codeSha256.slice(0, 12)}` : '';
-      const channelHint = channel === 'BRIDGE'
-        ? 'Abre el popup de Algora Judge Bridge en esa pestaña para autorrellenar el formulario y pulsa Enviar manualmente.'
-        : 'Completa el envío manualmente en Acepta el Reto.';
+      const channelHint = externalOpenFailed
+        ? 'No se pudo abrir automáticamente el navegador externo; usa el enlace «Abrir juez».'
+        : channel === 'BRIDGE'
+          ? 'Abre el popup de Algora Judge Bridge en esa pestaña para autorrellenar el formulario y pulsa Enviar manualmente.'
+          : 'Completa el envío manualmente en Acepta el Reto.';
       setStatus(`Revisión ${submission.revisionId.slice(0, 8)}${shaLabel} preparada (${languages[language].label}). ${channelHint} El juez no certifica qué código recibió.`);
+      if (externalOpenFailed) {
+        setError('No se pudo abrir el navegador externo configurado. Comprueba tus ajustes o abre el enlace manualmente.');
+      }
     } catch (issue) {
       tab?.close();
       setError(message(issue));
@@ -1106,7 +1118,8 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
               Confirmar resultado
             </button>
             {lastIntent.remoteVerdict === 'CE' && lastSubmissionUrl && (
-              <a className="inline-link" href={lastSubmissionUrl} target="_blank" rel="noopener noreferrer">
+              <a className="inline-link" href={lastSubmissionUrl} target="_blank" rel="noopener noreferrer"
+                onClick={event => { if (isAutonomousDesktop()) { event.preventDefault(); void openExternalUrl(lastSubmissionUrl); } }}>
                 Ver error de compilación en Acepta el Reto <ExternalLink size={13} aria-hidden="true"/></a>
             )}
           </div>
@@ -1127,7 +1140,8 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
               <span>Puesto #{lastIntent.remoteRanking}</span>
             )}
             {lastIntent.remoteVerdict === 'CE' && lastSubmissionUrl && (
-              <a className="inline-link" href={lastSubmissionUrl} target="_blank" rel="noopener noreferrer">
+              <a className="inline-link" href={lastSubmissionUrl} target="_blank" rel="noopener noreferrer"
+                onClick={event => { if (isAutonomousDesktop()) { event.preventDefault(); void openExternalUrl(lastSubmissionUrl); } }}>
                 Ver error de compilación en Acepta el Reto <ExternalLink size={13} aria-hidden="true"/></a>
             )}
           </div>
@@ -1179,7 +1193,13 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
           <button className="button compact" type="button" disabled={busy} onClick={() => void handleCopySnapshot()}>
             <Copy size={14} aria-hidden="true"/> Copiar código</button>
         </>}
-        <a className="inline-link" href={lastSubmissionUrl ?? lastTargetUrl} target="_blank" rel="noopener noreferrer">
+        <a className="inline-link" href={lastSubmissionUrl ?? lastTargetUrl} target="_blank" rel="noopener noreferrer"
+          onClick={event => {
+            if (isAutonomousDesktop()) {
+              event.preventDefault();
+              void openExternalUrl(lastSubmissionUrl ?? lastTargetUrl);
+            }
+          }}>
           {lastSubmissionUrl ? 'Ver envío oficial' : lastInterventionRequired ? 'Abrir en ¡Acepta el reto!' : 'Abrir juez'} <ExternalLink size={14} aria-hidden="true"/></a>
       </div>
     </Notice>}
@@ -1271,7 +1291,13 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
             </>}
             {activeSubmissionUrl && (
               <a className="inline-link" href={activeSubmissionUrl}
-                target="_blank" rel="noopener noreferrer">
+                target="_blank" rel="noopener noreferrer"
+                onClick={event => {
+                  if (isAutonomousDesktop()) {
+                    event.preventDefault();
+                    void openExternalUrl(activeSubmissionUrl);
+                  }
+                }}>
                 {activeIntent.remoteVerdict === 'CE' ? 'Ver error de compilación en Acepta el Reto' : 'Ver envío oficial'} <ExternalLink size={13} aria-hidden="true"/></a>
             )}
           </div>

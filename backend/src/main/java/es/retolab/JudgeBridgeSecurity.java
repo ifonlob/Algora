@@ -853,7 +853,7 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
                 activeSession = created;
             }
         });
-        persistManualRevokeState(challenge.workspaceGeneration());
+        persistManualRevokeState(challenge.workspaceGeneration(), false);
         pairingBucket.refund(bucketSlot);
 
         return new SessionIssued(rawToken, challenge.judgeEpoch(),
@@ -1140,8 +1140,8 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
                 isolateSessionBridgeIntentsInTx(workspaceGeneration);
                 return null;
             });
-            persistManualRevokeState(workspaceGeneration);
             controlNotifier.notifySessionRevoked("manual_revoke");
+            persistManualRevokeState(workspaceGeneration, true);
         } catch (RuntimeException ex) {
             if (!(ex instanceof Api)) {
                 synchronized (stateLock) {
@@ -1150,8 +1150,8 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
                     pendingPairing = null;
                     revokeSessionLocked();
                 }
-                persistManualRevokeState(workspaceGeneration);
                 controlNotifier.notifySessionRevoked("manual_revoke");
+                persistManualRevokeState(workspaceGeneration, false);
             }
             throw ex;
         }
@@ -1177,8 +1177,8 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
                 return null;
             });
             if (revokedRef[0]) {
-                persistManualRevokeState(workspaceGeneration);
                 controlNotifier.notifySessionRevoked("extension_unlink");
+                persistManualRevokeState(workspaceGeneration, true);
             }
         } catch (RuntimeException ex) {
             boolean revokedInCatch = false;
@@ -1192,8 +1192,8 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
                     }
                 }
                 if (revokedInCatch) {
-                    persistManualRevokeState(workspaceGeneration);
                     controlNotifier.notifySessionRevoked("extension_unlink");
+                    persistManualRevokeState(workspaceGeneration, false);
                 }
             }
             throw ex;
@@ -1521,7 +1521,7 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
      * Persiste el estado autoritativo actual de `autoPairBlockedByManualRevoke` bajo
      * `persistenceLock` para impedir que una llamada previa atrasada sobrescriba una revocación posterior.
      */
-    private void persistManualRevokeState(UUID workspaceGeneration) {
+    private void persistManualRevokeState(UUID workspaceGeneration, boolean failClosed) {
         if (desktopConfigDir == null) return;
         synchronized (persistenceLock) {
             boolean manuallyRevoked;
@@ -1533,6 +1533,10 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
             try {
                 if (Files.isSymbolicLink(desktopConfigDir)) {
                     LOG.warn("No se persistió {} porque config-dir es symlink", BRIDGE_STATE_FILE_NAME);
+                    if (failClosed) {
+                        throw new Api(500, "persistencia_revocacion",
+                                "No se pudo persistir el estado de revocación del puente.");
+                    }
                     return;
                 }
                 Files.createDirectories(desktopConfigDir);
@@ -1546,6 +1550,10 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
                 }
                 if (Files.exists(stateFile, LinkOption.NOFOLLOW_LINKS) && Files.isSymbolicLink(stateFile)) {
                     LOG.warn("No se sobrescribió {} porque es symlink", BRIDGE_STATE_FILE_NAME);
+                    if (failClosed) {
+                        throw new Api(500, "persistencia_revocacion",
+                                "No se pudo persistir el estado de revocación del puente.");
+                    }
                     return;
                 }
                 var node = g1Json.createObjectNode()
@@ -1585,6 +1593,12 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
                     // Best effort.
                 }
                 LOG.warn("No se pudo persistir {} ({})", BRIDGE_STATE_FILE_NAME, ex.getClass().getSimpleName());
+                if (failClosed) {
+                    throw (ex instanceof Api api)
+                            ? api
+                            : new Api(500, "persistencia_revocacion",
+                                    "No se pudo persistir el estado de revocación del puente.");
+                }
             }
         }
     }

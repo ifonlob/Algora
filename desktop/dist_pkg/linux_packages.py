@@ -176,7 +176,7 @@ def build_deb(version: str, algora_bin: Path, bridge_host_bin: Path, out_dir: Pa
             "Architecture: amd64\n"
             "Maintainer: Algora Project <https://github.com/ifonlob/Algora>\n"
             "Depends: libwebkit2gtk-4.1-0, libgtk-3-0t64 | libgtk-3-0, python3 (>= 3.10)\n"
-            "Recommends: bubblewrap, gdb, gcc, g++\n"
+            "Recommends: bubblewrap, gdb, gcc, g++, python3-gi, gir1.2-gtk-4.0\n"
             "Description: Algora Desktop autonomous workspace shell\n"
             " Standalone desktop shell (Tauri 2) and Native Messaging host\n"
             " for Algora competitive programming practice.\n"

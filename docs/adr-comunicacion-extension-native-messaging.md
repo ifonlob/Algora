@@ -106,7 +106,7 @@ Se adopta una **arquitectura híbrida de doble plano**:
 
 Hola, equipo de ¡Acepta el reto!:
 
-Conforme al punto 4 de vuestra autorización permanente del 31 de diciembre de 2026, os comunicamos un cambio técnico en la arquitectura de Algora Desktop y en su extensión complementaria Algora Judge Bridge (`0.2.0`):
+Conforme al punto 4 de vuestra autorización permanente del 31 de diciembre de 2026, os comunicamos un cambio técnico en la arquitectura de Algora Desktop y en su extensión complementaria Algora Judge Bridge (`0.1.0`):
 
 1. **Motivo:** Algora Desktop pasa a ejecutarse como una aplicación de escritorio autónoma independiente del navegador personal del usuario. Al dejar de cargar la interfaz de Algora dentro del navegador, la extensión necesita un canal oficial del sistema operativo para comunicarse localmente con la aplicación instalada por el propio usuario.
 2. **Único permiso añadido en Manifest V3:** `"nativeMessaging"` (junto al ya existente `"storage"`). El host nativo (`es.algora.judge_bridge`) se instala exclusivamente en el entorno del usuario con `allowed_origins` restringido al identificador autorizado de la extensión y solo acepta conexiones locales del mismo usuario del sistema.

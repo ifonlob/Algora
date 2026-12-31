@@ -275,7 +275,7 @@ class DesktopBrowserService {
                     available,
                     exe.orElse(null),
                     spec.id().equals(defaultId),
-                    true,
+                    spec.family() == BrowserFamily.CHROMIUM,
                     spec.extensionsPage(),
                     spec.storeUrl(),
                     spec.installNote()));

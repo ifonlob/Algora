@@ -910,4 +910,103 @@ class JudgeBridgeSecurityTest {
         assertThat(sec.activePairId(gen)).isEmpty();
         assertThat(events).contains("REVOKED:judge_epoch_changed");
     }
+
+    @Test
+    void revokeAndUnlinkFailClosedWhenBridgeStateCannotBePersisted() throws Exception {
+        clock = new MutableClock(Instant.parse("2026-12-29T12:00:00Z"), ZoneOffset.UTC);
+        Path authFile = g1FixtureDir.resolve("g1-persist-fail.json");
+        Path cfgDir = g1FixtureDir.resolve("desktop-cfg-fail");
+        Files.createDirectories(cfgDir);
+        Files.setPosixFilePermissions(cfgDir,
+                java.nio.file.attribute.PosixFilePermissions.fromString("rwx------"));
+        String defaultScopes = "[\"form_autofill\",\"passive_submission_id\",\"local_private_storage\",\"direct_ce_only\"]";
+        Files.writeString(authFile, validG1Json("ACTIVE", false, "2027-03-20", false, defaultScopes));
+        java.util.List<String> events = java.util.Collections.synchronizedList(new java.util.ArrayList<>());
+        BridgeControlNotifier notifier = new BridgeControlNotifier() {
+            @Override public void notifySessionRevoked(String reason) { events.add("REVOKED:" + reason); }
+            @Override public void notifySessionExpired() { events.add("EXPIRED"); }
+        };
+
+        var sec = new JudgeBridgeSecurity(db, true, Set.of(EXT_A), clock, PORT, authFile,
+                false, false, false, "", true, cfgDir, notifier);
+        UUID gen = generation();
+
+        // 1. Symlink bridge-state.json: revoke() falla cerrado (500 persistencia_revocacion),
+        //    revoca en memoria y notifica al plano de control.
+        Path stateFile = cfgDir.resolve(JudgeBridgeSecurity.BRIDGE_STATE_FILE_NAME);
+        Path target = g1FixtureDir.resolve("symlink-target.json");
+        Files.writeString(target, "{\"manuallyRevoked\":false}");
+        Files.createSymbolicLink(stateFile, target);
+
+        sec.autoPair(EXT_A, PORT);
+        assertThatThrownBy(() -> sec.revoke(gen))
+                .isInstanceOf(Api.class)
+                .hasFieldOrPropertyWithValue("status", 500)
+                .hasFieldOrPropertyWithValue("code", "persistencia_revocacion");
+        assertThat(sec.status().paired()).isFalse();
+        assertThat(sec.status().manuallyRevoked()).isTrue();
+        assertThat(events).contains("REVOKED:manual_revoke");
+
+        // Re-emparejar manualmente limpia el estado en memoria para probar revokeIfCurrentAndIsolate.
+        var ch = sec.startPairing(gen, EXT_A);
+        var s = sec.completePairing(ch.code(), EXT_A, PORT);
+        var view = sec.authenticate("Bearer " + s.token(), EXT_A, PORT);
+        events.clear();
+        assertThatThrownBy(() -> sec.revokeIfCurrentAndIsolate(view.pairId(), view.workspaceGeneration()))
+                .isInstanceOf(Api.class)
+                .hasFieldOrPropertyWithValue("status", 500)
+                .hasFieldOrPropertyWithValue("code", "persistencia_revocacion");
+        assertThat(sec.status().paired()).isFalse();
+        assertThat(sec.status().manuallyRevoked()).isTrue();
+        assertThat(events).contains("REVOKED:extension_unlink");
+
+        // 2. Fallo real de IOException al mover (bridge-state.json es un directorio no vacío): también falla cerrado.
+        Files.delete(stateFile);
+        Files.createDirectories(stateFile.resolve("blocker"));
+        try {
+            var ch2 = sec.startPairing(gen, EXT_A);
+            sec.completePairing(ch2.code(), EXT_A, PORT);
+            events.clear();
+            assertThatThrownBy(() -> sec.revoke(gen))
+                    .isInstanceOf(Api.class)
+                    .hasFieldOrPropertyWithValue("status", 500)
+                    .hasFieldOrPropertyWithValue("code", "persistencia_revocacion");
+            assertThat(sec.status().paired()).isFalse();
+            assertThat(sec.status().manuallyRevoked()).isTrue();
+            assertThat(events).contains("REVOKED:manual_revoke");
+
+            var ch3 = sec.startPairing(gen, EXT_A);
+            var s3 = sec.completePairing(ch3.code(), EXT_A, PORT);
+            var view3 = sec.authenticate("Bearer " + s3.token(), EXT_A, PORT);
+            events.clear();
+            assertThatThrownBy(() -> sec.revokeIfCurrentAndIsolate(view3.pairId(), view3.workspaceGeneration()))
+                    .isInstanceOf(Api.class)
+                    .hasFieldOrPropertyWithValue("status", 500)
+                    .hasFieldOrPropertyWithValue("code", "persistencia_revocacion");
+            assertThat(sec.status().paired()).isFalse();
+            assertThat(sec.status().manuallyRevoked()).isTrue();
+            assertThat(events).contains("REVOKED:extension_unlink");
+        } finally {
+            Files.deleteIfExists(stateFile.resolve("blocker"));
+            Files.deleteIfExists(stateFile);
+        }
+
+        // 3. desktopConfigDir es symlink: también falla cerrado en revoke().
+        Path realCfgDir = g1FixtureDir.resolve("real-cfg-dir");
+        Path linkCfgDir = g1FixtureDir.resolve("link-cfg-dir");
+        Files.createDirectories(realCfgDir);
+        Files.createSymbolicLink(linkCfgDir, realCfgDir);
+        var secLinkDir = new JudgeBridgeSecurity(db, true, Set.of(EXT_A), clock, PORT, authFile,
+                false, false, false, "", true, linkCfgDir, notifier);
+        events.clear();
+        var chLink = secLinkDir.startPairing(gen, EXT_A);
+        secLinkDir.completePairing(chLink.code(), EXT_A, PORT);
+        assertThatThrownBy(() -> secLinkDir.revoke(gen))
+                .isInstanceOf(Api.class)
+                .hasFieldOrPropertyWithValue("status", 500)
+                .hasFieldOrPropertyWithValue("code", "persistencia_revocacion");
+        assertThat(secLinkDir.status().paired()).isFalse();
+        assertThat(secLinkDir.status().manuallyRevoked()).isTrue();
+        assertThat(events).contains("REVOKED:manual_revoke");
+    }
 }

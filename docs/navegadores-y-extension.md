@@ -34,18 +34,18 @@ Si el navegador elegido en `desktop-browser.json` desaparece o deja de ser váli
 
 ## 4. Los 12 estados honestos en Ajustes
 
-La tarjeta de integración en Ajustes refleja el estado real sin afirmar sesiones activas ni autenticación en el juez cuando no puede comprobarse:
-1. Puente desactivado (sin autorización G1 vigente).
-2. Navegador externo no seleccionado.
-3. Navegador seleccionado no disponible (`selectedMissing`).
-4. Esperando conexión del host Native Messaging.
-5. Aplicación en espera / host desconectado.
-6. Desvinculada manualmente (revocación persistida en `bridge-state.json` `0600` entre reinicios de JVM y navegador).
-7. Sesión caducada (idle 10 min / absoluta 30 min).
-8. Lista para emparejar (código de 90 s o auto-pair cuando procede).
-9. Emparejada y activa (`AUTH_UNKNOWN`: sesión del juez no comprobada por Algora).
-10. Inicio de sesión requerido en el juez (`LOGIN_REQUIRED`).
-11. Intento pendiente o en observación pasiva.
-12. Error de integridad/conflicto (recuperación segura mediante D+).
+La tarjeta de integración en Ajustes (`JudgeIntegrationState` en `frontend/src/judgeStatusModel.ts`) refleja el estado real sin afirmar sesiones activas ni autenticación en el juez cuando no puede comprobarse:
+1. `SERVICE_ERROR` — Error de servicio al consultar el estado del puente o del catálogo de navegadores.
+2. `DISABLED_G1` — Puente desactivado (sin autorización G1 vigente).
+3. `NO_BROWSER` — Sin navegador compatible detectado (Algora funciona 100 % offline y con flujo manual D+).
+4. `BROWSER_MISSING` — Navegador seleccionado no disponible (`selectedMissing`; no cambia a otro automáticamente).
+5. `BROWSER_NOT_SELECTED` — Navegador pendiente de elegir entre los compatibles instalados.
+6. `MANUALLY_REVOKED` — Desvinculada manualmente (revocación persistida en `bridge-state.json` `0600` entre reinicios de JVM y navegador).
+7. `PAIRING_PENDING` — Emparejamiento en curso (código de un solo uso activo, 90 s).
+8. `SESSION_EXPIRED` — Sesión o código caducado (idle 10 min / absoluta 30 min).
+9. `NOT_PAIRED` — No emparejada (lista para instalar/vincular la extensión o usar D+).
+10. `PAIRED_G2A` — Emparejada en modo G2-A (autorrelleno y captura pasiva de ID; `AUTH_UNKNOWN` respecto al juez).
+11. `PAIRED_G2A_PLUS` — Emparejada en modo G2-A+ (observación pasiva del veredicto visible, sin consultas WS).
+12. `PAIRED_G2A_PLUS_PLUS` — Emparejada en modo G2-A++ (envío único iniciado expresamente por la usuaria).
 
-Cambiar de navegador en Ajustes revoca inmediatamente la sesión previa del puente, aísla los intentos `BRIDGE` no terminales (`PREPARED → CANCELED`) y notifica `SESSION_REVOKED(manual_revoke)` antes de persistir el nuevo navegador.
+El estado de sesión en ¡Acepta el reto! se muestra aparte como `AUTH_UNKNOWN` o `LOGIN_REQUIRED`. Cambiar de navegador en Ajustes revoca inmediatamente la sesión previa del puente, aísla los intentos `BRIDGE` no terminales (`PREPARED → CANCELED`) y notifica `SESSION_REVOKED(manual_revoke)` antes de persistir el nuevo navegador.

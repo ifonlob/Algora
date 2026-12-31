@@ -59,6 +59,11 @@ Esta memoria documenta la versión publicada **v1.0.0** de Algora y, cuando se i
 | Contraste Judge Bridge vs Sync v2.0 | [`docs/contraste-tecnico-juez-bridge-sync.md`](contraste-tecnico-juez-bridge-sync.md) | Contraste clean-room, matriz de compatibilidad y casos TDD S1–S10 |
 | Motor de aprendizaje | [`docs/learning-engine.md`](learning-engine.md) | Diseño del motor de aprendizaje adaptativo |
 | Flujo de contribución | [`docs/development-workflow.md`](development-workflow.md) | Ramas, PR, CI y desarrollo |
+| Arquitectura Desktop autónoma | [`docs/arquitectura-desktop-autonoma.md`](arquitectura-desktop-autonoma.md) | Arquitectura AS-IS/TO-BE, dependencias, invariantes y rollback |
+| ADR motor de escritorio | [`docs/adr-motor-escritorio.md`](adr-motor-escritorio.md) | Comparativa Tauri 2, Electron, WebViews nativos y Chromium `--app` |
+| ADR Native Messaging | [`docs/adr-comunicacion-extension-native-messaging.md`](adr-comunicacion-extension-native-messaging.md) | Protocolo v1, tres capas de autorización y borrador §4 operador |
+| Modelo de amenazas Desktop | [`docs/modelo-amenazas-desktop-autonoma.md`](modelo-amenazas-desktop-autonoma.md) | Análisis STRIDE sobre fronteras B1–B6 y riesgos residuales |
+| Matriz de trazabilidad Desktop | [`docs/matriz-trazabilidad-desktop-autonoma.md`](matriz-trazabilidad-desktop-autonoma.md) | Trazabilidad por fases, pruebas, mutantes y estado |
 
 ## Calidad editorial
 

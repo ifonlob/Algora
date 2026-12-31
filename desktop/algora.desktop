@@ -1,0 +1,18 @@
+[Desktop Entry]
+Type=Application
+Name=Algora
+Comment=Practicar programación en el cuaderno local
+Icon=algora
+Exec=@COMMAND@ open
+Terminal=false
+Categories=Education;
+StartupWMClass=algora
+Actions=Manage;Bridge;
+
+[Desktop Action Bridge]
+Name=Ajustes con barra de extensiones
+Exec=@COMMAND@ bridge
+
+[Desktop Action Manage]
+Name=Mantenimiento de Algora
+Exec=@COMMAND@ manage

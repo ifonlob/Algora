@@ -248,6 +248,7 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
     private final Clock clock;
     private final int instancePort;
     private final Path g1AuthFile;
+    private final String g1Sha256;
     private final ObjectMapper g1Json = new ObjectMapper()
             .enable(DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY)
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
@@ -270,10 +271,11 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
                         @Value("${retolab.judge.bridge-g1-auth-file:}") String rawG1AuthFile,
                         @Value("${retolab.judge.bridge-verdict-observe-enabled:false}") boolean verdictObserveEnabled,
                         @Value("${retolab.judge.bridge-auto-submit-enabled:false}") boolean autoSubmitEnabled,
-                        @Value("${retolab.judge.bridge-background-tab-enabled:false}") boolean backgroundTabEnabled) {
+                        @Value("${retolab.judge.bridge-background-tab-enabled:false}") boolean backgroundTabEnabled,
+                        @Value("${retolab.judge.bridge-g1-sha256:}") String g1Sha256) {
         this(db, enabled, parseExtensionIds(rawAllowedExtensionIds), Clock.systemUTC(), instancePort,
                 rawG1AuthFile == null || rawG1AuthFile.isBlank() ? null : Path.of(rawG1AuthFile.strip()),
-                verdictObserveEnabled, autoSubmitEnabled, backgroundTabEnabled);
+                verdictObserveEnabled, autoSubmitEnabled, backgroundTabEnabled, g1Sha256);
     }
 
     JudgeBridgeSecurity(Db db, boolean enabled, String rawAllowedExtensionIds, int instancePort,
@@ -300,6 +302,14 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
     JudgeBridgeSecurity(Db db, boolean enabled, Set<String> allowedExtensionIds, Clock clock, int instancePort,
                         Path g1AuthFile, boolean verdictObserveEnabled,
                         boolean autoSubmitEnabled, boolean backgroundTabEnabled) {
+        this(db, enabled, allowedExtensionIds, clock, instancePort, g1AuthFile,
+                verdictObserveEnabled, autoSubmitEnabled, backgroundTabEnabled, "");
+    }
+
+    JudgeBridgeSecurity(Db db, boolean enabled, Set<String> allowedExtensionIds, Clock clock, int instancePort,
+                        Path g1AuthFile, boolean verdictObserveEnabled, boolean autoSubmitEnabled,
+                        boolean backgroundTabEnabled, String g1Sha256) {
+        this.g1Sha256 = g1Sha256 == null ? "" : g1Sha256;
         this.db = Objects.requireNonNull(db);
         this.enabledFlag = enabled;
         this.verdictObserveFlag = verdictObserveEnabled;
@@ -475,6 +485,11 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
                 bytes = in.readNBytes(G1_MAX_FILE_BYTES + 1);
             }
             if (bytes.length == 0 || bytes.length > G1_MAX_FILE_BYTES) {
+                return null;
+            }
+            // Desktop aprueba unos bytes concretos. Otro G1 válido también
+            // debe invalidar la sesión si sustituye al autorizado en caliente.
+            if (!g1Sha256.isEmpty() && !java.util.HexFormat.of().formatHex(sha256(bytes)).equals(g1Sha256)) {
                 return null;
             }
             JsonNode root = g1Json.readTree(bytes);
@@ -1267,8 +1282,12 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
     }
 
     private static byte[] sha256(String value) {
+        return sha256(value.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static byte[] sha256(byte[] value) {
         try {
-            return MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8));
+            return MessageDigest.getInstance("SHA-256").digest(value);
         } catch (NoSuchAlgorithmException e) {
             throw new IllegalStateException(e);
         }

@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+ <title>Algora</title>
+ <defs>
+  <linearGradient id="o" x2=".8" y2="1">
+   <stop stop-color="#11364a"/><stop offset="1" stop-color="#11172e"/>
+  </linearGradient>
+ </defs>
+ <rect x="4" y="4" width="120" height="120" rx="31" fill="url(#o)"/>
+ <path d="M25 92 60 29Q64 22 68 29L103 92" fill="none" stroke="#61f0c1" stroke-width="13" stroke-linecap="round"/>
+ <path d="m45 74 13 13 24-25" stroke="#fff" stroke-width="10" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+ <circle cx="103" cy="92" r="9" fill="#ffc36d"/>
+</svg>

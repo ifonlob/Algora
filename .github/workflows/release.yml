@@ -4,6 +4,7 @@ on:
     branches: [develop, main]
     paths:
       - '.github/workflows/release.yml'
+      - 'desktop/**'
       - '.github/actions/preparar-maven/**'
       - 'backend/pom.xml'
       - 'backend/mvnw'
@@ -73,9 +74,20 @@ jobs:
           VERSION: ${{ inputs.version || (github.event_name == 'pull_request' && format('0.0.0-ci.{0}', github.run_number)) || github.ref_name }}
         run: |
           python3 scripts/tests/portable.py
+          if ! command -v desktop-file-validate; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends desktop-file-utils
+          fi
+          python3 -m unittest discover -s desktop
           shellcheck --severity=warning scripts/portable/*.sh scripts/portable/Algora.command scripts/package-extension.sh
           scripts/prepare-release.sh "$VERSION" "$RUNNER_TEMP/entrega"
+          scripts/prepare-release.sh "$VERSION" "$RUNNER_TEMP/rebuild"
+          cmp "$RUNNER_TEMP"/entrega/algora-*.tar.gz "$RUNNER_TEMP"/rebuild/algora-*.tar.gz
           python3 scripts/portable/package.py "$RUNNER_TEMP"/entrega/algora-*.tar.gz "$RUNNER_TEMP/candidatos"
+          python3 desktop/package.py "$RUNNER_TEMP/entrega/desktop-kit.tgz"
+          python3 desktop/package.py "$RUNNER_TEMP/repeat.tgz"
+          cmp "$RUNNER_TEMP/entrega/desktop-kit.tgz" "$RUNNER_TEMP/repeat.tgz"
+          (cd "$RUNNER_TEMP/entrega" && sha256sum desktop-kit.tgz >> SHA256SUMS)
           ./scripts/package-extension.sh --out "$RUNNER_TEMP/extension"
           (cd "$RUNNER_TEMP/extension" && sha256sum --strict -c SHA256SUMS)
           python3 - "$RUNNER_TEMP/extension" <<'PY'
@@ -90,6 +102,14 @@ jobs:
                   manifest = json.loads(zf.read("manifest.json"))
                   assert manifest["permissions"] == ["storage"], manifest["permissions"]
                   assert manifest["host_permissions"] == [f"http://127.0.0.1:{port}/*"], manifest["host_permissions"]
+                  assert "key" not in manifest and manifest["manifest_version"] == 3
+                  assert not manifest.get("optional_permissions") and not manifest.get("optional_host_permissions")
+                  scripts = manifest["content_scripts"]
+                  assert all(s["world"] == "ISOLATED" and not s["all_frames"] for s in scripts)
+                  dev = ["http://127.0.0.1:5173/*"] if profile == "native" else []
+                  assert sorted(m for s in scripts for m in s["matches"]) == dev + [
+                      f"http://127.0.0.1:{port}/*", "https://aceptaelreto.com/problem/send.php*",
+                      "https://aceptaelreto.com/problem/submission.php*"]
           PY
           cd "$RUNNER_TEMP/entrega"
           cp "$RUNNER_TEMP"/candidatos/*-linux-x86_64.zip .
@@ -109,6 +129,54 @@ jobs:
           path: ${{ runner.temp }}/entrega/
           if-no-files-found: error
           retention-days: 7
+
+  reproduce:
+    name: Segunda máquina · identidad binaria Desktop
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'push'
+    needs: paquete
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/preparar-maven
+        with:
+          cache-read-only: 'true'
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53
+        with:
+          name: algora-distribucion
+          path: ${{ runner.temp }}/original
+      - env:
+          VERSION: ${{ inputs.version || github.ref_name }}
+        run: |
+          scripts/prepare-release.sh "$VERSION" "$RUNNER_TEMP/second"
+          python3 desktop/package.py "$RUNNER_TEMP/second/desktop-kit.tgz"
+          cd "$RUNNER_TEMP"
+          cmp original/algora-*.tar.gz second/algora-*.tar.gz
+          cmp original/desktop-kit.tgz second/desktop-kit.tgz
+          sha256sum second/algora-*.tar.gz second/desktop-kit.tgz
+
+  desktop-kvm:
+    name: Desktop · KVM limpio con artefactos de distribución
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'push'
+    needs: paquete
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53
+        with:
+          name: algora-distribucion
+          path: entrega
+      - run: bash desktop/kvm.sh
 
   rollback:
     name: PostgreSQL · rollback desde ${{ matrix.version }}

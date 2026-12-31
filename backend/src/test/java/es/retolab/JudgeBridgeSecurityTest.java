@@ -152,6 +152,33 @@ class JudgeBridgeSecurityTest {
     }
 
     @Test
+    void desktopRejectsReplacementEvenWhenBothManifestsAreValid() throws Exception {
+        Path file = writeSyntheticG1Fixture(g1FixtureDir, clock, Set.of(EXT_A));
+        String hash = java.util.HexFormat.of().formatHex(
+                java.security.MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(file)));
+        var security = new JudgeBridgeSecurity(db, true, Set.of(EXT_A), clock, PORT, file,
+                false, false, false, hash);
+        var code = security.startPairing(generation(), EXT_A);
+        security.completePairing(code.code(), EXT_A, PORT);
+        assertThat(security.status().paired()).isTrue();
+        String original = Files.readString(file);
+        Files.writeString(file, original + "\n");
+        assertThat(new JudgeBridgeSecurity(db, true, Set.of(EXT_A), clock, PORT, file).isEnabled()).isTrue();
+        assertThat(security.isEnabled()).isFalse();
+        Files.writeString(file, original);
+        assertThat(security.isEnabled()).isTrue();
+        assertThat(security.status().paired()).isFalse();
+        assertThat(new JudgeBridgeSecurity(db, true, Set.of(EXT_A), clock, PORT, file,
+                false, false, false, "   ").isEnabled()).isFalse();
+        assertThat(new JudgeBridgeSecurity(db, true, Set.of(EXT_A), clock, PORT, file,
+                false, false, false, hash.toUpperCase(java.util.Locale.ROOT)).isEnabled()).isFalse();
+        assertThat(new JudgeBridgeSecurity(db, true, Set.of(EXT_A), clock, PORT, file,
+                false, false, false, "0".repeat(64)).isEnabled()).isFalse();
+        assertThat(new JudgeBridgeSecurity(db, true, Set.of(EXT_A), clock, PORT, file,
+                false, false, false, null).isEnabled()).isTrue();
+    }
+
+    @Test
     void failClosedWhenEnabledWithoutG1AuthFile() {
         var noFile = new JudgeBridgeSecurity(db, true, Set.of(EXT_A), clock, PORT);
         assertThat(noFile.isStaticallyConfigured()).isFalse();

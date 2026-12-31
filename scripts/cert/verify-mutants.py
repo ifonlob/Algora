@@ -480,6 +480,17 @@ BACKEND_MUTANTS = [
                         END,""",
         "JudgeStateIntegrityRemediationTest#f8_reconcileWithRemoteIdClearsStaleAutoSubmitPhaseWithoutEnablingG2B",
     ),
+    (
+        "M106-bridge-g1-sha256-pin",
+        "backend/src/main/java/es/retolab/JudgeBridgeSecurity.java",
+        """            if (!g1Sha256.isEmpty() && !java.util.HexFormat.of().formatHex(sha256(bytes)).equals(g1Sha256)) {
+                return null;
+            }""",
+        """            if (false) {
+                return null;
+            }""",
+        "JudgeBridgeSecurityTest#desktopRejectsReplacementEvenWhenBothManifestsAreValid",
+    ),
 ]
 
 EXTENSION_MUTANTS = [

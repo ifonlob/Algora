@@ -95,7 +95,7 @@ export RETOLAB_JUDGE_BRIDGE_EXTENSION_IDS="abcdefghijklmnopabcdefghijklmnop"
 
 ### Modo G2-A++ (1 clic desde Algora, cuando los 7 alcances G1 están activos)
 
-1. En el editor de Algora, elige tu lenguaje (**Java**, **C** o **C++**) y pulsa una sola vez **«Enviar al juez»** (el botón **«Envío manual (D+)»** sigue siempre disponible como respaldo).
+1. En el editor de Algora, elige tu lenguaje (**Java**, **C** o **C++**) y pulsa una sola vez **«Enviar al juez»** (el botón **«Envío manual (D+)»** sigue siempre disponible como respaldo). *Si acabas de instalar o reinstalar la extensión con la ventana de Algora ya abierta, recarga Algora una vez (`Ctrl+R`) antes del primer envío para que el navegador inyecte el script de aviso `content_algora.js`.*
 2. Algora prepara el intento con su `SHA-256`, muestra el progreso en vivo sin salir de Algora (*Preparando envío* → *Conectando con el juez en segundo plano* → *Formulario reconocido* → *Verificando solución e integridad SHA-256* → *Enviando solución autorizada* → *En cola (IQ)* → *Veredicto observado*) y despierta la extensión mediante una señal pura sin payload.
 3. Si falta sesión en el navegador, aparece un CAPTCHA o el formulario no se reconoce, la extensión **no envía nada** (0 POST), cierra la pestaña secundaria y muestra **Intervención requerida** con enlace directo a ¡Acepta el reto!.
 4. Si ocurre cualquier fallo o cierre de pestaña **después** de autorizar el envío, Algora pasa a **Resultado incierto (`AUTO_SUBMIT_UNCERTAIN` / `RECONCILE`)** y **nunca reintenta automáticamente** para evitar duplicados.

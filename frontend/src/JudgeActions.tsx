@@ -1080,7 +1080,7 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
           )}
           {wakeSlowHint && lastIntent?.state === 'PREPARED' && lastIntent.observedPhase === 'AUTO_SUBMIT_PREPARED' && (
             <p className="muted">
-              La extensión aún no ha recogido el envío. Comprueba que <em>Algora Judge Bridge</em> está activa y emparejada, o pulsa «Cancelar seguimiento» antes de usar el envío manual (D+).
+              La extensión aún no ha recogido el envío. Comprueba que <em>Algora Judge Bridge</em> está activa y emparejada; si acabas de instalarla o reinstalarla, pulsa «Cancelar seguimiento» y recarga esta ventana (Ctrl+R) una vez, o usa el envío manual (D+).
             </p>
           )}
         </div>

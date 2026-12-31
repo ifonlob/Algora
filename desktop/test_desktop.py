@@ -42,13 +42,30 @@ class Desktop(unittest.TestCase):
 
     def test_browser_isolation(self):
         self.d.url = "http://127.0.0.1:18741"
+        self.assertEqual(self.d.bridge_args(), [])
         with patch("algora.shutil.which", return_value="/usr/bin/chromium"):
             cmd = self.d.browser()
         self.assertFalse(any(arg.startswith(("--host-resolver-rules", "--no-sandbox",
-                                             "--test-type", "--disable-infobars")) for arg in cmd))
+                                             "--test-type", "--disable-infobars",
+                                             "--retolab.judge.")) for arg in cmd))
         self.assertIn("--proxy-server=socks5://127.0.0.1:0", cmd)
-        self.assertIn("--proxy-bypass-list=<-loopback>;http://127.0.0.1:18741;https://aceptaelreto.com:443", cmd)
+        self.assertIn(
+            "--proxy-bypass-list=<-loopback>;http://127.0.0.1:18741;https://aceptaelreto.com:443;https://code.jquery.com:443",
+            cmd,
+        )
         self.assertIn("--force-webrtc-ip-handling-policy=disable_non_proxied_udp", cmd)
+        # Comprueba que la transformación de UAT mantiene el perfil exclusivamente en loopback.
+        uat_source = (app.HERE / "uat.py").read_text()
+        self.assertIn('.replace(";https://aceptaelreto.com:443;https://code.jquery.com:443", "")', uat_source)
+        self.d.url = "http://127.0.0.1:29641"
+        with patch("algora.shutil.which", return_value="/usr/bin/google-chrome"):
+            uat_cmd = [
+                arg.replace("=Algora", "=AlgoraUAT206")
+                .replace(";https://aceptaelreto.com:443;https://code.jquery.com:443", "")
+                for arg in self.d.browser()
+            ] + ["--disable-extensions"]
+        self.assertIn("--proxy-bypass-list=<-loopback>;http://127.0.0.1:29641", uat_cmd)
+        self.assertFalse(any("aceptaelreto" in arg or "jquery" in arg for arg in uat_cmd))
 
     def test_desktop_bridge_opt_in(self):
         d = self.d

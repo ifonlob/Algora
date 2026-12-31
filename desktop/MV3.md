@@ -20,11 +20,19 @@ también contempla el frontend de desarrollo en `127.0.0.1:5173`) y las páginas
 HTTPS `send.php` y `submission.php`. No hay `key` fijada. Tratar un cambio de
 ruta de carga, navegador, perfil, distribución o ID como una nueva revisión.
 
-| Navegador nativo / perfil Algora | JAVA | C | CPP | ID esperado |
+| Navegador nativo / perfil Algora | JAVA | C | CPP | ID verificado (piloto experimental) |
 |---|---|---|---|---|
-| Chrome | bloqueado | bloqueado | bloqueado | `chrome://extensions`, comprobar en ese perfil |
-| Chromium | bloqueado | bloqueado | bloqueado | `chrome://extensions`, comprobar en ese perfil |
-| Brave | bloqueado | bloqueado | bloqueado | `brave://extensions`, comprobar en ese perfil |
+| Chrome `159.0.8154.112` | piloto A++ superado (1) | piloto A++ superado (1) | piloto A++ superado (1) | `paobaajeaobahbniajibipjekdghmhic` |
+| Chromium `160.0.8195.19` | piloto A / A+ / A++ superado (1) | piloto A++ superado (CE + AC) (1) | piloto A++ superado (1) | `paobaajeaobahbniajibipjekdghmhic` |
+| Brave `159.1.101.68` (Shields activo) | piloto A++ superado (1) | piloto A++ superado (1) | piloto A++ superado (1) | `paobaajeaobahbniajibipjekdghmhic` |
+
+*(1) Resultados reales anonimizados ejecutados el 31-12-2026 con problema `#116`
+sobre el piloto aislado `4388b37` (artefacto `18269775302`, run `52817658435`)
+con el ajuste experimental `;https://code.jquery.com:443` bajo la autorización
+experimental del 30-12-2026 (vigencia hasta `2027-03-27T23:00:00Z`, ID
+`paobaajeaobahbniajibipjekdghmhic`, `lookup=false`, `receipt=false`, G2-B
+desactivada). Estas evidencias **no** pertenecen al nuevo candidato consolidado
+ni sustituyen la autorización de uso personal permanente o distribución pública.*
 
 `scripts/g2.py` valida subconjuntos de navegadores e idiomas. No demuestra qué
 perfil o binario hizo la petición. El ID `[a-p]{32}` forma parte de la lista
@@ -45,6 +53,36 @@ Ensayo offline: `node --test extension/tests/*.test.mjs` y validación de los
 dos ZIP en `release.yml`. En la base sintética, `migration.py` envía un ID
 ficticio **solo al backend local desactivado** y exige `403 puente_desactivado`,
 sin reto ni sesión. No es una prueba de vinculación positiva.
+
+## Resultados del piloto experimental real (31-12-2026, sobre `4388b37` + ajuste `code.jquery.com:443`)
+
+Evidencia anonimizada obtenida con la autorización experimental del 30-12-2026
+(conservada en privado `0600` fuera de Git, SHA-256
+`fdb7723ed49be71f69f1deb27028b35550e94f3560a310402c0c1ea9a8c0046c`, vigente
+hasta `2027-03-27T23:00:00Z`, extensión portable `0.1.0` SHA-256
+`4df14b2755fdd1108d4c4001b42d07bf8d7a7be9e045e47a1e230f8064b9c6fc`, ID
+`paobaajeaobahbniajibipjekdghmhic`):
+
+- **Matriz 3×3 superada (9/9):** `Chromium 160.0.8195.19` (`G2-A`, `G2-A+`,
+  `G2-A++` en Java; `CE` no-AC + `AC` C89 en C; `AC` en C++), `Brave 159.1.101.68`
+  con Shields activo (`G2-A++` en Java/C/C++) y `Google Chrome 159.0.8154.112`
+  (`G2-A++` en Java/C/C++, confirmando el mismo ID `paobaajeaobahbniajibipjekdghmhic`).
+- **Integridad y aprendizaje:** `12/12` envíos confirmados (`11 AC` + `1 CE`),
+  `12/12` IDs remotos distintos (`0` duplicados), `12/12 UNCHANGED`,
+  `12/12 DECLARADO` / `OBSERVED_ID` / `account_id=NULL`, `3/3` sesiones
+  cerradas con `3` `learning_observation` y `elo_anchor=1`, Backup v6,
+  desvinculación verificada (`paired=false`), persistencia tras 4 reinicios y
+  `0` consultas WS (`judge_profile=0`, `judge_submission_budget=0`, `0` HTTP 403/429).
+- **Controles negativos reales:** parada `LOGIN_REQUIRED` tras expirar la sesión
+  (`0` POST, sin reintentos) y `CE` real observado sin raspar texto privado
+  (`direct_ce_only`).
+- **Hallazgos incorporados tras el piloto:**
+  1. Dependencia de `https://code.jquery.com:443` (`jquery-1.11.0.min.js`) para el
+     login y formularios de `aceptaelreto.com` (añadido al bypass de Desktop y
+     excluido en `desktop/uat.py`).
+  2. Tras cargar o reinstalar la extensión MV3 con Algora ya abierta, recargar
+     la ventana una vez (`Ctrl+R`) para que el navegador inyecte `content_algora.js`
+     (sin esto el primer intento queda en `PREPARED` con `0` POST).
 
 ## Secuencia de aceptación
 
@@ -119,8 +157,12 @@ Véase [guía del puente](../docs/guia-extension-juez-bridge.md).
    Revisar BKT/Elo según elegibilidad, sin valoración FSRS inferida. Probar
    también no-AC, enlace directo de CE sin extraer texto privado y D+ tras
    desvincular. Registrar únicamente evidencia anonimizada.
-6. **Publicación bloqueada.** Informe al operador previa aprobación, permiso
-   permanente y de distribución, resolución de G2-B (#136) y auditoría G3
+6. **Publicación bloqueada y uso permanente pendiente.** Pendiente de remisión
+   del informe anonimizado al operador por el titular y de su respuesta expresa
+   para uso personal permanente; siguen pendientes además el permiso de
+   distribución pública, la resolución de G2-B (#136) y la auditoría G3
    independiente según el [contrato](../docs/juez-oficial-autorizacion-y-operacion.md).
-   `lookup` y `receipt` siguen desactivados. Recertificar los cambios antes
-   de integrar; la conformidad de `c25f188` solo cubre aquel candidato.
+   `lookup` y `receipt` siguen desactivados. Recertificar el nuevo candidato
+   consolidado antes de integrar; las evidencias reales sobre `4388b37` (+ ajuste
+   experimental `code.jquery.com:443`) y la conformidad de `c25f188` solo cubren
+   aquellos candidatos.

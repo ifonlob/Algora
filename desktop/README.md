@@ -147,16 +147,21 @@ Tauri con WebKitGTK no ofrece ese entorno de extensión; Electron incorpora otro
 motor y su propia política de parches y soporte parcial de extensiones. Un
 acceso web normal no garantiza la separación de perfil ni la ventana.
 El navegador usa un proxy SOCKS5 sin servidor (`127.0.0.1:0`), sin alternativa
-directa salvo `http://127.0.0.1:18741` y `https://aceptaelreto.com:443`.
-Abre los demás enlaces en tu navegador habitual.
+directa salvo `http://127.0.0.1:18741`, `https://aceptaelreto.com:443` y
+`https://code.jquery.com:443` (necesario únicamente para cargar `jquery-1.11.0.min.js`
+en el diálogo de inicio de sesión y los formularios de ¡Acepta el reto!; el resto
+de dominios, incluidos `fonts.googleapis.com`, HTTP, otros puertos y subdominios,
+permanecen bloqueados). Abre los demás enlaces en tu navegador habitual.
 Esta medida reduce conexiones de fondo; no constituye un cortafuegos.
 
 La edición portátil del puente es la única candidata en ese puerto. Se mantiene
 D+ manual; el puente experimental requiere aprobación privada específica.
 La acción «Ajustes con barra de extensiones» abre otra ventana del perfil
 Algora mientras está en marcha. Ciérrala al terminar para permitir el cierre
-de los servicios. Una extensión descomprimida puede cambiar de ID al cambiar de ruta:
-no se traslada ni empareja automáticamente. Consultar
+de los servicios. Tras instalar o reinstalar la extensión MV3 con Algora ya
+abierta, recarga la ventana de Algora una vez (`Ctrl+R`) para que el navegador
+inyecte `content_algora.js`. Una extensión descomprimida puede cambiar de ID al
+cambiar de ruta: no se traslada ni empareja automáticamente. Consultar
 `docs/guia-extension-juez-bridge.md` y `docs/juez-oficial-autorizacion-y-operacion.md`.
 Los ensayos del juez requieren su protocolo autorizado independiente. Si aparece
 `solo_local`, registra ruta, puerto efectivo, Host, Origin y Sec-Fetch-Site sin

@@ -28,6 +28,7 @@ def main():
         os.environ.clear()
         os.environ.update(env)
         d = algora.Desktop()
+        assert d.bridge_args() == []
         d.url = "http://127.0.0.1:18741"
         flags = [arg for arg in d.browser() if arg.startswith(("--proxy-", "--disable-quic",
                  "--force-webrtc-", "--disable-background-networking", "--host-resolver-rules"))]
@@ -58,11 +59,13 @@ const app = server(), other = server();
     assert.equal((await page.goto('http://127.0.0.1:18741/')).status(), 200);
     for (const url of ['http://127.0.0.1:18742/','http://127.0.0.2:18741/','http://localhost:18741/',
                        'http://192.0.2.1/','http://[::1]:18741/','http://deny.invalid/',
-                       'http://aceptaelreto.com/','https://127.0.0.1:18741/'])
+                       'http://aceptaelreto.com/','https://www.aceptaelreto.com/','https://aceptaelreto.com:8443/',
+                       'https://127.0.0.1:18741/','http://code.jquery.com/','https://code.jquery.com:8443/',
+                       'https://sub.code.jquery.com/','https://jquery.com/','https://fonts.googleapis.com/'])
       await assert.rejects(page.goto(url,{timeout:3000}), /ERR_(PROXY|SOCKS)_CONNECTION_FAILED/);
     assert.deepEqual(hits.filter(([,url])=>url!=='/favicon.ico'),[['127.0.0.1:18741','/']]);
     assert(hits.every(([host])=>host==='127.0.0.1:18741'));
-    console.log(process.argv[1].split('/').pop(),browser.version(),'origen permitido y 8 rechazos');
+    console.log(process.argv[1].split('/').pop(),browser.version(),'origen permitido y 15 rechazos');
   } finally { await browser.close(); }
 })().catch(err => {console.error(err);process.exitCode=1}).finally(()=>{app.close();other.close()});
 """

@@ -1027,7 +1027,7 @@ class Desktop(Installer):
                 # SOCKS5 resuelve en el proxy. El puerto 0 no admite un servidor
                 # TCP local; sin proxy alternativo ni fallback DIRECT.
                 "--proxy-server=socks5://127.0.0.1:0",
-                "--proxy-bypass-list=<-loopback>;" + self.url + ";https://aceptaelreto.com:443",
+                "--proxy-bypass-list=<-loopback>;" + self.url + ";https://aceptaelreto.com:443;https://code.jquery.com:443",
                 "--disable-quic", "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
                 "--disable-background-mode", "--class=algora", "--name=algora",
                 "--ozone-platform=wayland" if os.getenv("WAYLAND_DISPLAY") else "--ozone-platform=x11",

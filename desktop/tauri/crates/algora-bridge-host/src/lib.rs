@@ -25,14 +25,28 @@ impl HostConfig {
         let mut socket_path = ipc::default_socket_path();
         let mut caller_extension_id = None;
         let mut allowed_extension_id = None;
+        let mut socket_seen = false;
+        let mut allowed_seen = false;
+        let mut caller_seen = false;
         let mut iter = args.into_iter();
         while let Some(arg) = iter.next() {
             if arg == "--socket" {
+                if socket_seen {
+                    return Err("argumento duplicado: --socket".to_string());
+                }
                 let value = iter.next().ok_or_else(|| "falta valor para --socket".to_string())?;
                 socket_path = Some(PathBuf::from(value));
+                socket_seen = true;
             } else if let Some(value) = arg.strip_prefix("--socket=") {
+                if socket_seen {
+                    return Err("argumento duplicado: --socket".to_string());
+                }
                 socket_path = Some(PathBuf::from(value));
+                socket_seen = true;
             } else if arg == "--allowed-extension-id" {
+                if allowed_seen {
+                    return Err("argumento duplicado: --allowed-extension-id".to_string());
+                }
                 let value = iter
                     .next()
                     .ok_or_else(|| "falta valor para --allowed-extension-id".to_string())?;
@@ -40,14 +54,25 @@ impl HostConfig {
                     return Err("extension-id inválido".to_string());
                 }
                 allowed_extension_id = Some(value);
+                allowed_seen = true;
             } else if let Some(value) = arg.strip_prefix("--allowed-extension-id=") {
+                if allowed_seen {
+                    return Err("argumento duplicado: --allowed-extension-id".to_string());
+                }
                 if !is_valid_extension_id(value) {
                     return Err("extension-id inválido".to_string());
                 }
                 allowed_extension_id = Some(value.to_string());
+                allowed_seen = true;
             } else if arg.starts_with("chrome-extension://") {
+                if caller_seen {
+                    return Err("argumento duplicado: chrome-extension://".to_string());
+                }
                 match validate_caller_origin_arg(&arg) {
-                    Some(id) => caller_extension_id = Some(id),
+                    Some(id) => {
+                        caller_extension_id = Some(id);
+                        caller_seen = true;
+                    }
                     None => return Err("origen de invocación de extensión inválido".to_string()),
                 }
             }
@@ -478,6 +503,30 @@ mod tests {
         assert!(HostConfig::from_args([
             format!("chrome-extension://{EXT_A}/"),
             format!("--allowed-extension-id={EXT_B}"),
+        ])
+        .is_err());
+
+        // Argumentos duplicados rechazados en arranque.
+        assert!(HostConfig::from_args([
+            format!("--allowed-extension-id={EXT_A}"),
+            format!("--allowed-extension-id={EXT_A}"),
+        ])
+        .is_err());
+        assert!(HostConfig::from_args([
+            format!("--allowed-extension-id={EXT_A}"),
+            "--allowed-extension-id".to_string(),
+            EXT_B.to_string(),
+        ])
+        .is_err());
+        assert!(HostConfig::from_args([
+            format!("chrome-extension://{EXT_A}/"),
+            format!("chrome-extension://{EXT_A}/"),
+        ])
+        .is_err());
+        assert!(HostConfig::from_args([
+            "--socket=/tmp/a.sock".to_string(),
+            "--socket".to_string(),
+            "/tmp/b.sock".to_string(),
         ])
         .is_err());
 

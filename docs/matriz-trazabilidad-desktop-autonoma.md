@@ -1,6 +1,6 @@
 # Matriz de requisitos y trazabilidad — Algora Desktop autónoma
 
-**Estado:** Fases 0–8 y 10–13 verificadas sobre `origin/develop` (`337331eafcfc51e372883243c86dabdba73fb70e`) + esta PR de certificación; F9, F14 y F15 pendientes.  
+**Estado:** Fases 0–13 verificadas sobre `origin/develop` (`dd9ffc6d76fd0f2a0349a4b3e1938f2bf94b1257`); F14 y F15 en cierre final con PR #224.  
 **Leyenda:** `VERIFICADO` (evidencia directa ejecutada) · `EN_CURSO` · `BLOQUEADO_EXTERNO` · `PLANIFICADO`.
 
 | Requisito / Fase | Descripción resumida | Diseño / Ubicación prevista | Pruebas / Mutantes | Estado |

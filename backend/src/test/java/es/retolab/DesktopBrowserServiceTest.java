@@ -48,6 +48,17 @@ class DesktopBrowserServiceTest {
                 .containsEntry("opera", "EXPERIMENTAL")
                 .containsEntry("firefox", "EXPERIMENTAL");
         assertThat(catalog.browsers()).allSatisfy(b -> assertThat(b.available()).isFalse());
+        Map<String, Boolean> extSupport = catalog.browsers().stream()
+                .collect(java.util.stream.Collectors.toMap(
+                        DesktopBrowserService.BrowserInfo::id,
+                        DesktopBrowserService.BrowserInfo::supportsExtension));
+        assertThat(extSupport).containsEntry("brave", true)
+                .containsEntry("chrome", true)
+                .containsEntry("chromium", true)
+                .containsEntry("edge", true)
+                .containsEntry("vivaldi", true)
+                .containsEntry("opera", true)
+                .containsEntry("firefox", false);
     }
 
     @Test

@@ -16,6 +16,7 @@ Esta guía cubre la instalación, verificación de integridad y desinstalación 
 | `libgtk-3-0t64` (o `libgtk-3-0`) | Integración de ventana e iconos en el escritorio |
 | `python3 (>= 3.10)` | Lanzador y gestión segura de configuración/servicios |
 | `bubblewrap`, `gdb`, `gcc`, `g++` (recomendados) | Ejecución aislada y depuración educativa local |
+| `python3-gi`, `gir1.2-gtk-4.0` (recomendados) | Diálogo gráfico `algora manage` |
 | Navegador externo (opcional) | **Solo** para la integración autorizada con ¡Acepta el reto!; el uso local funciona **100 % offline con 0 navegadores** |
 
 ## 2. Verificación previa de integridad y SBOM

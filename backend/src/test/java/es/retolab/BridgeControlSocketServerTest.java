@@ -167,4 +167,41 @@ class BridgeControlSocketServerTest {
             }
         }
     }
+
+    @Test
+    void protectsSessionRevokedFromWakePendingBurstEviction() throws Exception {
+        Path sock = tempDir.resolve("run-evict/bridge.sock");
+        try (BridgeControlSocketServer server = new BridgeControlSocketServer(sock.toString(), 18741)) {
+            String token = Files.readString(server.tokenPath(), StandardCharsets.US_ASCII);
+            try (SocketChannel client = SocketChannel.open(StandardProtocolFamily.UNIX)) {
+                client.connect(UnixDomainSocketAddress.of(sock));
+                var writer = new BufferedWriter(Channels.newWriter(client, StandardCharsets.UTF_8));
+                var reader = new BufferedReader(Channels.newReader(client, StandardCharsets.UTF_8));
+                writer.write("{\"type\":\"AUTH\",\"protocolVersion\":1,\"token\":\"" + token + "\",\"extensionId\":\"" + EXT_A + "\"}\n");
+                writer.flush();
+                assertThat(json.readTree(reader.readLine()).path("type").asText()).isEqualTo("BRIDGE_READY");
+
+                for (int i = 0; i < 200; i++) {
+                    server.notifyWakePending(UUID.randomUUID(), 116);
+                }
+                server.notifySessionRevoked("manual_revoke");
+                for (int i = 0; i < 200; i++) {
+                    server.notifyWakePending(UUID.randomUUID(), 116);
+                }
+
+                boolean sawRevoked = false;
+                for (int i = 0; i < 420; i++) {
+                    String line = reader.readLine();
+                    if (line == null) break;
+                    JsonNode msg = json.readTree(line);
+                    if ("SESSION_REVOKED".equals(msg.path("type").asText())
+                            && "manual_revoke".equals(msg.path("reason").asText())) {
+                        sawRevoked = true;
+                        break;
+                    }
+                }
+                assertThat(sawRevoked).isTrue();
+            }
+        }
+    }
 }

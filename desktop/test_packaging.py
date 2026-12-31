@@ -66,6 +66,9 @@ class DesktopPackagingTest(unittest.TestCase):
         self.assertIn("Package: algora-desktop", info)
         self.assertIn(f"Version: {ver}", info)
         self.assertIn("Architecture: amd64", info)
+        recommends = subprocess.check_output(["dpkg-deb", "-f", str(deb), "Recommends"], text=True)
+        self.assertIn("python3-gi", recommends)
+        self.assertIn("gir1.2-gtk-4.0", recommends)
 
         contents = subprocess.check_output(["dpkg-deb", "-c", str(deb)], text=True)
         self.assertIn("./usr/lib/algora-desktop/algora", contents)

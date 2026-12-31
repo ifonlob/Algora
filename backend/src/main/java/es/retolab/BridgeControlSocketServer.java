@@ -166,7 +166,29 @@ class BridgeControlSocketServer implements BridgeControlNotifier, AutoCloseable 
                         t.setDaemon(true);
                         return t;
                     },
-                    new ThreadPoolExecutor.DiscardOldestPolicy());
+                    (r, executor) -> {
+                        if (executor.isShutdown()) {
+                            return;
+                        }
+                        if (r instanceof BroadcastTask bt && bt.critical()) {
+                            var queue = executor.getQueue();
+                            BroadcastTask evict = null;
+                            for (Runnable queued : queue) {
+                                if (queued instanceof BroadcastTask qt && !qt.critical()) {
+                                    evict = qt;
+                                    break;
+                                }
+                            }
+                            if (evict != null) {
+                                queue.remove(evict);
+                            } else {
+                                queue.poll();
+                            }
+                            queue.offer(r);
+                        }
+                        // Non-critical events (WAKE_PENDING) are dropped when full so
+                        // queued SESSION_REVOKED / SESSION_EXPIRED events are never evicted.
+                    });
 
             ServerSocketChannel server = ServerSocketChannel.open(StandardProtocolFamily.UNIX);
             server.bind(UnixDomainSocketAddress.of(socketPath));
@@ -366,6 +388,13 @@ class BridgeControlSocketServer implements BridgeControlNotifier, AutoCloseable 
         return null;
     }
 
+    private record BroadcastTask(boolean critical, Runnable action) implements Runnable {
+        @Override
+        public void run() {
+            action.run();
+        }
+    }
+
     @Override
     public void notifyWakePending(UUID intentId, int problemId) {
         if (!isActive() || intentId == null || problemId <= 0) return;
@@ -374,7 +403,7 @@ class BridgeControlSocketServer implements BridgeControlNotifier, AutoCloseable 
                 .put("protocolVersion", PROTOCOL_VERSION)
                 .put("intentId", intentId.toString())
                 .put("problemId", problemId)
-                .toString());
+                .toString(), false);
     }
 
     @Override
@@ -388,7 +417,7 @@ class BridgeControlSocketServer implements BridgeControlNotifier, AutoCloseable 
                 .put("type", "SESSION_REVOKED")
                 .put("protocolVersion", PROTOCOL_VERSION)
                 .put("reason", safeReason)
-                .toString());
+                .toString(), true);
     }
 
     @Override
@@ -397,13 +426,13 @@ class BridgeControlSocketServer implements BridgeControlNotifier, AutoCloseable 
         enqueueBroadcast(json.createObjectNode()
                 .put("type", "SESSION_EXPIRED")
                 .put("protocolVersion", PROTOCOL_VERSION)
-                .toString());
+                .toString(), true);
     }
 
-    private void enqueueBroadcast(String payload) {
+    private void enqueueBroadcast(String payload, boolean critical) {
         ExecutorService exec = this.broadcastExecutor;
         if (exec == null || exec.isShutdown() || closed.get()) return;
-        exec.execute(() -> broadcastNow(payload));
+        exec.execute(new BroadcastTask(critical, () -> broadcastNow(payload)));
     }
 
     private void broadcastNow(String payload) {

@@ -317,8 +317,14 @@ class Desktop(unittest.TestCase):
 
     def test_critical(self):
         self.d.db = "retolab"
-        with patch.object(self.d, "sql", side_effect=["f", "t", "t"]):
+        with patch.object(self.d, "sql", side_effect=["t", "t"]) as sql:
             self.assertTrue(self.d.busy())
+            self.assertIn("from judge_intent", sql.call_args.args[1])
+            self.assertIn("from pg_stat_activity", sql.call_args.args[1])
+        with patch.object(self.d, "sql", side_effect=["f", "f"]) as sql:
+            self.assertFalse(self.d.busy())
+            self.assertNotIn("from judge_intent", sql.call_args.args[1])
+            self.assertIn("from pg_stat_activity", sql.call_args.args[1])
 
     def test_interrupted_check_does_not_launch(self):
         self.d.commit_release(dict(version="1.2.0"))

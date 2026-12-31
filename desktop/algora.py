@@ -431,24 +431,33 @@ class Desktop(Installer):
         return runner["available"] and set(runner["profiles"]) == {"JAVA", "C", "CPP"}
 
     def busy(self):
-        return self.sql(self.db, """
-            select exists(select from execution where state in ('QUEUED','COMPILING','RUNNING','CANCELING')
-            union all select from import_job where state in ('QUEUED','RUNNING')
-            union all select from tutoring where state in ('QUEUED','RUNNING')
-            union all select from pg_stat_activity where datname=current_database()
-                and pid<>pg_backend_pid() and xact_start is not null)""") != "f" or (
-            self.sql(self.db, "select to_regclass('judge_intent') is not null") == "t" and
+        # V19 aún no tiene judge_intent. Comprobar actividad y ventana temporal
+        # en la misma sentencia, incluso al atravesar el límite de observación.
+        has_judge = self.sql(self.db, "select to_regclass('judge_intent') is not null")
+        require(has_judge in ("t", "f"), "No se pudo identificar el esquema del juez.")
+        judge_work = ""
+        if has_judge == "t":
             # JudgeSubmissions admite un veredicto pasivo hasta expires_at + 5 min,
-            # inclusive. Después, el IQ vinculado es historial, sin trabajo que drenar.
-            self.sql(self.db, """select exists(select from judge_intent where
+            # inclusive. CHANGED puede promover un IQ a OBSERVED antes del veredicto.
+            judge_work = """union all select from judge_intent where
                 state in ('CLAIMED','POLLING') or (channel='BRIDGE' and state='PREPARED')
+                or (state='OBSERVED' and channel='BRIDGE' and remote_verdict is null
+                    and (statement_timestamp() <= expires_at + interval '5 minutes'
+                         or lease_owner is not null or lease_until is not null))
                 or (state='CANDIDATE' and (
                     channel='BRIDGE' and observed_phase='PAGE_VERDICT_PENDING'
                     and remote_verdict_raw='IQ' and remote_verdict is null
                     and claimed_at is not null and observed_remote_id is not null
                     and lease_owner is null and lease_until is null
                     and statement_timestamp() > expires_at + interval '5 minutes'
-                ) is not true))""") != "f")
+                ) is not true)"""
+        return self.sql(self.db, f"""
+            select exists(select from execution where state in ('QUEUED','COMPILING','RUNNING','CANCELING')
+            union all select from import_job where state in ('QUEUED','RUNNING')
+            union all select from tutoring where state in ('QUEUED','RUNNING')
+            union all select from pg_stat_activity where datname=current_database()
+                and pid<>pg_backend_pid() and xact_start is not null
+            {judge_work})""") != "f"
 
     def check_cluster(self, recovering=False):
         require(self.cluster.exists(), "Falta la identidad del clúster. Recupera la configuración privada.")

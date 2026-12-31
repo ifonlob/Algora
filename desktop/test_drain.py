@@ -3,9 +3,11 @@ import os
 from pathlib import Path
 import re
 import secrets
+import select
 import subprocess
 import time
 import unittest
+from unittest.mock import patch
 
 import algora
 
@@ -65,3 +67,43 @@ class DrainTest(unittest.TestCase):
                 self.d.sql("postgres", "TRUNCATE judge_intent; INSERT INTO judge_intent DEFAULT VALUES;"
                            f"UPDATE judge_intent SET {change}; INSERT INTO judge_intent DEFAULT VALUES;")
                 self.assertTrue(self.d.busy())
+
+    def test_promoted_iq_and_terminal_observation(self):
+        self.d.sql("postgres", "UPDATE judge_intent SET state='OBSERVED', expires_at=now()")
+        self.assertTrue(self.d.busy())
+        self.d.sql("postgres", "UPDATE judge_intent SET expires_at=now()-interval '6 minutes'")
+        self.assertFalse(self.d.busy())
+        self.d.sql("postgres", """UPDATE judge_intent SET expires_at=now(), remote_verdict='AC',
+                  remote_verdict_raw='AC', observed_phase='PAGE_VERDICT_OBSERVED'""")
+        self.assertFalse(self.d.busy())
+
+    def test_inclusive_deadline(self):
+        self.d.sql("postgres", """ALTER TABLE judge_intent RENAME TO original;
+            CREATE VIEW judge_intent AS SELECT state, channel, observed_phase, remote_verdict_raw,
+            remote_verdict, observed_remote_id, lease_owner, lease_until, claimed_at,
+            statement_timestamp()-interval '5 minutes' AS expires_at FROM original""")
+        try:
+            self.assertTrue(self.d.busy())
+        finally:
+            self.d.sql("postgres", "DROP VIEW judge_intent; ALTER TABLE original RENAME TO judge_intent")
+
+    def test_concurrent_transaction_before_final_check(self):
+        sql = self.d.sql
+        with subprocess.Popen(["docker", "exec", "-i", self.cid, "psql", "-XqAt", "-U", "postgres",
+                               "-v", "ON_ERROR_STOP=1"], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as pg:
+            def start_transaction(db, query):
+                result = sql(db, query)
+                if "to_regclass" in query:
+                    pg.stdin.write(b"BEGIN; SELECT 'ready' FROM judge_intent FOR UPDATE;\n")
+                    pg.stdin.flush()
+                    self.assertTrue(select.select([pg.stdout], [], [], 10)[0])
+                    self.assertEqual(pg.stdout.readline(), b"ready\n")
+                return result
+
+            try:
+                with patch.object(self.d, "sql", side_effect=start_transaction):
+                    self.assertTrue(self.d.busy())
+            finally:
+                pg.communicate(b"ROLLBACK;\n", timeout=10)
+        self.assertEqual(pg.returncode, 0)
+        self.assertFalse(self.d.busy())

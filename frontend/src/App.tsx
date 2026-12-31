@@ -1,14 +1,16 @@
 import { Component, lazy, Suspense, useEffect, useState, useSyncExternalStore } from 'react';
 import type { PropsWithChildren } from 'react';
 import { BookOpen, CalendarDays, ChartNoAxesColumn, House, LockKeyhole, Moon, Settings2, Sun } from 'lucide-react';
-import { download, stored, useRemote, writeStored } from './api';
+import { api, download, stored, useRemote, writeStored } from './api';
 import { CatalogScreen, Home } from './CatalogScreen';
+import { DesktopSetupWizard } from './DesktopSetupWizard';
+import { isAutonomousDesktop } from './desktopRuntime';
 import { Plan, Progress, Settings } from './LearningScreens';
 import { browserDrafts } from './draft';
 import { editorMode } from './editorAssistance';
 import type { EditorMode } from './editorAssistance';
 import { languages } from './languages';
-import type { Services, Workspace } from './types';
+import type { DesktopBrowserCatalog, JudgeBridgeStatus, Services, Workspace } from './types';
 import { LoadState, timestamp } from './ui';
 
 const Practice = lazy(() => import('./PracticeScreen'));
@@ -56,10 +58,39 @@ export function App() {
     return { ...defaults, ...saved, editorMode: editorMode(saved?.editorMode),
       editorAutomatic: saved?.editorAutomatic === true, editorParameters: saved?.editorParameters === true };
   });
+  const autonomousDesktop = isAutonomousDesktop();
   const workspaceRequest = useRemote<Workspace>('/workspace');
   const services = useRemote<Services>('/services');
   const [workspaceOverride, setWorkspace] = useState<Workspace>();
   const workspace = workspaceOverride ?? workspaceRequest.value;
+  const [desktopCatalog, setDesktopCatalog] = useState<DesktopBrowserCatalog | null>(null);
+  const [desktopBridge, setDesktopBridge] = useState<JudgeBridgeStatus | null>(null);
+  const [wizardOpen, setWizardOpen] = useState(false);
+  const [wizardChecked, setWizardChecked] = useState(false);
+
+  useEffect(() => {
+    if (!autonomousDesktop || !workspace || wizardChecked) return;
+    let active = true;
+    const controller = new AbortController();
+    Promise.all([
+      api<DesktopBrowserCatalog>('/desktop/browsers', { signal: controller.signal }),
+      api<JudgeBridgeStatus>('/judge/bridge/pair', { signal: controller.signal }).catch(() => null),
+    ]).then(([catalog, bridgeStatus]) => {
+      if (!active) return;
+      setDesktopCatalog(catalog);
+      setDesktopBridge(bridgeStatus);
+      setWizardChecked(true);
+      if (!catalog.wizardCompleted && !catalog.wizardSkipped) {
+        setWizardOpen(true);
+      }
+    }).catch(() => {
+      if (active) setWizardChecked(true);
+    });
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [autonomousDesktop, workspace, wizardChecked]);
   const problem = /^\/reto\/(\d+)$/.exec(location);
   const section = problem ? '/catalogo' : location;
   const sectionName = problem ? 'Espacio de práctica' : navigation.find(item => item.path === section)?.name ?? 'Algora';
@@ -129,6 +160,23 @@ export function App() {
           </Suspense></ViewBoundary>}
       </main>
     </div>
+    {autonomousDesktop && workspace && (
+      <DesktopSetupWizard
+        open={wizardOpen}
+        workspace={workspace}
+        catalog={desktopCatalog}
+        bridge={desktopBridge}
+        onCatalogChange={next => {
+          setDesktopCatalog(next);
+          window.dispatchEvent(new CustomEvent('algora:desktop-browser-changed'));
+        }}
+        onBridgeReload={() => {
+          void api<JudgeBridgeStatus>('/judge/bridge/pair').then(setDesktopBridge).catch(() => {});
+          services.reload();
+        }}
+        onClose={() => setWizardOpen(false)}
+      />
+    )}
   </div>;
 }
 

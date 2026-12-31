@@ -137,6 +137,43 @@ class AutonomousShellTest(unittest.TestCase):
         )
         self.assertNotEqual(res.returncode, 0)
 
+    def test_selected_external_browser_respects_config_and_fails_closed(self):
+        cfg = self.d.config / "desktop-browser.json"
+        # 1. Ruta confiable válida y archivo 0600 -> se devuelve tal cual.
+        app.write(cfg, json.dumps({"browserId": "brave", "executable": "/usr/bin/brave-browser"}).encode(), 0o600)
+        fake_stat = os.stat_result((0o100755, 0, 0, 1, 0, 0, 10, 0, 0, 0))
+        with patch.object(Path, "resolve", return_value=Path("/usr/bin/brave-browser")), \
+             patch.object(Path, "stat", return_value=fake_stat), \
+             patch("algora.os.access", return_value=True):
+            self.assertEqual(self.d._selected_external_browser(), "/usr/bin/brave-browser")
+
+        # 2. browserId establecido pero executable ausente -> None (no sustituye silenciosamente).
+        app.write(cfg, json.dumps({"browserId": "firefox", "executable": None}).encode(), 0o600)
+        with patch("algora.shutil.which", return_value="/usr/bin/brave-browser"):
+            self.assertIsNone(self.d._selected_external_browser())
+
+        # 3. Prefijo no confiable o traversal -> None sin sustituir silenciosamente.
+        app.write(cfg, json.dumps({"browserId": "brave", "executable": "/tmp/evil/brave-browser"}).encode(), 0o600)
+        with patch("algora.shutil.which", return_value="/usr/bin/google-chrome"):
+            self.assertIsNone(self.d._selected_external_browser())
+
+        # 4. Symlink (vivo o roto) -> fail-closed a None incluso si shutil.which encuentra otro navegador.
+        outside = self.home / "outside.json"
+        outside.write_text(json.dumps({"browserId": "brave", "executable": "/usr/bin/brave-browser"}))
+        cfg.unlink()
+        cfg.symlink_to(outside)
+        with patch("algora.shutil.which", return_value="/usr/bin/brave-browser"):
+            self.assertIsNone(self.d._selected_external_browser())
+        outside.unlink()
+        with patch("algora.shutil.which", return_value="/usr/bin/brave-browser"):
+            self.assertIsNone(self.d._selected_external_browser())
+
+        # 5. JSON corrupto -> fail-closed a None incluso si shutil.which encuentra otro navegador.
+        cfg.unlink()
+        app.write(cfg, b"{bad-json", 0o600)
+        with patch("algora.shutil.which", return_value="/usr/bin/brave-browser"):
+            self.assertIsNone(self.d._selected_external_browser())
+
     def test_bridge_action_honest_in_autonomous_mode(self):
         fake_shell = self.home / "fake-algora"
         fake_shell.write_text("#!/bin/sh\nexit 0\n")

@@ -731,6 +731,7 @@ class JudgeBridgeSecurityTest {
 
         // Tras desvinculación manual (revoke), autoPair queda bloqueado hasta un emparejamiento manual.
         security.revoke(gen);
+        assertThat(security.status().manuallyRevoked()).isTrue();
         assertThatThrownBy(() -> security.autoPair(EXT_A, PORT))
                 .isInstanceOf(Api.class)
                 .hasFieldOrPropertyWithValue("status", 403)
@@ -738,6 +739,7 @@ class JudgeBridgeSecurityTest {
 
         var manual = security.startPairing(gen, EXT_A);
         var manualSession = security.completePairing(manual.code(), EXT_A, PORT);
+        assertThat(security.status().manuallyRevoked()).isFalse();
         assertThat(manualSession.token()).isNotBlank();
         clock.advance(JudgeBridgeSecurity.SESSION_IDLE_TTL.plusSeconds(1));
         var afterManualExpiry = security.autoPair(EXT_A, PORT);
@@ -756,6 +758,7 @@ class JudgeBridgeSecurityTest {
         var session = security.autoPair(EXT_A, PORT);
         var view = security.authenticate("Bearer " + session.token(), EXT_A, PORT);
         security.revokeIfCurrentAndIsolate(view.pairId(), view.workspaceGeneration());
+        assertThat(security.status().manuallyRevoked()).isTrue();
 
         assertThatThrownBy(() -> security.autoPair(EXT_A, PORT))
                 .isInstanceOf(Api.class)

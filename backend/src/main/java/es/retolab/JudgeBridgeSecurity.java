@@ -137,20 +137,29 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
     record BridgeStatus(boolean enabled, boolean paired, String extensionId,
                         OffsetDateTime expiresAt, OffsetDateTime idleExpiresAt,
                         UUID instanceId, Set<String> allowedExtensionIds, UUID pendingChallengeId,
-                        boolean verdictObserve, boolean autoSubmit, boolean backgroundTab) {
+                        boolean verdictObserve, boolean autoSubmit, boolean backgroundTab,
+                        boolean manuallyRevoked) {
+        BridgeStatus(boolean enabled, boolean paired, String extensionId,
+                     OffsetDateTime expiresAt, OffsetDateTime idleExpiresAt,
+                     UUID instanceId, Set<String> allowedExtensionIds, UUID pendingChallengeId,
+                     boolean verdictObserve, boolean autoSubmit, boolean backgroundTab) {
+            this(enabled, paired, extensionId, expiresAt, idleExpiresAt, instanceId,
+                    allowedExtensionIds, pendingChallengeId, verdictObserve, autoSubmit, backgroundTab, false);
+        }
+
         BridgeStatus(boolean enabled, boolean paired, String extensionId,
                      OffsetDateTime expiresAt, OffsetDateTime idleExpiresAt,
                      UUID instanceId, Set<String> allowedExtensionIds, UUID pendingChallengeId,
                      boolean verdictObserve) {
             this(enabled, paired, extensionId, expiresAt, idleExpiresAt, instanceId,
-                    allowedExtensionIds, pendingChallengeId, verdictObserve, false, false);
+                    allowedExtensionIds, pendingChallengeId, verdictObserve, false, false, false);
         }
 
         BridgeStatus(boolean enabled, boolean paired, String extensionId,
                      OffsetDateTime expiresAt, OffsetDateTime idleExpiresAt,
                      UUID instanceId, Set<String> allowedExtensionIds, UUID pendingChallengeId) {
             this(enabled, paired, extensionId, expiresAt, idleExpiresAt, instanceId,
-                    allowedExtensionIds, pendingChallengeId, false, false, false);
+                    allowedExtensionIds, pendingChallengeId, false, false, false, false);
         }
     }
 
@@ -1067,7 +1076,8 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
                     pendingPairing != null && now.isBefore(pendingPairing.expiresAt()) ? pendingPairing.id() : null,
                     verdictObserve,
                     autoSubmit,
-                    backgroundTab);
+                    backgroundTab,
+                    autoPairBlockedByManualRevoke);
         }
         if (expiredGeneration != null) {
             scheduleOrRunIsolation(expiredGeneration);

@@ -47,7 +47,7 @@ jobs:
         run: |
           npm ci --no-audit --no-fund
           npm run build
-          node --test tests/desktop-runtime.test.mjs
+          node --test tests/desktop-runtime.test.mjs tests/judge-status-model.test.mjs
       - name: Auditar dependencias de producción (alta o crítica)
         working-directory: frontend
         run: npm audit --package-lock-only --omit=dev --audit-level=high

@@ -250,6 +250,197 @@ test('validateNativeHostMessage aplica esquema cerrado, versión 1 y vocabulario
   assert.equal(validateNativeHostMessage({ type: 'EXEC_CMD', protocolVersion: 1 }).ok, false);
 });
 
+const ready = { type: 'BRIDGE_READY', protocolVersion: 1, bridgePort: 18741 };
+const wake = { type: 'WAKE_PENDING', protocolVersion: 1, intentId: 'int-1', problemId: 116 };
+const offline = { type: 'ERROR', protocolVersion: 1, code: 'app_offline', message: 'offline' };
+const drainMessages = () => new Promise((resolve) => setImmediate(resolve));
+
+function helloAck(port, overrides = {}) {
+  return {
+    type: 'HELLO_ACK', protocolVersion: 1, requestId: port.sent[0].requestId,
+    extensionAuthorized: true, appOnline: false, bridgePort: null, ...overrides,
+  };
+}
+
+for (const [scenario, messages] of [
+  ['antes de HELLO_ACK', () => []],
+  ['READY sin HELLO_ACK', () => [ready]],
+  ['HELLO_ACK no autorizado', (p) => [helloAck(p, { extensionAuthorized: false, appOnline: true, bridgePort: 18741 }), ready]],
+  ['HELLO_ACK ajeno', (p) => [helloAck(p, { requestId: 'otro' }), ready]],
+  ['HELLO_ACK en otro puerto seguido de READY', (p) => [helloAck(p, { appOnline: true, bridgePort: 19999 }), ready]],
+  ['HELLO_ACK offline', (p) => [helloAck(p)]],
+  ['READY en otro puerto', (p) => [helloAck(p), { ...ready, bridgePort: 19999 }]],
+]) {
+  test(`NM: WAKE_PENDING bloqueado ${scenario}`, async () => {
+    const mock = makeMockFetch();
+    const env = createMockChrome({ fetchHandler: mock.handler });
+    await loadSw(env);
+    const port = env.nativePorts[0];
+    for (const msg of messages(port)) port.emitMessage(msg);
+    port.emitMessage(wake);
+    await drainMessages();
+    assert.deepEqual(mock.calls.map((c) => c.pathname), []);
+    assert.equal((await env.sendPopup({ type: 'STATUS' })).nativeHost.appOnline, false);
+    assert.equal(env.sessionStore.size, 0);
+    assert.equal(env.createdTabs.length, 0);
+  });
+}
+
+test('NM: un canal listo pierde disponibilidad ante errores, tramas inválidas o puerto distinto', async () => {
+  const mock = makeMockFetch();
+  const env = createMockChrome({ fetchHandler: mock.handler });
+  await loadSw(env);
+  const port = env.nativePorts[0];
+  port.emitMessage(helloAck(port, { appOnline: true, bridgePort: 18741 }));
+  await drainMessages();
+  assert.deepEqual(mock.calls.map((c) => c.pathname), ['/api/v1/judge-bridge/pair/auto']);
+  for (const invalid of [
+    offline, { ...ready, bridgePort: 19999 }, { ...ready, protocolVersion: 2 },
+    { ...wake, extra: true }, { ...offline, code: 'invalid_message' },
+    helloAck(port, { appOnline: true, bridgePort: 19999 }),
+    helloAck(port, { extensionAuthorized: false }),
+  ]) {
+    port.emitMessage(invalid);
+    port.emitMessage(wake);
+    await drainMessages();
+    const status = await env.sendPopup({ type: 'STATUS' });
+    assert.equal(status.nativeHost.appOnline, false, JSON.stringify(invalid));
+    assert.equal(status.paired, true, 'invalidar el canal no borra el emparejamiento');
+    assert.equal(mock.calls.length, 1, 'ningún /pending en un canal invalidado');
+    port.emitMessage(helloAck(port));
+    port.emitMessage(ready);
+    await drainMessages();
+    assert.equal((await env.sendPopup({ type: 'STATUS' })).nativeHost.appOnline, true);
+  }
+});
+
+test('NM: ignora callbacks tardíos y solo reanuda WAKE tras autorizar el nuevo puerto', async () => {
+  const mock = makeMockFetch();
+  const env = createMockChrome({ fetchHandler: mock.handler });
+  await loadSw(env);
+  const old = env.nativePorts[0];
+  old.emitMessage(helloAck(old));
+  old.emitMessage(ready);
+  await drainMessages();
+  old.emitMessage(wake);
+  old.emitDisconnect();
+  env.emitStartup();
+  const current = env.nativePorts.at(-1);
+  assert.notEqual(current, old);
+  old.emitMessage(helloAck(old, { appOnline: true, bridgePort: 18741 }));
+  old.emitMessage(ready);
+  old.emitMessage(wake);
+  current.emitMessage(wake);
+  await drainMessages();
+  assert.equal(mock.calls.length, 1);
+  assert.equal((await env.sendPopup({ type: 'STATUS' })).nativeHost.appOnline, false);
+  current.emitMessage(helloAck(current));
+  current.emitMessage(ready);
+  await drainMessages();
+  old.emitMessage(offline);
+  old.emitMessage({ type: 'SESSION_REVOKED', protocolVersion: 1, reason: 'manual_revoke' });
+  old.emitDisconnect();
+  old.emitMessage(wake);
+  current.emitMessage(wake);
+  await drainMessages();
+  const status = await env.sendPopup({ type: 'STATUS' });
+  assert.equal(status.nativeHost.appOnline, true);
+  assert.equal(status.paired, true);
+  assert.deepEqual(mock.calls.map((c) => c.pathname), ['/api/v1/judge-bridge/pair/auto', '/api/v1/judge-bridge/pending']);
+  assert.equal(env.createdTabs.length, 0);
+});
+
+test('NM: una respuesta de auto-pair tardía no habilita al puerto siguiente', async () => {
+  const mock = makeMockFetch();
+  const { promise, resolve } = Promise.withResolvers();
+  const env = createMockChrome({ fetchHandler: async (url, init) => {
+    const response = await mock.handler(url, init);
+    await promise;
+    return response;
+  } });
+  await loadSw(env);
+  const old = env.nativePorts[0];
+  old.emitMessage(helloAck(old));
+  old.emitMessage(ready);
+  await drainMessages();
+  assert.equal(mock.calls.length, 1);
+  old.emitDisconnect();
+  env.emitStartup();
+  resolve();
+  await drainMessages();
+  assert.equal((await env.sendPopup({ type: 'STATUS' })).paired, false);
+  const current = env.nativePorts.at(-1);
+  current.emitMessage(helloAck(current));
+  current.emitMessage(ready);
+  await drainMessages();
+  assert.equal(mock.calls.length, 2);
+  assert.equal((await env.sendPopup({ type: 'STATUS' })).paired, true);
+});
+
+test('NM: descarta la respuesta tardía de /pending tras perder y recuperar disponibilidad', async () => {
+  const mock = makeMockFetch();
+  const { promise, resolve } = Promise.withResolvers();
+  const env = createMockChrome({ fetchHandler: async (url, init) => {
+    const response = await mock.handler(url, init);
+    if (new URL(url).pathname.endsWith('/pending')) await promise;
+    return response;
+  } });
+  mock.setPendingResponse({ id: 'int-1', problemId: 116, language: 'JAVA', version: 1, autoSubmitAuthorized: true });
+  await loadSw(env);
+  const port = env.nativePorts[0];
+  port.emitMessage(helloAck(port));
+  port.emitMessage(ready);
+  await drainMessages();
+  port.emitMessage(wake);
+  await drainMessages();
+  assert.equal(mock.calls.at(-1).pathname, '/api/v1/judge-bridge/pending');
+  port.emitMessage(offline);
+  port.emitMessage(ready);
+  resolve();
+  await drainMessages();
+  assert.equal(mock.calls.length, 2, 'no reclamar un intento de la conexión anterior');
+  assert.equal(env.createdTabs.length, 0);
+  assert.equal(env.sessionStore.has('session:auto-job'), false);
+});
+
+test('NM: un claim que llega tras desconectar no abre ninguna pestaña', { timeout: 3000 }, async () => {
+  const mock = makeMockFetch();
+  const intent = { id: 'int-1', problemId: 116, language: 'JAVA', version: 1, autoSubmitAuthorized: true };
+  mock.setPendingResponse(intent);
+  const { promise, resolve } = Promise.withResolvers();
+  const env = createMockChrome({ fetchHandler: async (url, init) => {
+    if (!new URL(url).pathname.endsWith('/claim')) return mock.handler(url, init);
+    await promise;
+    const code = 'class Main {}';
+    return Response.json({
+      ...intent, version: 2, pairEpoch: 1, code, codeBytes: code.length,
+      codeSha256: crypto.createHash('sha256').update(code).digest('hex'),
+    });
+  } });
+  const finished = Promise.withResolvers();
+  const session = env.chrome.storage.session;
+  const set = session.set;
+  session.set = async (data) => {
+    await set(data);
+    if (data['session:auto-job']?.phase === 'INTERVENTION_REQUIRED') finished.resolve('interrupted');
+  };
+  env.chrome.tabs.create = async () => {
+    finished.resolve('opened');
+    throw new Error('No se esperaba ninguna pestaña');
+  };
+  await loadSw(env);
+  const port = env.nativePorts[0];
+  port.emitMessage(helloAck(port));
+  port.emitMessage(ready);
+  await drainMessages();
+  port.emitMessage(wake);
+  await drainMessages();
+  assert.equal(env.sessionStore.get('session:auto-job')?.phase, 'STARTING');
+  port.emitDisconnect();
+  resolve();
+  assert.equal(await finished.promise, 'interrupted');
+});
+
 test('19 escenarios de ciclo de vida y reconexión MV3 con Native Messaging', async () => {
   // 1-4: Permiso desactivado (perfil nativo 8741) no conecta nativeMessaging y conserva STATUS/D+.
   const mock1 = makeMockFetch();
@@ -274,9 +465,7 @@ test('19 escenarios de ciclo de vida y reconexión MV3 con Native Messaging', as
   assert.equal(port1.sent[0].extensionId, EXT_A);
 
   // 6: Algora offline al inicio (HELLO_ACK appOnline:false) -> no auto-pair ni fallo.
-  port1.emitMessage({
-    type: 'HELLO_ACK', protocolVersion: 1, requestId: 'r1', appOnline: false, bridgePort: null, extensionAuthorized: true,
-  });
+  port1.emitMessage(helloAck(port1));
   await new Promise((r) => setTimeout(r, 20));
   assert.equal(mock2.calls.length, 0);
   let st = await env.sendPopup({ type: 'STATUS' });
@@ -348,6 +537,7 @@ test('19 escenarios de ciclo de vida y reconexión MV3 con Native Messaging', as
 
   // 17: SESSION_REVOKED por g1_invalidated limpia sesión inmediatamente.
   const port2 = env.nativePorts[env.nativePorts.length - 1];
+  port2.emitMessage(helloAck(port2));
   env.sessionStore.delete('session:manual_unlink');
   mock2.setAutoPairToken('tok-3');
   port2.emitMessage({ type: 'BRIDGE_READY', protocolVersion: 1, bridgePort: 18741 });
@@ -371,6 +561,7 @@ test('19 escenarios de ciclo de vida y reconexión MV3 con Native Messaging', as
 
   // 20: BRIDGE_READY / HELLO_ACK con puerto distinto al bridgeOrigin se rechaza fail-closed.
   const port3 = env.nativePorts[env.nativePorts.length - 1];
+  port3.emitMessage(helloAck(port3));
   env.sessionStore.delete('session:manual_unlink');
   mock2.setAutoPairStatus(200);
   const beforeMismatch = mock2.calls.filter((c) => c.pathname === '/api/v1/judge-bridge/pair/auto').length;
@@ -405,6 +596,7 @@ test('P1-2 y P3-15: SESSION_REVOKED se serializa con PAIRING_KEY y postMessage f
   });
   await loadSw(env);
   const port = env.nativePorts[0];
+  port.emitMessage(helloAck(port));
   port.emitMessage({ type: 'BRIDGE_READY', protocolVersion: 1, bridgePort: 18741 });
   await new Promise((r) => setTimeout(r, 15));
   // Mientras /pair/auto está en vuelo, llega SESSION_REVOKED(manual_revoke).

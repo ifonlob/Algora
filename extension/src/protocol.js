@@ -737,7 +737,11 @@ export function validateNativeHostMessage(raw) {
       if (!isSafeId(raw.requestId) || typeof raw.appOnline !== 'boolean' || typeof raw.extensionAuthorized !== 'boolean') {
         return { ok: false, reason: 'INVALID_HELLO_ACK' };
       }
-      if (raw.bridgePort !== null && (!isNonNegativeInt(raw.bridgePort) || raw.bridgePort < 1 || raw.bridgePort > 65535)) {
+      if (raw.appOnline === true) {
+        if (!isNonNegativeInt(raw.bridgePort) || raw.bridgePort < 1 || raw.bridgePort > 65535) {
+          return { ok: false, reason: 'INVALID_BRIDGE_PORT' };
+        }
+      } else if (raw.bridgePort !== null) {
         return { ok: false, reason: 'INVALID_BRIDGE_PORT' };
       }
       return { ok: true, value: raw };
@@ -779,7 +783,7 @@ export function validateNativeHostMessage(raw) {
       if (!hasOnly(['type', 'protocolVersion', 'requestId'])) {
         return { ok: false, reason: 'UNKNOWN_KEYS' };
       }
-      if (typeof raw.requestId !== 'string' || raw.requestId.length > 64) {
+      if (typeof raw.requestId !== 'string' || (raw.requestId !== '' && !isSafeId(raw.requestId))) {
         return { ok: false, reason: 'INVALID_PONG' };
       }
       return { ok: true, value: raw };
@@ -794,7 +798,7 @@ export function validateNativeHostMessage(raw) {
       if (raw.requestId !== undefined && raw.requestId !== null && !isSafeId(raw.requestId)) {
         return { ok: false, reason: 'INVALID_NATIVE_ERROR' };
       }
-      if (/\b(?:PROBADO|JUEZ_OFICIAL)\b/.test(raw.message)) {
+      if (/\b(?:PROBADO|JUEZ_OFICIAL)\b/i.test(raw.message)) {
         return { ok: false, reason: 'FORBIDDEN_EPISTEMIC_TERM' };
       }
       return { ok: true, value: raw };

@@ -343,6 +343,9 @@ pub fn parse_backend_event(line: &[u8]) -> Result<HostMessage, ProtocolError> {
             if protocol_version != PROTOCOL_VERSION {
                 return Err(ProtocolError::InvalidVersion(protocol_version));
             }
+            if !request_id.is_empty() && !is_valid_request_id(&request_id) {
+                return Err(ProtocolError::InvalidField("requestId"));
+            }
             Ok(HostMessage::Pong {
                 protocol_version,
                 request_id,

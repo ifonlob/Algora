@@ -27,8 +27,13 @@ import java.util.EnumSet;
 import java.util.HexFormat;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Pattern;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -38,8 +43,9 @@ import org.springframework.stereotype.Component;
 
 /**
  * Servidor de socket de dominio Unix (0600) para el plano de control bidireccional
- * hacia `algora-bridge-host`. No expone puertos TCP adicionales y autentica cada cliente
- * mediante un token aleatorio `0600` comparado en tiempo constante.
+ * hacia `algora-bridge-host`. No expone puertos TCP adicionales, limita conexiones
+ * pre-auth + post-auth, autentica mediante token aleatorio `0600` en tiempo constante
+ * y despacha eventos de forma asíncrona sin bloquear hilos HTTP.
  */
 @Component
 class BridgeControlSocketServer implements BridgeControlNotifier, AutoCloseable {
@@ -49,7 +55,9 @@ class BridgeControlSocketServer implements BridgeControlNotifier, AutoCloseable 
     static final int MAX_CLIENTS = 16;
     private static final int MAX_AUTH_LINE_BYTES = 1024;
     private static final int MAX_EVENT_BYTES = 1024;
+    private static final long WRITE_DEADLINE_NS = 150_000_000L;
     private static final Pattern EXTENSION_ID_PATTERN = Pattern.compile("^[a-p]{32}$");
+    private static final Pattern REQUEST_ID_PATTERN = Pattern.compile("^[A-Za-z0-9._-]{0,64}$");
     private static final Set<PosixFilePermission> OWNER_RW = PosixFilePermissions.fromString("rw-------");
     private static final Set<PosixFilePermission> OWNER_RWX = EnumSet.of(
             PosixFilePermission.OWNER_READ,
@@ -64,7 +72,9 @@ class BridgeControlSocketServer implements BridgeControlNotifier, AutoCloseable 
             .enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
     private final CopyOnWriteArrayList<ClientConnection> clients = new CopyOnWriteArrayList<>();
+    private final AtomicInteger activeConnections = new AtomicInteger(0);
     private final AtomicBoolean closed = new AtomicBoolean(false);
+    private ExecutorService broadcastExecutor;
 
     private ServerSocketChannel serverChannel;
     private Thread acceptThread;
@@ -116,6 +126,10 @@ class BridgeControlSocketServer implements BridgeControlNotifier, AutoCloseable 
         return clients.size();
     }
 
+    int activeConnections() {
+        return activeConnections.get();
+    }
+
     private void start() {
         try {
             Path parent = socketPath.getParent();
@@ -140,6 +154,19 @@ class BridgeControlSocketServer implements BridgeControlNotifier, AutoCloseable 
             String tokenHex = HexFormat.of().formatHex(rawToken);
             this.controlTokenBytes = tokenHex.getBytes(StandardCharsets.US_ASCII);
             writePrivateToken(tokenHex);
+
+            this.broadcastExecutor = new ThreadPoolExecutor(
+                    1,
+                    1,
+                    0L,
+                    TimeUnit.MILLISECONDS,
+                    new ArrayBlockingQueue<>(128),
+                    r -> {
+                        Thread t = new Thread(r, "algora-bridge-ctl-broadcast");
+                        t.setDaemon(true);
+                        return t;
+                    },
+                    new ThreadPoolExecutor.DiscardOldestPolicy());
 
             ServerSocketChannel server = ServerSocketChannel.open(StandardProtocolFamily.UNIX);
             server.bind(UnixDomainSocketAddress.of(socketPath));
@@ -191,22 +218,34 @@ class BridgeControlSocketServer implements BridgeControlNotifier, AutoCloseable 
         }
     }
 
+    private static boolean hasValidProtocolVersion(JsonNode node) {
+        if (node == null) return false;
+        JsonNode ver = node.get("protocolVersion");
+        return ver != null && ver.isIntegralNumber() && ver.canConvertToInt() && ver.intValue() == PROTOCOL_VERSION;
+    }
+
     private void acceptLoop() {
         while (!closed.get() && serverChannel != null && serverChannel.isOpen()) {
             SocketChannel client = null;
+            boolean slotAcquired = false;
             try {
                 client = serverChannel.accept();
-                if (clients.size() >= MAX_CLIENTS) {
-                    client.close();
+                // Limitar conexiones pre-auth + post-auth de forma atómica antes de crear el hilo.
+                if (activeConnections.incrementAndGet() > MAX_CLIENTS) {
+                    activeConnections.decrementAndGet();
+                    closeQuietly(client);
                     continue;
                 }
+                slotAcquired = true;
                 SocketChannel accepted = client;
                 Thread worker = new Thread(() -> handleClient(accepted), "algora-bridge-ctl-client");
                 worker.setDaemon(true);
                 worker.start();
             } catch (ClosedChannelException ex) {
+                if (slotAcquired) activeConnections.decrementAndGet();
                 break;
-            } catch (IOException ex) {
+            } catch (IOException | RuntimeException ex) {
+                if (slotAcquired) activeConnections.decrementAndGet();
                 closeQuietly(client);
                 if (!closed.get()) {
                     LOG.warn("Error aceptando conexión de control del puente ({})", ex.getClass().getSimpleName());
@@ -218,6 +257,7 @@ class BridgeControlSocketServer implements BridgeControlNotifier, AutoCloseable 
     private void handleClient(SocketChannel channel) {
         ClientConnection registered = null;
         try {
+            channel.configureBlocking(false);
             String authLine = readBoundedLine(channel, MAX_AUTH_LINE_BYTES, 5_000L);
             if (authLine == null) {
                 return;
@@ -225,8 +265,8 @@ class BridgeControlSocketServer implements BridgeControlNotifier, AutoCloseable 
             JsonNode auth = json.readTree(authLine);
             if (auth == null || !auth.isObject()
                     || !"AUTH".equals(auth.path("type").asText())
-                    || auth.path("protocolVersion").asInt(-1) != PROTOCOL_VERSION) {
-                sendLine(channel, errorLine("invalid_auth", "Autenticación inválida."));
+                    || !hasValidProtocolVersion(auth)) {
+                sendLineNonBlocking(channel, errorLine("invalid_auth", "Autenticación inválida."));
                 return;
             }
             String token = auth.path("token").asText("");
@@ -235,20 +275,18 @@ class BridgeControlSocketServer implements BridgeControlNotifier, AutoCloseable 
             if (!EXTENSION_ID_PATTERN.matcher(extId).matches()
                     || controlTokenBytes == null
                     || !MessageDigest.isEqual(provided, controlTokenBytes)) {
-                sendLine(channel, errorLine("unauthorized", "Token de control inválido."));
-                return;
-            }
-            if (clients.size() >= MAX_CLIENTS) {
-                sendLine(channel, errorLine("too_many_clients", "Demasiadas conexiones de control."));
+                sendLineNonBlocking(channel, errorLine("unauthorized", "Token de control inválido."));
                 return;
             }
             registered = new ClientConnection(channel, extId);
             clients.add(registered);
-            sendTo(registered, json.createObjectNode()
+            if (!sendTo(registered, json.createObjectNode()
                     .put("type", "BRIDGE_READY")
                     .put("protocolVersion", PROTOCOL_VERSION)
                     .put("bridgePort", bridgePort)
-                    .toString());
+                    .toString())) {
+                return;
+            }
 
             while (!closed.get() && channel.isOpen()) {
                 String line = readBoundedLine(channel, MAX_AUTH_LINE_BYTES, 0L);
@@ -261,13 +299,22 @@ class BridgeControlSocketServer implements BridgeControlNotifier, AutoCloseable 
                 } catch (IOException ex) {
                     break;
                 }
-                if (msg != null && msg.isObject() && "PING".equals(msg.path("type").asText())) {
-                    String reqId = msg.path("requestId").asText("");
-                    sendTo(registered, json.createObjectNode()
+                if (msg != null && msg.isObject()
+                        && "PING".equals(msg.path("type").asText())
+                        && hasValidProtocolVersion(msg)) {
+                    JsonNode reqNode = msg.get("requestId");
+                    String reqId = reqNode == null ? "" : (reqNode.isTextual() ? reqNode.asText() : null);
+                    if (reqId == null || !REQUEST_ID_PATTERN.matcher(reqId).matches()) {
+                        sendTo(registered, errorLine("invalid_ping", "Identificador de solicitud inválido."));
+                        break;
+                    }
+                    if (!sendTo(registered, json.createObjectNode()
                             .put("type", "PONG")
                             .put("protocolVersion", PROTOCOL_VERSION)
                             .put("requestId", reqId)
-                            .toString());
+                            .toString())) {
+                        break;
+                    }
                 }
             }
         } catch (IOException | RuntimeException ex) {
@@ -279,61 +326,50 @@ class BridgeControlSocketServer implements BridgeControlNotifier, AutoCloseable 
                 clients.remove(registered);
             }
             closeQuietly(channel);
+            activeConnections.decrementAndGet();
         }
     }
 
     private String readBoundedLine(SocketChannel channel, int maxBytes, long timeoutMs) throws IOException {
-        // Polling simple sobre SocketChannel bloqueante no admite SO_RCVTIMEO en UnixDomainSocket en todas las JDK;
-        // para timeout de AUTH se usa lectura no bloqueante con deadline acotado.
-        boolean useNonBlocking = timeoutMs > 0;
-        if (useNonBlocking) {
-            channel.configureBlocking(false);
-        }
         long deadline = timeoutMs > 0 ? System.nanoTime() + timeoutMs * 1_000_000L : 0L;
         ByteBuffer one = ByteBuffer.allocate(1);
         byte[] buf = new byte[maxBytes];
         int len = 0;
-        try {
-            while (!closed.get()) {
-                one.clear();
-                int n = channel.read(one);
-                if (n < 0) {
-                    return len == 0 ? null : new String(buf, 0, len, StandardCharsets.UTF_8);
-                }
-                if (n == 0) {
-                    if (useNonBlocking && System.nanoTime() >= deadline) {
-                        return null;
-                    }
-                    try {
-                        Thread.sleep(10);
-                    } catch (InterruptedException ex) {
-                        Thread.currentThread().interrupt();
-                        return null;
-                    }
-                    continue;
-                }
-                byte b = one.get(0);
-                if (b == '\n') {
-                    if (len > 0 && buf[len - 1] == '\r') len--;
-                    return new String(buf, 0, len, StandardCharsets.UTF_8);
-                }
-                if (len >= maxBytes) {
+        while (!closed.get()) {
+            one.clear();
+            int n = channel.read(one);
+            if (n < 0) {
+                return len == 0 ? null : new String(buf, 0, len, StandardCharsets.UTF_8);
+            }
+            if (n == 0) {
+                if (timeoutMs > 0 && System.nanoTime() >= deadline) {
                     return null;
                 }
-                buf[len++] = b;
+                try {
+                    Thread.sleep(10);
+                } catch (InterruptedException ex) {
+                    Thread.currentThread().interrupt();
+                    return null;
+                }
+                continue;
             }
-            return null;
-        } finally {
-            if (useNonBlocking && channel.isOpen()) {
-                channel.configureBlocking(true);
+            byte b = one.get(0);
+            if (b == '\n') {
+                if (len > 0 && buf[len - 1] == '\r') len--;
+                return new String(buf, 0, len, StandardCharsets.UTF_8);
             }
+            if (len >= maxBytes) {
+                return null;
+            }
+            buf[len++] = b;
         }
+        return null;
     }
 
     @Override
     public void notifyWakePending(UUID intentId, int problemId) {
         if (!isActive() || intentId == null || problemId <= 0) return;
-        broadcast(json.createObjectNode()
+        enqueueBroadcast(json.createObjectNode()
                 .put("type", "WAKE_PENDING")
                 .put("protocolVersion", PROTOCOL_VERSION)
                 .put("intentId", intentId.toString())
@@ -348,7 +384,7 @@ class BridgeControlSocketServer implements BridgeControlNotifier, AutoCloseable 
         if (!safeReason.matches("^[A-Za-z0-9._:-]{1,80}$")) {
             safeReason = "revoked";
         }
-        broadcast(json.createObjectNode()
+        enqueueBroadcast(json.createObjectNode()
                 .put("type", "SESSION_REVOKED")
                 .put("protocolVersion", PROTOCOL_VERSION)
                 .put("reason", safeReason)
@@ -358,13 +394,19 @@ class BridgeControlSocketServer implements BridgeControlNotifier, AutoCloseable 
     @Override
     public void notifySessionExpired() {
         if (!isActive()) return;
-        broadcast(json.createObjectNode()
+        enqueueBroadcast(json.createObjectNode()
                 .put("type", "SESSION_EXPIRED")
                 .put("protocolVersion", PROTOCOL_VERSION)
                 .toString());
     }
 
-    private void broadcast(String payload) {
+    private void enqueueBroadcast(String payload) {
+        ExecutorService exec = this.broadcastExecutor;
+        if (exec == null || exec.isShutdown() || closed.get()) return;
+        exec.execute(() -> broadcastNow(payload));
+    }
+
+    private void broadcastNow(String payload) {
         for (ClientConnection client : clients) {
             if (!sendTo(client, payload)) {
                 clients.remove(client);
@@ -375,19 +417,31 @@ class BridgeControlSocketServer implements BridgeControlNotifier, AutoCloseable 
 
     private boolean sendTo(ClientConnection client, String payload) {
         synchronized (client.writeLock) {
-            return sendLine(client.channel, payload);
+            return sendLineNonBlocking(client.channel, payload);
         }
     }
 
-    private boolean sendLine(SocketChannel channel, String payload) {
+    private boolean sendLineNonBlocking(SocketChannel channel, String payload) {
         byte[] bytes = (payload + "\n").getBytes(StandardCharsets.UTF_8);
         if (bytes.length > MAX_EVENT_BYTES) {
             return false;
         }
         ByteBuffer buf = ByteBuffer.wrap(bytes);
+        long deadline = System.nanoTime() + WRITE_DEADLINE_NS;
         try {
             while (buf.hasRemaining()) {
-                channel.write(buf);
+                int written = channel.write(buf);
+                if (written == 0) {
+                    if (System.nanoTime() >= deadline) {
+                        return false;
+                    }
+                    try {
+                        Thread.sleep(2);
+                    } catch (InterruptedException ex) {
+                        Thread.currentThread().interrupt();
+                        return false;
+                    }
+                }
             }
             return true;
         } catch (IOException ex) {
@@ -435,6 +489,10 @@ class BridgeControlSocketServer implements BridgeControlNotifier, AutoCloseable 
     @Override
     public void close() {
         if (!closed.compareAndSet(false, true)) return;
+        ExecutorService exec = this.broadcastExecutor;
+        if (exec != null) {
+            exec.shutdownNow();
+        }
         for (ClientConnection client : clients) {
             closeQuietly(client.channel);
         }
@@ -446,8 +504,14 @@ class BridgeControlSocketServer implements BridgeControlNotifier, AutoCloseable 
                 // Best effort.
             }
         }
-        if (acceptThread != null) {
-            acceptThread.interrupt();
+        Thread thread = this.acceptThread;
+        if (thread != null) {
+            thread.interrupt();
+            try {
+                thread.join(1000);
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            }
         }
         cleanupFiles();
     }

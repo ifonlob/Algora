@@ -107,4 +107,53 @@ class BridgeControlSocketServerTest {
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("enlace simbólico");
     }
+
+    @Test
+    void enforcesMaxClientsPreAuthAndStrictProtocolVersionAndPing() throws Exception {
+        Path sock = tempDir.resolve("run-limits/bridge.sock");
+        try (BridgeControlSocketServer server = new BridgeControlSocketServer(sock.toString(), 18741)) {
+            String token = Files.readString(server.tokenPath(), StandardCharsets.US_ASCII);
+
+            // Reject non-integer protocolVersion
+            try (SocketChannel badVer = SocketChannel.open(StandardProtocolFamily.UNIX)) {
+                badVer.connect(UnixDomainSocketAddress.of(sock));
+                var writer = new BufferedWriter(Channels.newWriter(badVer, StandardCharsets.UTF_8));
+                var reader = new BufferedReader(Channels.newReader(badVer, StandardCharsets.UTF_8));
+                writer.write("{\"type\":\"AUTH\",\"protocolVersion\":\"1\",\"token\":\"" + token + "\",\"extensionId\":\"" + EXT_A + "\"}\n");
+                writer.flush();
+                JsonNode reply = json.readTree(reader.readLine());
+                assertThat(reply.path("type").asText()).isEqualTo("ERROR");
+                assertThat(reply.path("code").asText()).isEqualTo("invalid_auth");
+            }
+
+            // Reject PING with oversized requestId
+            try (SocketChannel pingBad = SocketChannel.open(StandardProtocolFamily.UNIX)) {
+                pingBad.connect(UnixDomainSocketAddress.of(sock));
+                var writer = new BufferedWriter(Channels.newWriter(pingBad, StandardCharsets.UTF_8));
+                var reader = new BufferedReader(Channels.newReader(pingBad, StandardCharsets.UTF_8));
+                writer.write("{\"type\":\"AUTH\",\"protocolVersion\":1,\"token\":\"" + token + "\",\"extensionId\":\"" + EXT_A + "\"}\n");
+                writer.flush();
+                assertThat(json.readTree(reader.readLine()).path("type").asText()).isEqualTo("BRIDGE_READY");
+                writer.write("{\"type\":\"PING\",\"protocolVersion\":1,\"requestId\":\"" + "x".repeat(80) + "\"}\n");
+                writer.flush();
+                assertThat(json.readTree(reader.readLine()).path("code").asText()).isEqualTo("invalid_ping");
+            }
+
+            // Pre-auth connections are bounded by MAX_CLIENTS
+            java.util.List<SocketChannel> held = new java.util.ArrayList<>();
+            try {
+                for (int i = 0; i < BridgeControlSocketServer.MAX_CLIENTS + 6; i++) {
+                    SocketChannel ch = SocketChannel.open(StandardProtocolFamily.UNIX);
+                    ch.connect(UnixDomainSocketAddress.of(sock));
+                    held.add(ch);
+                }
+                Thread.sleep(100);
+                assertThat(server.activeConnections()).isLessThanOrEqualTo(BridgeControlSocketServer.MAX_CLIENTS);
+                // Async broadcast returns immediately even with slow/idle clients
+                server.notifyWakePending(UUID.randomUUID(), 116);
+            } finally {
+                for (SocketChannel ch : held) ch.close();
+            }
+        }
+    }
 }

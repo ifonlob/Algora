@@ -359,7 +359,7 @@ class Desktop(Installer):
                             f"Archivo ajeno o modificado: {old_entry}")
                     obsolete_managed.append(old_entry)
         installed_shell = self.bin / "algora"
-        bridge_host = self.bridge_host_binary(prefer_source=not remove)
+        bridge_host = None if remove else self.bridge_host_binary(prefer_source=True)
         installed_host = self.bin / "algora-bridge-host"
         if not remove:
             self.bin.mkdir(exist_ok=True)
@@ -1081,7 +1081,19 @@ class Desktop(Installer):
         if not os.path.lexists(cfg):
             return []
         try:
-            opt = json.loads(read_private_bounded(cfg, 8192).decode("utf-8"))
+            raw = read_private_bounded(cfg, 4096).decode("utf-8")
+
+            def unique(pairs):
+                result = {}
+                for k, v in pairs:
+                    require(k not in result, "Clave duplicada.")
+                    result[k] = v
+                return result
+
+            def reject_constant(token):
+                raise ValueError(f"Constante JSON no válida: {token}")
+
+            opt = json.loads(raw, object_pairs_hook=unique, parse_constant=reject_constant)
         except (OSError, ValueError, RuntimeError):
             return []
         ext = opt.get("extensionId") if isinstance(opt, dict) else None

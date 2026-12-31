@@ -119,6 +119,49 @@ class NativeMessagingInstallerTest(unittest.TestCase):
             self.assertFalse(installed_host.exists())
             self.assertFalse(manifest.exists())
 
+    def test_p3_dot_segment_duplicate_json_tampered_uninstall_and_package_includes_module(self):
+        # 1. Rechazar segmento './' literal en ruta del host
+        dotted = str(self.root) + "/./algora-bridge-host"
+        with self.assertRaises(ValueError):
+            nm.install_manifests(dotted, [EXT_A], config_home=self.cfg_home)
+
+        # 2. Claves JSON duplicadas en bridge.json se rechazan en _configured_bridge_extension_ids
+        env = {
+            "HOME": str(self.root),
+            "XDG_DATA_HOME": str(self.root / "data"),
+            "XDG_CONFIG_HOME": str(self.cfg_home),
+            "XDG_STATE_HOME": str(self.root / "state"),
+            "XDG_RUNTIME_DIR": str(self.root / "run"),
+        }
+        (self.root / "run").mkdir(mode=0o700, exist_ok=True)
+        with patch.dict(os.environ, env, clear=False):
+            desktop = app.Desktop()
+            dup = f'{{"extensionId":"{EXT_A}","extensionId":"{EXT_B}"}}'
+            app.write(desktop.config / "bridge.json", dup.encode("utf-8"), 0o600)
+            self.assertEqual(desktop._configured_bridge_extension_ids(), [])
+
+            # 3. register(remove=True) no aborta aunque algora-bridge-host esté manipulado (0777)
+            desktop.bin.mkdir(parents=True, exist_ok=True)
+            bad_host = desktop.bin / "algora-bridge-host"
+            bad_host.write_bytes(b"tampered")
+            bad_host.chmod(0o777)
+            with patch.object(desktop, "shell_binary", return_value=None):
+                desktop.register(remove=True)
+            self.assertFalse(bad_host.exists())
+
+        # 4. package.py incluye algora-desktop/native_messaging.py en el kit
+        import subprocess
+        import sys
+        import tarfile
+        archive_path = self.root / "desktop-kit.tar.gz"
+        subprocess.run(
+            [sys.executable, str(Path(__file__).with_name("package.py")), str(archive_path)],
+            check=True,
+            stdout=subprocess.DEVNULL,
+        )
+        with tarfile.open(archive_path, "r:gz") as tar:
+            self.assertIn("algora-desktop/native_messaging.py", tar.getnames())
+
 
 if __name__ == "__main__":
     unittest.main()

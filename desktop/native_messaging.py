@@ -28,11 +28,12 @@ def _default_config_home():
 
 
 def _validate_host_binary(host_binary):
-    path = Path(host_binary)
+    raw = str(host_binary)
+    if any(seg in (".", "..") for seg in re.split(r"[/\\]", raw)):
+        raise ValueError("La ruta del host nativo no admite segmentos relativos.")
+    path = Path(raw)
     if not path.is_absolute():
         raise ValueError("La ruta del host nativo debe ser absoluta.")
-    if ".." in path.parts or "." in path.parts:
-        raise ValueError("La ruta del host nativo no admite segmentos relativos.")
     info = path.lstat()
     if not stat.S_ISREG(info.st_mode) or path.is_symlink():
         raise ValueError("El host nativo debe ser un archivo regular, no un enlace simbólico.")
@@ -74,9 +75,22 @@ def _manifest_targets(browsers=None, config_home=None, *, only_existing_parent=T
     return targets
 
 
-def _write_private_json(target, payload):
+def _write_private_json(target, payload, *, config_root=None):
     host_dir = target.parent
-    if host_dir.is_symlink():
+    # Verificar todos los ancestros desde config_root (o el propio directorio) contra enlaces simbólicos.
+    if config_root is not None:
+        cur = Path(config_root)
+        if os.path.lexists(cur) and cur.is_symlink():
+            raise ValueError(f"Directorio raíz de configuración inseguro (symlink): {cur}")
+        try:
+            rel_parts = host_dir.relative_to(cur).parts
+        except ValueError:
+            rel_parts = ()
+        for part in rel_parts:
+            cur = cur / part
+            if os.path.lexists(cur) and cur.is_symlink():
+                raise ValueError(f"Directorio de manifiestos inseguro (symlink): {cur}")
+    elif os.path.lexists(host_dir) and host_dir.is_symlink():
         raise ValueError(f"Directorio de manifiestos inseguro (symlink): {host_dir}")
     host_dir.mkdir(parents=True, exist_ok=True)
     if os.path.lexists(target) and target.is_symlink():
@@ -110,10 +124,11 @@ def install_manifests(host_binary, extension_ids, *, browsers=None, config_home=
         "type": "stdio",
         "allowed_origins": [f"chrome-extension://{ext_id}/" for ext_id in validated_ids],
     }
+    root = Path(config_home) if config_home is not None else _default_config_home()
     only_existing = browsers is None
     written = []
-    for _name, target in _manifest_targets(browsers=browsers, config_home=config_home, only_existing_parent=only_existing):
-        _write_private_json(target, payload)
+    for _name, target in _manifest_targets(browsers=browsers, config_home=root, only_existing_parent=only_existing):
+        _write_private_json(target, payload, config_root=root)
         written.append(target)
     return written
 
@@ -124,16 +139,24 @@ def remove_manifests(*, browsers=None, config_home=None):
     for _name, target in _manifest_targets(browsers=browsers, config_home=config_home, only_existing_parent=False):
         if not os.path.lexists(target):
             continue
-        if target.is_symlink() or not target.is_file():
-            continue
+        fd = -1
         try:
-            info = target.lstat()
-            if info.st_uid != os.getuid():
+            fd = os.open(target, os.O_RDONLY | os.O_NOFOLLOW)
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_size > 8192:
                 continue
-            parsed = json.loads(target.read_text(encoding="utf-8"))
+            with os.fdopen(fd, "rb") as stream:
+                fd = -1
+                raw = stream.read(8193)
+            if len(raw) > 8192:
+                continue
+            parsed = json.loads(raw.decode("utf-8"))
             if isinstance(parsed, dict) and parsed.get("name") == HOST_NAME:
                 target.unlink()
                 removed.append(target)
         except (OSError, ValueError):
             continue
+        finally:
+            if fd >= 0:
+                os.close(fd)
     return removed

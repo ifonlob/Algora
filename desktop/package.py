@@ -9,7 +9,7 @@ from algora import HERE, SIZES
 
 
 def main(output):
-    files = ("install", "algora.py", "algora.desktop", "algora.svg", "README.md", "UAT.md",
+    files = ("install", "algora.py", "native_messaging.py", "algora.desktop", "algora.svg", "README.md", "UAT.md",
              *(f"{n}.png" for n in SIZES))
     def public(entry):
         entry.uid = entry.gid = entry.mtime = 0

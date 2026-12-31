@@ -52,6 +52,11 @@ impl HostConfig {
                 }
             }
         }
+        if let (Some(caller), Some(allowed)) = (&caller_extension_id, &allowed_extension_id) {
+            if caller != allowed {
+                return Err("identificadores de extensión incompatibles".to_string());
+            }
+        }
         Ok(Self {
             socket_path,
             caller_extension_id,
@@ -81,6 +86,7 @@ pub fn handle_client_frame<W: Write>(
     config: &HostConfig,
     app_online: bool,
     bridge_port: Option<u16>,
+    hello_authorized: bool,
     out: &mut W,
 ) -> Result<Option<String>, String> {
     let mut authorized_ext: Option<String> = None;
@@ -90,6 +96,8 @@ pub fn handle_client_frame<W: Write>(
             extension_id,
             ..
         }) => {
+            let has_constraint =
+                config.caller_extension_id.is_some() || config.allowed_extension_id.is_some();
             let caller_ok = config
                 .caller_extension_id
                 .as_deref()
@@ -100,7 +108,7 @@ pub fn handle_client_frame<W: Write>(
                 .as_deref()
                 .map(|a| a == extension_id)
                 .unwrap_or(true);
-            if !caller_ok || !allow_ok {
+            if !has_constraint || !caller_ok || !allow_ok {
                 HostMessage::error(
                     Some(request_id),
                     "extension_mismatch",
@@ -126,8 +134,7 @@ pub fn handle_client_frame<W: Write>(
             request_id,
             app_online,
             bridge_port: if app_online { bridge_port } else { None },
-            extension_authorized: config.caller_extension_id.is_some()
-                || config.allowed_extension_id.is_some(),
+            extension_authorized: hello_authorized,
         },
         Ok(ClientMessage::Ack { .. }) => {
             return Ok(None);
@@ -147,12 +154,7 @@ pub fn run_stdio_loop(config: HostConfig) -> Result<(), String> {
         shutdown: AtomicBool::new(false),
         app_online: AtomicBool::new(false),
         bridge_port: AtomicU16::new(0),
-        extension_id: Mutex::new(
-            config
-                .caller_extension_id
-                .clone()
-                .or_else(|| config.allowed_extension_id.clone()),
-        ),
+        extension_id: Mutex::new(None),
         stdout: Mutex::new(BufWriter::new(io::stdout())),
     });
 
@@ -172,8 +174,13 @@ pub fn run_stdio_loop(config: HostConfig) -> Result<(), String> {
                     0 => None,
                     p => Some(p),
                 };
+                let hello_auth = shared
+                    .extension_id
+                    .lock()
+                    .map(|g| g.is_some())
+                    .unwrap_or(false);
                 let mut reply_buf = Vec::new();
-                match handle_client_frame(&raw, &config, online, port, &mut reply_buf) {
+                match handle_client_frame(&raw, &config, online, port, hello_auth, &mut reply_buf) {
                     Ok(maybe_ext) => {
                         if let Some(ext) = maybe_ext {
                             if let Ok(mut guard) = shared.extension_id.lock() {
@@ -235,13 +242,18 @@ fn run_ipc_watcher(shared: Arc<SharedState>, sock_path: Option<PathBuf>) {
                 let mut reader = BufReader::new(stream);
                 let mut connected_announced = false;
                 while !shared.shutdown.load(Ordering::SeqCst) {
-                    match read_backend_line_polling(&mut reader) {
+                    match read_backend_line_polling(&mut reader, &shared.shutdown) {
                         PollLine::Line(line) => match parse_backend_event(&line) {
                             Ok(event) => {
-                                if let HostMessage::BridgeReady { bridge_port, .. } = &event {
-                                    shared.bridge_port.store(*bridge_port, Ordering::SeqCst);
-                                    shared.app_online.store(true, Ordering::SeqCst);
-                                    connected_announced = true;
+                                if !connected_announced {
+                                    // Exigir BRIDGE_READY como primer evento del backend antes de reenviar nada.
+                                    if let HostMessage::BridgeReady { bridge_port, .. } = &event {
+                                        shared.bridge_port.store(*bridge_port, Ordering::SeqCst);
+                                        shared.app_online.store(true, Ordering::SeqCst);
+                                        connected_announced = true;
+                                    } else {
+                                        break;
+                                    }
                                 }
                                 if shared.send(&event).is_err() {
                                     shared.shutdown.store(true, Ordering::SeqCst);
@@ -292,10 +304,13 @@ enum PollLine {
 }
 
 #[cfg(unix)]
-fn read_backend_line_polling<R: Read>(reader: &mut BufReader<R>) -> PollLine {
+fn read_backend_line_polling<R: Read>(reader: &mut BufReader<R>, shutdown: &AtomicBool) -> PollLine {
     use std::io::BufRead;
     let mut out = Vec::new();
     loop {
+        if shutdown.load(Ordering::SeqCst) {
+            return PollLine::Eof;
+        }
         match reader.fill_buf() {
             Ok(available) => {
                 if available.is_empty() {
@@ -324,6 +339,9 @@ fn read_backend_line_polling<R: Read>(reader: &mut BufReader<R>) -> PollLine {
                 reader.consume(len);
             }
             Err(e) if ipc::unix::is_would_block(&e) => {
+                if shutdown.load(Ordering::SeqCst) {
+                    return PollLine::Eof;
+                }
                 return if out.is_empty() {
                     PollLine::Timeout
                 } else {
@@ -412,7 +430,7 @@ mod tests {
             r#"{{"type":"HELLO","protocolVersion":1,"requestId":"r1","extensionId":"{EXT_B}"}}"#
         );
         let mut out = Vec::new();
-        let res = handle_client_frame(hello_b.as_bytes(), &cfg, false, None, &mut out).unwrap();
+        let res = handle_client_frame(hello_b.as_bytes(), &cfg, false, None, false, &mut out).unwrap();
         assert!(res.is_none());
         let mut cur = Cursor::new(out);
         let frame = read_frame(&mut cur, MAX_DATA_MSG_BYTES).unwrap().unwrap();
@@ -424,7 +442,7 @@ mod tests {
             r#"{{"type":"HELLO","protocolVersion":1,"requestId":"r2","extensionId":"{EXT_A}"}}"#
         );
         let mut out2 = Vec::new();
-        let res2 = handle_client_frame(hello_a.as_bytes(), &cfg, true, Some(18741), &mut out2).unwrap();
+        let res2 = handle_client_frame(hello_a.as_bytes(), &cfg, true, Some(18741), false, &mut out2).unwrap();
         assert_eq!(res2.as_deref(), Some(EXT_A));
         let mut cur2 = Cursor::new(out2);
         let frame2 = read_frame(&mut cur2, MAX_DATA_MSG_BYTES).unwrap().unwrap();
@@ -432,6 +450,60 @@ mod tests {
         assert_eq!(v2["type"], "HELLO_ACK");
         assert_eq!(v2["appOnline"], true);
         assert_eq!(v2["bridgePort"], 18741);
+
+        // Sin ninguna restricción de extensión (caller ni allowed) debe fallar cerrado.
+        let open_cfg = HostConfig {
+            socket_path: None,
+            caller_extension_id: None,
+            allowed_extension_id: None,
+        };
+        let mut out3 = Vec::new();
+        let res3 = handle_client_frame(hello_a.as_bytes(), &open_cfg, false, None, false, &mut out3).unwrap();
+        assert!(res3.is_none());
+        let mut cur3 = Cursor::new(out3);
+        let frame3 = read_frame(&mut cur3, MAX_DATA_MSG_BYTES).unwrap().unwrap();
+        let v3: serde_json::Value = serde_json::from_slice(&frame3).unwrap();
+        assert_eq!(v3["type"], "ERROR");
+        assert_eq!(v3["code"], "extension_mismatch");
+
+        // GetStatus refleja hello_authorized real (false antes de HELLO, true después).
+        let status_msg = br#"{"type":"GET_STATUS","protocolVersion":1,"requestId":"s1"}"#;
+        let mut out4 = Vec::new();
+        handle_client_frame(status_msg, &cfg, false, None, false, &mut out4).unwrap();
+        let mut cur4 = Cursor::new(out4);
+        let f4: serde_json::Value = serde_json::from_slice(&read_frame(&mut cur4, MAX_DATA_MSG_BYTES).unwrap().unwrap()).unwrap();
+        assert_eq!(f4["extensionAuthorized"], false);
+
+        // Argumentos contradictorios (caller != allowed) rechazados en arranque.
+        assert!(HostConfig::from_args([
+            format!("chrome-extension://{EXT_A}/"),
+            format!("--allowed-extension-id={EXT_B}"),
+        ])
+        .is_err());
+
+        // Backend Pong con requestId inválido rechazado.
+        assert!(parse_backend_event(
+            format!(r#"{{"type":"PONG","protocolVersion":1,"requestId":"{}"}}"#, "x".repeat(80)).as_bytes()
+        )
+        .is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn partial_backend_line_exits_promptly_on_shutdown() {
+        use std::os::unix::net::UnixStream;
+        let (mut server, client) = UnixStream::pair().unwrap();
+        client.set_read_timeout(Some(Duration::from_millis(100))).unwrap();
+        server.write_all(br#"{"type":"BRIDGE_READY""#).unwrap();
+        let shutdown = AtomicBool::new(false);
+        let flag = Arc::new(shutdown);
+        let flag_tx = Arc::clone(&flag);
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(60));
+            flag_tx.store(true, Ordering::SeqCst);
+        });
+        let mut reader = BufReader::new(client);
+        assert!(matches!(read_backend_line_polling(&mut reader, &flag), PollLine::Eof));
     }
 
     #[cfg(unix)]

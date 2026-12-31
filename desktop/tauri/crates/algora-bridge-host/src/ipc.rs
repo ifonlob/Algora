@@ -34,12 +34,23 @@ pub fn default_socket_path() -> Option<PathBuf> {
             return Some(PathBuf::from(trimmed));
         }
     }
-    let runtime = std::env::var("XDG_RUNTIME_DIR").ok()?;
-    let trimmed = runtime.trim();
+    if let Ok(runtime) = std::env::var("XDG_RUNTIME_DIR") {
+        let trimmed = runtime.trim();
+        if !trimmed.is_empty() {
+            return Some(PathBuf::from(trimmed).join("algora-desktop").join("bridge.sock"));
+        }
+    }
+    let home = std::env::var("HOME").ok()?;
+    let trimmed = home.trim();
     if trimmed.is_empty() {
         return None;
     }
-    Some(PathBuf::from(trimmed).join("algora-desktop").join("bridge.sock"))
+    Some(
+        PathBuf::from(trimmed)
+            .join(".cache")
+            .join("algora-desktop")
+            .join("bridge.sock"),
+    )
 }
 
 /// Lee una línea NDJSON acotada (sin consumir memoria ilimitada ante emisor hostil).
@@ -196,7 +207,7 @@ pub mod unix {
         let mut stream = UnixStream::connect(sock_path)
             .map_err(|e| IpcError::Offline(e.to_string()))?;
         stream
-            .set_read_timeout(Some(Duration::from_secs(30)))
+            .set_read_timeout(Some(Duration::from_millis(250)))
             .map_err(|e| IpcError::Io(e.to_string()))?;
         stream
             .set_write_timeout(Some(Duration::from_secs(5)))

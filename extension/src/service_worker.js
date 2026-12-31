@@ -269,8 +269,12 @@ async function handleNativeHostMessage(raw) {
   const config = resolveRuntimeConfig();
   if (!config.ok) return { ok: false, error: config.reason };
 
+  const expectedBridgePort = Number(new URL(config.bridgeOrigin).port);
   switch (msg.type) {
     case 'HELLO_ACK': {
+      if (msg.appOnline === true && msg.bridgePort !== expectedBridgePort) {
+        return { ok: false, error: 'BRIDGE_PORT_MISMATCH' };
+      }
       nativeAppOnline = msg.appOnline === true;
       if (nativeAppOnline && msg.extensionAuthorized === true) {
         nativeReconnectAttempts = 0;
@@ -281,6 +285,9 @@ async function handleNativeHostMessage(raw) {
       return { ok: true, type: 'HELLO_ACK', appOnline: nativeAppOnline };
     }
     case 'BRIDGE_READY': {
+      if (msg.bridgePort !== expectedBridgePort) {
+        return { ok: false, error: 'BRIDGE_PORT_MISMATCH' };
+      }
       nativeAppOnline = true;
       nativeReconnectAttempts = 0;
       if (await ensureTrustedContexts()) {
@@ -299,17 +306,21 @@ async function handleNativeHostMessage(raw) {
       if (!(await ensureTrustedContexts())) {
         return { ok: false, error: 'STORAGE_ACCESS_LEVEL_UNAVAILABLE' };
       }
-      await clearSessionStateUnlocked({ preserveManualUnlink: true });
-      if (msg.reason === 'manual_revoke' || msg.reason === 'extension_unlink') {
-        await chrome.storage.session.set({ [MANUAL_UNLINK_KEY]: true });
-      }
+      await withKeyLock(PAIRING_KEY, async () => {
+        await clearSessionStateUnlocked({ preserveManualUnlink: true });
+        if (msg.reason === 'manual_revoke' || msg.reason === 'extension_unlink') {
+          await chrome.storage.session.set({ [MANUAL_UNLINK_KEY]: true });
+        }
+      });
       return { ok: true, type: 'SESSION_REVOKED', reason: msg.reason };
     }
     case 'SESSION_EXPIRED': {
       if (!(await ensureTrustedContexts())) {
         return { ok: false, error: 'STORAGE_ACCESS_LEVEL_UNAVAILABLE' };
       }
-      await clearSessionStateUnlocked({ preserveManualUnlink: true });
+      await withKeyLock(PAIRING_KEY, async () => {
+        await clearSessionStateUnlocked({ preserveManualUnlink: true });
+      });
       return { ok: true, type: 'SESSION_EXPIRED' };
     }
     case 'ERROR': {
@@ -365,7 +376,17 @@ function ensureNativePort() {
       });
     }
   } catch {
-    nativeAppOnline = false;
+    if (nativePort === port) {
+      nativePort = null;
+      nativeAppOnline = false;
+    }
+    try {
+      port.disconnect?.();
+    } catch {
+      // Best effort cleanup.
+    }
+    scheduleNativeReconnect();
+    return null;
   }
   return port;
 }

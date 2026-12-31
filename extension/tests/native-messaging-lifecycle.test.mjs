@@ -243,6 +243,10 @@ test('validateNativeHostMessage aplica esquema cerrado, versión 1 y vocabulario
   assert.equal(validateNativeHostMessage({ type: 'BRIDGE_READY', protocolVersion: 1, bridgePort: 0 }).ok, false);
   assert.equal(validateNativeHostMessage({ type: 'WAKE_PENDING', protocolVersion: 1, intentId: 'i1', problemId: 0 }).ok, false);
   assert.equal(validateNativeHostMessage({ type: 'ERROR', protocolVersion: 1, code: 'x', message: 'PROBADO' }).ok, false);
+  assert.equal(validateNativeHostMessage({ type: 'ERROR', protocolVersion: 1, code: 'x', message: 'probado en juez' }).ok, false);
+  assert.equal(validateNativeHostMessage({ type: 'HELLO_ACK', protocolVersion: 1, requestId: 'r1', appOnline: true, bridgePort: null, extensionAuthorized: true }).ok, false);
+  assert.equal(validateNativeHostMessage({ type: 'HELLO_ACK', protocolVersion: 1, requestId: 'r1', appOnline: false, bridgePort: 18741, extensionAuthorized: true }).ok, false);
+  assert.equal(validateNativeHostMessage({ type: 'PONG', protocolVersion: 1, requestId: 'bad id with spaces' }).ok, false);
   assert.equal(validateNativeHostMessage({ type: 'EXEC_CMD', protocolVersion: 1 }).ok, false);
 });
 
@@ -356,6 +360,65 @@ test('19 escenarios de ciclo de vida y reconexión MV3 con Native Messaging', as
   env.emitInstalled();
   await new Promise((r) => setTimeout(r, 30));
   assert.ok(env.nativePorts.length >= 3);
+
+  // 20: BRIDGE_READY / HELLO_ACK con puerto distinto al bridgeOrigin se rechaza fail-closed.
+  const port3 = env.nativePorts[env.nativePorts.length - 1];
+  env.sessionStore.delete('session:manual_unlink');
+  mock2.setAutoPairStatus(200);
+  const beforeMismatch = mock2.calls.filter((c) => c.pathname === '/api/v1/judge-bridge/pair/auto').length;
+  port3.emitMessage({ type: 'BRIDGE_READY', protocolVersion: 1, bridgePort: 8741 });
+  port3.emitMessage({
+    type: 'HELLO_ACK', protocolVersion: 1, requestId: 'bad-port', appOnline: true, bridgePort: 8741, extensionAuthorized: true,
+  });
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(mock2.calls.filter((c) => c.pathname === '/api/v1/judge-bridge/pair/auto').length, beforeMismatch);
+});
+
+test('P1-2 y P3-15: SESSION_REVOKED se serializa con PAIRING_KEY y postMessage fallido limpia nativePort', async () => {
+  let releaseAutoPair;
+  const gate = new Promise((resolve) => { releaseAutoPair = resolve; });
+  const env = createMockChrome({
+    nativeEnabled: true,
+    bridgeOrigin: 'http://127.0.0.1:18741',
+    fetchHandler: async (url) => {
+      if (new URL(url).pathname === '/api/v1/judge-bridge/pair/auto') {
+        await gate;
+        const now = Date.now();
+        return new Response(JSON.stringify({
+          token: 'tok-race',
+          pairEpoch: 1,
+          expiresAt: new Date(now + 30 * 60_000).toISOString(),
+          idleExpiresAt: new Date(now + 10 * 60_000).toISOString(),
+          verdictObserve: true, autoSubmit: true, backgroundTab: true,
+        }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      return new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } });
+    },
+  });
+  await loadSw(env);
+  const port = env.nativePorts[0];
+  port.emitMessage({ type: 'BRIDGE_READY', protocolVersion: 1, bridgePort: 18741 });
+  await new Promise((r) => setTimeout(r, 15));
+  // Mientras /pair/auto está en vuelo, llega SESSION_REVOKED(manual_revoke).
+  port.emitMessage({ type: 'SESSION_REVOKED', protocolVersion: 1, reason: 'manual_revoke' });
+  await new Promise((r) => setTimeout(r, 15));
+  releaseAutoPair();
+  await new Promise((r) => setTimeout(r, 50));
+  // Serializado por PAIRING_KEY: la revocación se aplica DESPUÉS de pair/auto y prevalece.
+  assert.equal((await env.sendPopup({ type: 'STATUS' })).paired, false);
+  assert.equal(env.sessionStore.get('session:manual_unlink'), true);
+
+  // postMessage lanzando excepción limpia nativePort (connected: false)
+  const envThrow = createMockChrome({ nativeEnabled: true, bridgeOrigin: 'http://127.0.0.1:18741' });
+  const origConnect = envThrow.chrome.runtime.connectNative;
+  envThrow.chrome.runtime.connectNative = (name) => {
+    const p = origConnect(name);
+    p.postMessage = () => { throw new Error('port closed'); };
+    return p;
+  };
+  await loadSw(envThrow);
+  const stThrow = await envThrow.sendPopup({ type: 'STATUS' });
+  assert.equal(stThrow.nativeHost.connected, false);
 });
 
 test('binario real algora-bridge-host: offline -> online (BRIDGE_READY) -> WAKE_PENDING -> SESSION_REVOKED -> drop -> EOF', {

@@ -820,11 +820,64 @@ class JudgeBridgeSecurityTest {
                 false, false, false, "", true, cfgDir, notifier);
         assertThat(sCorrupt.status().manuallyRevoked()).isTrue();
 
-        // 4. Expiración notifica al plano de control.
+        // 4. Expiración notifica al plano de control tanto desde status() como desde authenticate().
         var sess = s3.autoPair(EXT_A, PORT);
         assertThat(sess.token()).isNotBlank();
         clock.advance(JudgeBridgeSecurity.SESSION_ABSOLUTE_TTL.plusSeconds(1));
         assertThat(s3.status().paired()).isFalse();
         assertThat(events).contains("EXPIRED");
+
+        events.clear();
+        var sess2 = s3.autoPair(EXT_A, PORT);
+        clock.advance(JudgeBridgeSecurity.SESSION_IDLE_TTL.plusSeconds(1));
+        assertThatThrownBy(() -> s3.authenticate("Bearer " + sess2.token(), EXT_A, PORT))
+                .isInstanceOf(Api.class)
+                .hasFieldOrPropertyWithValue("status", 401);
+        assertThat(events).contains("EXPIRED");
+
+        // 5. Directorio de configuración inseguro (0777) o archivo symlink/hardlink/clave duplicada fallan cerrados.
+        Files.writeString(stateFile, "{\"manuallyRevoked\":false,\"manuallyRevoked\":false}");
+        Files.setPosixFilePermissions(stateFile,
+                java.nio.file.attribute.PosixFilePermissions.fromString("rw-------"));
+        assertThat(new JudgeBridgeSecurity(db, true, Set.of(EXT_A), clock, PORT, authFile,
+                false, false, false, "", true, cfgDir, notifier).status().manuallyRevoked()).isTrue();
+
+        Path hardLink = cfgDir.resolve("bridge-state-hard.json");
+        Files.writeString(stateFile, "{\"manuallyRevoked\":false}");
+        Files.setPosixFilePermissions(stateFile,
+                java.nio.file.attribute.PosixFilePermissions.fromString("rw-------"));
+        Files.createLink(hardLink, stateFile);
+        assertThat(new JudgeBridgeSecurity(db, true, Set.of(EXT_A), clock, PORT, authFile,
+                false, false, false, "", true, cfgDir, notifier).status().manuallyRevoked()).isTrue();
+        Files.delete(hardLink);
+
+        Files.setPosixFilePermissions(cfgDir,
+                java.nio.file.attribute.PosixFilePermissions.fromString("rwxrwxrwx"));
+        assertThat(new JudgeBridgeSecurity(db, true, Set.of(EXT_A), clock, PORT, authFile,
+                false, false, false, "", true, cfgDir, notifier).status().manuallyRevoked()).isTrue();
+        Files.setPosixFilePermissions(cfgDir,
+                java.nio.file.attribute.PosixFilePermissions.fromString("rwx------"));
+
+        // 6. Carrera concurrente completePairing vs revoke mantiene coherencia entre memoria y disco.
+        var barrier = new java.util.concurrent.CyclicBarrier(2);
+        var exec = Executors.newFixedThreadPool(2);
+        try {
+            var ch = s3.startPairing(gen, EXT_A);
+            var f1 = exec.submit(() -> {
+                try { barrier.await(5, TimeUnit.SECONDS); } catch (Exception e) { throw new RuntimeException(e); }
+                try { s3.completePairing(ch.code(), EXT_A, PORT); } catch (Api ignored) {}
+            });
+            var f2 = exec.submit(() -> {
+                try { barrier.await(5, TimeUnit.SECONDS); } catch (Exception e) { throw new RuntimeException(e); }
+                s3.revoke(gen);
+            });
+            f1.get(10, TimeUnit.SECONDS);
+            f2.get(10, TimeUnit.SECONDS);
+        } finally {
+            exec.shutdownNow();
+        }
+        var reloaded = new JudgeBridgeSecurity(db, true, Set.of(EXT_A), clock, PORT, authFile,
+                false, false, false, "", true, cfgDir, notifier);
+        assertThat(reloaded.status().manuallyRevoked()).isEqualTo(s3.status().manuallyRevoked());
     }
 }

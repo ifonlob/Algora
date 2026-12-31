@@ -440,7 +440,9 @@ test('G2-A+: parseVisibleVerdictLabel y SUBMISSION_VERDICT aplican vocabulario c
 
 test('G2-A++: ALGORA_WAKE (señal pura loopback) y EXECUTE_AUTO_SUBMIT validan contrato cerrado', async () => {
   assert.equal(validateAlgoraMessage({ type: 'ALGORA_WAKE' }).ok, true);
+  assert.equal(validateAlgoraMessage({ type: 'ALGORA_AUTO_PAIR' }).ok, true);
   assert.equal(validateAlgoraMessage({ type: 'ALGORA_WAKE', intentId: 'x' }).ok, false);
+  assert.equal(validateAlgoraMessage({ type: 'ALGORA_AUTO_PAIR', token: 'x' }).ok, false);
   assert.equal(validateAlgoraMessage({ type: 'OTHER' }).ok, false);
 
   assert.equal(

@@ -491,6 +491,39 @@ BACKEND_MUTANTS = [
             }""",
         "JudgeBridgeSecurityTest#desktopRejectsReplacementEvenWhenBothManifestsAreValid",
     ),
+    (
+        "M107-bridge-auto-pair-flag",
+        "backend/src/main/java/es/retolab/JudgeBridgeSecurity.java",
+        """        if (!autoPairFlag) {
+            throw new Api(403, "auto_pair_desactivado",""",
+        """        if (false) {
+            throw new Api(403, "auto_pair_desactivado",""",
+        "JudgeBridgeSecurityTest#autoPairDisabledByDefaultAndFailClosedOnG1AndExtensionRules",
+    ),
+    (
+        "M108-bridge-auto-pair-single-ext",
+        "backend/src/main/java/es/retolab/JudgeBridgeSecurity.java",
+        """                || allowedExtensionIds.size() != 1""",
+        """                || allowedExtensionIds.isEmpty()""",
+        "JudgeBridgeSecurityTest#autoPairDisabledByDefaultAndFailClosedOnG1AndExtensionRules",
+    ),
+    (
+        "M109-bridge-auto-pair-manual-revoke",
+        "backend/src/main/java/es/retolab/JudgeBridgeSecurity.java",
+        """    void revoke(UUID workspaceGeneration) {
+        try {
+            db.replace(workspaceGeneration, () -> {
+                synchronized (stateLock) {
+                    revocationEpoch++;
+                    autoPairBlockedByManualRevoke = true;""",
+        """    void revoke(UUID workspaceGeneration) {
+        try {
+            db.replace(workspaceGeneration, () -> {
+                synchronized (stateLock) {
+                    revocationEpoch++;
+                    autoPairBlockedByManualRevoke = false;""",
+        "JudgeBridgeSecurityTest#autoPairLifecycleActiveConflictExpiryAndManualRevokeBlock",
+    ),
 ]
 
 EXTENSION_MUTANTS = [
@@ -772,6 +805,13 @@ EXTENSION_MUTANTS = [
         "extension/src/service_worker.js",
         "  const MANAGED_TAB_PING_RETRY_DELAYS_MS = [150, 300, 500, 750, 1000];",
         "  const MANAGED_TAB_PING_RETRY_DELAYS_MS = [400, 400, 400];",
+        ["node", "--test", "extension/tests/pairing-lock.test.mjs"],
+    ),
+    (
+        "M110-sw-auto-pair-manual-unlink",
+        "extension/src/service_worker.js",
+        "    if (flagData?.[MANUAL_UNLINK_KEY] === true) {",
+        "    if (false) {",
         ["node", "--test", "extension/tests/pairing-lock.test.mjs"],
     ),
 ]

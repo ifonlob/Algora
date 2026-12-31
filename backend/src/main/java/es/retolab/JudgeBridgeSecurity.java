@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Size;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
@@ -101,6 +102,10 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
     record CompletePairingRequest(
             @JsonProperty(access = JsonProperty.Access.WRITE_ONLY) @NotBlank String code) {
         @Override public String toString() { return "CompletePairingRequest[redacted]"; }
+    }
+
+    record AutoPairRequest(@NotBlank @Size(max = 128) String nonce) {
+        @Override public String toString() { return "AutoPairRequest[redacted]"; }
     }
 
     record PairingIssued(String code, int port, UUID instanceId, long judgeEpoch, OffsetDateTime expiresAt,
@@ -244,6 +249,7 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
     private final boolean verdictObserveFlag;
     private final boolean autoSubmitFlag;
     private final boolean backgroundTabFlag;
+    private final boolean autoPairFlag;
     private final Set<String> allowedExtensionIds;
     private final Clock clock;
     private final int instancePort;
@@ -262,6 +268,7 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
     private PairingChallenge pendingPairing;
     private BridgeSession activeSession;
     private long revocationEpoch;
+    private boolean autoPairBlockedByManualRevoke;
 
     @Autowired
     JudgeBridgeSecurity(Db db,
@@ -272,10 +279,11 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
                         @Value("${retolab.judge.bridge-verdict-observe-enabled:false}") boolean verdictObserveEnabled,
                         @Value("${retolab.judge.bridge-auto-submit-enabled:false}") boolean autoSubmitEnabled,
                         @Value("${retolab.judge.bridge-background-tab-enabled:false}") boolean backgroundTabEnabled,
-                        @Value("${retolab.judge.bridge-g1-sha256:}") String g1Sha256) {
+                        @Value("${retolab.judge.bridge-g1-sha256:}") String g1Sha256,
+                        @Value("${retolab.judge.bridge-auto-pair-enabled:false}") boolean autoPairEnabled) {
         this(db, enabled, parseExtensionIds(rawAllowedExtensionIds), Clock.systemUTC(), instancePort,
                 rawG1AuthFile == null || rawG1AuthFile.isBlank() ? null : Path.of(rawG1AuthFile.strip()),
-                verdictObserveEnabled, autoSubmitEnabled, backgroundTabEnabled, g1Sha256);
+                verdictObserveEnabled, autoSubmitEnabled, backgroundTabEnabled, g1Sha256, autoPairEnabled);
     }
 
     JudgeBridgeSecurity(Db db, boolean enabled, String rawAllowedExtensionIds, int instancePort,
@@ -309,12 +317,20 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
     JudgeBridgeSecurity(Db db, boolean enabled, Set<String> allowedExtensionIds, Clock clock, int instancePort,
                         Path g1AuthFile, boolean verdictObserveEnabled, boolean autoSubmitEnabled,
                         boolean backgroundTabEnabled, String g1Sha256) {
+        this(db, enabled, allowedExtensionIds, clock, instancePort, g1AuthFile,
+                verdictObserveEnabled, autoSubmitEnabled, backgroundTabEnabled, g1Sha256, false);
+    }
+
+    JudgeBridgeSecurity(Db db, boolean enabled, Set<String> allowedExtensionIds, Clock clock, int instancePort,
+                        Path g1AuthFile, boolean verdictObserveEnabled, boolean autoSubmitEnabled,
+                        boolean backgroundTabEnabled, String g1Sha256, boolean autoPairEnabled) {
         this.g1Sha256 = g1Sha256 == null ? "" : g1Sha256;
         this.db = Objects.requireNonNull(db);
         this.enabledFlag = enabled;
         this.verdictObserveFlag = verdictObserveEnabled;
         this.autoSubmitFlag = autoSubmitEnabled;
         this.backgroundTabFlag = backgroundTabEnabled;
+        this.autoPairFlag = autoPairEnabled;
         this.allowedExtensionIds = sanitizeExtensionIds(allowedExtensionIds);
         this.clock = Objects.requireNonNull(clock);
         this.instancePort = instancePort;
@@ -782,6 +798,7 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
                             "El espacio de trabajo cambió durante el emparejamiento. Vuelve a emparejar.");
                 }
                 revokeSessionLocked();
+                autoPairBlockedByManualRevoke = false;
                 activeSession = created;
             }
         });
@@ -790,6 +807,98 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
         return new SessionIssued(rawToken, challenge.judgeEpoch(),
                 OffsetDateTime.ofInstant(expiresAt, ZoneOffset.UTC),
                 OffsetDateTime.ofInstant(created.idleExpiresAt(), ZoneOffset.UTC),
+                isVerdictObserveEnabled(),
+                isAutoSubmitEnabled(),
+                isBackgroundTabEnabled());
+    }
+
+    SessionIssued autoPair(String extensionId, int port) {
+        requireEnabled();
+        if (!autoPairFlag) {
+            throw new Api(403, "auto_pair_desactivado",
+                    "El emparejamiento automático está desactivado.");
+        }
+        if (extensionId == null || !EXTENSION_ID_PATTERN.matcher(extensionId).matches()
+                || allowedExtensionIds.size() != 1
+                || !allowedExtensionIds.contains(extensionId)
+                || port != instancePort) {
+            throw new Api(403, "extension_no_autorizada",
+                    "La extensión no está autorizada para emparejamiento automático.");
+        }
+        Instant bucketSlot = pairingBucket.acquire();
+        if (bucketSlot == null) {
+            throw new Api(429, "demasiadas_solicitudes", "Demasiados intentos de emparejamiento. Espera un minuto.");
+        }
+        Instant now = clock.instant();
+        UUID expiredGeneration = null;
+        long observedRevocation;
+        synchronized (stateLock) {
+            if (autoPairBlockedByManualRevoke) {
+                throw new Api(403, "desvinculada_manualmente",
+                        "La extensión se desvinculó manualmente en esta sesión. Vuelve a emparejar desde Ajustes.");
+            }
+            if (activeSession != null) {
+                if (!activeSession.isExpired(now)) {
+                    throw new Api(409, "sesion_activa", "Ya existe una sesión activa del puente.");
+                }
+                expiredGeneration = activeSession.workspaceGeneration;
+                revokeSessionLocked();
+            }
+            observedRevocation = revocationEpoch;
+        }
+        if (expiredGeneration != null) {
+            scheduleOrRunIsolation(expiredGeneration);
+        }
+
+        UUID currentGen = currentGeneration();
+        Instant createdAt = clock.instant();
+        Instant expiresAt = createdAt.plus(SESSION_ABSOLUTE_TTL);
+        String rawToken = generateSecret();
+        byte[] tokenHash = sha256(rawToken);
+        long[] issuedEpoch = new long[1];
+
+        db.withExclusiveWorkspace(currentGen, () -> {
+            long currentEpoch = currentEpoch();
+            requireEnabled();
+            synchronized (stateLock) {
+                if (autoPairBlockedByManualRevoke) {
+                    throw new Api(403, "desvinculada_manualmente",
+                            "La extensión se desvinculó manualmente en esta sesión. Vuelve a emparejar desde Ajustes.");
+                }
+                if (revocationEpoch != observedRevocation) {
+                    throw new Api(409, "espacio_cambiado",
+                            "El espacio de trabajo cambió durante el emparejamiento automático.");
+                }
+                if (activeSession != null && !activeSession.isExpired(clock.instant())) {
+                    throw new Api(409, "sesion_activa", "Ya existe una sesión activa del puente.");
+                }
+            }
+            isolateSessionBridgeIntentsInTx(currentGen);
+            BridgeSession created = new BridgeSession(UUID.randomUUID(), tokenHash, instanceId, port,
+                    currentGen, extensionId, currentEpoch,
+                    createdAt, expiresAt, new RateBucket(PAIR_LIMIT_PER_MIN, RATE_WINDOW, clock));
+            synchronized (stateLock) {
+                if (autoPairBlockedByManualRevoke) {
+                    throw new Api(403, "desvinculada_manualmente",
+                            "La extensión se desvinculó manualmente en esta sesión. Vuelve a emparejar desde Ajustes.");
+                }
+                if (revocationEpoch != observedRevocation) {
+                    throw new Api(409, "espacio_cambiado",
+                            "El espacio de trabajo cambió durante el emparejamiento automático.");
+                }
+                if (activeSession != null && !activeSession.isExpired(clock.instant())) {
+                    throw new Api(409, "sesion_activa", "Ya existe una sesión activa del puente.");
+                }
+                revokeSessionLocked();
+                activeSession = created;
+            }
+            issuedEpoch[0] = currentEpoch;
+        });
+        pairingBucket.refund(bucketSlot);
+
+        return new SessionIssued(rawToken, issuedEpoch[0],
+                OffsetDateTime.ofInstant(expiresAt, ZoneOffset.UTC),
+                OffsetDateTime.ofInstant(createdAt.plus(SESSION_IDLE_TTL), ZoneOffset.UTC),
                 isVerdictObserveEnabled(),
                 isAutoSubmitEnabled(),
                 isBackgroundTabEnabled());
@@ -971,6 +1080,7 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
             db.replace(workspaceGeneration, () -> {
                 synchronized (stateLock) {
                     revocationEpoch++;
+                    autoPairBlockedByManualRevoke = true;
                     pendingPairing = null;
                     revokeSessionLocked();
                 }
@@ -981,6 +1091,7 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
             if (!(ex instanceof Api)) {
                 synchronized (stateLock) {
                     revocationEpoch++;
+                    autoPairBlockedByManualRevoke = true;
                     pendingPairing = null;
                     revokeSessionLocked();
                 }
@@ -997,6 +1108,7 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
                     revoked = activeSession != null && activeSession.pairId.equals(pairId);
                     if (revoked) {
                         revocationEpoch++;
+                        autoPairBlockedByManualRevoke = true;
                         revokeSessionLocked();
                     }
                 }
@@ -1007,7 +1119,13 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
             });
         } catch (RuntimeException ex) {
             if (!(ex instanceof Api)) {
-                revokeIfCurrent(pairId);
+                synchronized (stateLock) {
+                    if (activeSession != null && activeSession.pairId.equals(pairId)) {
+                        revocationEpoch++;
+                        autoPairBlockedByManualRevoke = true;
+                        revokeSessionLocked();
+                    }
+                }
             }
             throw ex;
         }

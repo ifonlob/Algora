@@ -1014,6 +1014,7 @@ class Desktop(Installer):
             args.extend(("--retolab.judge.bridge-background-tab-enabled=true",
                          "--retolab.judge.bridge-auto-submit-enabled=true"))
         require(scopes <= set(g1_scopes), "Faltan alcances G1 para la modalidad solicitada.")
+        args.append("--retolab.judge.bridge-auto-pair-enabled=true")
         return args
 
     def browser(self, *, toolbar=False):

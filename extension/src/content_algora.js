@@ -8,6 +8,8 @@
 
   const LOOPBACK_ORIGIN_RE = /^http:\/\/127\.0\.0\.1:([1-9][0-9]{0,4})$/;
   const WAKE_EVENT_NAME = 'algora:judge-bridge-wake';
+  const AUTO_PAIR_EVENT_NAME = 'algora:judge-bridge-auto-pair';
+  const PAIRED_EVENT_NAME = 'algora:judge-bridge-paired';
   const DEBOUNCE_MS = 50;
 
   function isValidLoopbackOrigin(origin) {
@@ -22,17 +24,52 @@
     return;
   }
 
-  let debounceTimer = null;
+  function notifyPairedIfNeeded(res) {
+    if (res && res.ok === true && res.paired === true) {
+      document.dispatchEvent(new Event(PAIRED_EVENT_NAME));
+    }
+  }
+
+  function sendAutoPairSignal() {
+    try {
+      const pending = chrome.runtime.sendMessage({ type: 'ALGORA_AUTO_PAIR' });
+      if (pending && typeof pending.then === 'function') {
+        void pending.then(notifyPairedIfNeeded, () => {});
+      }
+    } catch {
+      // Contexto invalidado tras recargar la extensión; ignorar hasta recargar la pestaña.
+    }
+  }
+
+  let wakeDebounceTimer = null;
+  let autoPairDebounceTimer = null;
 
   document.addEventListener(WAKE_EVENT_NAME, () => {
-    if (debounceTimer !== null) return;
-    debounceTimer = setTimeout(() => {
-      debounceTimer = null;
+    if (wakeDebounceTimer !== null) return;
+    wakeDebounceTimer = setTimeout(() => {
+      wakeDebounceTimer = null;
       try {
-        void chrome.runtime.sendMessage({ type: 'ALGORA_WAKE' })?.catch?.(() => {});
+        const pending = chrome.runtime.sendMessage({ type: 'ALGORA_WAKE' });
+        if (pending && typeof pending.then === 'function') {
+          void pending.then((res) => {
+            if (res && res.autoPaired === true) {
+              document.dispatchEvent(new Event(PAIRED_EVENT_NAME));
+            }
+          }, () => {});
+        }
       } catch {
         // Contexto invalidado tras recargar la extensión; ignorar hasta recargar la pestaña.
       }
     }, DEBOUNCE_MS);
   });
+
+  document.addEventListener(AUTO_PAIR_EVENT_NAME, () => {
+    if (autoPairDebounceTimer !== null) return;
+    autoPairDebounceTimer = setTimeout(() => {
+      autoPairDebounceTimer = null;
+      sendAutoPairSignal();
+    }, DEBOUNCE_MS);
+  });
+
+  sendAutoPairSignal();
 })();

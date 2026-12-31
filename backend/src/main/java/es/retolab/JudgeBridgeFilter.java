@@ -35,8 +35,9 @@ class JudgeBridgeFilter extends OncePerRequestFilter {
 
     private static final String BRIDGE_PREFIX = "/api/v1/judge-bridge";
     private static final String PAIR_COMPLETE_PATH = "/api/v1/judge-bridge/pair/complete";
+    private static final String PAIR_AUTO_PATH = "/api/v1/judge-bridge/pair/auto";
     private static final Pattern ALLOWED_ROUTE = Pattern.compile(
-            "^/api/v1/judge-bridge/(pair/complete|pending|unlink|intents/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}/(claim|observed|authorize-submit|pre-submit-check|progress))$");
+            "^/api/v1/judge-bridge/(pair/complete|pair/auto|pending|unlink|intents/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}/(claim|observed|authorize-submit|pre-submit-check|progress))$");
     private static final Pattern EXTENSION_ORIGIN = Pattern.compile("^chrome-extension://([a-p]{32})$");
     private static final int MAX_BODY_BYTES = 4096;
 
@@ -134,7 +135,7 @@ class JudgeBridgeFilter extends OncePerRequestFilter {
         }
 
         JudgeBridgeSecurity.BridgeSessionView session = null;
-        if (PAIR_COMPLETE_PATH.equals(rawUri)) {
+        if (PAIR_COMPLETE_PATH.equals(rawUri) || PAIR_AUTO_PATH.equals(rawUri)) {
             if (!security.isEnabled()) {
                 reject(response, new Api(403, "puente_desactivado",
                         "El puente local de extensión está desactivado hasta autorización (G1)."));

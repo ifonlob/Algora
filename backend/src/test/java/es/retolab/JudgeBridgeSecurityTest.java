@@ -658,4 +658,108 @@ class JudgeBridgeSecurityTest {
                 .hasFieldOrPropertyWithValue("status", 401);
         assertThat(security.status().paired()).isFalse();
     }
+
+    @Test
+    void autoPairDisabledByDefaultAndFailClosedOnG1AndExtensionRules() throws Exception {
+        clock = new MutableClock(Instant.parse("2026-12-29T12:00:00Z"), ZoneOffset.UTC);
+        Path authFile = g1FixtureDir.resolve("g1-autopair-rules.json");
+        String defaultScopes = "[\"form_autofill\",\"passive_submission_id\",\"local_private_storage\",\"direct_ce_only\"]";
+        Files.writeString(authFile, validG1Json("ACTIVE", false, "2027-03-20", false, defaultScopes));
+
+        var disabledAuto = new JudgeBridgeSecurity(db, true, Set.of(EXT_A), clock, PORT, authFile);
+        assertThatThrownBy(() -> disabledAuto.autoPair(EXT_A, PORT))
+                .isInstanceOf(Api.class)
+                .hasFieldOrPropertyWithValue("status", 403)
+                .hasFieldOrPropertyWithValue("code", "auto_pair_desactivado");
+
+        Path multiAuthFile = writeSyntheticG1Fixture(
+                g1FixtureDir, clock, Set.of(EXT_A, EXT_B));
+        var multiExt = new JudgeBridgeSecurity(db, true, Set.of(EXT_A, EXT_B), clock, PORT, multiAuthFile,
+                false, false, false, "", true);
+        assertThatThrownBy(() -> multiExt.autoPair(EXT_A, PORT))
+                .isInstanceOf(Api.class)
+                .hasFieldOrPropertyWithValue("status", 403)
+                .hasFieldOrPropertyWithValue("code", "extension_no_autorizada");
+
+        var enabled = new JudgeBridgeSecurity(db, true, Set.of(EXT_A), clock, PORT, authFile,
+                false, false, false, "", true);
+        assertThatThrownBy(() -> enabled.autoPair(EXT_B, PORT))
+                .isInstanceOf(Api.class)
+                .hasFieldOrPropertyWithValue("status", 403)
+                .hasFieldOrPropertyWithValue("code", "extension_no_autorizada");
+        assertThatThrownBy(() -> enabled.autoPair(EXT_A, PORT + 1))
+                .isInstanceOf(Api.class)
+                .hasFieldOrPropertyWithValue("status", 403)
+                .hasFieldOrPropertyWithValue("code", "extension_no_autorizada");
+
+        Files.writeString(authFile, validG1Json("REVOKED", true, "2027-03-20", false, defaultScopes));
+        assertThatThrownBy(() -> enabled.autoPair(EXT_A, PORT))
+                .isInstanceOf(Api.class)
+                .hasFieldOrPropertyWithValue("status", 403)
+                .hasFieldOrPropertyWithValue("code", "puente_desactivado");
+        assertThat(enabled.status().paired()).isFalse();
+    }
+
+    @Test
+    void autoPairLifecycleActiveConflictExpiryAndManualRevokeBlock() throws Exception {
+        clock = new MutableClock(Instant.parse("2026-12-29T12:00:00Z"), ZoneOffset.UTC);
+        Path authFile = g1FixtureDir.resolve("g1-autopair-lifecycle.json");
+        String scopes = "[\"form_autofill\",\"passive_submission_id\",\"passive_submission_verdict\",\"local_private_storage\",\"direct_ce_only\",\"user_initiated_auto_submit\",\"background_submission_tab\"]";
+        Files.writeString(authFile, validG1Json("ACTIVE", false, "2027-03-20", false, scopes));
+        var security = new JudgeBridgeSecurity(db, true, Set.of(EXT_A), clock, PORT, authFile,
+                true, true, true, "", true);
+        UUID gen = generation();
+
+        var first = security.autoPair(EXT_A, PORT);
+        assertThat(first.token()).isNotBlank();
+        assertThat(security.status().paired()).isTrue();
+        assertThat(security.authenticate("Bearer " + first.token(), EXT_A, PORT).extensionId()).isEqualTo(EXT_A);
+
+        // Segunda llamada mientras la sesión está activa debe rechazarse con 409.
+        assertThatThrownBy(() -> security.autoPair(EXT_A, PORT))
+                .isInstanceOf(Api.class)
+                .hasFieldOrPropertyWithValue("status", 409)
+                .hasFieldOrPropertyWithValue("code", "sesion_activa");
+
+        // Tras caducar la sesión, autoPair renueva limpiamente y revoca el token previo.
+        clock.advance(JudgeBridgeSecurity.SESSION_ABSOLUTE_TTL.plusSeconds(1));
+        var renewed = security.autoPair(EXT_A, PORT);
+        assertThat(renewed.token()).isNotEqualTo(first.token());
+        assertThatThrownBy(() -> security.authenticate("Bearer " + first.token(), EXT_A, PORT))
+                .isInstanceOf(Api.class)
+                .hasFieldOrPropertyWithValue("status", 401);
+
+        // Tras desvinculación manual (revoke), autoPair queda bloqueado hasta un emparejamiento manual.
+        security.revoke(gen);
+        assertThatThrownBy(() -> security.autoPair(EXT_A, PORT))
+                .isInstanceOf(Api.class)
+                .hasFieldOrPropertyWithValue("status", 403)
+                .hasFieldOrPropertyWithValue("code", "desvinculada_manualmente");
+
+        var manual = security.startPairing(gen, EXT_A);
+        var manualSession = security.completePairing(manual.code(), EXT_A, PORT);
+        assertThat(manualSession.token()).isNotBlank();
+        clock.advance(JudgeBridgeSecurity.SESSION_IDLE_TTL.plusSeconds(1));
+        var afterManualExpiry = security.autoPair(EXT_A, PORT);
+        assertThat(afterManualExpiry.token()).isNotEqualTo(manualSession.token());
+    }
+
+    @Test
+    void autoPairBlockedAfterExtensionUnlink() throws Exception {
+        clock = new MutableClock(Instant.parse("2026-12-29T12:00:00Z"), ZoneOffset.UTC);
+        Path authFile = g1FixtureDir.resolve("g1-autopair-unlink.json");
+        String defaultScopes = "[\"form_autofill\",\"passive_submission_id\",\"local_private_storage\",\"direct_ce_only\"]";
+        Files.writeString(authFile, validG1Json("ACTIVE", false, "2027-03-20", false, defaultScopes));
+        var security = new JudgeBridgeSecurity(db, true, Set.of(EXT_A), clock, PORT, authFile,
+                false, false, false, "", true);
+
+        var session = security.autoPair(EXT_A, PORT);
+        var view = security.authenticate("Bearer " + session.token(), EXT_A, PORT);
+        security.revokeIfCurrentAndIsolate(view.pairId(), view.workspaceGeneration());
+
+        assertThatThrownBy(() -> security.autoPair(EXT_A, PORT))
+                .isInstanceOf(Api.class)
+                .hasFieldOrPropertyWithValue("status", 403)
+                .hasFieldOrPropertyWithValue("code", "desvinculada_manualmente");
+    }
 }

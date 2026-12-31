@@ -359,14 +359,25 @@ class Desktop(Installer):
                             f"Archivo ajeno o modificado: {old_entry}")
                     obsolete_managed.append(old_entry)
         installed_shell = self.bin / "algora"
+        bridge_host = self.bridge_host_binary(prefer_source=not remove)
+        installed_host = self.bin / "algora-bridge-host"
         if not remove:
             self.bin.mkdir(exist_ok=True)
             (self.bin / "portable").mkdir(exist_ok=True)
             for f in ("algora.py", "algora.desktop", "algora.svg", *(f"{n}.png" for n in SIZES)):
                 write(self.bin / f, (HERE / f).read_bytes(), 0o700 if f.endswith(".py") else 0o600)
+            if (HERE / "native_messaging.py").is_file():
+                write(self.bin / "native_messaging.py", (HERE / "native_messaging.py").read_bytes(), 0o600)
             write(self.bin / "portable/activate.py", Path(sys.modules["activate"].__file__).read_bytes())
             if shell is not None and (not installed_shell.exists() or shell.resolve() != installed_shell.resolve()):
                 write(installed_shell, shell.read_bytes(), 0o700)
+            if bridge_host is not None and (not installed_host.exists() or bridge_host.resolve() != installed_host.resolve()):
+                write(installed_host, bridge_host.read_bytes(), 0o700)
+            if installed_host.is_file() and (HERE / "native_messaging.py").is_file():
+                ext_ids = self._configured_bridge_extension_ids()
+                if ext_ids:
+                    import native_messaging
+                    native_messaging.install_manifests(installed_host, ext_ids)
         for old_entry in obsolete_managed:
             old_entry.unlink(missing_ok=True)
         for f, data in files.items():
@@ -376,8 +387,11 @@ class Desktop(Installer):
                 f.parent.mkdir(parents=True, exist_ok=True)
                 write(f, data)
         if remove:
-            for name in ("algora.py", "algora.desktop", "algora.svg", "portable/activate.py",
-                         "algora", *(f"{n}.png" for n in SIZES)):
+            if (HERE / "native_messaging.py").is_file():
+                import native_messaging
+                native_messaging.remove_manifests()
+            for name in ("algora.py", "native_messaging.py", "algora.desktop", "algora.svg", "portable/activate.py",
+                         "algora", "algora-bridge-host", *(f"{n}.png" for n in SIZES)):
                 (self.bin / name).unlink(missing_ok=True)
             inventory.unlink(missing_ok=True)
         else:
@@ -606,7 +620,8 @@ class Desktop(Installer):
             runner = start(["python3", "-B", "runner/server.py"], runner_env)
             backend = start(["java", "-jar", "backend/algora.jar",
                               "--spring.web.resources.static-locations=file:./frontend/",
-                              "--retolab.desktop.config-dir=" + str(self.config), *bridge],
+                              "--retolab.desktop.config-dir=" + str(self.config),
+                              "--retolab.desktop.bridge-socket=" + str(self.tmp / "bridge.sock"), *bridge],
                             dict(self.env, LOGGING_FILE_NAME=str(self.state / "backend.log")))
             for _ in range(120):
                 require(runner.poll() is None and backend.poll() is None, "Falló el arranque. Consulta el registro.")
@@ -1060,6 +1075,40 @@ class Desktop(Installer):
         except RuntimeError:
             return False
         return bool(re.fullmatch(r"[1-9][0-9]*", raw)) and (Path("/proc") / raw).exists()
+
+    def _configured_bridge_extension_ids(self):
+        cfg = self.config / "bridge.json"
+        if not os.path.lexists(cfg):
+            return []
+        try:
+            opt = json.loads(read_private_bounded(cfg, 8192).decode("utf-8"))
+        except (OSError, ValueError, RuntimeError):
+            return []
+        ext = opt.get("extensionId") if isinstance(opt, dict) else None
+        if isinstance(ext, str) and re.fullmatch("[a-p]{32}", ext):
+            return [ext]
+        return []
+
+    def bridge_host_binary(self, *, prefer_source=False):
+        """Localiza el binario nativo algora-bridge-host si está instalado o compilado localmente (fail-closed)."""
+        installed = self.bin / "algora-bridge-host"
+        sources = (HERE / "algora-bridge-host", HERE / "tauri/target/release/algora-bridge-host")
+        order = (*sources, installed) if prefer_source else (installed, *sources)
+        for candidate in order:
+            if not os.path.lexists(candidate):
+                continue
+            info = candidate.lstat()
+            is_dev_build = candidate == HERE / "tauri/target/release/algora-bridge-host"
+            forbidden_mode = 0o002 if is_dev_build else 0o022
+            require(stat.S_ISREG(info.st_mode)
+                    and not candidate.is_symlink()
+                    and (is_dev_build or info.st_nlink == 1)
+                    and info.st_uid == os.getuid()
+                    and not info.st_mode & forbidden_mode
+                    and os.access(candidate, os.X_OK),
+                    "Binario de host Native Messaging inseguro o manipulado.")
+            return candidate
+        return None
 
     def shell_binary(self, *, prefer_source=False):
         """Localiza el binario autónomo Tauri 2 si está instalado o compilado localmente (fail-closed)."""

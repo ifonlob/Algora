@@ -765,4 +765,66 @@ class JudgeBridgeSecurityTest {
                 .hasFieldOrPropertyWithValue("status", 403)
                 .hasFieldOrPropertyWithValue("code", "desvinculada_manualmente");
     }
+
+    @Test
+    void manualRevocationPersistsAcrossRestartAndTamperedStateFailsClosed() throws Exception {
+        clock = new MutableClock(Instant.parse("2026-12-29T12:00:00Z"), ZoneOffset.UTC);
+        Path authFile = g1FixtureDir.resolve("g1-persist-revoke.json");
+        Path cfgDir = g1FixtureDir.resolve("desktop-cfg");
+        String defaultScopes = "[\"form_autofill\",\"passive_submission_id\",\"local_private_storage\",\"direct_ce_only\"]";
+        Files.writeString(authFile, validG1Json("ACTIVE", false, "2027-03-20", false, defaultScopes));
+        java.util.List<String> events = java.util.Collections.synchronizedList(new java.util.ArrayList<>());
+        BridgeControlNotifier notifier = new BridgeControlNotifier() {
+            @Override public void notifySessionRevoked(String reason) { events.add("REVOKED:" + reason); }
+            @Override public void notifySessionExpired() { events.add("EXPIRED"); }
+        };
+
+        // 1. Revocación desde UI persiste bridge-state.json (0600) y sobrevive al reinicio JVM.
+        var s1 = new JudgeBridgeSecurity(db, true, Set.of(EXT_A), clock, PORT, authFile,
+                false, false, false, "", true, cfgDir, notifier);
+        UUID gen = generation();
+        s1.autoPair(EXT_A, PORT);
+        s1.revoke(gen);
+        assertThat(events).contains("REVOKED:manual_revoke");
+        Path stateFile = cfgDir.resolve(JudgeBridgeSecurity.BRIDGE_STATE_FILE_NAME);
+        assertThat(stateFile).exists();
+        assertThat(java.nio.file.attribute.PosixFilePermissions.toString(
+                Files.getPosixFilePermissions(stateFile))).isEqualTo("rw-------");
+
+        var s2 = new JudgeBridgeSecurity(db, true, Set.of(EXT_A), clock, PORT, authFile,
+                false, false, false, "", true, cfgDir, notifier);
+        assertThat(s2.status().manuallyRevoked()).isTrue();
+        assertThatThrownBy(() -> s2.autoPair(EXT_A, PORT))
+                .isInstanceOf(Api.class)
+                .hasFieldOrPropertyWithValue("code", "desvinculada_manualmente");
+
+        // 2. Emparejamiento manual limpia el bloqueo persistido.
+        var challenge = s2.startPairing(gen, EXT_A);
+        s2.completePairing(challenge.code(), EXT_A, PORT);
+        var s3 = new JudgeBridgeSecurity(db, true, Set.of(EXT_A), clock, PORT, authFile,
+                false, false, false, "", true, cfgDir, notifier);
+        assertThat(s3.status().manuallyRevoked()).isFalse();
+
+        // 3. Archivo manipulado (0666 o JSON corrupto o symlink) falla cerrado a manuallyRevoked=true.
+        Files.writeString(stateFile, "{\"manuallyRevoked\":false}");
+        Files.setPosixFilePermissions(stateFile,
+                java.nio.file.attribute.PosixFilePermissions.fromString("rw-rw-rw-"));
+        var sWorldWritable = new JudgeBridgeSecurity(db, true, Set.of(EXT_A), clock, PORT, authFile,
+                false, false, false, "", true, cfgDir, notifier);
+        assertThat(sWorldWritable.status().manuallyRevoked()).isTrue();
+
+        Files.writeString(stateFile, "{broken-json");
+        Files.setPosixFilePermissions(stateFile,
+                java.nio.file.attribute.PosixFilePermissions.fromString("rw-------"));
+        var sCorrupt = new JudgeBridgeSecurity(db, true, Set.of(EXT_A), clock, PORT, authFile,
+                false, false, false, "", true, cfgDir, notifier);
+        assertThat(sCorrupt.status().manuallyRevoked()).isTrue();
+
+        // 4. Expiración notifica al plano de control.
+        var sess = s3.autoPair(EXT_A, PORT);
+        assertThat(sess.token()).isNotBlank();
+        clock.advance(JudgeBridgeSecurity.SESSION_ABSOLUTE_TTL.plusSeconds(1));
+        assertThat(s3.status().paired()).isFalse();
+        assertThat(events).contains("EXPIRED");
+    }
 }

@@ -24,6 +24,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "algora-bridge-host"
+version = "1.2.0"
+dependencies = [
+ "libc",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "algora-desktop-app"
 version = "1.2.0"
 dependencies = [

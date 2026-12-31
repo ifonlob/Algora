@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/algora-policy",
+    "crates/algora-bridge-host",
     "app",
 ]
 

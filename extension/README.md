@@ -15,10 +15,9 @@
 
 ## Permisos y superficie mínima
 
-- **`manifest.json` (nativo):** `http://127.0.0.1:8741/*`.
-- **`manifest.portable.json` (portátil):** `http://127.0.0.1:18741/*`.
-- **Único permiso declarado:** `storage`.
-- **Sin superficies ampliadas:** no declara `cookies`, `tabs`, `webRequest`, `debugger`, `nativeMessaging`, `clipboardRead`, `scripting`, `externally_connectable`, `web_accessible_resources` ni permisos sobre `aceptaelreto.com` o `localhost`.
+- **`manifest.json` (nativo):** `http://127.0.0.1:8741/*`, único permiso `storage`.
+- **`manifest.portable.json` (portátil / Algora Desktop):** `http://127.0.0.1:18741/*`, permisos mínimos `storage` y `nativeMessaging` (para el plano de control bidireccional `es.algora.judge_bridge` con el shell autónomo; pendiente de comunicación previa al operador según §4 antes de distribución pública).
+- **Sin superficies ampliadas:** no declara `cookies`, `tabs`, `webRequest`, `debugger`, `clipboardRead`, `scripting`, `externally_connectable`, `web_accessible_resources` ni permisos sobre `aceptaelreto.com` o `localhost`.
 - **CSP estricta:** `default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src http://127.0.0.1:<puerto>; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'`.
 - **Content scripts aislados:** `world: "ISOLATED"`, `run_at: "document_idle"`, `all_frames: false`, limitados a `/problem/send.php*`, `/problem/submission.php*` y `src/content_algora.js` (señal pura sin payload en loopback estricto `127.0.0.1`).
 

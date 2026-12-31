@@ -27,6 +27,7 @@ import {
 const PAIRING_KEY = 'session:pairing';
 const PENDING_KEY = 'session:pending';
 const AUTO_JOB_KEY = 'session:auto-job';
+const MANUAL_UNLINK_KEY = 'session:manual_unlink';
 const TAB_KEY_PREFIX = 'session:tab:';
 
 const BRIDGE_HEADER_NAME = 'X-RetoLab-Bridge';
@@ -452,8 +453,9 @@ async function waitForTabReady(tabId, expectedProblemId) {
   });
 }
 
-async function clearSessionStateUnlocked() {
+async function clearSessionStateUnlocked({ preserveManualUnlink = true } = {}) {
   const all = await chrome.storage.session.get(null);
+  const keepManualUnlink = preserveManualUnlink && all?.[MANUAL_UNLINK_KEY] === true;
   const tabIdsToClose = new Set();
   const existingJob = all?.[AUTO_JOB_KEY];
   if (isPlainObject(existingJob) && isNonNegativeInt(existingJob.tabId)) {
@@ -473,6 +475,9 @@ async function clearSessionStateUnlocked() {
     closeManagedTabQuietly(tabId);
   }
   await chrome.storage.session.clear();
+  if (keepManualUnlink) {
+    await chrome.storage.session.set({ [MANUAL_UNLINK_KEY]: true });
+  }
 }
 
 async function clearSessionIfMatchingUnlocked(expectedToken) {
@@ -727,6 +732,32 @@ async function callBridge({
         sessionInvalidated: false,
       };
     }
+    if (response.status === 403 && path === '/api/v1/judge-bridge/pair/auto') {
+      const bounded403 = await readBoundedText(response, maxResponseBytes).catch(
+        () => ({ ok: false, error: 'BRIDGE_RESPONSE_LOST' }),
+      );
+      if (bounded403.ok) {
+        try {
+          const errData = JSON.parse(bounded403.text);
+          if (errData?.code === 'desvinculada_manualmente') {
+            return {
+              ok: false,
+              status: 403,
+              error: 'desvinculada_manualmente',
+              sessionInvalidated: false,
+            };
+          }
+        } catch {
+          // Cuerpo ilegible o no JSON: fallo cerrado.
+        }
+      }
+      return {
+        ok: false,
+        status: 403,
+        error: 'AUTO_PAIR_DENIED',
+        sessionInvalidated: false,
+      };
+    }
     if (response.status === 403 && /\/observed$/.test(path)) {
       const bounded403 = await readBoundedText(response, maxResponseBytes).catch(
         () => ({ ok: false, error: 'BRIDGE_RESPONSE_LOST' }),
@@ -958,7 +989,7 @@ async function handlePair(config, msg) {
     }
 
     // Limpiar cualquier correlación previa (session:tab:*, session:pending, session:pairing) antes de guardar.
-    await clearSessionStateUnlocked();
+    await clearSessionStateUnlocked({ preserveManualUnlink: false });
 
     const normalizedIdle = hasIdle
       ? new Date(Math.min(absMs, idleMs)).toISOString()
@@ -994,7 +1025,8 @@ async function handleUnlink(config) {
   return withKeyLock(PAIRING_KEY, async () => {
     const { pairing } = await readMatchingPairingUnlocked(config);
     if (!pairing) {
-      await clearSessionStateUnlocked();
+      await clearSessionStateUnlocked({ preserveManualUnlink: false });
+      await chrome.storage.session.set({ [MANUAL_UNLINK_KEY]: true });
       return {
         ok: true,
         paired: false,
@@ -1010,7 +1042,8 @@ async function handleUnlink(config) {
       body: { nonce: generateNonce() },
       bearerToken: pairing.bearerToken,
     });
-    await clearSessionStateUnlocked();
+    await clearSessionStateUnlocked({ preserveManualUnlink: false });
+    await chrome.storage.session.set({ [MANUAL_UNLINK_KEY]: true });
 
     if (result.ok && result.status === 204) {
       return {
@@ -1504,12 +1537,93 @@ function interventionMessageForPageState(reason) {
   }
 }
 
+async function tryAutoPair(config) {
+  return withKeyLock(PAIRING_KEY, async () => {
+    const flagData = await chrome.storage.session.get(MANUAL_UNLINK_KEY);
+    if (flagData?.[MANUAL_UNLINK_KEY] === true) {
+      return { ok: false, paired: false, autoPaired: false, error: 'MANUALLY_UNLINKED', pairing: null };
+    }
+    const existing = await readMatchingPairingUnlocked(config);
+    if (existing.ok && existing.pairing) {
+      return { ok: true, paired: true, autoPaired: false, pairing: existing.pairing };
+    }
+
+    const result = await callBridge({
+      bridgeOrigin: config.bridgeOrigin,
+      path: '/api/v1/judge-bridge/pair/auto',
+      body: { nonce: generateNonce() },
+    });
+    if (!result.ok) {
+      if (result.status === 403 && result.error === 'desvinculada_manualmente') {
+        await chrome.storage.session.set({ [MANUAL_UNLINK_KEY]: true });
+      }
+      return { ok: false, paired: false, autoPaired: false, status: result.status, error: result.error, pairing: null };
+    }
+
+    const { token, pairEpoch, expiresAt, idleExpiresAt, verdictObserve, autoSubmit, backgroundTab } =
+      result.data || {};
+    const absMs = typeof expiresAt === 'string' ? Date.parse(expiresAt) : NaN;
+    const hasIdle = idleExpiresAt !== undefined && idleExpiresAt !== null;
+    const idleMs = typeof idleExpiresAt === 'string' ? Date.parse(idleExpiresAt) : NaN;
+    if (
+      typeof token !== 'string' ||
+      token.length === 0 ||
+      !isNonNegativeInt(pairEpoch) ||
+      !Number.isFinite(absMs) ||
+      absMs <= Date.now() ||
+      (hasIdle && (!Number.isFinite(idleMs) || idleMs <= Date.now()))
+    ) {
+      await clearSessionStateUnlocked();
+      return { ok: false, paired: false, autoPaired: false, error: 'INVALID_PAIR_PAYLOAD', pairing: null };
+    }
+
+    await clearSessionStateUnlocked({ preserveManualUnlink: false });
+    const normalizedIdle = hasIdle
+      ? new Date(Math.min(absMs, idleMs)).toISOString()
+      : undefined;
+    const pairing = {
+      bearerToken: token,
+      pairEpoch,
+      bridgeOrigin: config.bridgeOrigin,
+      verdictObserve: verdictObserve === true,
+      autoSubmit: autoSubmit === true,
+      backgroundTab: backgroundTab === true,
+      expiresAt,
+      ...(normalizedIdle ? { idleExpiresAt: normalizedIdle } : {}),
+      pairedAt: new Date().toISOString(),
+    };
+    await chrome.storage.session.set({ [PAIRING_KEY]: pairing });
+    return { ok: true, paired: true, autoPaired: true, pairing };
+  });
+}
+
+async function handleAlgoraAutoPair(config) {
+  const result = await tryAutoPair(config);
+  return {
+    ok: result.ok === true,
+    paired: result.paired === true,
+    autoPaired: result.autoPaired === true,
+    ...(result.error ? { error: sanitizeErrorCode(result.error) } : {}),
+    ...(result.status !== undefined ? { status: result.status } : {}),
+  };
+}
+
 async function handleAlgoraWake(config) {
-  const pairCheck = await readMatchingPairing(config);
+  let autoPaired = false;
+  let pairCheck = await readMatchingPairing(config);
   if (!pairCheck.ok || !pairCheck.pairing) {
-    return { ok: true, ignored: true, reason: pairCheck.error || 'NOT_PAIRED' };
+    const autoResult = await tryAutoPair(config);
+    if (!autoResult.ok || !autoResult.pairing) {
+      return { ok: true, ignored: true, reason: autoResult.error || pairCheck.error || 'NOT_PAIRED' };
+    }
+    autoPaired = autoResult.autoPaired === true;
+    pairCheck = { ok: true, pairing: autoResult.pairing };
   }
-  const { pairing } = pairCheck;
+  const outcome = await handleAlgoraWakeWithPairing(config, pairCheck.pairing);
+  return autoPaired && outcome && typeof outcome === 'object' ? { ...outcome, autoPaired: true } : outcome;
+}
+
+async function handleAlgoraWakeWithPairing(config, pairing) {
   if (pairing.autoSubmit !== true || pairing.backgroundTab !== true || pairing.verdictObserve !== true) {
     return { ok: true, ignored: true, reason: 'AUTO_SUBMIT_NOT_ENABLED' };
   }
@@ -2833,6 +2947,9 @@ async function dispatchMessage(msg, sender) {
   if (ALGORA_ACTIONS.includes(msg.type)) {
     const validated = validateAlgoraMessage(msg);
     if (!validated.ok) return { ok: false, error: validated.reason };
+    if (validated.value.type === 'ALGORA_AUTO_PAIR') {
+      return handleAlgoraAutoPair(config);
+    }
     return handleAlgoraWake(config);
   }
 

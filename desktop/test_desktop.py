@@ -90,6 +90,7 @@ class Desktop(unittest.TestCase):
             args = d.bridge_args()
             self.assertIn("--retolab.judge.bridge-g1-sha256=" + approval["g1Sha256"], args)
             self.assertIn("--retolab.judge.bridge-auto-submit-enabled=true", args)
+            self.assertIn("--retolab.judge.bridge-auto-pair-enabled=true", args)
             self.assertIn("--retolab.judge.lookup-enabled=false", args)
             self.assertIn("--retolab.judge.receipt.enabled=false", args)
             for mode in ("G2-A", "G2-A+"):

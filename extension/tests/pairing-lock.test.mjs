@@ -110,7 +110,7 @@ async function loadSw({
   };
 
   const body =
-    `${source}\nexport { handlePair, handleUnlink, handleFetchPending, handleStatus, handleDeliverIntent, handleSendPageReady, handleSubmissionCandidate, handleSubmissionVerdict, handleVerdictObserveStopped, handleAlgoraWake, clearSessionState };\n// instance-${serial++}`;
+    `${source}\nexport { handlePair, handleUnlink, handleFetchPending, handleStatus, handleDeliverIntent, handleSendPageReady, handleSubmissionCandidate, handleSubmissionVerdict, handleVerdictObserveStopped, handleAlgoraWake, handleAlgoraAutoPair, clearSessionState };\n// instance-${serial++}`;
   const sw = await import(`data:text/javascript;base64,${Buffer.from(body).toString('base64')}`);
   return { sw, store, events };
 }
@@ -404,7 +404,7 @@ test('A2-02: 200 tardío (con intento o null) tras UNLINK o con sesión B ya pob
     const lateRes = await oldP;
     assert.equal(lateRes.ok, false);
     assert.equal(lateRes.error, 'SESSION_CLEARED');
-    assert.equal(store.size, 0, 'Tras UNLINK no debe quedar PENDING_KEY residual');
+    assert.deepEqual([...store.keys()], ['session:manual_unlink'], 'Tras UNLINK solo debe quedar el bloqueo session:manual_unlink');
   }
 
   // 2. Un 200 null tardío de sesión A no debe borrar el pendingIntent legítimo ya cargado en sesión B.
@@ -486,7 +486,7 @@ test('regresión #163: matriz extendida UNLINK_UNCONFIRMED y concurrencia PAIR+U
     assert.equal(res.localCleared, true);
     assert.equal(res.error, 'UNLINK_UNCONFIRMED');
     assert.equal(events.requests.length, 1);
-    assert.equal(store.size, 0);
+    assert.deepEqual([...store.keys()], ['session:manual_unlink']);
   }
 
   let releasePair;
@@ -741,13 +741,13 @@ test('A3-01: respuesta tardía de /claim o sendMessage tras UNLINK (204/429) no 
     const deliverP = sw.handleDeliverIntent(CONFIG, { tabId: 10, intentId: intentA });
     await tick();
     await sw.handleUnlink(CONFIG);
-    assert.equal(store.size, 0);
+    assert.deepEqual([...store.keys()], ['session:manual_unlink']);
     releaseClaim();
     const res = await resolveWithinMs(deliverP);
     assert.equal(res?.__timedOut, undefined);
     assert.equal(res.ok, false);
     assert.equal(res.error, 'SESSION_CLEARED');
-    assert.equal(store.size, 0, `UNLINK ${unlinkStatus} + claim ${claimStatus} no debe dejar claves residuales`);
+    assert.deepEqual([...store.keys()], ['session:manual_unlink'], `UNLINK ${unlinkStatus} + claim ${claimStatus} no debe dejar claves residuales`);
   }
 
   // 2. UNLINK durante chrome.tabs.sendMessage en vuelo: no debe reescribir session:tab:10 al resolverse sendMessage
@@ -796,13 +796,13 @@ test('A3-01: respuesta tardía de /claim o sendMessage tras UNLINK (204/429) no 
     await tick();
     await tick();
     await sw.handleUnlink(CONFIG);
-    assert.equal(store.size, 0);
+    assert.deepEqual([...store.keys()], ['session:manual_unlink']);
     releaseSend();
     const res = await resolveWithinMs(deliverP);
     assert.equal(res?.__timedOut, undefined);
     assert.equal(res.ok, false);
     assert.equal(res.error, 'SESSION_CLEARED');
-    assert.equal(store.size, 0, 'sendMessage tardío tras UNLINK no debe reescribir session:tab:10');
+    assert.deepEqual([...store.keys()], ['session:manual_unlink'], 'sendMessage tardío tras UNLINK no debe reescribir session:tab:10');
   }
 });
 
@@ -2939,4 +2939,123 @@ test('PR C auditoría: P1 PING_DOCUMENT/grace S8, P2 SUBMISSION_PAGE activa al l
   assert.equal(replayRes.ok, false);
   assert.equal(replayRes.error, 'DOCUMENT_CORRELATION_NOT_FOUND');
   assert.deepEqual(closedReplay, [], 'P3: replay y epoch obsoleto no deben cerrar pestañas');
+});
+
+test('auto-pair: empareja sin exponer token, respeta UNLINK manual y renueva en ALGORA_WAKE tras caducidad', async () => {
+  const futureAbs = new Date(Date.now() + 30 * 60 * 1000).toISOString();
+  const futureIdle = new Date(Date.now() + 10 * 60 * 1000).toISOString();
+  const calls = [];
+  const { sw, events, store } = await loadSw({
+    fetchImpl: async (url) => {
+      calls.push(url);
+      if (url.endsWith('/pair/auto')) {
+        return new Response(
+          JSON.stringify({
+            token: 'secret-auto-token-1',
+            pairEpoch: 3,
+            expiresAt: futureAbs,
+            idleExpiresAt: futureIdle,
+            verdictObserve: true,
+            autoSubmit: true,
+            backgroundTab: true,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.endsWith('/pending')) {
+        return new Response('null', { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (url.endsWith('/unlink')) {
+        return new Response(null, { status: 204 });
+      }
+      return new Response(JSON.stringify({ error: 'unexpected' }), { status: 500 });
+    },
+  });
+
+  // 1. Auto-pair exitoso y sin exponer el bearer token al content script.
+  const first = await sw.handleAlgoraAutoPair(CONFIG);
+  assert.equal(first.ok, true);
+  assert.equal(first.paired, true);
+  assert.equal(first.autoPaired, true);
+  assert.equal('token' in first, false);
+  assert.equal('bearerToken' in first, false);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0], 'http://127.0.0.1:8741/api/v1/judge-bridge/pair/auto');
+
+  // 2. Segunda llamada reutiliza la sesión vigente sin peticiones adicionales.
+  const second = await sw.handleAlgoraAutoPair(CONFIG);
+  assert.equal(second.ok, true);
+  assert.equal(second.paired, true);
+  assert.equal(second.autoPaired, false);
+  assert.equal(calls.length, 1);
+
+  // 3. Tras UNLINK manual, session:manual_unlink bloquea auto-pair.
+  const unlinkRes = await sw.handleUnlink(CONFIG);
+  assert.equal(unlinkRes.ok, true);
+  assert.equal(store.get('session:manual_unlink'), true);
+  const blocked = await sw.handleAlgoraAutoPair(CONFIG);
+  assert.equal(blocked.ok, false);
+  assert.equal(blocked.paired, false);
+  assert.equal(blocked.error, 'MANUALLY_UNLINKED');
+  assert.equal(calls.filter((u) => u.endsWith('/pair/auto')).length, 1);
+
+  // 4. Sin marca de unlink y tras caducidad, ALGORA_WAKE renueva silenciosamente y continúa.
+  const expired = new Date(Date.now() - 1000).toISOString();
+  const wakeCtx = await loadSw({
+    initialSession: {
+      'session:pairing': {
+        bearerToken: 'expired-token',
+        pairEpoch: 1,
+        bridgeOrigin: CONFIG.bridgeOrigin,
+        verdictObserve: true,
+        autoSubmit: true,
+        backgroundTab: true,
+        expiresAt: expired,
+        idleExpiresAt: expired,
+      },
+    },
+    fetchImpl: async (url) => {
+      if (url.endsWith('/pair/auto')) {
+        return new Response(
+          JSON.stringify({
+            token: 'secret-auto-token-2',
+            pairEpoch: 4,
+            expiresAt: futureAbs,
+            idleExpiresAt: futureIdle,
+            verdictObserve: true,
+            autoSubmit: true,
+            backgroundTab: true,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.endsWith('/pending')) {
+        return new Response('null', { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      return new Response(null, { status: 500 });
+    },
+  });
+  const wakeRes = await wakeCtx.sw.handleAlgoraWake(CONFIG);
+  assert.equal(wakeRes.ok, true);
+  assert.equal(wakeRes.autoPaired, true);
+  assert.equal(wakeRes.reason, 'NO_AUTO_SUBMIT_INTENT');
+  assert.equal(wakeCtx.store.get('session:pairing')?.bearerToken, 'secret-auto-token-2');
+  assert.equal(events.requests.some((r) => r.url.endsWith('/pair/auto')), true);
+
+  // 5. Rechazo 403 del servidor no reintenta automáticamente.
+  let deniedCalls = 0;
+  const deniedCtx = await loadSw({
+    fetchImpl: async () => {
+      deniedCalls += 1;
+      return new Response(JSON.stringify({ code: 'desvinculada_manualmente' }), {
+        status: 403,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    },
+  });
+  const deniedRes = await deniedCtx.sw.handleAlgoraAutoPair(CONFIG);
+  assert.equal(deniedRes.ok, false);
+  assert.equal(deniedRes.status, 403);
+  assert.equal(deniedCalls, 1);
+  assert.equal(deniedCtx.store.get('session:manual_unlink'), true);
 });

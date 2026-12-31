@@ -42,6 +42,7 @@ export const VERDICT_STOP_REASONS = Object.freeze(['TIMEOUT', 'MISMATCH']);
 
 export const ALGORA_ACTIONS = Object.freeze([
   'ALGORA_WAKE',
+  'ALGORA_AUTO_PAIR',
 ]);
 
 export const VERDICT_RAW_CODES = Object.freeze([
@@ -504,7 +505,7 @@ export function validateContentMessage(msg) {
 }
 
 export function validateAlgoraMessage(msg) {
-  if (!isPlainObject(msg) || msg.type !== 'ALGORA_WAKE') {
+  if (!isPlainObject(msg) || !ALGORA_ACTIONS.includes(msg.type)) {
     return { ok: false, reason: 'INVALID_MESSAGE' };
   }
   if (!hasExactAllowedKeys(msg, ['type'])) {

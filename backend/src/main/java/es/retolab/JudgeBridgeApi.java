@@ -143,6 +143,21 @@ class JudgeBridgeApi {
         return security.completePairing(request.code(), matcher.group(1), effectiveApiPort);
     }
 
+    @PostMapping("/judge-bridge/pair/auto")
+    JudgeBridgeSecurity.SessionIssued autoPair(
+            @Valid @RequestBody JudgeBridgeSecurity.AutoPairRequest request,
+            HttpServletRequest httpRequest) {
+        requireVerified(httpRequest);
+        String origin = httpRequest.getHeader("Origin");
+        Matcher matcher = origin == null ? null : EXTENSION_ORIGIN.matcher(origin);
+        if (matcher == null || !matcher.matches()) {
+            throw new Api(403, "origen_invalido", "Origen de extensión no válido.");
+        }
+        int effectiveApiPort = httpRequest.getLocalPort() > 0 ? httpRequest.getLocalPort()
+                : security.instancePort();
+        return security.autoPair(matcher.group(1), effectiveApiPort);
+    }
+
     @PostMapping("/judge-bridge/pending")
     ResponseEntity<String> pending(@Valid @RequestBody PendingRequest request,
                                    HttpServletRequest httpRequest) {

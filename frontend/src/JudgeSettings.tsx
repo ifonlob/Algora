@@ -37,17 +37,20 @@ export function JudgeSettings({ workspace, judge, reloadServices, loading }: {
   const profileValid = !!profile.value && !Array.isArray(profile.value);
   const bridgeValid = !!bridge.value && !Array.isArray(bridge.value);
 
-  // El popup puede completar o revocar la sesión sin que se navegue en Algora.
+  // El popup o el auto-emparejamiento pueden completar o revocar la sesión sin navegar en Algora.
   const reloadBridge = bridge.reload;
   useEffect(() => {
     const refresh = () => {
       if (document.visibilityState === 'visible') reloadBridge();
     };
+    const onPaired = () => { reloadBridge(); };
     window.addEventListener('focus', refresh);
     document.addEventListener('visibilitychange', refresh);
+    document.addEventListener('algora:judge-bridge-paired', onPaired);
     return () => {
       window.removeEventListener('focus', refresh);
       document.removeEventListener('visibilitychange', refresh);
+      document.removeEventListener('algora:judge-bridge-paired', onPaired);
     };
   }, [reloadBridge]);
 

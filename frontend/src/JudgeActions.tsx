@@ -331,14 +331,26 @@ export function JudgeActions({ id, generation, language, code, sessionId, review
       setBridgeAutoReady(false);
       return;
     }
+    const requestAutoPair = () => {
+      document.dispatchEvent(new Event('algora:judge-bridge-auto-pair'));
+    };
     refreshBridgeStatus();
-    const onFocus = () => { if (document.visibilityState === 'visible') refreshBridgeStatus(); };
+    requestAutoPair();
+    const onFocus = () => {
+      if (document.visibilityState === 'visible') {
+        refreshBridgeStatus();
+        requestAutoPair();
+      }
+    };
+    const onPaired = () => { refreshBridgeStatus(); };
     window.addEventListener('focus', onFocus);
     document.addEventListener('visibilitychange', onFocus);
+    document.addEventListener('algora:judge-bridge-paired', onPaired);
     return () => {
       bridgeSeqRef.current += 1;
       window.removeEventListener('focus', onFocus);
       document.removeEventListener('visibilitychange', onFocus);
+      document.removeEventListener('algora:judge-bridge-paired', onPaired);
     };
   }, [judgeStatus?.assist, judgeStatus?.autoSubmit, judgeStatus?.backgroundTab, judgeStatus?.verdictObserve, generation]);
 

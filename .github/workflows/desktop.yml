@@ -30,5 +30,5 @@ jobs:
           python3 desktop/package.py "$RUNNER_TEMP/desktop-test.tar.gz"
           python3 desktop/package.py "$RUNNER_TEMP/repeat.tar.gz"
           cmp "$RUNNER_TEMP/desktop-test.tar.gz" "$RUNNER_TEMP/repeat.tar.gz"
-      - name: Pruebas unitarias de política del shell autónomo (Rust)
-        run: cargo test --manifest-path desktop/tauri/Cargo.toml -p algora-policy --locked
+      - name: Pruebas unitarias de política del shell autónomo y host Native Messaging (Rust)
+        run: cargo test --manifest-path desktop/tauri/Cargo.toml -p algora-policy -p algora-bridge-host --locked

@@ -147,6 +147,7 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
     private final JudgeOwnership ownership;
     private final JudgeBridgeSessionGuard bridgeSessionGuard;
     private final JudgeReceiptOwnershipStore receiptStore;
+    private volatile BridgeControlNotifier controlNotifier;
 
     JudgeSubmissions(Db db, Practice practice, Learning learning) {
         this(db, practice, learning, List.of(), false, null, null);
@@ -176,6 +177,14 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
                      boolean serverLookupEnabled, JudgeOwnership ownership,
                      JudgeBridgeSessionGuard bridgeSessionGuard,
                      JudgeReceiptOwnershipStore receiptStore) {
+        this(db, practice, learning, resetHooks, serverLookupEnabled, ownership, bridgeSessionGuard, receiptStore, null);
+    }
+
+    JudgeSubmissions(Db db, Practice practice, Learning learning, List<WorkspaceResetHook> resetHooks,
+                     boolean serverLookupEnabled, JudgeOwnership ownership,
+                     JudgeBridgeSessionGuard bridgeSessionGuard,
+                     JudgeReceiptOwnershipStore receiptStore,
+                     BridgeControlNotifier controlNotifier) {
         this.db = db;
         this.practice = practice;
         this.learning = learning;
@@ -184,6 +193,7 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
         this.ownership = ownership;
         this.bridgeSessionGuard = bridgeSessionGuard;
         this.receiptStore = receiptStore;
+        this.controlNotifier = controlNotifier == null ? new BridgeControlNotifier() {} : controlNotifier;
     }
 
     @Autowired
@@ -195,7 +205,13 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
         this(db, practice, learning, resetHooks == null ? List.of() : resetHooks.orderedStream().toList(),
                 serverLookupEnabled, ownership.getIfAvailable(),
                 Objects.requireNonNull(bridgeSessionGuard, "bridgeSessionGuard"),
-                receiptStore == null ? null : receiptStore.getIfAvailable());
+                receiptStore == null ? null : receiptStore.getIfAvailable(),
+                null);
+    }
+
+    @Autowired(required = false)
+    void setControlNotifier(BridgeControlNotifier controlNotifier) {
+        this.controlNotifier = controlNotifier == null ? new BridgeControlNotifier() {} : controlNotifier;
     }
 
     Profile profile() {
@@ -274,7 +290,7 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
         if (hasCode) {
             Db.checkedText(request.code(), MAX_CODE_BYTES, "El código");
         }
-        return db.write(generation, () -> {
+        PrepareResult result = db.write(generation, () -> {
             requireOfficialProblem(problemId);
             requireSessionForProblem(problemId, request.sessionId());
             UUID effectiveGeneration = currentGeneration();
@@ -365,6 +381,10 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
             }
             return replayPrepared(raced.intent(), problemId, request, channel);
         });
+        if ("BRIDGE".equals(channel) && "PREPARED".equals(result.intent().state())) {
+            controlNotifier.notifyWakePending(result.intent().id(), problemId);
+        }
+        return result;
     }
 
     Intent get(UUID intentId) {

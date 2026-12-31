@@ -4,6 +4,8 @@ import {
   CONTENT_ACTIONS,
   JUDGE_PROD_ORIGIN,
   MAX_BRIDGE_BODY_BYTES,
+  NATIVE_HOST_NAME,
+  NATIVE_PROTOCOL_VERSION,
   POPUP_ACTIONS,
   isAllowedBridgeOrigin,
   isCanonicalRemoteId,
@@ -19,6 +21,7 @@ import {
   utf8ByteLength,
   validateAlgoraMessage,
   validateContentMessage,
+  validateNativeHostMessage,
   validatePopupMessage,
   validateSender,
   validateSwToContentMessage,
@@ -221,17 +224,189 @@ function ensureTrustedContexts() {
   return storageAccessPromise;
 }
 
+const NATIVE_RECONNECT_BACKOFFS_MS = Object.freeze([1000, 2000, 5000, 15000]);
+const NATIVE_MAX_RECONNECT_ATTEMPTS = 5;
+let nativePort = null;
+let nativeAppOnline = false;
+let nativeReconnectAttempts = 0;
+let nativeReconnectTimer = null;
+
+function isNativeMessagingEnabled() {
+  try {
+    const manifest = chrome.runtime.getManifest?.();
+    const perms = Array.isArray(manifest?.permissions) ? manifest.permissions : [];
+    return perms.includes('nativeMessaging') && typeof chrome.runtime?.connectNative === 'function';
+  } catch {
+    return false;
+  }
+}
+
+function getNativeHostStatus() {
+  return {
+    enabled: isNativeMessagingEnabled(),
+    connected: nativePort !== null,
+    appOnline: nativeAppOnline,
+  };
+}
+
+function scheduleNativeReconnect() {
+  if (!isNativeMessagingEnabled() || nativeReconnectTimer !== null) return;
+  if (nativeReconnectAttempts >= NATIVE_MAX_RECONNECT_ATTEMPTS) return;
+  const delay = NATIVE_RECONNECT_BACKOFFS_MS[
+    Math.min(nativeReconnectAttempts, NATIVE_RECONNECT_BACKOFFS_MS.length - 1)
+  ];
+  nativeReconnectAttempts += 1;
+  nativeReconnectTimer = setTimeout(() => {
+    nativeReconnectTimer = null;
+    ensureNativePort();
+  }, delay);
+}
+
+async function handleNativeHostMessage(raw) {
+  const checked = validateNativeHostMessage(raw);
+  if (!checked.ok) return { ok: false, error: checked.reason };
+  const msg = checked.value;
+  const config = resolveRuntimeConfig();
+  if (!config.ok) return { ok: false, error: config.reason };
+
+  const expectedBridgePort = Number(new URL(config.bridgeOrigin).port);
+  switch (msg.type) {
+    case 'HELLO_ACK': {
+      if (msg.appOnline === true && msg.bridgePort !== expectedBridgePort) {
+        return { ok: false, error: 'BRIDGE_PORT_MISMATCH' };
+      }
+      nativeAppOnline = msg.appOnline === true;
+      if (nativeAppOnline && msg.extensionAuthorized === true) {
+        nativeReconnectAttempts = 0;
+        if (await ensureTrustedContexts()) {
+          await tryAutoPair(config);
+        }
+      }
+      return { ok: true, type: 'HELLO_ACK', appOnline: nativeAppOnline };
+    }
+    case 'BRIDGE_READY': {
+      if (msg.bridgePort !== expectedBridgePort) {
+        return { ok: false, error: 'BRIDGE_PORT_MISMATCH' };
+      }
+      nativeAppOnline = true;
+      nativeReconnectAttempts = 0;
+      if (await ensureTrustedContexts()) {
+        await tryAutoPair(config);
+      }
+      return { ok: true, type: 'BRIDGE_READY' };
+    }
+    case 'WAKE_PENDING': {
+      nativeAppOnline = true;
+      if (!(await ensureTrustedContexts())) {
+        return { ok: false, error: 'STORAGE_ACCESS_LEVEL_UNAVAILABLE' };
+      }
+      return handleAlgoraWake(config);
+    }
+    case 'SESSION_REVOKED': {
+      if (!(await ensureTrustedContexts())) {
+        return { ok: false, error: 'STORAGE_ACCESS_LEVEL_UNAVAILABLE' };
+      }
+      await withKeyLock(PAIRING_KEY, async () => {
+        await clearSessionStateUnlocked({ preserveManualUnlink: true });
+        if (msg.reason === 'manual_revoke' || msg.reason === 'extension_unlink') {
+          await chrome.storage.session.set({ [MANUAL_UNLINK_KEY]: true });
+        }
+      });
+      return { ok: true, type: 'SESSION_REVOKED', reason: msg.reason };
+    }
+    case 'SESSION_EXPIRED': {
+      if (!(await ensureTrustedContexts())) {
+        return { ok: false, error: 'STORAGE_ACCESS_LEVEL_UNAVAILABLE' };
+      }
+      await withKeyLock(PAIRING_KEY, async () => {
+        await clearSessionStateUnlocked({ preserveManualUnlink: true });
+      });
+      return { ok: true, type: 'SESSION_EXPIRED' };
+    }
+    case 'ERROR': {
+      if (msg.code === 'app_offline') {
+        nativeAppOnline = false;
+      }
+      return { ok: false, error: msg.code };
+    }
+    case 'PONG':
+      return { ok: true, type: 'PONG' };
+    default:
+      return { ok: false, error: 'UNKNOWN_NATIVE_TYPE' };
+  }
+}
+
+function ensureNativePort() {
+  if (!isNativeMessagingEnabled()) return null;
+  if (nativePort !== null) return nativePort;
+  let port;
+  try {
+    port = chrome.runtime.connectNative(NATIVE_HOST_NAME);
+  } catch {
+    nativeAppOnline = false;
+    scheduleNativeReconnect();
+    return null;
+  }
+  nativePort = port;
+  if (port.onMessage?.addListener) {
+    port.onMessage.addListener((raw) => {
+      void handleNativeHostMessage(raw);
+    });
+  }
+  if (port.onDisconnect?.addListener) {
+    port.onDisconnect.addListener(() => {
+      if (nativePort === port) {
+        nativePort = null;
+        nativeAppOnline = false;
+      }
+      scheduleNativeReconnect();
+    });
+  }
+  try {
+    const extId = chrome.runtime?.id;
+    if (typeof extId === 'string' && /^[a-p]{32}$/.test(extId)) {
+      const requestId = typeof crypto?.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `hello-${Date.now()}`;
+      port.postMessage({
+        type: 'HELLO',
+        protocolVersion: NATIVE_PROTOCOL_VERSION,
+        requestId,
+        extensionId: extId,
+      });
+    }
+  } catch {
+    if (nativePort === port) {
+      nativePort = null;
+      nativeAppOnline = false;
+    }
+    try {
+      port.disconnect?.();
+    } catch {
+      // Best effort cleanup.
+    }
+    scheduleNativeReconnect();
+    return null;
+  }
+  return port;
+}
+
 // Fail-closed desde el arranque y ante instalación/inicio del navegador.
 void ensureTrustedContexts();
+void ensureNativePort();
 chrome.runtime.onInstalled.addListener(() => {
   storageAccessReady = false;
   storageAccessPromise = null;
+  nativeReconnectAttempts = 0;
   void ensureTrustedContexts();
+  void ensureNativePort();
 });
 chrome.runtime.onStartup.addListener(() => {
   storageAccessReady = false;
   storageAccessPromise = null;
+  nativeReconnectAttempts = 0;
   void ensureTrustedContexts();
+  void ensureNativePort();
 });
 const recentlyRemovedTabs = new Map();
 const activeAutoJobsInMemory = new Set();
@@ -954,6 +1129,7 @@ async function handleStatus(config, msg) {
     idleExpiresAt: pairing?.idleExpiresAt ?? null,
     pendingIntent: pending,
     activeTab: buildPublicTabSummary(tabState),
+    nativeHost: getNativeHostStatus(),
   };
 }
 
@@ -2958,8 +3134,11 @@ async function dispatchMessage(msg, sender) {
     if (!validated.ok) return { ok: false, error: validated.reason };
     switch (validated.value.type) {
       case 'STATUS':
+        ensureNativePort();
         return handleStatus(config, validated.value);
       case 'PAIR':
+        nativeReconnectAttempts = 0;
+        ensureNativePort();
         return handlePair(config, validated.value);
       case 'UNLINK':
         return handleUnlink(config);

@@ -70,7 +70,7 @@ jobs:
           (cd frontend && npm ci --no-audit --no-fund && ./node_modules/.bin/playwright install --with-deps chromium)
       - name: Ejecutar pruebas unitarias, estáticas y E2E MV3 (juez simulado)
         run: |
-          node --test extension/tests/manifest-security.test.mjs extension/tests/protocol.test.mjs extension/tests/popup-ux.test.mjs extension/tests/pairing-lock.test.mjs
+          node --test extension/tests/manifest-security.test.mjs extension/tests/protocol.test.mjs extension/tests/popup-ux.test.mjs extension/tests/pairing-lock.test.mjs extension/tests/native-messaging-lifecycle.test.mjs
           node extension/tests/popup-ui.spec.mjs
           node extension/tests/codemirror3-contract.spec.mjs
           node extension/tests/bridge-mv3.spec.mjs

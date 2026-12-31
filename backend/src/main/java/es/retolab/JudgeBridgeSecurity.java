@@ -12,7 +12,16 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
+import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.channels.FileChannel;
+import java.nio.ByteBuffer;
 import java.nio.file.attribute.BasicFileAttributes;
+import java.nio.file.attribute.PosixFileAttributes;
+import java.nio.file.attribute.PosixFilePermission;
+import java.nio.file.attribute.PosixFilePermissions;
+import com.fasterxml.jackson.core.JsonParser;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
@@ -32,6 +41,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Pattern;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
@@ -262,10 +272,16 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
     private final Set<String> allowedExtensionIds;
     private final Clock clock;
     private final int instancePort;
+    static final String BRIDGE_STATE_FILE_NAME = "bridge-state.json";
+    private static final int BRIDGE_STATE_MAX_BYTES = 4096;
+    private static final Set<PosixFilePermission> BRIDGE_STATE_PERMS = PosixFilePermissions.fromString("rw-------");
     private final Path g1AuthFile;
+    private final Path desktopConfigDir;
+    private final BridgeControlNotifier controlNotifier;
     private final String g1Sha256;
     private final ObjectMapper g1Json = new ObjectMapper()
             .enable(DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY)
+            .enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
     private final UUID instanceId;
     private final RateBucket unauthBucket;
@@ -273,6 +289,7 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
     private final RateBucket globalAuthBucket;
     private final RateBucket optionsBucket;
     private final Object stateLock = new Object();
+    private final Object persistenceLock = new Object();
 
     private PairingChallenge pendingPairing;
     private BridgeSession activeSession;
@@ -289,10 +306,14 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
                         @Value("${retolab.judge.bridge-auto-submit-enabled:false}") boolean autoSubmitEnabled,
                         @Value("${retolab.judge.bridge-background-tab-enabled:false}") boolean backgroundTabEnabled,
                         @Value("${retolab.judge.bridge-g1-sha256:}") String g1Sha256,
-                        @Value("${retolab.judge.bridge-auto-pair-enabled:false}") boolean autoPairEnabled) {
+                        @Value("${retolab.judge.bridge-auto-pair-enabled:false}") boolean autoPairEnabled,
+                        @Value("${retolab.desktop.config-dir:}") String rawDesktopConfigDir,
+                        ObjectProvider<BridgeControlNotifier> controlNotifierProvider) {
         this(db, enabled, parseExtensionIds(rawAllowedExtensionIds), Clock.systemUTC(), instancePort,
                 rawG1AuthFile == null || rawG1AuthFile.isBlank() ? null : Path.of(rawG1AuthFile.strip()),
-                verdictObserveEnabled, autoSubmitEnabled, backgroundTabEnabled, g1Sha256, autoPairEnabled);
+                verdictObserveEnabled, autoSubmitEnabled, backgroundTabEnabled, g1Sha256, autoPairEnabled,
+                rawDesktopConfigDir == null || rawDesktopConfigDir.isBlank() ? null : Path.of(rawDesktopConfigDir.strip()),
+                controlNotifierProvider == null ? null : controlNotifierProvider.getIfAvailable());
     }
 
     JudgeBridgeSecurity(Db db, boolean enabled, String rawAllowedExtensionIds, int instancePort,
@@ -333,6 +354,15 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
     JudgeBridgeSecurity(Db db, boolean enabled, Set<String> allowedExtensionIds, Clock clock, int instancePort,
                         Path g1AuthFile, boolean verdictObserveEnabled, boolean autoSubmitEnabled,
                         boolean backgroundTabEnabled, String g1Sha256, boolean autoPairEnabled) {
+        this(db, enabled, allowedExtensionIds, clock, instancePort, g1AuthFile,
+                verdictObserveEnabled, autoSubmitEnabled, backgroundTabEnabled, g1Sha256, autoPairEnabled,
+                null, null);
+    }
+
+    JudgeBridgeSecurity(Db db, boolean enabled, Set<String> allowedExtensionIds, Clock clock, int instancePort,
+                        Path g1AuthFile, boolean verdictObserveEnabled, boolean autoSubmitEnabled,
+                        boolean backgroundTabEnabled, String g1Sha256, boolean autoPairEnabled,
+                        Path desktopConfigDir, BridgeControlNotifier controlNotifier) {
         this.g1Sha256 = g1Sha256 == null ? "" : g1Sha256;
         this.db = Objects.requireNonNull(db);
         this.enabledFlag = enabled;
@@ -344,11 +374,14 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
         this.clock = Objects.requireNonNull(clock);
         this.instancePort = instancePort;
         this.g1AuthFile = g1AuthFile;
+        this.desktopConfigDir = desktopConfigDir;
+        this.controlNotifier = controlNotifier == null ? new BridgeControlNotifier() {} : controlNotifier;
         this.instanceId = UUID.randomUUID();
         this.unauthBucket = new RateBucket(UNAUTH_LIMIT_PER_MIN, RATE_WINDOW, clock);
         this.pairingBucket = new RateBucket(PAIRING_LIMIT_PER_MIN, RATE_WINDOW, clock);
         this.globalAuthBucket = new RateBucket(GLOBAL_AUTH_LIMIT_PER_MIN, RATE_WINDOW, clock);
         this.optionsBucket = new RateBucket(OPTIONS_LIMIT_PER_MIN, RATE_WINDOW, clock);
+        this.autoPairBlockedByManualRevoke = loadPersistentManualRevoke();
     }
 
     static Set<String> parseExtensionIds(String raw) {
@@ -432,6 +465,12 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
 
     private static final org.slf4j.Logger LOG = org.slf4j.LoggerFactory.getLogger(JudgeBridgeSecurity.class);
 
+    private void handleSessionExpired(UUID expiredGeneration) {
+        if (expiredGeneration == null) return;
+        controlNotifier.notifySessionExpired();
+        scheduleOrRunIsolation(expiredGeneration);
+    }
+
     private void revokeForG1Invalidation() {
         UUID affectedGeneration;
         synchronized (stateLock) {
@@ -442,6 +481,9 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
         }
         if (affectedGeneration != null) {
             scheduleOrRunIsolation(affectedGeneration);
+        }
+        if (affectedGeneration != null) {
+            controlNotifier.notifySessionRevoked("g1_invalidated");
         }
     }
 
@@ -806,11 +848,12 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
                     throw new Api(409, "espacio_cambiado",
                             "El espacio de trabajo cambió durante el emparejamiento. Vuelve a emparejar.");
                 }
-                revokeSessionLocked();
+            revokeSessionLocked();
                 autoPairBlockedByManualRevoke = false;
                 activeSession = created;
             }
         });
+        persistManualRevokeState(challenge.workspaceGeneration());
         pairingBucket.refund(bucketSlot);
 
         return new SessionIssued(rawToken, challenge.judgeEpoch(),
@@ -856,7 +899,7 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
             observedRevocation = revocationEpoch;
         }
         if (expiredGeneration != null) {
-            scheduleOrRunIsolation(expiredGeneration);
+            handleSessionExpired(expiredGeneration);
         }
 
         UUID currentGen = currentGeneration();
@@ -935,7 +978,7 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
             }
         }
         if (expiredGeneration != null) {
-            scheduleOrRunIsolation(expiredGeneration);
+            handleSessionExpired(expiredGeneration);
             throw authFailure();
         }
         boolean hashMatches = MessageDigest.isEqual(session.tokenHash, candidateHash);
@@ -965,7 +1008,7 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
             }
         }
         if (expiredGeneration != null) {
-            scheduleOrRunIsolation(expiredGeneration);
+            handleSessionExpired(expiredGeneration);
         }
         throw authFailure();
     }
@@ -999,7 +1042,7 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
                 return;
             }
         }
-        scheduleOrRunIsolation(expiredGeneration);
+        handleSessionExpired(expiredGeneration);
         throw unauthorized();
     }
 
@@ -1039,7 +1082,7 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
             }
         }
         if (expiredGeneration != null) {
-            scheduleOrRunIsolation(expiredGeneration);
+            handleSessionExpired(expiredGeneration);
         }
         return allowed;
     }
@@ -1080,7 +1123,7 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
                     autoPairBlockedByManualRevoke);
         }
         if (expiredGeneration != null) {
-            scheduleOrRunIsolation(expiredGeneration);
+            handleSessionExpired(expiredGeneration);
         }
         return snapshot;
     }
@@ -1097,6 +1140,8 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
                 isolateSessionBridgeIntentsInTx(workspaceGeneration);
                 return null;
             });
+            persistManualRevokeState(workspaceGeneration);
+            controlNotifier.notifySessionRevoked("manual_revoke");
         } catch (RuntimeException ex) {
             if (!(ex instanceof Api)) {
                 synchronized (stateLock) {
@@ -1105,12 +1150,15 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
                     pendingPairing = null;
                     revokeSessionLocked();
                 }
+                persistManualRevokeState(workspaceGeneration);
+                controlNotifier.notifySessionRevoked("manual_revoke");
             }
             throw ex;
         }
     }
 
     void revokeIfCurrentAndIsolate(UUID pairId, UUID workspaceGeneration) {
+        boolean[] revokedRef = new boolean[1];
         try {
             db.replace(workspaceGeneration, () -> {
                 boolean revoked;
@@ -1122,19 +1170,30 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
                         revokeSessionLocked();
                     }
                 }
+                revokedRef[0] = revoked;
                 if (revoked) {
                     isolateSessionBridgeIntentsInTx(workspaceGeneration);
                 }
                 return null;
             });
+            if (revokedRef[0]) {
+                persistManualRevokeState(workspaceGeneration);
+                controlNotifier.notifySessionRevoked("extension_unlink");
+            }
         } catch (RuntimeException ex) {
+            boolean revokedInCatch = false;
             if (!(ex instanceof Api)) {
                 synchronized (stateLock) {
                     if (activeSession != null && activeSession.pairId.equals(pairId)) {
                         revocationEpoch++;
                         autoPairBlockedByManualRevoke = true;
                         revokeSessionLocked();
+                        revokedInCatch = true;
                     }
+                }
+                if (revokedInCatch) {
+                    persistManualRevokeState(workspaceGeneration);
+                    controlNotifier.notifySessionRevoked("extension_unlink");
                 }
             }
             throw ex;
@@ -1285,7 +1344,7 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
             }
         }
         if (expiredGeneration != null) {
-            scheduleOrRunIsolation(expiredGeneration);
+            handleSessionExpired(expiredGeneration);
         }
         return owned;
     }
@@ -1310,7 +1369,7 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
             }
         }
         if (expiredGeneration != null) {
-            scheduleOrRunIsolation(expiredGeneration);
+            handleSessionExpired(expiredGeneration);
         }
         return copy;
     }
@@ -1342,18 +1401,189 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
                 """, generation);
     }
 
+    private static Integer currentProcessUid() {
+        try {
+            // /proc/self es un enlace simbólico gestionado por el kernel hacia /proc/<pid>; debe seguirse.
+            Object uid = Files.getAttribute(Path.of("/proc/self"), "unix:uid");
+            if (uid instanceof Number n) return n.intValue();
+        } catch (IOException | UnsupportedOperationException | IllegalArgumentException ignored) {
+            // Entornos sin procfs o no POSIX.
+        }
+        return null;
+    }
+
+    private static boolean hasSafeOwnerAndPrivatePerms(Path path, boolean isDir) {
+        try {
+            PosixFileAttributes attrs = Files.readAttributes(path, PosixFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+            if (isDir ? !attrs.isDirectory() : !attrs.isRegularFile()) {
+                return false;
+            }
+            Set<PosixFilePermission> perms = attrs.permissions();
+            if (perms.contains(PosixFilePermission.GROUP_READ)
+                    || perms.contains(PosixFilePermission.GROUP_WRITE)
+                    || perms.contains(PosixFilePermission.GROUP_EXECUTE)
+                    || perms.contains(PosixFilePermission.OTHERS_READ)
+                    || perms.contains(PosixFilePermission.OTHERS_WRITE)
+                    || perms.contains(PosixFilePermission.OTHERS_EXECUTE)) {
+                return false;
+            }
+            Integer selfUid = currentProcessUid();
+            if (selfUid != null) {
+                Object uid = Files.getAttribute(path, "unix:uid", LinkOption.NOFOLLOW_LINKS);
+                if (uid instanceof Number n && n.intValue() != selfUid) {
+                    return false;
+                }
+            }
+            if (!isDir) {
+                Object nlink = Files.getAttribute(path, "unix:nlink", LinkOption.NOFOLLOW_LINKS);
+                if (nlink instanceof Number n && n.intValue() != 1) {
+                    return false;
+                }
+            }
+            return true;
+        } catch (UnsupportedOperationException ignored) {
+            return true;
+        } catch (IOException | IllegalArgumentException ex) {
+            return false;
+        }
+    }
+
+    private boolean loadPersistentManualRevoke() {
+        if (desktopConfigDir == null) return false;
+        Path stateFile = desktopConfigDir.resolve(BRIDGE_STATE_FILE_NAME);
+        try {
+            if (!Files.exists(desktopConfigDir, LinkOption.NOFOLLOW_LINKS)) {
+                return false;
+            }
+            if (Files.isSymbolicLink(desktopConfigDir) || !hasSafeOwnerAndPrivatePerms(desktopConfigDir, true)) {
+                LOG.warn("Directorio de configuración inseguro o symlink; auto-pair bloqueado fail-closed");
+                return true;
+            }
+            if (!Files.exists(stateFile, LinkOption.NOFOLLOW_LINKS)) {
+                return false;
+            }
+            if (Files.isSymbolicLink(stateFile) || !hasSafeOwnerAndPrivatePerms(stateFile, false)) {
+                LOG.warn("{} no es un archivo regular privado seguro; auto-pair bloqueado fail-closed", BRIDGE_STATE_FILE_NAME);
+                return true;
+            }
+            byte[] bytes;
+            try (FileChannel ch = FileChannel.open(stateFile, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)) {
+                long size = ch.size();
+                if (size <= 0 || size > BRIDGE_STATE_MAX_BYTES) {
+                    return true;
+                }
+                ByteBuffer buf = ByteBuffer.allocate(BRIDGE_STATE_MAX_BYTES + 1);
+                while (buf.hasRemaining()) {
+                    int n = ch.read(buf);
+                    if (n < 0) break;
+                }
+                if (buf.position() > BRIDGE_STATE_MAX_BYTES) return true;
+                bytes = new byte[buf.position()];
+                buf.flip();
+                buf.get(bytes);
+            }
+            JsonNode node = g1Json.readTree(new String(bytes, StandardCharsets.UTF_8));
+            if (node == null || !node.isObject() || !node.has("manuallyRevoked")
+                    || !node.get("manuallyRevoked").isBoolean()) {
+                return true;
+            }
+            return node.get("manuallyRevoked").asBoolean();
+        } catch (IOException | RuntimeException ex) {
+            LOG.warn("No se pudo leer {} ({}); auto-pair bloqueado fail-closed",
+                    BRIDGE_STATE_FILE_NAME, ex.getClass().getSimpleName());
+            return true;
+        }
+    }
+
+    /**
+     * Persiste el estado autoritativo actual de `autoPairBlockedByManualRevoke` bajo
+     * `persistenceLock` para impedir que una llamada previa atrasada sobrescriba una revocación posterior.
+     */
+    private void persistManualRevokeState(UUID workspaceGeneration) {
+        if (desktopConfigDir == null) return;
+        synchronized (persistenceLock) {
+            boolean manuallyRevoked;
+            synchronized (stateLock) {
+                manuallyRevoked = autoPairBlockedByManualRevoke;
+            }
+            Path stateFile = desktopConfigDir.resolve(BRIDGE_STATE_FILE_NAME);
+            Path tmp = desktopConfigDir.resolve(BRIDGE_STATE_FILE_NAME + ".tmp-" + UUID.randomUUID());
+            try {
+                if (Files.isSymbolicLink(desktopConfigDir)) {
+                    LOG.warn("No se persistió {} porque config-dir es symlink", BRIDGE_STATE_FILE_NAME);
+                    return;
+                }
+                Files.createDirectories(desktopConfigDir);
+                try {
+                    Files.setPosixFilePermissions(desktopConfigDir, java.util.EnumSet.of(
+                            PosixFilePermission.OWNER_READ,
+                            PosixFilePermission.OWNER_WRITE,
+                            PosixFilePermission.OWNER_EXECUTE));
+                } catch (UnsupportedOperationException ignored) {
+                    // Sistemas no POSIX.
+                }
+                if (Files.exists(stateFile, LinkOption.NOFOLLOW_LINKS) && Files.isSymbolicLink(stateFile)) {
+                    LOG.warn("No se sobrescribió {} porque es symlink", BRIDGE_STATE_FILE_NAME);
+                    return;
+                }
+                var node = g1Json.createObjectNode()
+                        .put("manuallyRevoked", manuallyRevoked)
+                        .put("updatedAt", OffsetDateTime.ofInstant(clock.instant(), ZoneOffset.UTC).toString());
+                if (workspaceGeneration != null) {
+                    node.put("workspaceGeneration", workspaceGeneration.toString());
+                } else {
+                    node.putNull("workspaceGeneration");
+                }
+                byte[] encoded = g1Json.writeValueAsBytes(node);
+                try {
+                    Files.createFile(tmp, PosixFilePermissions.asFileAttribute(BRIDGE_STATE_PERMS));
+                } catch (UnsupportedOperationException ex) {
+                    Files.createFile(tmp);
+                }
+                Files.write(tmp, encoded, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING, LinkOption.NOFOLLOW_LINKS);
+                try {
+                    Files.setPosixFilePermissions(tmp, BRIDGE_STATE_PERMS);
+                } catch (UnsupportedOperationException ignored) {
+                    // Sistemas no POSIX.
+                }
+                try {
+                    Files.move(tmp, stateFile, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+                } catch (AtomicMoveNotSupportedException ex) {
+                    Files.move(tmp, stateFile, StandardCopyOption.REPLACE_EXISTING);
+                }
+                try {
+                    Files.setPosixFilePermissions(stateFile, BRIDGE_STATE_PERMS);
+                } catch (UnsupportedOperationException ignored) {
+                    // Sistemas no POSIX.
+                }
+            } catch (IOException | RuntimeException ex) {
+                try {
+                    Files.deleteIfExists(tmp);
+                } catch (IOException ignored) {
+                    // Best effort.
+                }
+                LOG.warn("No se pudo persistir {} ({})", BRIDGE_STATE_FILE_NAME, ex.getClass().getSimpleName());
+            }
+        }
+    }
+
     @Override
     public void onWorkspaceReplaced(UUID previousGeneration) {
+        boolean hadActive;
         synchronized (stateLock) {
             revocationEpoch++;
             if (pendingPairing != null
                     && (previousGeneration == null || previousGeneration.equals(pendingPairing.workspaceGeneration()))) {
                 pendingPairing = null;
             }
-            if (activeSession != null
-                    && (previousGeneration == null || previousGeneration.equals(activeSession.workspaceGeneration))) {
+            hadActive = activeSession != null
+                    && (previousGeneration == null || previousGeneration.equals(activeSession.workspaceGeneration));
+            if (hadActive) {
                 revokeSessionLocked();
             }
+        }
+        if (hadActive) {
+            controlNotifier.notifySessionRevoked("workspace_replaced");
         }
     }
 

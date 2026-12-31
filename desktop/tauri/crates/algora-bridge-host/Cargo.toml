@@ -1,0 +1,20 @@
+[package]
+name = "algora-bridge-host"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "algora-bridge-host"
+path = "src/main.rs"
+
+[lib]
+name = "algora_bridge_host"
+path = "src/lib.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

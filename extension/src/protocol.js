@@ -705,3 +705,105 @@ export function validateSender({
 
   return { ok: false, reason: 'UNKNOWN_MESSAGE_TYPE' };
 }
+
+export const NATIVE_HOST_NAME = 'es.algora.judge_bridge';
+export const NATIVE_PROTOCOL_VERSION = 1;
+export const NATIVE_HOST_TYPES = Object.freeze([
+  'HELLO_ACK',
+  'BRIDGE_READY',
+  'WAKE_PENDING',
+  'SESSION_REVOKED',
+  'SESSION_EXPIRED',
+  'PONG',
+  'ERROR',
+]);
+
+export function validateNativeHostMessage(raw) {
+  if (!isPlainObject(raw)) {
+    return { ok: false, reason: 'INVALID_NATIVE_MESSAGE' };
+  }
+  if (raw.protocolVersion !== NATIVE_PROTOCOL_VERSION) {
+    return { ok: false, reason: 'UNSUPPORTED_NATIVE_VERSION' };
+  }
+  if (!NATIVE_HOST_TYPES.includes(raw.type)) {
+    return { ok: false, reason: 'UNKNOWN_NATIVE_TYPE' };
+  }
+  const hasOnly = (allowed) => Object.keys(raw).every((key) => allowed.includes(key));
+  switch (raw.type) {
+    case 'HELLO_ACK': {
+      if (!hasOnly(['type', 'protocolVersion', 'requestId', 'appOnline', 'bridgePort', 'extensionAuthorized'])) {
+        return { ok: false, reason: 'UNKNOWN_KEYS' };
+      }
+      if (!isSafeId(raw.requestId) || typeof raw.appOnline !== 'boolean' || typeof raw.extensionAuthorized !== 'boolean') {
+        return { ok: false, reason: 'INVALID_HELLO_ACK' };
+      }
+      if (raw.appOnline === true) {
+        if (!isNonNegativeInt(raw.bridgePort) || raw.bridgePort < 1 || raw.bridgePort > 65535) {
+          return { ok: false, reason: 'INVALID_BRIDGE_PORT' };
+        }
+      } else if (raw.bridgePort !== null) {
+        return { ok: false, reason: 'INVALID_BRIDGE_PORT' };
+      }
+      return { ok: true, value: raw };
+    }
+    case 'BRIDGE_READY': {
+      if (!hasOnly(['type', 'protocolVersion', 'bridgePort'])) {
+        return { ok: false, reason: 'UNKNOWN_KEYS' };
+      }
+      if (!isNonNegativeInt(raw.bridgePort) || raw.bridgePort < 1 || raw.bridgePort > 65535) {
+        return { ok: false, reason: 'INVALID_BRIDGE_PORT' };
+      }
+      return { ok: true, value: raw };
+    }
+    case 'WAKE_PENDING': {
+      if (!hasOnly(['type', 'protocolVersion', 'intentId', 'problemId'])) {
+        return { ok: false, reason: 'UNKNOWN_KEYS' };
+      }
+      if (!isSafeId(raw.intentId) || !isNonNegativeInt(raw.problemId) || raw.problemId < 1) {
+        return { ok: false, reason: 'INVALID_WAKE_PENDING' };
+      }
+      return { ok: true, value: raw };
+    }
+    case 'SESSION_REVOKED': {
+      if (!hasOnly(['type', 'protocolVersion', 'reason'])) {
+        return { ok: false, reason: 'UNKNOWN_KEYS' };
+      }
+      if (!isSafeId(raw.reason)) {
+        return { ok: false, reason: 'INVALID_REVOCATION_REASON' };
+      }
+      return { ok: true, value: raw };
+    }
+    case 'SESSION_EXPIRED': {
+      if (!hasOnly(['type', 'protocolVersion'])) {
+        return { ok: false, reason: 'UNKNOWN_KEYS' };
+      }
+      return { ok: true, value: raw };
+    }
+    case 'PONG': {
+      if (!hasOnly(['type', 'protocolVersion', 'requestId'])) {
+        return { ok: false, reason: 'UNKNOWN_KEYS' };
+      }
+      if (typeof raw.requestId !== 'string' || (raw.requestId !== '' && !isSafeId(raw.requestId))) {
+        return { ok: false, reason: 'INVALID_PONG' };
+      }
+      return { ok: true, value: raw };
+    }
+    case 'ERROR': {
+      if (!hasOnly(['type', 'protocolVersion', 'requestId', 'code', 'message'])) {
+        return { ok: false, reason: 'UNKNOWN_KEYS' };
+      }
+      if (!isSafeId(raw.code) || typeof raw.message !== 'string' || raw.message.length > 300) {
+        return { ok: false, reason: 'INVALID_NATIVE_ERROR' };
+      }
+      if (raw.requestId !== undefined && raw.requestId !== null && !isSafeId(raw.requestId)) {
+        return { ok: false, reason: 'INVALID_NATIVE_ERROR' };
+      }
+      if (/\b(?:PROBADO|JUEZ_OFICIAL)\b/i.test(raw.message)) {
+        return { ok: false, reason: 'FORBIDDEN_EPISTEMIC_TERM' };
+      }
+      return { ok: true, value: raw };
+    }
+    default:
+      return { ok: false, reason: 'UNKNOWN_NATIVE_TYPE' };
+  }
+}

@@ -8,7 +8,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const EXTENSION_DIR = path.resolve(__dirname, '..');
 const SRC_DIR = path.join(EXTENSION_DIR, 'src');
 
-const FORBIDDEN_PERMISSIONS = [
+const BASE_FORBIDDEN_PERMISSIONS = [
   'cookies',
   'tabs',
   'activeTab',
@@ -16,7 +16,6 @@ const FORBIDDEN_PERMISSIONS = [
   'webRequestBlocking',
   'declarativeNetRequest',
   'debugger',
-  'nativeMessaging',
   'clipboardRead',
   'clipboardWrite',
   'scripting',
@@ -50,13 +49,17 @@ function assertStrictManifest(manifest, expectedPort) {
   assert.equal(manifest.name, 'Algora Judge Bridge');
   assert.equal(manifest.version, '0.1.0');
 
-  // Solo permiso storage
-  assert.deepEqual(manifest.permissions, ['storage']);
-  for (const forbidden of FORBIDDEN_PERMISSIONS) {
+  // Permisos mínimos: native (8741) solo storage; portable/Desktop (18741) añade nativeMessaging
+  const expectedPerms = expectedPort === 18741 ? ['storage', 'nativeMessaging'] : ['storage'];
+  assert.deepEqual(manifest.permissions, expectedPerms);
+  const forbidden = expectedPort === 18741
+    ? BASE_FORBIDDEN_PERMISSIONS
+    : [...BASE_FORBIDDEN_PERMISSIONS, 'nativeMessaging'];
+  for (const perm of forbidden) {
     assert.equal(
-      manifest.permissions.includes(forbidden),
+      manifest.permissions.includes(perm),
       false,
-      `Permiso prohibido detectado: ${forbidden}`,
+      `Permiso prohibido detectado: ${perm}`,
     );
   }
 

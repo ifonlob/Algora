@@ -100,7 +100,8 @@ jobs:
                   names = zf.namelist()
                   assert not any(n.startswith("tests/") or "/tests/" in n for n in names), names
                   manifest = json.loads(zf.read("manifest.json"))
-                  assert manifest["permissions"] == ["storage"], manifest["permissions"]
+                  expected_perms = ["storage", "nativeMessaging"] if profile == "portable" else ["storage"]
+                  assert manifest["permissions"] == expected_perms, manifest["permissions"]
                   assert manifest["host_permissions"] == [f"http://127.0.0.1:{port}/*"], manifest["host_permissions"]
                   assert "key" not in manifest and manifest["manifest_version"] == 3
                   assert not manifest.get("optional_permissions") and not manifest.get("optional_host_permissions")

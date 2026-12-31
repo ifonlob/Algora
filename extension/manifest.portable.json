@@ -4,7 +4,8 @@
   "version": "0.1.0",
   "description": "Puente local opcional entre Algora y el navegador para preparar formularios de envío manual.",
   "permissions": [
-    "storage"
+    "storage",
+    "nativeMessaging"
   ],
   "host_permissions": [
     "http://127.0.0.1:18741/*"

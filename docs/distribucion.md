@@ -21,7 +21,10 @@ carga descomprimida manual durante `G2` autorizado. El perfil del juez es
 aproximado: OpenJDK 17 con `--release 7` y GCC para C17/C++11. Los resultados
 del juez externo se declaran manualmente.
 
-Descarga los artefactos y `SHA256SUMS` del workflow **Preparar distribución**
+La última release oficialmente publicada en `main` es
+[`v1.1.1`](https://github.com/ifonlob/Algora/releases/tag/v1.1.1).
+Para `1.2.0` (aún pendiente de firma y publicación oficial en GitHub Releases),
+descarga los artefactos y `SHA256SUMS` del workflow **Preparar distribución**
 (`release.yml`): el tarball nativo (que incluye
 `docs/guia-extension-juez-bridge.md`), el ZIP portátil **`linux-x86_64`** (el
 script `scripts/portable/package.py` puede generar además los seis ZIP

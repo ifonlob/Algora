@@ -8,7 +8,6 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
-import java.io.BufferedReader;
 import java.io.BufferedWriter;
 import java.net.StandardProtocolFamily;
 import java.net.UnixDomainSocketAddress;
@@ -151,6 +150,29 @@ class DesktopBrowserIntegrationTest {
         };
     }
 
+    private String readLineWithTimeout(SocketChannel channel, long timeoutMs) throws Exception {
+        long deadline = System.nanoTime() + timeoutMs * 1_000_000L;
+        java.nio.ByteBuffer one = java.nio.ByteBuffer.allocate(1);
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+        while (System.nanoTime() < deadline) {
+            one.clear();
+            int n = channel.read(one);
+            if (n < 0) {
+                throw new AssertionError("Socket de control cerrado antes de recibir línea esperada");
+            }
+            if (n == 0) {
+                Thread.sleep(10);
+                continue;
+            }
+            byte b = one.get(0);
+            if (b == '\n') {
+                return out.toString(StandardCharsets.UTF_8);
+            }
+            out.write(b);
+        }
+        throw new AssertionError("Timeout esperando respuesta en socket de control (" + timeoutMs + " ms)");
+    }
+
     @Test
     void firstSelectionStaleGenerationActiveRevokeAndAdversarialRequestsAgainstRealPg17() throws Exception {
         Path sock = tempDir.resolve("run/bridge.sock");
@@ -228,11 +250,11 @@ class DesktopBrowserIntegrationTest {
             try (SocketChannel client = SocketChannel.open(StandardProtocolFamily.UNIX)) {
                 client.connect(UnixDomainSocketAddress.of(sock));
                 var writer = new BufferedWriter(Channels.newWriter(client, StandardCharsets.UTF_8));
-                var reader = new BufferedReader(Channels.newReader(client, StandardCharsets.UTF_8));
                 writer.write("{\"type\":\"AUTH\",\"protocolVersion\":1,\"token\":\"" + token
                         + "\",\"extensionId\":\"" + EXT_A + "\"}\n");
                 writer.flush();
-                assertThat(json.readTree(reader.readLine()).path("type").asText()).isEqualTo("BRIDGE_READY");
+                client.configureBlocking(false);
+                assertThat(json.readTree(readLineWithTimeout(client, 5_000L)).path("type").asText()).isEqualTo("BRIDGE_READY");
 
                 // 4. Generación obsoleta -> 409 sin revocar sesión ni alterar disco ni intento
                 UUID stale = UUID.randomUUID();
@@ -271,7 +293,7 @@ class DesktopBrowserIntegrationTest {
                 assertThat(stateAfter).isEqualTo("CANCELED");
                 assertThat(Files.readString(cfgFile)).contains("\"chrome\"");
 
-                JsonNode event = json.readTree(reader.readLine());
+                JsonNode event = json.readTree(readLineWithTimeout(client, 5_000L));
                 assertThat(event.path("type").asText()).isEqualTo("SESSION_REVOKED");
                 assertThat(event.path("reason").asText()).isEqualTo("manual_revoke");
             }

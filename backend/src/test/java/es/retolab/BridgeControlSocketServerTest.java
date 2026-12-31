@@ -147,8 +147,19 @@ class BridgeControlSocketServerTest {
                     ch.connect(UnixDomainSocketAddress.of(sock));
                     held.add(ch);
                 }
-                Thread.sleep(100);
-                assertThat(server.activeConnections()).isLessThanOrEqualTo(BridgeControlSocketServer.MAX_CLIENTS);
+                Thread.sleep(150);
+                assertThat(server.activeConnections())
+                        .isBetween(1, BridgeControlSocketServer.MAX_CLIENTS);
+                int closedByLimit = 0;
+                java.nio.ByteBuffer probe = java.nio.ByteBuffer.allocate(1);
+                for (SocketChannel ch : held) {
+                    ch.configureBlocking(false);
+                    if (ch.read(probe) < 0) {
+                        closedByLimit++;
+                    }
+                    probe.clear();
+                }
+                assertThat(closedByLimit).isGreaterThanOrEqualTo(6);
                 // Async broadcast returns immediately even with slow/idle clients
                 server.notifyWakePending(UUID.randomUUID(), 116);
             } finally {

@@ -72,11 +72,24 @@ class NativeMessagingInstallerTest(unittest.TestCase):
             nm.install_manifests(self.host_bin, [EXT_A], config_home=self.cfg_home)
         self.host_bin.chmod(0o700)
 
-        # Symlink de host
+        # Symlink de host (mensaje específico para detectar omisión de S_ISREG/is_symlink)
         link_bin = self.root / "link-host"
         link_bin.symlink_to(self.host_bin)
-        with self.assertRaises(ValueError):
+        with self.assertRaisesRegex(ValueError, "archivo regular|enlace simbólico"):
             nm.install_manifests(link_bin, [EXT_A], config_home=self.cfg_home)
+
+        # No-regular con permisos privados 0700 (evita enmascaramiento por bits 0o022 en Linux)
+        fifo_bin = self.root / "fifo-host"
+        os.mkfifo(fifo_bin, 0o700)
+        with self.assertRaisesRegex(ValueError, "archivo regular|enlace simbólico"):
+            nm.install_manifests(fifo_bin, [EXT_A], config_home=self.cfg_home)
+        fifo_bin.unlink()
+
+        dir_bin = self.root / "dir-host"
+        dir_bin.mkdir(mode=0o700)
+        with self.assertRaisesRegex(ValueError, "archivo regular|enlace simbólico"):
+            nm.install_manifests(dir_bin, [EXT_A], config_home=self.cfg_home)
+        dir_bin.rmdir()
 
         # Hardlink de host
         hard_bin = self.root / "hard-host"

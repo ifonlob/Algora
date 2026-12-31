@@ -388,7 +388,23 @@ class VerifyMutantsRegistryTest(unittest.TestCase):
             VM.classify_non_maven_result(
                 cargo_cmd,
                 101,
+                "thread 'tests::x' panicked at src/lib.rs:10:5:\ncalled `Option::unwrap()` on a `None` value\ntest result: FAILED. 7 passed; 1 failed",
+            ),
+            "INFRA_ERROR",
+        )
+        self.assertEqual(
+            VM.classify_non_maven_result(
+                cargo_cmd,
+                101,
                 "error[E0308]: mismatched types\nerror: could not compile `algora-policy`",
+            ),
+            "INFRA_ERROR",
+        )
+        self.assertEqual(
+            VM.classify_non_maven_result(
+                cargo_cmd,
+                101,
+                "error: aborting due to 1 previous error\ntest result: FAILED.",
             ),
             "INFRA_ERROR",
         )
@@ -400,6 +416,11 @@ class VerifyMutantsRegistryTest(unittest.TestCase):
             root = Path(td)
             resolved = VM._resolve_command_test_file(root, cargo_cmd)
             self.assertEqual(resolved, root / "desktop/tauri/Cargo.toml")
+            discover_cmd = ["python3", "-m", "unittest", "discover", "-s", "desktop", "-p", "test_native_messaging.py"]
+            self.assertEqual(
+                VM._resolve_command_test_file(root, discover_cmd),
+                root / "desktop/test_native_messaging.py",
+            )
 
 
 if __name__ == "__main__":

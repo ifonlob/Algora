@@ -549,11 +549,11 @@ BACKEND_MUTANTS = [
         "M114-bridge-ctl-max-clients-preauth",
         "backend/src/main/java/es/retolab/BridgeControlSocketServer.java",
         "                if (activeConnections.incrementAndGet() > MAX_CLIENTS) {",
-        "                if (false) {",
+        "                if (activeConnections.incrementAndGet() > Integer.MAX_VALUE) {",
         "BridgeControlSocketServerTest#enforcesMaxClientsPreAuthAndStrictProtocolVersionAndPing",
     ),
     (
-        "M115-bridge-ctl-constant-time-token-check",
+        "M115-bridge-ctl-token-auth-check",
         "backend/src/main/java/es/retolab/BridgeControlSocketServer.java",
         "                    || !MessageDigest.isEqual(provided, controlTokenBytes)) {",
         "                    || false) {",
@@ -1103,14 +1103,14 @@ DESKTOP_MUTANTS = [
         "desktop/native_messaging.py",
         "        if not isinstance(raw, str) or not EXT_ID_RE.fullmatch(raw):",
         "        if not isinstance(raw, str):",
-        ["python3", "-m", "unittest", "desktop/test_native_messaging.py"],
+        ["python3", "-m", "unittest", "discover", "-s", "desktop", "-p", "test_native_messaging.py"],
     ),
     (
         "M120-nm-manifest-reject-unsafe-host-binary",
         "desktop/native_messaging.py",
         "    if not stat.S_ISREG(info.st_mode) or path.is_symlink():",
         "    if False:",
-        ["python3", "-m", "unittest", "desktop/test_native_messaging.py"],
+        ["python3", "-m", "unittest", "discover", "-s", "desktop", "-p", "test_native_messaging.py"],
     ),
     (
         "M121-tauri-policy-external-https-only",
@@ -1166,6 +1166,11 @@ def all_other_mutants() -> list[tuple[str, str, str, str, list[str]]]:
 
 
 def _resolve_command_test_file(root: Path, cmd: list[str] | tuple[str, ...]) -> Path | None:
+    if "discover" in cmd and "-s" in cmd and "-p" in cmd:
+        s_idx = cmd.index("-s")
+        p_idx = cmd.index("-p")
+        if s_idx + 1 < len(cmd) and p_idx + 1 < len(cmd):
+            return root / cmd[s_idx + 1] / cmd[p_idx + 1]
     for token in cmd:
         if token.startswith("-"):
             continue
@@ -1292,12 +1297,16 @@ def classify_non_maven_result(cmd: list[str] | tuple[str, ...], returncode: int,
         return "SURVIVED"
     tool = Path(cmd[0]).name if cmd else ""
     if tool == "cargo":
-        if re.search(r"^(?:error\[E\d+\]|error:\s+could not compile)", output, re.MULTILINE):
+        if re.search(
+            r"^(?:error\[E\d+\]|error:\s+could not compile|error:\s+aborting due to)",
+            output,
+            re.MULTILINE,
+        ):
             return "INFRA_ERROR"
         if returncode != 101:
             return "INFRA_ERROR"
         failed_result = re.search(r"^test result: FAILED\.", output, re.MULTILINE)
-        assertion = re.search(r"(?:panicked at|assertion .*failed)", output)
+        assertion = re.search(r"(?:assertion .*failed|assert_eq|assert_ne)", output)
         return "DETECTED" if (failed_result and assertion) else "INFRA_ERROR"
     if returncode != 1:
         return "INFRA_ERROR"
@@ -1337,7 +1346,7 @@ def classify_non_maven_result(cmd: list[str] | tuple[str, ...], returncode: int,
 
 
 def extract_archive(ref: str, dest: Path) -> None:
-    archive = subprocess.check_output(["git", "archive", ref, "backend", "extension", "scripts", "desktop"])
+    archive = subprocess.check_output(["git", "archive", ref, "backend", "extension", "scripts", "desktop", "LICENSE"])
     subprocess.run(["tar", "-x", "-C", str(dest)], input=archive, check=True)
 
 
@@ -1494,8 +1503,8 @@ def main() -> int:
             ("g2a-plus-verdict.spec.mjs --dom-only", ["node", "extension/tests/g2a-plus-verdict.spec.mjs", "--dom-only"]),
             ("test_g2.py", ["python3", "-m", "unittest", "scripts/tests/test_g2.py"]),
             ("codemirror3-contract.spec.mjs --chromium-only", ["node", "extension/tests/codemirror3-contract.spec.mjs", "--chromium-only"]),
-            ("test_native_messaging.py", ["python3", "-m", "unittest", "desktop/test_native_messaging.py"]),
-            ("test_autonomous_shell.py", ["python3", "-m", "unittest", "desktop/test_autonomous_shell.py"]),
+            ("test_native_messaging.py", ["python3", "-m", "unittest", "discover", "-s", "desktop", "-p", "test_native_messaging.py"]),
+            ("test_autonomous_shell.py", ["python3", "-m", "unittest", "discover", "-s", "desktop", "-p", "test_autonomous_shell.py"]),
             ("cargo test algora-policy + algora-bridge-host", [
                 "cargo", "test", "--manifest-path", "desktop/tauri/Cargo.toml",
                 "-p", "algora-policy", "-p", "algora-bridge-host", "--offline", "--locked",

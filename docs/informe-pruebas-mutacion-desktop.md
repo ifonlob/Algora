@@ -11,7 +11,7 @@
 | Backend (Maven + Testcontainers PG17) | `./mvnw --batch-mode --no-transfer-progress -DfailIfNoTests=true verify` (+ re-ejecución `JudgeBridgeSecurityTest`) | **719/719 OK** (`1` omitida preexistente) — incluye `DesktopBrowserIntegrationTest` (`1/1`) y `JudgeBridgeSecurityTest` (`19/19`) |
 | Frontend (build + unitarias) | `npm run build && node --test tests/desktop-runtime.test.mjs tests/judge-status-model.test.mjs` | Build Vite OK (`349 ms`) · **5/5 OK** |
 | Playwright WCAG / Asistente / Ajustes | `desktop-wizard-a11y`, `confirm-dialog-a11y`, `judge-bridge-settings`, `remediation-d-wcag` (`--forbid-only --retries=0`) | **24/24 OK** |
-| Extensión MV3 (unitarias + estáticas) | `manifest-security`, `protocol`, `popup-ux`, `pairing-lock`, `native-messaging-lifecycle` | **55/55 OK** + E2E real `algora-bridge-host` **4/4 OK** (`204 ms`) |
+| Extensión MV3 (unitarias + estáticas) | `manifest-security`, `protocol`, `popup-ux`, `pairing-lock`, `native-messaging-lifecycle` | **55/55 OK** + E2E real `algora-bridge-host` **4/4 OK** (`204 ms` con `ALGORA_BRIDGE_HOST_BIN`; se omite dentro de `git archive` sin binario compilado) |
 | Extensión MV3 (E2E navegadores reales) | `popup-ui.spec.mjs`, `codemirror3-contract.spec.mjs` (CM1–CM12), `bridge-mv3.spec.mjs` (S1–S9, S8, CM 3.18.1) | **OK en Playwright Chromium y Brave Browser** |
 | Escritorio Python | `python3 -m unittest discover -s desktop -v` | **68/68 OK** (`2` omitidas) |
 | Runner aislado (estáticas/unitarias) | `python3 -m unittest discover -s runner -v` | **OK** |
@@ -33,9 +33,9 @@
 
 Se preservan íntegramente los **`110` mutantes históricos (`M1–M110`)** con patrones únicos 1:1 y se añaden **`16` mutantes dirigidos (`M111–M126`)** cubriendo la nueva capa de escritorio autónomo y Native Messaging:
 
-- `extract_archive()` incluye ahora `desktop/` además de `backend/`, `extension/` y `scripts/`.
-- `_resolve_command_test_file()` admite manifiestos `.toml` para ejecutar `cargo test --offline --locked`.
-- `classify_non_maven_result()` clasifica ejecuciones `cargo` de forma fail-closed: `returncode == 0` → `SURVIVED`; errores de compilación (`error[E...]`, `error: could not compile`) → `INFRA_ERROR`; únicamente `returncode == 101` con `test result: FAILED.` y `panicked at` / `assertion .*failed` cuenta como `DETECTED`.
+- `extract_archive()` incluye ahora `desktop/` y `LICENSE` además de `backend/`, `extension/` y `scripts/`.
+- `_resolve_command_test_file()` admite manifiestos `.toml` y comandos `unittest discover -s <dir> -p <archivo>`.
+- `classify_non_maven_result()` clasifica ejecuciones `cargo` de forma fail-closed: `returncode == 0` → `SURVIVED`; errores de compilación (`error[E...]`, `error: could not compile`, `error: aborting due to`) → `INFRA_ERROR`; únicamente `returncode == 101` con `test result: FAILED.` y `assertion .*failed` / `assert_eq` / `assert_ne` cuenta como `DETECTED`.
 
 ### 3.1. Nuevos mutantes `M111–M126`
 
@@ -44,13 +44,13 @@ Se preservan íntegramente los **`110` mutantes históricos (`M1–M110`)** con 
 | `M111-desktop-browser-revoke-before-switch` | `backend/src/main/java/es/retolab/DesktopBrowserService.java` | Revoca la sesión activa antes de persistir el cambio de navegador | `DesktopBrowserServiceTest#selectPersistsPrivatelyRevokesPreviousSessionAndDetectsSelectedMissingWithoutFallback` |
 | `M112-desktop-browser-private-perms-check` | `backend/src/main/java/es/retolab/DesktopBrowserService.java` | Ignora `desktop-browser.json` con permisos o enlaces inseguros | `DesktopBrowserServiceTest#wizardStatePersistsAndCorruptOrSymlinkConfigFailsClosed` |
 | `M113-desktop-browser-selected-missing-no-fallback` | `backend/src/main/java/es/retolab/DesktopBrowserService.java` | Expone `selectedMissing=true` sin fallback silencioso | `DesktopBrowserServiceTest#selectPersistsPrivatelyRevokesPreviousSessionAndDetectsSelectedMissingWithoutFallback` |
-| `M114-bridge-ctl-max-clients-preauth` | `backend/src/main/java/es/retolab/BridgeControlSocketServer.java` | Aplica el límite atómico `MAX_CLIENTS` antes de crear hilo | `BridgeControlSocketServerTest#enforcesMaxClientsPreAuthAndStrictProtocolVersionAndPing` |
-| `M115-bridge-ctl-constant-time-token-check` | `backend/src/main/java/es/retolab/BridgeControlSocketServer.java` | Autentica el token del socket Unix en tiempo constante | `BridgeControlSocketServerTest#bindsPrivateSocketAuthenticatesTokenAndBroadcastsEvents` |
+| `M114-bridge-ctl-max-clients-preauth` | `backend/src/main/java/es/retolab/BridgeControlSocketServer.java` | Aplica el límite atómico `MAX_CLIENTS` antes de crear hilo (conservando `incrementAndGet()`) | `BridgeControlSocketServerTest#enforcesMaxClientsPreAuthAndStrictProtocolVersionAndPing` |
+| `M115-bridge-ctl-token-auth-check` | `backend/src/main/java/es/retolab/BridgeControlSocketServer.java` | Rechaza tokens inválidos en la autenticación del socket Unix | `BridgeControlSocketServerTest#bindsPrivateSocketAuthenticatesTokenAndBroadcastsEvents` |
 | `M116-bridge-persistent-revoke-fail-closed-load` | `backend/src/main/java/es/retolab/JudgeBridgeSecurity.java` | Falla cerrado (`manuallyRevoked=true`) si `configDir` es inseguro o symlink | `JudgeBridgeSecurityTest#manualRevocationPersistsAcrossRestartAndTamperedStateFailsClosed` |
 | `M117-nm-sw-bridge-port-mismatch-gate` | `extension/src/service_worker.js` | Rechaza `BRIDGE_READY` si `bridgePort` no coincide | `extension/tests/native-messaging-lifecycle.test.mjs` |
 | `M118-nm-sw-manual-revoke-blocks-autopair` | `extension/src/service_worker.js` | `SESSION_REVOKED(manual_revoke|extension_unlink)` bloquea `auto-pair` | `extension/tests/native-messaging-lifecycle.test.mjs` |
-| `M119-nm-manifest-reject-invalid-ext-id` | `desktop/native_messaging.py` | Rechaza IDs de extensión fuera de `^[a-p]{32}$` | `desktop/test_native_messaging.py` |
-| `M120-nm-manifest-reject-unsafe-host-binary` | `desktop/native_messaging.py` | Rechaza binario de host no regular o symlink | `desktop/test_native_messaging.py` |
+| `M119-nm-manifest-reject-invalid-ext-id` | `desktop/native_messaging.py` | Rechaza IDs de extensión fuera de `^[a-p]{32}$` | `unittest discover -s desktop -p test_native_messaging.py` |
+| `M120-nm-manifest-reject-unsafe-host-binary` | `desktop/native_messaging.py` | Rechaza binario de host no regular (FIFO/directorio `0700`) o symlink | `unittest discover -s desktop -p test_native_messaging.py` |
 | `M121-tauri-policy-external-https-only` | `desktop/tauri/crates/algora-policy/src/lib.rs` | Permite únicamente `https://` al delegar enlaces externos | `cargo test -p algora-policy --offline --locked` |
 | `M122-tauri-policy-external-host-allowlist` | `desktop/tauri/crates/algora-policy/src/lib.rs` | Exige host incluido en `ALLOWED_EXTERNAL_HOSTS` | `cargo test -p algora-policy --offline --locked` |
 | `M123-tauri-policy-snap-wrapper-parent-check` | `desktop/tauri/crates/algora-policy/src/lib.rs` | Exige directorio padre `/snap/bin` en wrapper Snap | `cargo test -p algora-policy --offline --locked` |

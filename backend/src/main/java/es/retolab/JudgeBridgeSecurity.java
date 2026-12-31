@@ -467,8 +467,8 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
 
     private void handleSessionExpired(UUID expiredGeneration) {
         if (expiredGeneration == null) return;
-        controlNotifier.notifySessionExpired();
         scheduleOrRunIsolation(expiredGeneration);
+        controlNotifier.notifySessionExpired();
     }
 
     private void revokeForG1Invalidation() {

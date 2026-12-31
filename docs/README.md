@@ -68,6 +68,10 @@ Esta memoria documenta la versión publicada **v1.0.0** de Algora y, cuando se i
 | Accesibilidad Desktop autónoma | [`docs/accesibilidad-desktop-autonoma.md`](accesibilidad-desktop-autonoma.md) | Evaluación WCAG 2.2 AA automatizada y estado pendiente de Orca manual |
 | Matriz de compatibilidad Desktop | [`docs/matriz-compatibilidad-desktop.md`](matriz-compatibilidad-desktop.md) | Versiones verificadas SO × navegador y límites de certificación |
 | Informe de pruebas y mutación Desktop | [`docs/informe-pruebas-mutacion-desktop.md`](informe-pruebas-mutacion-desktop.md) | Regresión integral, pruebas adversariales B1–B6 y matriz M1–M126 |
+| Instalación de Algora Desktop | [`docs/instalacion-desktop.md`](instalacion-desktop.md) | `.deb`, `AppDir`, verificación `SHA256SUMS`, SBOM CycloneDX y límites Windows/macOS |
+| Navegadores externos y extensión | [`docs/navegadores-y-extension.md`](navegadores-y-extension.md) | Privacidad, niveles de navegador, Native Messaging y los 12 estados |
+| Actualización y rollback Desktop | [`docs/actualizacion-y-rollback-desktop.md`](actualizacion-y-rollback-desktop.md) | Backup cifrado, transición `--app` → Tauri 2 y rollback seguro |
+| Riesgos residuales y hoja de ruta pública | [`docs/riesgos-residuales-y-hoja-ruta-publica.md`](riesgos-residuales-y-hoja-ruta-publica.md) | Riesgos abiertos (`R-DIST-01`–`08`) y plan hacia distribución pública |
 
 ## Calidad editorial
 

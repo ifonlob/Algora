@@ -103,12 +103,13 @@ async function setupMocks(page: Page, opts: MockOptions = {}) {
         },
       });
     }
-    if (path === '/dashboard') {
+    if (path === '/dashboard' || path === '/learning/experiment/dashboard/main') {
       return fulfill({
         resume: null, reviews: [], suggestions: [], skills: [], observations: [], active: null,
         week: { executions: 0, hints: 0, reflections: 0, reviews: 0, corrections: 0 },
       });
     }
+    if (path === '/sessions/paused') return fulfill([]);
     if (path === '/imports/latest') return fulfill(null);
     if (path === '/catalog/coverage') {
       return fulfill({

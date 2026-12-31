@@ -2,7 +2,7 @@
 
 **Rama:** `feat/desktop-certification-mutants-reports`.  
 **Base de integración:** `origin/develop` (`337331eafcfc51e372883243c86dabdba73fb70e`).  
-**SHA certificado por la batería de mutación (`M1–M126`):** `PENDIENTE_DE_EJECUCION_TRAS_COMMIT`.
+**SHA certificado por la batería de mutación (`M1–M126`):** `f5aea0598ba8510c9e20729547eb0178b654f0c3` (`126/126` detectados; el commit posterior únicamente actualiza este registro documental en `docs/` sin modificar código ni pruebas).
 
 ## 1. Resumen de suites de regresión ejecutadas
 
@@ -61,7 +61,11 @@ Se preservan íntegramente los **`110` mutantes históricos (`M1–M110`)** con 
 ### 3.2. Resultado global
 
 - **Preflight actual:** `126 active, 0 equivalent, sequence 1..126, 126/126 unique patterns`.
-- **Ejecución completa `verify-mutants.py`:** pendiente de actualizar con el SHA y recuento tras la ejecución sobre el commit de la rama.
+- **Ejecución completa `verify-mutants.py` sobre `f5aea0598ba8510c9e20729547eb0178b654f0c3` (duración `27m 59s`, `git archive HEAD` limpio):**
+  `SUMMARY: 126/126 mutantes activos detectados (0 equivalentes documentados) sobre f5aea0598ba8510c9e20729547eb0178b654f0c3`
+  - `BASELINE PASS`: 12 suites Maven + `pairing-lock` + `protocol` + `native-messaging-lifecycle` + `g2a-plus-verdict(--dom-only)` + `test_g2` + `codemirror3-contract` + `test_native_messaging` + `test_autonomous_shell` + `cargo(policy,bridge-host)`.
+  - `0` supervivientes, `0` errores de infraestructura, `0` errores de compilación contados como detección.
+  - Los `16` nuevos mutantes (`M111–M126`, incluidos los `6` mutantes Rust `cargo test --offline --locked`) fueron detectados mediante fallo de aserción verificable.
 
 ## 4. Limitaciones explícitas
 

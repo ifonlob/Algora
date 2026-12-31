@@ -174,6 +174,39 @@ test('RES-06: Restaurar revisión usa diálogo accesible sin window.confirm, ges
   expect(nativeDialogs).toEqual([]);
 });
 
+test('RES-06: restauración única y modal ocupado hasta la respuesta', async ({ page }) => {
+  const state = makeState();
+  await installMocks(page, state);
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  let requests = 0;
+  await page.route('**/restorations', async route => {
+    requests++;
+    await gate;
+    await route.fallback();
+  });
+  await page.goto(`/#/reto/${problemId}`);
+  await page.getByRole('button', { name: 'Historial', exact: true }).click();
+  await page.getByRole('combobox', { name: 'Revisión para comparar' }).selectOption(revId);
+  const trigger = page.getByRole('button', { name: 'Restaurar esta revisión' });
+  await trigger.click();
+  const modal = page.getByRole('dialog', { name: 'Restaurar revisión' });
+  const confirm = modal.getByRole('button', { name: 'Restaurar', exact: true });
+  try {
+    await confirm.evaluate((button: HTMLButtonElement) => { button.click(); button.click(); });
+    await expect.poll(() => requests).toBeGreaterThan(0);
+    await page.keyboard.press('Escape');
+    await expect.soft(modal).toHaveAttribute('aria-busy', 'true', { timeout: 3000 });
+    expect(requests).toBe(1);
+    await expect(confirm).toBeDisabled();
+    await expect(modal.getByRole('button', { name: 'Cancelar' })).toBeDisabled();
+  } finally { release(); }
+  await expect(modal).toHaveCount(0);
+  await expect(trigger).toBeFocused();
+  await expect(page.getByRole('textbox', { name: 'Código Java' })).toContainText('CODIGO DE LA REVISION');
+  expect(state.restorations).toHaveLength(1);
+});
+
 test('RES-06: aplicar plantilla en práctica y repaso usa diálogo accesible sin window.confirm', async ({ page }) => {
   const state = makeState();
   await installMocks(page, state);

@@ -166,6 +166,7 @@ export function ConfirmDialog({
       className="practice-dialog"
       aria-labelledby={titleId}
       aria-describedby={descId}
+      aria-busy={busy}
       onCancel={event => {
         event.preventDefault();
         if (!busy) onCancel();

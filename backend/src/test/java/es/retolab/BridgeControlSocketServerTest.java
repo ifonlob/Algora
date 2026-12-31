@@ -2,6 +2,11 @@ package es.retolab;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -9,27 +14,149 @@ import java.io.BufferedReader;
 import java.io.BufferedWriter;
 import java.net.StandardProtocolFamily;
 import java.net.UnixDomainSocketAddress;
+import java.nio.ByteBuffer;
 import java.nio.channels.Channels;
 import java.nio.channels.SocketChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.time.Clock;
+import java.util.Set;
 import java.util.UUID;
+import jdk.net.ExtendedSocketOptions;
+import jdk.net.UnixDomainPrincipal;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
+import org.springframework.boot.test.util.TestPropertyValues;
+import org.springframework.context.annotation.AnnotationConfigApplicationContext;
+import org.springframework.test.util.ReflectionTestUtils;
 
+@Timeout(20)
 class BridgeControlSocketServerTest {
     private static final String EXT_A = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    private static final String EXT_B = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
     private final ObjectMapper json = new ObjectMapper();
 
     @TempDir
     Path tempDir;
 
+    private BridgeControlSocketServer server(Path socket) {
+        Clock clock = Clock.systemUTC();
+        Path g1 = JudgeBridgeSecurityTest.writeSyntheticG1Fixture(tempDir, clock, Set.of(EXT_A));
+        var security = new JudgeBridgeSecurity(mock(Db.class), true, Set.of(EXT_A), clock, 18741, g1);
+        return new BridgeControlSocketServer(socket.toString(), 18741, () -> security);
+    }
+
+    private AnnotationConfigApplicationContext context(String ids, Path g1) {
+        var context = new AnnotationConfigApplicationContext();
+        TestPropertyValues.of(
+                "server.port=39119",
+                "retolab.desktop.bridge-socket=" + tempDir.resolve("run/bridge.sock"),
+                "retolab.judge.bridge-enabled=true",
+                "retolab.judge.bridge-extension-ids=" + ids,
+                "retolab.judge.bridge-g1-auth-file=" + g1
+        ).applyTo(context);
+        context.registerBean(Db.class, () -> mock(Db.class));
+        context.register(JudgeBridgeSecurity.class, BridgeControlSocketServer.class);
+        context.refresh();
+        return context;
+    }
+
+    private String auth(BridgeControlSocketServer server, String id) throws Exception {
+        return json.createObjectNode().put("type", "AUTH").put("protocolVersion", 1)
+                .put("token", Files.readString(server.tokenPath())).put("extensionId", id).toString();
+    }
+
+    private void assertRejected(BridgeControlSocketServer server, String frame, String code) throws Exception {
+        assertRejected(server, frame.getBytes(StandardCharsets.UTF_8), code);
+    }
+
+    private void assertRejected(BridgeControlSocketServer server, byte[] frame, String code) throws Exception {
+        try (var client = SocketChannel.open(UnixDomainSocketAddress.of(server.socketPath()))) {
+            Channels.newOutputStream(client).write(frame);
+            client.shutdownOutput();
+            var reader = new BufferedReader(Channels.newReader(client, StandardCharsets.UTF_8));
+            if (code != null) {
+                var response = json.readTree(reader.readLine());
+                assertThat(response.path("type").asText()).isEqualTo("ERROR");
+                assertThat(response.path("code").asText()).isEqualTo(code);
+            }
+            assertThat(reader.readLine()).isNull();
+            assertThat(server.connectedClients()).isZero();
+        }
+    }
+
+    @Test
+    void requiresConfiguredExtensionAndCurrentG1EvenWithValidToken() throws Exception {
+        Path g1 = JudgeBridgeSecurityTest.writeSyntheticG1Fixture(tempDir, Clock.systemUTC(), Set.of(EXT_B));
+        try (var context = context(EXT_B, g1)) {
+            var server = context.getBean(BridgeControlSocketServer.class);
+            assertRejected(server, auth(server, EXT_A) + "\n", "unauthorized");
+            try (var client = SocketChannel.open(UnixDomainSocketAddress.of(server.socketPath()))) {
+                var writer = Channels.newWriter(client, StandardCharsets.UTF_8);
+                writer.write(auth(server, EXT_B) + "\n");
+                writer.flush();
+                var reader = new BufferedReader(Channels.newReader(client, StandardCharsets.UTF_8));
+                assertThat(json.readTree(reader.readLine()).path("type").asText()).isEqualTo("BRIDGE_READY");
+                client.shutdownOutput();
+                assertThat(reader.readLine()).isNull();
+            }
+            Files.delete(g1);
+            assertRejected(server, auth(server, EXT_B) + "\n", "unauthorized");
+        }
+    }
+
+    @Test
+    void rejectsMissingOrAmbiguousDesktopIdentity() throws Exception {
+        Path g1 = JudgeBridgeSecurityTest.writeSyntheticG1Fixture(tempDir, Clock.systemUTC(), Set.of(EXT_A, EXT_B));
+        for (String ids : new String[] {"", EXT_A + "," + EXT_B}) {
+            try (var context = context(ids, g1)) {
+                var server = context.getBean(BridgeControlSocketServer.class);
+                assertRejected(server, auth(server, EXT_A) + "\n", "unauthorized");
+            }
+        }
+    }
+
+    @Test
+    void requiresExactAuthSchemaAndCompleteFrame() throws Exception {
+        try (var server = server(tempDir.resolve("run/bridge.sock"))) {
+            String valid = auth(server, EXT_A);
+            assertRejected(server, valid.replace("}", ",\"extra\":true}\n"), "invalid_auth");
+            assertRejected(server, valid.replace("\"" + EXT_A + "\"", "null") + "\n", "invalid_auth");
+            assertRejected(server, valid.replace("\"" + Files.readString(server.tokenPath()) + "\"", "123") + "\n", "invalid_auth");
+            assertRejected(server, valid.replace("}", ",\"type\":\"AUTH\"}\n"), null);
+            assertRejected(server, valid + "{}\n", null);
+            assertRejected(server, valid, null);
+            byte[] malformed = (valid + "\n").getBytes(StandardCharsets.UTF_8);
+            malformed[valid.indexOf(EXT_A)] = (byte) 0xff;
+            assertRejected(server, malformed, null);
+        }
+    }
+
+    @Test
+    void refusesForeignOrUnavailablePeerBeforeReadingAuth() throws Exception {
+        try (var server = server(tempDir.resolve("run/bridge.sock"))) {
+            var foreign = mock(SocketChannel.class);
+            when(foreign.getOption(ExtendedSocketOptions.SO_PEERCRED))
+                    .thenReturn(new UnixDomainPrincipal(() -> "foreign", () -> "group"));
+            var unavailable = mock(SocketChannel.class);
+            when(unavailable.getOption(ExtendedSocketOptions.SO_PEERCRED)).thenThrow(new UnsupportedOperationException());
+            for (var channel : new SocketChannel[] {foreign, unavailable, mock(SocketChannel.class)}) {
+                when(channel.read(any(ByteBuffer.class))).thenReturn(-1);
+                ReflectionTestUtils.invokeMethod(server, "handleClient", channel);
+                verify(channel).getOption(ExtendedSocketOptions.SO_PEERCRED);
+                verify(channel, never()).read(any(ByteBuffer.class));
+                verify(channel).close();
+            }
+        }
+    }
+
     @Test
     void bindsPrivateSocketAuthenticatesTokenAndBroadcastsEvents() throws Exception {
         Path sock = tempDir.resolve("run/bridge.sock");
-        try (BridgeControlSocketServer server = new BridgeControlSocketServer(sock.toString(), 18741)) {
+        try (BridgeControlSocketServer server = server(sock)) {
             assertThat(server.isActive()).isTrue();
             assertThat(PosixFilePermissions.toString(Files.getPosixFilePermissions(sock))).isEqualTo("rw-------");
             assertThat(PosixFilePermissions.toString(Files.getPosixFilePermissions(server.tokenPath()))).isEqualTo("rw-------");
@@ -103,7 +230,7 @@ class BridgeControlSocketServerTest {
         Files.createDirectories(real);
         Path link = tempDir.resolve("link");
         Files.createSymbolicLink(link, real);
-        assertThatThrownBy(() -> new BridgeControlSocketServer(link.resolve("bridge.sock").toString(), 18741))
+        assertThatThrownBy(() -> server(link.resolve("bridge.sock")))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("enlace simbólico");
     }
@@ -111,7 +238,7 @@ class BridgeControlSocketServerTest {
     @Test
     void enforcesMaxClientsPreAuthAndStrictProtocolVersionAndPing() throws Exception {
         Path sock = tempDir.resolve("run-limits/bridge.sock");
-        try (BridgeControlSocketServer server = new BridgeControlSocketServer(sock.toString(), 18741)) {
+        try (BridgeControlSocketServer server = server(sock)) {
             String token = Files.readString(server.tokenPath(), StandardCharsets.US_ASCII);
 
             // Reject non-integer protocolVersion
@@ -171,7 +298,7 @@ class BridgeControlSocketServerTest {
     @Test
     void protectsSessionRevokedFromWakePendingBurstEviction() throws Exception {
         Path sock = tempDir.resolve("run-evict/bridge.sock");
-        try (BridgeControlSocketServer server = new BridgeControlSocketServer(sock.toString(), 18741)) {
+        try (BridgeControlSocketServer server = server(sock)) {
             String token = Files.readString(server.tokenPath(), StandardCharsets.US_ASCII);
             try (SocketChannel client = SocketChannel.open(StandardProtocolFamily.UNIX)) {
                 client.connect(UnixDomainSocketAddress.of(sock));

@@ -147,7 +147,7 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
     private final JudgeOwnership ownership;
     private final JudgeBridgeSessionGuard bridgeSessionGuard;
     private final JudgeReceiptOwnershipStore receiptStore;
-    private final BridgeControlNotifier controlNotifier;
+    private volatile BridgeControlNotifier controlNotifier;
 
     JudgeSubmissions(Db db, Practice practice, Learning learning) {
         this(db, practice, learning, List.of(), false, null, null);
@@ -201,13 +201,17 @@ class JudgeSubmissions implements JudgePollStore, JudgeBridgeIntentPort {
                      @Value("${retolab.judge.lookup-enabled:false}") boolean serverLookupEnabled,
                      ObjectProvider<JudgeOwnership> ownership,
                      ObjectProvider<JudgeReceiptOwnershipStore> receiptStore,
-                     JudgeBridgeSessionGuard bridgeSessionGuard,
-                     ObjectProvider<BridgeControlNotifier> controlNotifier) {
+                     JudgeBridgeSessionGuard bridgeSessionGuard) {
         this(db, practice, learning, resetHooks == null ? List.of() : resetHooks.orderedStream().toList(),
                 serverLookupEnabled, ownership.getIfAvailable(),
                 Objects.requireNonNull(bridgeSessionGuard, "bridgeSessionGuard"),
                 receiptStore == null ? null : receiptStore.getIfAvailable(),
-                controlNotifier == null ? null : controlNotifier.getIfAvailable());
+                null);
+    }
+
+    @Autowired(required = false)
+    void setControlNotifier(BridgeControlNotifier controlNotifier) {
+        this.controlNotifier = controlNotifier == null ? new BridgeControlNotifier() {} : controlNotifier;
     }
 
     Profile profile() {

@@ -524,6 +524,54 @@ BACKEND_MUTANTS = [
                     autoPairBlockedByManualRevoke = false;""",
         "JudgeBridgeSecurityTest#autoPairLifecycleActiveConflictExpiryAndManualRevokeBlock",
     ),
+    (
+        "M111-desktop-browser-revoke-before-switch",
+        "backend/src/main/java/es/retolab/DesktopBrowserService.java",
+        "        if (changed && workspaceGeneration != null && (hadPreviousSelection || hadActiveSession)) {",
+        "        if (false) {",
+        "DesktopBrowserServiceTest#selectPersistsPrivatelyRevokesPreviousSessionAndDetectsSelectedMissingWithoutFallback",
+    ),
+    (
+        "M112-desktop-browser-private-perms-check",
+        "backend/src/main/java/es/retolab/DesktopBrowserService.java",
+        "            if (!hasSafePrivatePosixAttributes(file)) {",
+        "            if (false) {",
+        "DesktopBrowserServiceTest#wizardStatePersistsAndCorruptOrSymlinkConfigFailsClosed",
+    ),
+    (
+        "M113-desktop-browser-selected-missing-no-fallback",
+        "backend/src/main/java/es/retolab/DesktopBrowserService.java",
+        "        boolean selectedMissing = selectedBrowserId != null && !selectedFound;",
+        "        boolean selectedMissing = false;",
+        "DesktopBrowserServiceTest#selectPersistsPrivatelyRevokesPreviousSessionAndDetectsSelectedMissingWithoutFallback",
+    ),
+    (
+        "M114-bridge-ctl-max-clients-preauth",
+        "backend/src/main/java/es/retolab/BridgeControlSocketServer.java",
+        "                if (activeConnections.incrementAndGet() > MAX_CLIENTS) {",
+        "                if (activeConnections.incrementAndGet() > Integer.MAX_VALUE) {",
+        "BridgeControlSocketServerTest#enforcesMaxClientsPreAuthAndStrictProtocolVersionAndPing",
+    ),
+    (
+        "M115-bridge-ctl-token-auth-check",
+        "backend/src/main/java/es/retolab/BridgeControlSocketServer.java",
+        "                    || !MessageDigest.isEqual(provided, controlTokenBytes)) {",
+        "                    || false) {",
+        "BridgeControlSocketServerTest#bindsPrivateSocketAuthenticatesTokenAndBroadcastsEvents",
+    ),
+    (
+        "M116-bridge-persistent-revoke-fail-closed-load",
+        "backend/src/main/java/es/retolab/JudgeBridgeSecurity.java",
+        """            if (Files.isSymbolicLink(desktopConfigDir) || !hasSafeOwnerAndPrivatePerms(desktopConfigDir, true)) {
+                LOG.warn("Directorio de configuración inseguro o symlink; auto-pair bloqueado fail-closed");
+                return true;
+            }""",
+        """            if (false) {
+                LOG.warn("Directorio de configuración inseguro o symlink; auto-pair bloqueado fail-closed");
+                return true;
+            }""",
+        "JudgeBridgeSecurityTest#manualRevocationPersistsAcrossRestartAndTamperedStateFailsClosed",
+    ),
 ]
 
 EXTENSION_MUTANTS = [
@@ -814,6 +862,24 @@ EXTENSION_MUTANTS = [
         "    if (false) {",
         ["node", "--test", "extension/tests/pairing-lock.test.mjs"],
     ),
+    (
+        "M117-nm-sw-bridge-port-mismatch-gate",
+        "extension/src/service_worker.js",
+        """      if (msg.bridgePort !== expectedBridgePort) {
+        return { ok: false, error: 'BRIDGE_PORT_MISMATCH' };
+      }""",
+        """      if (false) {
+        return { ok: false, error: 'BRIDGE_PORT_MISMATCH' };
+      }""",
+        ["node", "--test", "extension/tests/native-messaging-lifecycle.test.mjs"],
+    ),
+    (
+        "M118-nm-sw-manual-revoke-blocks-autopair",
+        "extension/src/service_worker.js",
+        "        if (msg.reason === 'manual_revoke' || msg.reason === 'extension_unlink') {",
+        "        if (false) {",
+        ["node", "--test", "extension/tests/native-messaging-lifecycle.test.mjs"],
+    ),
 ]
 
 CODEMIRROR_MUTANTS = [
@@ -1031,12 +1097,84 @@ G2_MUTANTS = [
     ),
 ]
 
+DESKTOP_MUTANTS = [
+    (
+        "M119-nm-manifest-reject-invalid-ext-id",
+        "desktop/native_messaging.py",
+        "        if not isinstance(raw, str) or not EXT_ID_RE.fullmatch(raw):",
+        "        if not isinstance(raw, str):",
+        ["python3", "-m", "unittest", "discover", "-s", "desktop", "-p", "test_native_messaging.py"],
+    ),
+    (
+        "M120-nm-manifest-reject-unsafe-host-binary",
+        "desktop/native_messaging.py",
+        "    if not stat.S_ISREG(info.st_mode) or path.is_symlink():",
+        "    if False:",
+        ["python3", "-m", "unittest", "discover", "-s", "desktop", "-p", "test_native_messaging.py"],
+    ),
+    (
+        "M121-tauri-policy-external-https-only",
+        "desktop/tauri/crates/algora-policy/src/lib.rs",
+        '    if parsed.scheme() != "https" {',
+        "    if false {",
+        ["cargo", "test", "--manifest-path", "desktop/tauri/Cargo.toml", "-p", "algora-policy", "--offline", "--locked"],
+    ),
+    (
+        "M122-tauri-policy-external-host-allowlist",
+        "desktop/tauri/crates/algora-policy/src/lib.rs",
+        "            if normalized.is_empty() || !ALLOWED_EXTERNAL_HOSTS.contains(&normalized.as_str()) {",
+        "            if normalized.is_empty() {",
+        ["cargo", "test", "--manifest-path", "desktop/tauri/Cargo.toml", "-p", "algora-policy", "--offline", "--locked"],
+    ),
+    (
+        "M123-tauri-policy-snap-wrapper-parent-check",
+        "desktop/tauri/crates/algora-policy/src/lib.rs",
+        '    path.parent() == Some(Path::new("/snap/bin")) && resolved == Path::new("/usr/bin/snap")',
+        '    resolved == Path::new("/usr/bin/snap")',
+        ["cargo", "test", "--manifest-path", "desktop/tauri/Cargo.toml", "-p", "algora-policy", "--offline", "--locked"],
+    ),
+    (
+        "M124-tauri-policy-internal-origin-port-check",
+        "desktop/tauri/crates/algora-policy/src/lib.rs",
+        "        && url.port() == Some(allowed.port)",
+        "        && true",
+        ["cargo", "test", "--manifest-path", "desktop/tauri/Cargo.toml", "-p", "algora-policy", "--offline", "--locked"],
+    ),
+    (
+        "M125-nm-host-hello-fail-closed-constraint",
+        "desktop/tauri/crates/algora-bridge-host/src/lib.rs",
+        "            if !has_constraint || !caller_ok || !allow_ok {",
+        "            if !caller_ok || !allow_ok {",
+        ["cargo", "test", "--manifest-path", "desktop/tauri/Cargo.toml", "-p", "algora-bridge-host", "--offline", "--locked"],
+    ),
+    (
+        "M126-nm-host-socket-private-perms-check",
+        "desktop/tauri/crates/algora-bridge-host/src/ipc.rs",
+        """        if meta.permissions().mode() & 0o077 != 0 {
+            return Err(IpcError::Security("permisos inseguros en socket".to_string()));
+        }""",
+        """        if false {
+            return Err(IpcError::Security("permisos inseguros en socket".to_string()));
+        }""",
+        ["cargo", "test", "--manifest-path", "desktop/tauri/Cargo.toml", "-p", "algora-bridge-host", "--offline", "--locked"],
+    ),
+]
+
+
+def all_other_mutants() -> list[tuple[str, str, str, str, list[str]]]:
+    return EXTENSION_MUTANTS + CODEMIRROR_MUTANTS + G2_MUTANTS + DESKTOP_MUTANTS
+
 
 def _resolve_command_test_file(root: Path, cmd: list[str] | tuple[str, ...]) -> Path | None:
+    if "discover" in cmd and "-s" in cmd and "-p" in cmd:
+        s_idx = cmd.index("-s")
+        p_idx = cmd.index("-p")
+        if s_idx + 1 < len(cmd) and p_idx + 1 < len(cmd):
+            return root / cmd[s_idx + 1] / cmd[p_idx + 1]
     for token in cmd:
         if token.startswith("-"):
             continue
-        if token.endswith((".mjs", ".js", ".ts", ".py", ".sh")):
+        if token.endswith((".mjs", ".js", ".ts", ".py", ".sh", ".toml")):
             return root / token
     return None
 
@@ -1157,9 +1295,29 @@ def classify_non_maven_result(cmd: list[str] | tuple[str, ...], returncode: int,
     """Distingue supervivencia, fallo de aserción verificable y fallo de infraestructura."""
     if returncode == 0:
         return "SURVIVED"
+    tool = Path(cmd[0]).name if cmd else ""
+    if tool == "cargo":
+        if re.search(
+            r"^(?:error\[E\d+\]|error:\s+could not compile|error:\s+aborting due to)",
+            output,
+            re.MULTILINE,
+        ):
+            return "INFRA_ERROR"
+        if returncode != 101:
+            return "INFRA_ERROR"
+        non_assertion_panic = re.search(
+            r"called `(?:Option|Result)::unwrap\(\)`|index out of bounds|not yet implemented"
+            r"|attempt to .+ with overflow|attempt to divide by zero|explicit panic",
+            output,
+        )
+        if non_assertion_panic:
+            return "INFRA_ERROR"
+        failed_result = re.search(r"^test result: FAILED\.", output, re.MULTILINE)
+        assertion = re.search(r"(?:assertion .*failed|assert_eq|assert_ne|panicked at)", output)
+        return "DETECTED" if (failed_result and assertion) else "INFRA_ERROR"
     if returncode != 1:
         return "INFRA_ERROR"
-    is_python = bool(cmd and Path(cmd[0]).name.startswith("python"))
+    is_python = tool.startswith("python")
     if is_python:
         fatal = re.search(
             r"^(?:SyntaxError|ImportError|ModuleNotFoundError|IndentationError|NameError|TypeError):"
@@ -1195,7 +1353,7 @@ def classify_non_maven_result(cmd: list[str] | tuple[str, ...], returncode: int,
 
 
 def extract_archive(ref: str, dest: Path) -> None:
-    archive = subprocess.check_output(["git", "archive", ref, "backend", "extension", "scripts"])
+    archive = subprocess.check_output(["git", "archive", ref, "backend", "extension", "scripts", "desktop", "LICENSE"])
     subprocess.run(["tar", "-x", "-C", str(dest)], input=archive, check=True)
 
 
@@ -1276,7 +1434,7 @@ def main() -> int:
     repo_root = Path(
         subprocess.check_output(["git", "rev-parse", "--show-toplevel"], text=True).strip()
     )
-    other_mutants = EXTENSION_MUTANTS + CODEMIRROR_MUTANTS + G2_MUTANTS
+    other_mutants = all_other_mutants()
 
     if args.preflight_only:
         if args.ref == "HEAD":
@@ -1304,6 +1462,9 @@ def main() -> int:
         for k in ("PATH", "HOME", "DOCKER_HOST", "TESTCONTAINERS_RYUK_DISABLED", "ALGORA_PLAYWRIGHT_PATH")
         if k in os.environ
     }
+    cargo_bin = Path.home() / ".cargo" / "bin"
+    if cargo_bin.is_dir():
+        env["PATH"] = f"{cargo_bin}:{env.get('PATH', '')}"
     if "ALGORA_PLAYWRIGHT_PATH" not in env:
         default_pw = repo_root / "frontend" / "node_modules" / "playwright"
         if default_pw.exists():
@@ -1313,6 +1474,7 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="algora-mutants-") as tmp:
         root = Path(tmp)
         extract_archive(sha, root)
+        env["CARGO_TARGET_DIR"] = str(root / "desktop" / "tauri" / "target")
         backend_dir = root / "backend"
         summary = validate_registry(root, BACKEND_MUTANTS, other_mutants, EQUIVALENT_MUTANTS)
         print(
@@ -1321,7 +1483,7 @@ def main() -> int:
             flush=True,
         )
 
-        # Línea base limpia (backend + extensión + lanzador G2).
+        # Línea base limpia (backend + extensión + lanzador G2 + escritorio/Rust).
         for base_cls in (
             "JudgeAuditRegressionTest",
             "ImporterSourceLimitTest",
@@ -1333,6 +1495,8 @@ def main() -> int:
             "JudgeG2APlusPlusCapabilitiesTest",
             "JudgeG2APlusPlusAutoSubmitTest",
             "JudgeStateIntegrityRemediationTest",
+            "DesktopBrowserServiceTest",
+            "BridgeControlSocketServerTest",
         ):
             base_failures = run_maven_test(backend_dir, base_cls, env,
                                            evidence / f"baseline-{base_cls}" if evidence else None)
@@ -1342,9 +1506,16 @@ def main() -> int:
         for index, (label, base_cmd) in enumerate((
             ("pairing-lock.test.mjs", ["node", "--test", "extension/tests/pairing-lock.test.mjs"]),
             ("protocol.test.mjs", ["node", "--test", "extension/tests/protocol.test.mjs"]),
+            ("native-messaging-lifecycle.test.mjs", ["node", "--test", "extension/tests/native-messaging-lifecycle.test.mjs"]),
             ("g2a-plus-verdict.spec.mjs --dom-only", ["node", "extension/tests/g2a-plus-verdict.spec.mjs", "--dom-only"]),
             ("test_g2.py", ["python3", "-m", "unittest", "scripts/tests/test_g2.py"]),
             ("codemirror3-contract.spec.mjs --chromium-only", ["node", "extension/tests/codemirror3-contract.spec.mjs", "--chromium-only"]),
+            ("test_native_messaging.py", ["python3", "-m", "unittest", "discover", "-s", "desktop", "-p", "test_native_messaging.py"]),
+            ("test_autonomous_shell.py", ["python3", "-m", "unittest", "discover", "-s", "desktop", "-p", "test_autonomous_shell.py"]),
+            ("cargo test algora-policy + algora-bridge-host", [
+                "cargo", "test", "--manifest-path", "desktop/tauri/Cargo.toml",
+                "-p", "algora-policy", "-p", "algora-bridge-host", "--offline", "--locked",
+            ]),
         ), start=1):
             base_proc = subprocess.run(
                 base_cmd,
@@ -1360,7 +1531,7 @@ def main() -> int:
                 print(base_proc.stdout[-2000:], file=sys.stderr)
                 print(f"ERROR: la línea base ({label}) falló.", file=sys.stderr)
                 return 1
-        print("BASELINE PASS: 9 suites Maven + pairing-lock + protocol + g2a-plus-verdict(--dom-only) + test_g2 + codemirror3-contract")
+        print("BASELINE PASS: 12 suites Maven + pairing-lock + protocol + native-messaging-lifecycle + g2a-plus-verdict(--dom-only) + test_g2 + codemirror3-contract + test_native_messaging + test_autonomous_shell + cargo(policy,bridge-host)")
 
         detected = 0
         total = summary["active"]

@@ -283,6 +283,14 @@ test('19 escenarios de ciclo de vida y reconexión MV3 con Native Messaging', as
   assert.equal(st.nativeHost.appOnline, false);
   assert.equal(st.paired, false);
 
+  // 6b: BRIDGE_READY con puerto inesperado -> rechazado fail-closed sin marcar online ni emparejar.
+  port1.emitMessage({ type: 'BRIDGE_READY', protocolVersion: 1, bridgePort: 19999 });
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(mock2.calls.length, 0, 'BRIDGE_READY con puerto distinto no debe activar auto-pair');
+  st = await env.sendPopup({ type: 'STATUS' });
+  assert.equal(st.nativeHost.appOnline, false);
+  assert.equal(st.paired, false);
+
   // 7: Algora arranca después (BRIDGE_READY) -> auto-pair inmediato, cero pestañas extra.
   port1.emitMessage({ type: 'BRIDGE_READY', protocolVersion: 1, bridgePort: 18741 });
   await new Promise((r) => setTimeout(r, 40));

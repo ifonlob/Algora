@@ -467,8 +467,8 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
 
     private void handleSessionExpired(UUID expiredGeneration) {
         if (expiredGeneration == null) return;
-        controlNotifier.notifySessionExpired();
         scheduleOrRunIsolation(expiredGeneration);
+        controlNotifier.notifySessionExpired();
     }
 
     private void revokeForG1Invalidation() {
@@ -1227,26 +1227,30 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
         // y validar la referencia de sesión para evitar TOCTOU contra una nueva sesión S2.
         long currentJudgeEpoch = currentEpoch();
         Instant now = clock.instant();
-        UUID expiredOrStaleGeneration = null;
+        UUID expiredGeneration = null;
+        UUID staleEpochGeneration = null;
         java.util.Optional<UUID> result = java.util.Optional.empty();
         synchronized (stateLock) {
             if (activeSession == null || activeSession != observedSession || revocationEpoch != observedRevocation) {
                 return java.util.Optional.empty();
             }
             if (activeSession.isExpired(now)) {
-                expiredOrStaleGeneration = activeSession.workspaceGeneration;
+                expiredGeneration = activeSession.workspaceGeneration;
                 revokeSessionLocked();
             } else if (!Objects.equals(activeSession.workspaceGeneration, workspaceGeneration)) {
                 return java.util.Optional.empty();
             } else if (activeSession.judgeEpoch != currentJudgeEpoch) {
-                expiredOrStaleGeneration = activeSession.workspaceGeneration;
+                staleEpochGeneration = activeSession.workspaceGeneration;
                 revokeSessionLocked();
             } else {
                 result = java.util.Optional.of(activeSession.pairId);
             }
         }
-        if (expiredOrStaleGeneration != null) {
-            scheduleOrRunIsolation(expiredOrStaleGeneration);
+        if (expiredGeneration != null) {
+            handleSessionExpired(expiredGeneration);
+        } else if (staleEpochGeneration != null) {
+            scheduleOrRunIsolation(staleEpochGeneration);
+            controlNotifier.notifySessionRevoked("judge_epoch_changed");
         }
         return result;
     }
@@ -1267,23 +1271,32 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
         }
         long currentJudgeEpoch = currentEpoch();
         Instant now = clock.instant();
-        UUID expiredOrStaleGeneration = null;
+        UUID expiredGeneration = null;
+        UUID staleEpochGeneration = null;
         boolean bound = false;
         synchronized (stateLock) {
             if (activeSession == null || activeSession != observedSession
                     || revocationEpoch != observedRevocation || !activeSession.pairId.equals(pairId)) {
                 return false;
             }
-            if (activeSession.isExpired(now) || activeSession.judgeEpoch != currentJudgeEpoch) {
-                expiredOrStaleGeneration = activeSession.workspaceGeneration;
+            boolean expired = activeSession.isExpired(now);
+            if (expired || activeSession.judgeEpoch != currentJudgeEpoch) {
+                if (expired) {
+                    expiredGeneration = activeSession.workspaceGeneration;
+                } else {
+                    staleEpochGeneration = activeSession.workspaceGeneration;
+                }
                 revokeSessionLocked();
             } else {
                 activeSession.ownedIntentIds.add(intentId);
                 bound = true;
             }
         }
-        if (expiredOrStaleGeneration != null) {
-            scheduleOrRunIsolation(expiredOrStaleGeneration);
+        if (expiredGeneration != null) {
+            handleSessionExpired(expiredGeneration);
+        } else if (staleEpochGeneration != null) {
+            scheduleOrRunIsolation(staleEpochGeneration);
+            controlNotifier.notifySessionRevoked("judge_epoch_changed");
         }
         return bound;
     }
@@ -1304,22 +1317,31 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
         }
         long currentJudgeEpoch = currentEpoch();
         Instant now = clock.instant();
-        UUID expiredOrStaleGeneration = null;
+        UUID expiredGeneration = null;
+        UUID staleEpochGeneration = null;
         boolean active = false;
         synchronized (stateLock) {
             if (activeSession == null || activeSession != observedSession
                     || revocationEpoch != observedRevocation || !activeSession.pairId.equals(pairId)) {
                 return false;
             }
-            if (activeSession.isExpired(now) || activeSession.judgeEpoch != currentJudgeEpoch) {
-                expiredOrStaleGeneration = activeSession.workspaceGeneration;
+            boolean expired = activeSession.isExpired(now);
+            if (expired || activeSession.judgeEpoch != currentJudgeEpoch) {
+                if (expired) {
+                    expiredGeneration = activeSession.workspaceGeneration;
+                } else {
+                    staleEpochGeneration = activeSession.workspaceGeneration;
+                }
                 revokeSessionLocked();
             } else {
                 active = Objects.equals(activeSession.workspaceGeneration, workspaceGeneration);
             }
         }
-        if (expiredOrStaleGeneration != null) {
-            scheduleOrRunIsolation(expiredOrStaleGeneration);
+        if (expiredGeneration != null) {
+            handleSessionExpired(expiredGeneration);
+        } else if (staleEpochGeneration != null) {
+            scheduleOrRunIsolation(staleEpochGeneration);
+            controlNotifier.notifySessionRevoked("judge_epoch_changed");
         }
         return active;
     }

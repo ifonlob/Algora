@@ -64,6 +64,10 @@ Esta memoria documenta la versión publicada **v1.0.0** de Algora y, cuando se i
 | ADR Native Messaging | [`docs/adr-comunicacion-extension-native-messaging.md`](adr-comunicacion-extension-native-messaging.md) | Protocolo v1, tres capas de autorización y borrador §4 operador |
 | Modelo de amenazas Desktop | [`docs/modelo-amenazas-desktop-autonoma.md`](modelo-amenazas-desktop-autonoma.md) | Análisis STRIDE sobre fronteras B1–B6 y riesgos residuales |
 | Matriz de trazabilidad Desktop | [`docs/matriz-trazabilidad-desktop-autonoma.md`](matriz-trazabilidad-desktop-autonoma.md) | Trazabilidad por fases, pruebas, mutantes y estado |
+| Rendimiento Desktop autónoma | [`docs/rendimiento-desktop-autonoma.md`](rendimiento-desktop-autonoma.md) | Comparativa AS-IS Brave vs Electron PoC vs Tauri 2 producción e IPC Native Messaging |
+| Accesibilidad Desktop autónoma | [`docs/accesibilidad-desktop-autonoma.md`](accesibilidad-desktop-autonoma.md) | Evaluación WCAG 2.2 AA automatizada y estado pendiente de Orca manual |
+| Matriz de compatibilidad Desktop | [`docs/matriz-compatibilidad-desktop.md`](matriz-compatibilidad-desktop.md) | Versiones verificadas SO × navegador y límites de certificación |
+| Informe de pruebas y mutación Desktop | [`docs/informe-pruebas-mutacion-desktop.md`](informe-pruebas-mutacion-desktop.md) | Regresión integral, pruebas adversariales B1–B6 y matriz M1–M126 |
 
 ## Calidad editorial
 

@@ -36,7 +36,7 @@ class VerifyMutantsRegistryTest(unittest.TestCase):
         summary = VM.validate_registry(
             repo_root,
             VM.BACKEND_MUTANTS,
-            VM.EXTENSION_MUTANTS + VM.CODEMIRROR_MUTANTS + VM.G2_MUTANTS,
+            VM.all_other_mutants(),
             VM.EQUIVALENT_MUTANTS,
         )
         self.assertGreater(summary["active"], 0)
@@ -372,6 +372,63 @@ class VerifyMutantsRegistryTest(unittest.TestCase):
                     [],
                     [("M2-dup", "backend/src/main/java/es/retolab/Foo.java", "int a = 1;", "Justificación suficientemente larga para el registro.")],
                 )
+
+    def test_classify_cargo_results_and_toml_resolution(self) -> None:
+        cargo_cmd = ["cargo", "test", "--manifest-path", "desktop/tauri/Cargo.toml", "-p", "algora-policy"]
+        self.assertEqual(VM.classify_non_maven_result(cargo_cmd, 0, "test result: ok. 8 passed"), "SURVIVED")
+        self.assertEqual(
+            VM.classify_non_maven_result(
+                cargo_cmd,
+                101,
+                "thread 'tests::x' panicked at src/lib.rs:10:5:\nassertion failed: foo\ntest result: FAILED. 7 passed; 1 failed",
+            ),
+            "DETECTED",
+        )
+        self.assertEqual(
+            VM.classify_non_maven_result(
+                cargo_cmd,
+                101,
+                "thread 'tests::external_url' panicked at src/lib.rs:312:13:\ndebía rechazar \"http://aceptaelreto.com/\"\ntest result: FAILED. 7 passed; 1 failed",
+            ),
+            "DETECTED",
+        )
+        self.assertEqual(
+            VM.classify_non_maven_result(
+                cargo_cmd,
+                101,
+                "thread 'tests::x' panicked at src/lib.rs:10:5:\ncalled `Option::unwrap()` on a `None` value\ntest result: FAILED. 7 passed; 1 failed",
+            ),
+            "INFRA_ERROR",
+        )
+        self.assertEqual(
+            VM.classify_non_maven_result(
+                cargo_cmd,
+                101,
+                "error[E0308]: mismatched types\nerror: could not compile `algora-policy`",
+            ),
+            "INFRA_ERROR",
+        )
+        self.assertEqual(
+            VM.classify_non_maven_result(
+                cargo_cmd,
+                101,
+                "error: aborting due to 1 previous error\ntest result: FAILED.",
+            ),
+            "INFRA_ERROR",
+        )
+        self.assertEqual(
+            VM.classify_non_maven_result(cargo_cmd, 1, "test result: FAILED."),
+            "INFRA_ERROR",
+        )
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            resolved = VM._resolve_command_test_file(root, cargo_cmd)
+            self.assertEqual(resolved, root / "desktop/tauri/Cargo.toml")
+            discover_cmd = ["python3", "-m", "unittest", "discover", "-s", "desktop", "-p", "test_native_messaging.py"]
+            self.assertEqual(
+                VM._resolve_command_test_file(root, discover_cmd),
+                root / "desktop/test_native_messaging.py",
+            )
 
 
 if __name__ == "__main__":

@@ -1163,13 +1163,9 @@ class Desktop(Installer):
                             return None
                         info = resolved.stat()
                         if stat.S_ISREG(info.st_mode) and not (info.st_mode & 0o022) and os.access(resolved, os.X_OK):
-                            if candidate.parent == Path("/snap/bin") and resolved == Path("/usr/bin/snap"):
-                                return str(candidate)
                             return str(candidate)
                 # Fail-closed: si existe desktop-browser.json (válido sin exe o con browserId),
                 # no sustituir silenciosamente por otro navegador.
-                if data.get("browserId"):
-                    return None
                 return None
             except (OSError, ValueError, RuntimeError):
                 # Fail-closed ante enlace simbólico, permisos inseguros o JSON corrupto.

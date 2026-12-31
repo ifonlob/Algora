@@ -145,6 +145,58 @@ class AutonomousShellTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "navegador externo"):
                 self.d.action("bridge")
 
+    def test_second_open_focuses_active_window_and_ignores_maintenance_without_window(self):
+        fake_shell = self.home / "fake-algora"
+        fake_shell.write_text("#!/bin/sh\nexit 0\n")
+        fake_shell.chmod(0o700)
+        # 1. Bloqueo activo sin window.pid (p. ej. backup/mantenimiento): propaga BlockingIOError sin AttributeError.
+        with patch.object(self.d, "lock", side_effect=BlockingIOError("busy")), \
+             patch.object(self.d, "shell_binary", return_value=fake_shell), \
+             patch("algora.sp.run") as run:
+            with self.assertRaises(BlockingIOError):
+                self.d.action("open")
+            run.assert_not_called()
+
+        # 2. Bloqueo activo con window.pid vivo y backend sano: delega foco y devuelve "".
+        app.write(self.d.state / "window.pid", str(os.getpid()).encode())
+        with patch.object(self.d, "lock", side_effect=BlockingIOError("busy")), \
+             patch.object(self.d, "shell_binary", return_value=fake_shell), \
+             patch.object(self.d, "healthy", return_value=True), \
+             patch("algora.sp.run") as run:
+            run.return_value.returncode = 0
+            self.assertEqual(self.d.action("open"), "")
+            run.assert_called_once()
+            self.assertEqual(run.call_args.args[0], [str(fake_shell)])
+            self.assertEqual(run.call_args.kwargs["env"]["ALGORA_DESKTOP_URL"], "http://127.0.0.1:18741")
+
+        # 3. Bloqueo activo con window.pid vivo pero healthy() falla con OSError: propaga BlockingIOError.
+        with patch.object(self.d, "lock", side_effect=BlockingIOError("busy")), \
+             patch.object(self.d, "shell_binary", return_value=fake_shell), \
+             patch.object(self.d, "healthy", side_effect=OSError("down")), \
+             patch("algora.sp.run") as run:
+            with self.assertRaises(BlockingIOError):
+                self.d.action("open")
+            run.assert_not_called()
+
+    def test_register_updates_installed_shell_binary_v1_to_v2(self):
+        fake_here = self.home / "kit"
+        fake_here.mkdir()
+        for name in ("algora.desktop", "algora.svg", *(f"{n}.png" for n in app.SIZES)):
+            (fake_here / name).write_bytes((app.HERE / name).read_bytes())
+        (fake_here / "algora.py").write_bytes((app.HERE / "algora.py").read_bytes())
+        src_bin = fake_here / "algora"
+        src_bin.write_bytes(b"v1")
+        src_bin.chmod(0o700)
+        with patch.object(app, "HERE", fake_here):
+            self.d.register()
+            self.assertEqual((self.d.bin / "algora").read_bytes(), b"v1")
+            src_bin.write_bytes(b"v2")
+            src_bin.chmod(0o700)
+            self.d.register()
+            installed = self.d.bin / "algora"
+            self.assertEqual(installed.read_bytes(), b"v2")
+            self.assertEqual(installed.stat().st_mode & 0o777, 0o700)
+
     @unittest.skipUnless(E2E_BIN.is_file() and os.getenv("WAYLAND_DISPLAY"),
                          "Requiere binario release e2e-probe Tauri 2 y sesión Wayland real")
     def test_real_tauri2_wayland_security_acl_download_and_single_instance(self):

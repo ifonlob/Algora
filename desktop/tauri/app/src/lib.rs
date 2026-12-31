@@ -76,24 +76,35 @@ fn open_external_impl(
         probe_log_event(probe_log, "external_rejected", raw_url);
         e.to_string()
     })?;
-    let (exe, args) = build_external_browser_command(&validated, configured_browser).map_err(|e| {
-        probe_log_event(probe_log, "external_rejected", raw_url);
-        e.to_string()
-    })?;
-    let verified_exe = if configured_browser.is_some() {
-        verify_browser_path_on_disk(&exe).map_err(|e| {
+    let verified_browser: Option<String> = match configured_browser.filter(|s| !s.trim().is_empty()) {
+        Some(raw_browser) => {
+            #[cfg(not(target_os = "macos"))]
+            let verified = verify_browser_path_on_disk(raw_browser)
+                .map(|p| p.to_string_lossy().into_owned())
+                .map_err(|e| {
+                    probe_log_event(probe_log, "external_rejected", raw_url);
+                    e.to_string()
+                })?;
+            #[cfg(target_os = "macos")]
+            let verified = algora_policy::validate_browser_executable(raw_browser).map_err(|e| {
+                probe_log_event(probe_log, "external_rejected", raw_url);
+                e.to_string()
+            })?;
+            Some(verified)
+        }
+        None => None,
+    };
+    let (exe, args) =
+        build_external_browser_command(&validated, verified_browser.as_deref()).map_err(|e| {
             probe_log_event(probe_log, "external_rejected", raw_url);
             e.to_string()
-        })?
-    } else {
-        PathBuf::from(&exe)
-    };
+        })?;
     #[cfg(feature = "e2e-probe")]
     if probe_log.is_some() {
         probe_log_event(probe_log, "external_open_delegated", validated.as_str());
         return Ok(());
     }
-    let mut child = Command::new(verified_exe)
+    let mut child = Command::new(exe)
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -145,12 +156,17 @@ fn open_external_url(
     }
 }
 
-fn resolve_download_dir() -> Option<PathBuf> {
+fn resolve_download_dir(tauri_download_dir: Option<PathBuf>) -> Option<PathBuf> {
     #[cfg(feature = "e2e-probe")]
     if let Ok(raw) = std::env::var("ALGORA_DOWNLOAD_DIR") {
         let p = PathBuf::from(raw.trim());
         if p.is_absolute() {
             return Some(p);
+        }
+    }
+    if let Some(dir) = tauri_download_dir {
+        if dir.is_absolute() {
+            return Some(dir);
         }
     }
     if let Ok(raw) = std::env::var("XDG_DOWNLOAD_DIR") {
@@ -162,11 +178,11 @@ fn resolve_download_dir() -> Option<PathBuf> {
     std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Downloads"))
 }
 
-fn build_unique_download_path(dir: &PathBuf, suggested: &str) -> PathBuf {
+fn build_unique_download_path(dir: &PathBuf, suggested: &str) -> Option<PathBuf> {
     let safe_name = sanitize_download_filename(suggested);
     let candidate = dir.join(&safe_name);
     if std::fs::symlink_metadata(&candidate).is_err() {
-        return candidate;
+        return Some(candidate);
     }
     let (stem, ext) = match safe_name.rsplit_once('.') {
         Some((s, e)) if !s.is_empty() && !e.is_empty() => (s, format!(".{e}")),
@@ -175,10 +191,15 @@ fn build_unique_download_path(dir: &PathBuf, suggested: &str) -> PathBuf {
     for idx in 1..=999 {
         let alt = dir.join(format!("{stem}-{idx}{ext}"));
         if std::fs::symlink_metadata(&alt).is_err() {
-            return alt;
+            return Some(alt);
         }
     }
-    dir.join(format!("algora-descarga-{}", std::process::id()))
+    let fallback = dir.join(format!("algora-descarga-{}", std::process::id()));
+    if std::fs::symlink_metadata(&fallback).is_err() {
+        Some(fallback)
+    } else {
+        None
+    }
 }
 
 fn build_init_script(allowed_origin: &str) -> String {
@@ -283,6 +304,7 @@ pub fn run() {
                 .permission("allow-open-external-url");
             app.add_capability(capability)?;
 
+            let default_download_dir = app.path().download_dir().ok();
             let _window = WebviewWindowBuilder::new(
                 app,
                 "main",
@@ -321,7 +343,7 @@ pub fn run() {
                             probe_log_event(&dl_log, "download_blocked", url.as_str());
                             return false;
                         }
-                        let Some(dir) = resolve_download_dir() else {
+                        let Some(dir) = resolve_download_dir(default_download_dir.clone()) else {
                             return false;
                         };
                         if std::fs::create_dir_all(&dir).is_err() {
@@ -332,7 +354,9 @@ pub fn run() {
                             .and_then(|n| n.to_str())
                             .unwrap_or("algora-descarga.txt")
                             .to_string();
-                        let safe_dest = build_unique_download_path(&dir, &suggested);
+                        let Some(safe_dest) = build_unique_download_path(&dir, &suggested) else {
+                            return false;
+                        };
                         *destination = safe_dest.clone();
                         probe_log_event(
                             &dl_log,

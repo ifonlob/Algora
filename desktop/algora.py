@@ -214,6 +214,7 @@ class Desktop(Installer):
                         RETOLAB_API_PORT="18741", RETOLAB_WEB_PORT="18741", RETOLAB_RUNNER_PORT="28742",
                         COMPOSE_PROJECT_NAME="algoradesktop" + hashlib.sha256(password.encode()).hexdigest()[:16],
                         COMPOSE_DISABLE_ENV_FILE="1", JAVA_TOOL_OPTIONS=f'-Djava.io.tmpdir="{self.tmp}"')
+        self.url = "http://127.0.0.1:" + self.env["RETOLAB_API_PORT"]
 
     def checkpoint(self):
         if self.cancel is not None and self.cancel.is_set():
@@ -326,7 +327,7 @@ class Desktop(Installer):
                 "Directorio de lanzador enlazado.")
         path = str(self.bin / "algora.py")
         require(not re.search(r'[\n\r%`"\\$]', path), "Ruta XDG no compatible.")
-        shell = self.shell_binary()
+        shell = self.shell_binary(prefer_source=not remove)
         apps = self.data / "applications"
         template = (HERE / "algora.desktop").read_text().replace("@COMMAND@", f'"{path}"')
         files = {apps / "algora.desktop": template.encode(),
@@ -350,7 +351,7 @@ class Desktop(Installer):
                     hashlib.sha256(f.read_bytes()).hexdigest() == previous.get(str(f))),
                     f"Archivo ajeno o modificado: {f}")
         obsolete_managed = []
-        if shell is not None or remove:
+        if shell is not None:
             for old_entry in legacy_browser_entries:
                 if os.path.lexists(old_entry):
                     require(not old_entry.is_symlink()
@@ -364,7 +365,7 @@ class Desktop(Installer):
             for f in ("algora.py", "algora.desktop", "algora.svg", *(f"{n}.png" for n in SIZES)):
                 write(self.bin / f, (HERE / f).read_bytes(), 0o700 if f.endswith(".py") else 0o600)
             write(self.bin / "portable/activate.py", Path(sys.modules["activate"].__file__).read_bytes())
-            if shell is not None and shell.resolve() != installed_shell.resolve():
+            if shell is not None and (not installed_shell.exists() or shell.resolve() != installed_shell.resolve()):
                 write(installed_shell, shell.read_bytes(), 0o700)
         for old_entry in obsolete_managed:
             old_entry.unlink(missing_ok=True)
@@ -1049,20 +1050,22 @@ class Desktop(Installer):
             env.update(extra_env)
         return env
 
-    def shell_binary(self):
+    def _window_running(self):
+        marker = self.state / "window.pid"
+        try:
+            raw = private(marker).read_text().strip()
+        except FileNotFoundError:
+            return False
+        except RuntimeError:
+            return False
+        return bool(re.fullmatch(r"[1-9][0-9]*", raw)) and (Path("/proc") / raw).exists()
+
+    def shell_binary(self, *, prefer_source=False):
         """Localiza el binario autónomo Tauri 2 si está instalado o compilado localmente (fail-closed)."""
         installed = self.bin / "algora"
-        if os.path.lexists(installed):
-            info = installed.lstat()
-            require(stat.S_ISREG(info.st_mode)
-                    and not installed.is_symlink()
-                    and info.st_nlink == 1
-                    and info.st_uid == os.getuid()
-                    and not info.st_mode & 0o022
-                    and os.access(installed, os.X_OK),
-                    "Binario de escritorio inseguro o manipulado.")
-            return installed
-        for candidate in (HERE / "algora", HERE / "tauri/target/release/algora"):
+        sources = (HERE / "algora", HERE / "tauri/target/release/algora")
+        order = (*sources, installed) if prefer_source else (installed, *sources)
+        for candidate in order:
             if not os.path.lexists(candidate):
                 continue
             info = candidate.lstat()
@@ -1123,6 +1126,7 @@ class Desktop(Installer):
                 proc_env = self._safe_child_env(extra_env)
                 browser = sp.Popen(command, env=proc_env,
                                    stdout=sp.DEVNULL, stderr=log)
+                write(self.state / "window.pid", str(browser.pid).encode())
                 try:
                     require(browser.wait() == 0, "La ventana de Algora se cerró con un error. Consulta los registros.")
                 except InterruptedError:
@@ -1134,6 +1138,8 @@ class Desktop(Installer):
                         write(self.state / "close-pending", b"1")
                         raise Deferred("La ventana de Algora sigue activa. Ciérrala y vuelve a abrirla.")
                     raise
+                finally:
+                    (self.state / "window.pid").unlink(missing_ok=True)
         bridge = self.bridge_args()
         with self.database(), self.server(reopen=window, bridge=bridge):
             if bridge:
@@ -1219,16 +1225,20 @@ class Desktop(Installer):
                     write(self.reopen, b"1")
                     return "Se ha solicitado reabrir la sesión pendiente."
                 if (cmd == "open" and not (self.state / "close-pending").exists()
-                        and (shell := self.shell_binary()) is not None and self.healthy()):
-                    focused = sp.run(
-                        [str(shell)],
-                        env=self._safe_child_env({"ALGORA_DESKTOP_URL": self.url}),
-                        stdout=sp.DEVNULL,
-                        stderr=sp.DEVNULL,
-                        timeout=5,
-                    )
-                    if focused.returncode == 0:
-                        return ""
+                        and self._window_running() and (shell := self.shell_binary()) is not None):
+                    try:
+                        if self.healthy():
+                            focused = sp.run(
+                                [str(shell)],
+                                env=self._safe_child_env({"ALGORA_DESKTOP_URL": self.url}),
+                                stdout=sp.DEVNULL,
+                                stderr=sp.DEVNULL,
+                                timeout=5,
+                            )
+                            if focused.returncode == 0:
+                                return ""
+                    except (OSError, sp.SubprocessError):
+                        pass
                 raise
             self.draining.unlink(missing_ok=True)
             self.reopen.unlink(missing_ok=True)

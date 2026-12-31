@@ -880,4 +880,34 @@ class JudgeBridgeSecurityTest {
                 false, false, false, "", true, cfgDir, notifier);
         assertThat(reloaded.status().manuallyRevoked()).isEqualTo(s3.status().manuallyRevoked());
     }
+
+    @Test
+    void activePairIdExpiryAndEpochChangeNotifyControlPlane() throws Exception {
+        clock = new MutableClock(Instant.parse("2026-12-29T12:00:00Z"), ZoneOffset.UTC);
+        Path authFile = g1FixtureDir.resolve("g1-active-pair-notify.json");
+        String defaultScopes = "[\"form_autofill\",\"passive_submission_id\",\"local_private_storage\",\"direct_ce_only\"]";
+        Files.writeString(authFile, validG1Json("ACTIVE", false, "2027-03-20", false, defaultScopes));
+        java.util.List<String> events = java.util.Collections.synchronizedList(new java.util.ArrayList<>());
+        BridgeControlNotifier notifier = new BridgeControlNotifier() {
+            @Override public void notifySessionRevoked(String reason) { events.add("REVOKED:" + reason); }
+            @Override public void notifySessionExpired() { events.add("EXPIRED"); }
+        };
+        var sec = new JudgeBridgeSecurity(db, true, Set.of(EXT_A), clock, PORT, authFile,
+                false, false, false, "", true, null, notifier);
+        UUID gen = generation();
+
+        sec.autoPair(EXT_A, PORT);
+        clock.advance(JudgeBridgeSecurity.SESSION_IDLE_TTL.plusSeconds(1));
+        assertThat(sec.activePairId(gen)).isEmpty();
+        assertThat(events).contains("EXPIRED");
+
+        events.clear();
+        sec.autoPair(EXT_A, PORT);
+        jdbc.update("""
+                INSERT INTO judge_profile(id, judge, account_id, epoch, lookup_enabled, updated_at)
+                VALUES (1, 'ACEPTA_EL_RETO', '4242', 1, false, now())
+                """);
+        assertThat(sec.activePairId(gen)).isEmpty();
+        assertThat(events).contains("REVOKED:judge_epoch_changed");
+    }
 }

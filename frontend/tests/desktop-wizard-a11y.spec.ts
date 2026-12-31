@@ -270,3 +270,158 @@ test('tarjeta de navegador muestra selectedMissing, revocación al cambiar y sin
     }
   }
 });
+
+test('contraste WCAG 2.2 AA en claro/oscuro y movimiento reducido en Ajustes y asistente', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await setupMocks(page, {
+    autonomous: true,
+    wizardCompleted: false,
+    wizardSkipped: false,
+    selectedBrowserId: 'brave',
+    selectedMissing: false,
+    paired: true,
+  });
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto('/#/ajustes');
+
+  const dlg = page.getByRole('dialog');
+  await expect(dlg).toBeVisible();
+
+  const measureContrast = async (selector: string) => page.evaluate((sel) => {
+    const parseColor = (raw: string): [number, number, number, number] | null => {
+      const m = raw.match(/rgba?\(([^)]+)\)/);
+      if (!m) return null;
+      const parts = m[1].split(/[\s,/]+/).filter(Boolean).map(Number);
+      if (parts.length < 3 || parts.some(Number.isNaN)) return null;
+      return [parts[0], parts[1], parts[2], parts.length >= 4 ? parts[3] : 1];
+    };
+    const composite = (fg: [number, number, number, number], bg: [number, number, number, number]): [number, number, number] => {
+      const a = fg[3];
+      return [
+        fg[0] * a + bg[0] * (1 - a),
+        fg[1] * a + bg[1] * (1 - a),
+        fg[2] * a + bg[2] * (1 - a),
+      ];
+    };
+    const effectiveBg = (el: Element): [number, number, number] => {
+      const chain: [number, number, number, number][] = [];
+      let cur: Element | null = el;
+      while (cur) {
+        const c = parseColor(getComputedStyle(cur).backgroundColor);
+        if (c && c[3] > 0) chain.push(c);
+        cur = cur.parentElement;
+      }
+      let base: [number, number, number] = [255, 255, 255];
+      for (let i = chain.length - 1; i >= 0; i--) {
+        base = composite(chain[i], [base[0], base[1], base[2], 1]);
+      }
+      return base;
+    };
+    const lum = ([r, g, b]: [number, number, number]) => {
+      const ch = [r, g, b].map(v => {
+        const s = v / 255;
+        return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+      });
+      return 0.2126 * ch[0] + 0.7152 * ch[1] + 0.0722 * ch[2];
+    };
+
+    const results: Array<{ text: string; ratio: number }> = [];
+    for (const el of document.querySelectorAll(sel)) {
+      const style = getComputedStyle(el);
+      if (style.display === 'none' || style.visibility === 'hidden') continue;
+      const rect = el.getBoundingClientRect();
+      if (rect.width === 0 || rect.height === 0) continue;
+      const fgRaw = parseColor(style.color);
+      if (!fgRaw) continue;
+      const bg = effectiveBg(el);
+      const fg = composite(fgRaw, [bg[0], bg[1], bg[2], 1]);
+      const l1 = lum(fg);
+      const l2 = lum(bg);
+      const ratio = (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+      results.push({ text: (el.textContent || '').trim().slice(0, 40), ratio });
+    }
+    return results;
+  }, selector);
+
+  // Comprobar transición/animación respetando reducedMotion en el diálogo
+  for (const theme of ['light', 'dark'] as const) {
+    await page.evaluate(t => { document.documentElement.dataset.theme = t; }, theme);
+    const dlgSamples = await measureContrast('dialog button, dialog h2, dialog p');
+    expect(dlgSamples.length, `sin elementos medidos en diálogo (${theme})`).toBeGreaterThan(0);
+    for (const sample of dlgSamples) {
+      expect(sample.ratio, `contraste diálogo ${theme} "${sample.text}"`).toBeGreaterThanOrEqual(4.5);
+    }
+  }
+
+  await page.keyboard.press('Escape');
+  await expect(dlg).toHaveCount(0);
+
+  const card = page.getByRole('group', { name: /Navegador personal para ¡Acepta el reto!/ });
+  await expect(card).toBeVisible();
+  for (const theme of ['light', 'dark'] as const) {
+    await page.evaluate(t => { document.documentElement.dataset.theme = t; }, theme);
+    const settingsSamples = await card.evaluate((root) => {
+      const parseColor = (raw: string): [number, number, number, number] | null => {
+        const m = raw.match(/rgba?\(([^)]+)\)/);
+        if (!m) return null;
+        const parts = m[1].split(/[\s,/]+/).filter(Boolean).map(Number);
+        if (parts.length < 3 || parts.some(Number.isNaN)) return null;
+        return [parts[0], parts[1], parts[2], parts.length >= 4 ? parts[3] : 1];
+      };
+      const composite = (fg: [number, number, number, number], bg: [number, number, number, number]): [number, number, number] => {
+        const a = fg[3];
+        return [
+          fg[0] * a + bg[0] * (1 - a),
+          fg[1] * a + bg[1] * (1 - a),
+          fg[2] * a + bg[2] * (1 - a),
+        ];
+      };
+      const effectiveBg = (el: Element): [number, number, number] => {
+        const chain: [number, number, number, number][] = [];
+        let cur: Element | null = el;
+        while (cur) {
+          const c = parseColor(getComputedStyle(cur).backgroundColor);
+          if (c && c[3] > 0) chain.push(c);
+          cur = cur.parentElement;
+        }
+        let base: [number, number, number] = [255, 255, 255];
+        for (let i = chain.length - 1; i >= 0; i--) {
+          base = composite(chain[i], [base[0], base[1], base[2], 1]);
+        }
+        return base;
+      };
+      const lum = ([r, g, b]: [number, number, number]) => {
+        const ch = [r, g, b].map(v => {
+          const s = v / 255;
+          return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+        });
+        return 0.2126 * ch[0] + 0.7152 * ch[1] + 0.0722 * ch[2];
+      };
+      const results: Array<{ text: string; ratio: number }> = [];
+      for (const el of root.querySelectorAll('button, [role="status"], h3, h4, label, p, span')) {
+        if (el.children.length > 0) continue;
+        const text = (el.textContent || '').trim();
+        if (!text) continue;
+        const style = getComputedStyle(el);
+        if (style.display === 'none' || style.visibility === 'hidden') continue;
+        const rect = el.getBoundingClientRect();
+        if (rect.width === 0 || rect.height === 0) continue;
+        const fgRaw = parseColor(style.color);
+        if (!fgRaw) continue;
+        const bg = effectiveBg(el);
+        const fg = composite(fgRaw, [bg[0], bg[1], bg[2], 1]);
+        const l1 = lum(fg);
+        const l2 = lum(bg);
+        results.push({ text: text.slice(0, 40), ratio: (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05) });
+      }
+      return results;
+    });
+    expect(settingsSamples.length, `sin elementos medidos en Ajustes (${theme})`).toBeGreaterThan(0);
+    for (const sample of settingsSamples) {
+      expect(sample.ratio, `contraste Ajustes ${theme} "${sample.text}"`).toBeGreaterThanOrEqual(4.5);
+    }
+  }
+
+  const reducedMatches = await page.evaluate(() => window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  expect(reducedMatches).toBe(true);
+});

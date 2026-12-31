@@ -1084,23 +1084,35 @@ class Desktop(Installer):
 
     def _selected_external_browser(self):
         browser_cfg = self.config / "desktop-browser.json"
-        if browser_cfg.exists():
+        if os.path.lexists(browser_cfg):
             try:
-                data = json.loads(private(browser_cfg).read_text())
-                exe = data.get("executable") if isinstance(data, dict) else None
+                raw = read_private_bounded(browser_cfg, 8192)
+                data = json.loads(raw.decode("utf-8"))
+                if not isinstance(data, dict):
+                    return None
+                exe = data.get("executable")
                 if isinstance(exe, str) and exe.strip():
                     candidate = Path(exe.strip())
                     trusted_prefixes = ("/usr/bin", "/usr/local/bin", "/opt", "/snap/bin", "/var/lib/flatpak/exports/bin")
                     if (candidate.name in self.EXTERNAL_BROWSERS and candidate.is_absolute()
                             and ".." not in candidate.parts and "." not in candidate.parts
                             and any(candidate.is_relative_to(Path(p)) for p in trusted_prefixes)):
-                        if candidate.is_file() and os.access(candidate, os.X_OK):
+                        resolved = candidate.resolve(strict=True)
+                        if not any(resolved.is_relative_to(Path(p)) for p in trusted_prefixes):
+                            return None
+                        info = resolved.stat()
+                        if stat.S_ISREG(info.st_mode) and not (info.st_mode & 0o022) and os.access(resolved, os.X_OK):
+                            if candidate.parent == Path("/snap/bin") and resolved == Path("/usr/bin/snap"):
+                                return str(candidate)
                             return str(candidate)
-                if isinstance(data, dict) and data.get("browserId"):
-                    # El usuario eligió un navegador concreto; si falta, no sustituir silenciosamente.
+                # Fail-closed: si existe desktop-browser.json (válido sin exe o con browserId),
+                # no sustituir silenciosamente por otro navegador.
+                if data.get("browserId"):
                     return None
+                return None
             except (OSError, ValueError, RuntimeError):
-                pass
+                # Fail-closed ante enlace simbólico, permisos inseguros o JSON corrupto.
+                return None
         pref = self.options.get("browser")
         if pref and pref in self.EXTERNAL_BROWSERS:
             return shutil.which(pref)

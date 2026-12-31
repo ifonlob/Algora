@@ -15,6 +15,7 @@
   --on-primary: #fff;
   --focus: #426ff1;
   --green: #176348;
+  --on-green: #fff;
   --green-bg: #e5f5ec;
   --warn: #77521a;
   --warn-bg: #fff2d6;
@@ -56,6 +57,7 @@
 
 :root[data-theme='dark'] {
   color-scheme: dark;
+  --on-green: #141a23;
   --page: #141a23;
   --surface: #141a23;
   --inset: #1d2633;
@@ -749,8 +751,8 @@ tbody td { color: var(--muted); }
 .wizard-steps li.active { border-color: var(--link); color: var(--ink); background: var(--tint); font-weight: 700; }
 .wizard-steps li.done { border-color: var(--green); color: var(--green); }
 .wizard-step-num { display: inline-grid; place-items: center; width: 1.2rem; height: 1.2rem; border-radius: 999px; background: var(--line); color: var(--ink); font-size: .72rem; font-weight: 800; }
-.wizard-steps li.active .wizard-step-num { background: var(--link); color: #fff; }
-.wizard-steps li.done .wizard-step-num { background: var(--green); color: #fff; }
+.wizard-steps li.active .wizard-step-num { background: var(--primary); color: var(--on-primary); }
+.wizard-steps li.done .wizard-step-num { background: var(--green); color: var(--on-green); }
 .wizard-body { display: grid; gap: var(--space-3); }
 .wizard-footer { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: var(--space-2); border-top: 1px solid var(--line); padding-top: var(--space-3); }
 .browser-fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }

@@ -156,6 +156,61 @@ class DesktopBrowserServiceTest {
         assertThatThrownBy(() -> afterSymlink.updateWizard(true, false))
                 .isInstanceOf(Api.class)
                 .extracting(e -> ((Api) e).status).isEqualTo(500);
+        Files.delete(cfg);
+
+        // Permisos inseguros 0666 -> ignorado en lectura
+        Files.writeString(cfg, "{\"browserId\":\"brave\",\"executable\":\"/usr/bin/brave-browser\"}");
+        Files.setPosixFilePermissions(cfg, PosixFilePermissions.fromString("rw-rw-rw-"));
+        var afterWorldWritable = new DesktopBrowserService(bridge, tempDir, spec -> Optional.of("/usr/bin/brave-browser"), Optional::empty, FIXED);
+        assertThat(afterWorldWritable.listBrowsers().selectedBrowserId()).isNull();
+
+        // Claves JSON duplicadas -> ignorado en lectura
+        Files.writeString(cfg, "{\"browserId\":\"brave\",\"browserId\":\"chrome\"}");
+        Files.setPosixFilePermissions(cfg, PosixFilePermissions.fromString("rw-------"));
+        var afterDupKeys = new DesktopBrowserService(bridge, tempDir, spec -> Optional.of("/usr/bin/brave-browser"), Optional::empty, FIXED);
+        assertThat(afterDupKeys.listBrowsers().selectedBrowserId()).isNull();
+
+        // Traversal '..' en executable -> descartado en lectura sin perder el browserId válido
+        Files.writeString(cfg, "{\"browserId\":\"brave\",\"executable\":\"/usr/bin/../../../tmp/brave-browser\"}");
+        Files.setPosixFilePermissions(cfg, PosixFilePermissions.fromString("rw-------"));
+        var afterTraversal = new DesktopBrowserService(bridge, tempDir, spec -> Optional.of("/usr/bin/brave-browser"), Optional::empty, FIXED);
+        afterTraversal.updateWizard(true, false);
+        assertThat(Files.readString(cfg)).doesNotContain("..");
+
+        // Directorio de configuración symlink -> ignorado en lectura y rechazado en escritura
+        Path realDir = tempDir.resolve("real-cfg");
+        Files.createDirectories(realDir);
+        Files.writeString(realDir.resolve(DesktopBrowserService.CONFIG_FILE_NAME), "{\"browserId\":\"brave\"}");
+        Files.setPosixFilePermissions(realDir.resolve(DesktopBrowserService.CONFIG_FILE_NAME), PosixFilePermissions.fromString("rw-------"));
+        Path linkDir = tempDir.resolve("link-cfg");
+        Files.createSymbolicLink(linkDir, realDir);
+        var symlinkDirService = new DesktopBrowserService(bridge, linkDir, spec -> Optional.of("/usr/bin/brave-browser"), Optional::empty, FIXED);
+        assertThat(symlinkDirService.listBrowsers().selectedBrowserId()).isNull();
+        assertThatThrownBy(() -> symlinkDirService.updateWizard(true, false))
+                .isInstanceOf(Api.class)
+                .extracting(e -> ((Api) e).status).isEqualTo(500);
+    }
+
+    @Test
+    void revokeFailureLeavesMemoryAndDiskUnchanged() throws Exception {
+        JudgeBridgeSecurity bridge = Mockito.mock(JudgeBridgeSecurity.class);
+        UUID ws = UUID.randomUUID();
+        DesktopBrowserService.ExecutableProbe probe = spec -> switch (spec.id()) {
+            case "brave" -> Optional.of("/usr/bin/brave-browser");
+            case "chrome" -> Optional.of("/usr/bin/google-chrome");
+            default -> Optional.empty();
+        };
+        DesktopBrowserService service = new DesktopBrowserService(bridge, tempDir, probe, Optional::empty, FIXED);
+        service.selectBrowser(ws, "brave");
+
+        Mockito.doThrow(Api.conflict("reset concurrente")).when(bridge).revoke(ws);
+        assertThatThrownBy(() -> service.selectBrowser(ws, "chrome"))
+                .isInstanceOf(Api.class)
+                .extracting(e -> ((Api) e).status).isEqualTo(409);
+
+        assertThat(service.listBrowsers().selectedBrowserId()).isEqualTo("brave");
+        String disk = Files.readString(tempDir.resolve(DesktopBrowserService.CONFIG_FILE_NAME));
+        assertThat(disk).contains("\"brave\"").doesNotContain("\"chrome\"");
     }
 
     @Test

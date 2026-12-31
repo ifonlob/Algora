@@ -243,7 +243,7 @@ pub fn validate_browser_executable(raw: &str) -> Result<String, PolicyError> {
 /// de los directorios confiables tras resolver enlaces simbólicos.
 #[cfg(target_os = "linux")]
 fn is_valid_snap_wrapper(path: &Path, resolved: &Path) -> bool {
-    path.starts_with(Path::new("/snap/bin")) && resolved == Path::new("/usr/bin/snap")
+    path.parent() == Some(Path::new("/snap/bin")) && resolved == Path::new("/usr/bin/snap")
 }
 
 pub fn verify_browser_path_on_disk(exe: &str) -> Result<PathBuf, PolicyError> {
@@ -496,6 +496,10 @@ mod tests {
         assert!(!is_valid_snap_wrapper(
             Path::new("/snap/bin/chromium"),
             Path::new("/tmp/evil-snap")
+        ));
+        assert!(!is_valid_snap_wrapper(
+            Path::new("/snap/bin/subdir/chromium"),
+            Path::new("/usr/bin/snap")
         ));
         assert!(!is_valid_snap_wrapper(
             Path::new("/usr/bin/chromium"),

@@ -43,25 +43,28 @@ export function DesktopSetupWizard({
   const [step, setStep] = useState(0);
   const [selectedId, setSelectedId] = useState<string>('');
   const [busy, setBusy] = useState(false);
+  const [dismissFailed, setDismissFailed] = useState(false);
   const [notice, setNotice] = useState<{ text: string; error?: boolean } | null>(null);
 
   useEffect(() => {
     if (!catalog) return;
     if (catalog.selectedBrowserId) {
-      setSelectedId(catalog.selectedBrowserId);
+      const stillAvailable = catalog.browsers.some(b => b.id === catalog.selectedBrowserId && b.available);
+      setSelectedId(stillAvailable ? catalog.selectedBrowserId : '');
     } else if (!selectedId) {
       const preferred = catalog.browsers.find(b => b.available && b.isDefault)
         ?? catalog.browsers.find(b => b.available && b.tier === 'CERTIFIED')
         ?? catalog.browsers.find(b => b.available);
       if (preferred) setSelectedId(preferred.id);
     }
-  }, [catalog, selectedId]);
+  }, [catalog]);
 
   useEffect(() => {
     const el = dialogRef.current;
     if (open && !wasOpenRef.current) {
       wasOpenRef.current = true;
       setStep(0);
+      setDismissFailed(false);
       setNotice(null);
       const active = document.activeElement;
       returnFocusRef.current = externalReturnFocusRef?.current
@@ -102,12 +105,28 @@ export function DesktopSetupWizard({
         generation: workspace.generation,
         data: { completed, skipped },
       });
+      setDismissFailed(false);
       onCatalogChange(updated);
       onClose();
     } catch (err) {
-      setNotice({ text: message(err), error: true });
+      if (skipped) {
+        setDismissFailed(true);
+        setNotice({
+          text: `${message(err)} Puedes cerrar este asistente sin guardar esta preferencia.`,
+          error: true,
+        });
+      } else {
+        setNotice({ text: message(err), error: true });
+      }
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function openExternalSafely(url: string) {
+    const ok = await openExternalUrl(url);
+    if (!ok) {
+      setNotice({ text: `No se pudo abrir ${url} en el navegador externo.`, error: true });
     }
   }
 
@@ -159,7 +178,12 @@ export function DesktopSetupWizard({
       aria-busy={busy}
       onCancel={event => {
         event.preventDefault();
-        if (!busy) void saveWizard(false, true);
+        if (busy) return;
+        if (dismissFailed) {
+          onClose();
+        } else {
+          void saveWizard(false, true);
+        }
       }}
     >
       <div className="wizard-header">
@@ -172,7 +196,13 @@ export function DesktopSetupWizard({
           className="icon-button"
           aria-label="Cerrar asistente y omitir por ahora"
           disabled={busy}
-          onClick={() => void saveWizard(false, true)}
+          onClick={() => {
+            if (dismissFailed) {
+              onClose();
+            } else {
+              void saveWizard(false, true);
+            }
+          }}
         >
           <X size={18} aria-hidden="true"/>
         </button>
@@ -191,10 +221,10 @@ export function DesktopSetupWizard({
         ))}
       </ol>
 
-      <div id={descId} className="wizard-body">
+      <div className="wizard-body">
         {step === 0 && (
           <div className="stack">
-            <p>
+            <p id={descId}>
               <strong>Algora Desktop</strong> funciona como una aplicación independiente en tu equipo,
               separada de tu navegador personal. Puedes resolver problemas, compilar, depurar y repasar
               sin conexión ni navegador instalado.
@@ -212,7 +242,7 @@ export function DesktopSetupWizard({
 
         {step === 1 && (
           <div className="stack">
-            <p>Elige el navegador personal en el que mantienes tu sesión de ¡Acepta el reto!.</p>
+            <p id={descId}>Elige el navegador personal en el que mantienes tu sesión de ¡Acepta el reto!.</p>
             {availableBrowsers.length === 0 ? (
               <Notice>
                 No se ha detectado ningún navegador compatible en este equipo. Puedes continuar usando Algora sin
@@ -255,7 +285,7 @@ export function DesktopSetupWizard({
 
         {step === 2 && (
           <div className="stack">
-            <p>
+            <p id={descId}>
               Para preparar envíos y observar veredictos sin salir de Algora, instala la extensión opcional
               <strong> Algora Judge Bridge</strong> en{' '}
               <strong>{chosenBrowser ? chosenBrowser.label : 'tu navegador personal'}</strong>.
@@ -274,14 +304,14 @@ export function DesktopSetupWizard({
                   <button
                     type="button"
                     className="button"
-                    onClick={() => void openExternalUrl(chosenBrowser.storeUrl)}
+                    onClick={() => void openExternalSafely(chosenBrowser.storeUrl)}
                   >
                     <ExternalLink size={14} aria-hidden="true"/> Abrir tienda oficial
                   </button>
                   <button
                     type="button"
                     className="button"
-                    onClick={() => void openExternalUrl('https://aceptaelreto.com/')}
+                    onClick={() => void openExternalSafely('https://aceptaelreto.com/')}
                   >
                     <ExternalLink size={14} aria-hidden="true"/> Abrir ¡Acepta el reto!
                   </button>
@@ -297,7 +327,7 @@ export function DesktopSetupWizard({
 
         {step === 3 && (
           <div className="stack">
-            <p>Comprueba el estado actual del puente local. No se realiza ninguna petición al juez oficial.</p>
+            <p id={descId}>Comprueba el estado actual del puente local. No se realiza ninguna petición al juez oficial.</p>
             <div className="actions wrap">
               <Chip tone={bridge?.enabled ? 'blue' : 'neutral'}>
                 Puente MV3: {bridge?.enabled ? 'habilitado' : 'desactivado (G1)'}
@@ -325,7 +355,7 @@ export function DesktopSetupWizard({
           <div className="stack">
             <div className="notice">
               <CheckCircle2 size={17} aria-hidden="true"/>
-              <span>Todo listo para empezar a practicar en Algora Desktop.</span>
+              <span id={descId}>Todo listo para empezar a practicar en Algora Desktop.</span>
             </div>
             <ul className="wizard-summary">
               <li>
@@ -354,9 +384,15 @@ export function DesktopSetupWizard({
           type="button"
           className="button text-button"
           disabled={busy}
-          onClick={() => void saveWizard(false, true)}
+          onClick={() => {
+            if (dismissFailed) {
+              onClose();
+            } else {
+              void saveWizard(false, true);
+            }
+          }}
         >
-          Omitir por ahora
+          {dismissFailed ? 'Cerrar sin guardar' : 'Omitir por ahora'}
         </button>
         <div className="actions">
           {step > 0 && (

@@ -223,6 +223,21 @@ test('asistente se omite con Escape y se reabre desde Ajustes con retorno de foc
   await expect(reopen).toBeFocused();
 });
 
+test('error en /desktop/wizard no atrapa el foco ni impide cerrar el asistente', async ({ page }) => {
+  await setupMocks(page, { autonomous: true, wizardCompleted: false, wizardSkipped: false });
+  await page.route('**/api/v1/desktop/wizard', route =>
+    route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ detail: 'Error simulado.' }) }));
+  await page.goto('/#/');
+
+  const dlg = page.getByRole('dialog');
+  await expect(dlg).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(dlg).toBeVisible();
+  await expect(dlg.getByText(/Error simulado/i)).toBeVisible();
+  await dlg.getByRole('button', { name: 'Cerrar sin guardar' }).click();
+  await expect(dlg).toHaveCount(0);
+});
+
 test('tarjeta de navegador muestra selectedMissing, revocación al cambiar y sin desbordamiento en claro/oscuro', async ({ page }) => {
   await setupMocks(page, {
     autonomous: true,

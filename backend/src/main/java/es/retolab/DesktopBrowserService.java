@@ -1,16 +1,22 @@
 package es.retolab;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.nio.file.attribute.PosixFileAttributes;
 import java.nio.file.attribute.PosixFilePermission;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Clock;
@@ -123,7 +129,7 @@ class DesktopBrowserService {
     private final SystemDefaultProbe defaultProbe;
     private final Clock clock;
     private final ObjectMapper json = new ObjectMapper()
-            .enable(DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY)
+            .enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
     private final Object lock = new Object();
 
@@ -195,16 +201,19 @@ class DesktopBrowserService {
 
         boolean hadPreviousSelection;
         boolean changed;
+        String previousId;
+        String previousExecutable;
+        OffsetDateTime previousUpdatedAt;
         synchronized (lock) {
-            String previousId = this.selectedBrowserId;
+            previousId = this.selectedBrowserId;
+            previousExecutable = this.selectedExecutable;
+            previousUpdatedAt = this.updatedAt;
             hadPreviousSelection = previousId != null;
             changed = !java.util.Objects.equals(previousId, normalized);
-            this.selectedBrowserId = normalized;
-            this.selectedExecutable = foundExecutable.orElse(null);
-            this.updatedAt = OffsetDateTime.ofInstant(clock.instant(), ZoneOffset.UTC);
-            persistStateLocked();
         }
 
+        // Revocar ANTES de persistir el nuevo navegador: si la revocación falla (p. ej. 409 por reset),
+        // ni la memoria ni el disco quedan actualizados a un navegador distinto.
         boolean revoked = false;
         JudgeBridgeSecurity.BridgeStatus currentBridge = bridgeSecurity.status();
         boolean hadActiveSession = currentBridge != null && currentBridge.paired();
@@ -214,6 +223,17 @@ class DesktopBrowserService {
         }
 
         synchronized (lock) {
+            this.selectedBrowserId = normalized;
+            this.selectedExecutable = foundExecutable.orElse(null);
+            this.updatedAt = OffsetDateTime.ofInstant(clock.instant(), ZoneOffset.UTC);
+            try {
+                persistStateLocked();
+            } catch (RuntimeException ex) {
+                this.selectedBrowserId = previousId;
+                this.selectedExecutable = previousExecutable;
+                this.updatedAt = previousUpdatedAt;
+                throw ex;
+            }
             return new SelectBrowserResult(buildCatalogLocked(), revoked);
         }
     }
@@ -310,17 +330,13 @@ class DesktopBrowserService {
                     || !Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
                 return;
             }
-            long size = Files.size(file);
-            if (size <= 0 || size > MAX_CONFIG_BYTES) {
-                LOG.warn("Se ignoró {} por tamaño fuera de límite", CONFIG_FILE_NAME);
+            if (!hasSafePrivatePosixAttributes(file)) {
+                LOG.warn("Se ignoró {} por permisos o enlaces no privados", CONFIG_FILE_NAME);
                 return;
             }
-            byte[] bytes;
-            try (InputStream in = Files.newInputStream(file)) {
-                bytes = in.readNBytes(MAX_CONFIG_BYTES + 1);
-            }
-            if (bytes.length > MAX_CONFIG_BYTES) {
-                LOG.warn("Se ignoró {} por superar el límite de bytes", CONFIG_FILE_NAME);
+            byte[] bytes = readBoundedNoFollow(file);
+            if (bytes == null) {
+                LOG.warn("Se ignoró {} por tamaño fuera de límite", CONFIG_FILE_NAME);
                 return;
             }
             PersistedState state = json.readValue(new String(bytes, StandardCharsets.UTF_8), PersistedState.class);
@@ -340,10 +356,55 @@ class DesktopBrowserService {
         }
     }
 
+    private static boolean hasSafePrivatePosixAttributes(Path file) {
+        try {
+            PosixFileAttributes attrs = Files.readAttributes(file, PosixFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+            if (!attrs.isRegularFile()) return false;
+            Set<PosixFilePermission> perms = attrs.permissions();
+            if (perms.contains(PosixFilePermission.GROUP_READ)
+                    || perms.contains(PosixFilePermission.GROUP_WRITE)
+                    || perms.contains(PosixFilePermission.GROUP_EXECUTE)
+                    || perms.contains(PosixFilePermission.OTHERS_READ)
+                    || perms.contains(PosixFilePermission.OTHERS_WRITE)
+                    || perms.contains(PosixFilePermission.OTHERS_EXECUTE)) {
+                return false;
+            }
+            Object nlink = Files.getAttribute(file, "unix:nlink", LinkOption.NOFOLLOW_LINKS);
+            if (nlink instanceof Number n && n.intValue() != 1) {
+                return false;
+            }
+            return true;
+        } catch (UnsupportedOperationException ex) {
+            return true;
+        } catch (IOException | IllegalArgumentException ex) {
+            return false;
+        }
+    }
+
+    private static byte[] readBoundedNoFollow(Path file) throws IOException {
+        try (FileChannel channel = FileChannel.open(file, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)) {
+            long size = channel.size();
+            if (size <= 0 || size > MAX_CONFIG_BYTES) return null;
+            ByteBuffer buf = ByteBuffer.allocate(MAX_CONFIG_BYTES + 1);
+            while (buf.hasRemaining()) {
+                int read = channel.read(buf);
+                if (read < 0) break;
+            }
+            if (buf.position() > MAX_CONFIG_BYTES) return null;
+            byte[] out = new byte[buf.position()];
+            buf.flip();
+            buf.get(out);
+            return out;
+        }
+    }
+
     private String sanitizeStoredExecutable(String browserId, String executable) {
         if (executable == null || executable.isBlank()) return null;
         String trimmed = executable.strip();
         if (trimmed.indexOf('\0') >= 0) return null;
+        for (String seg : trimmed.split("[/\\\\]")) {
+            if (".".equals(seg) || "..".equals(seg)) return null;
+        }
         BrowserSpec spec = SPEC_BY_ID.get(browserId);
         if (spec == null) return null;
         Path path = Path.of(trimmed);
@@ -376,7 +437,8 @@ class DesktopBrowserService {
             byte[] encoded = json.writeValueAsBytes(payload);
             Path tmp = configDir.resolve(CONFIG_FILE_NAME + ".tmp-" + UUID.randomUUID());
             try {
-                Files.write(tmp, encoded);
+                createPrivateTempFile(tmp);
+                Files.write(tmp, encoded, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING, LinkOption.NOFOLLOW_LINKS);
                 applyOwnerOnlyFile(tmp);
                 try {
                     Files.move(tmp, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
@@ -397,21 +459,29 @@ class DesktopBrowserService {
         }
     }
 
-    private static void applyOwnerOnlyDir(Path dir) {
+    private static void createPrivateTempFile(Path tmp) throws IOException {
+        try {
+            Files.createFile(tmp, PosixFilePermissions.asFileAttribute(OWNER_RW));
+        } catch (UnsupportedOperationException ex) {
+            Files.createFile(tmp);
+        }
+    }
+
+    private static void applyOwnerOnlyDir(Path dir) throws IOException {
         try {
             Files.setPosixFilePermissions(dir, EnumSet.of(
                     PosixFilePermission.OWNER_READ,
                     PosixFilePermission.OWNER_WRITE,
                     PosixFilePermission.OWNER_EXECUTE));
-        } catch (UnsupportedOperationException | IOException ignored) {
+        } catch (UnsupportedOperationException ignored) {
             // Sistemas de archivos no POSIX.
         }
     }
 
-    private static void applyOwnerOnlyFile(Path file) {
+    private static void applyOwnerOnlyFile(Path file) throws IOException {
         try {
             Files.setPosixFilePermissions(file, OWNER_RW);
-        } catch (UnsupportedOperationException | IOException ignored) {
+        } catch (UnsupportedOperationException ignored) {
             // Sistemas de archivos no POSIX.
         }
     }

@@ -63,14 +63,12 @@ export function JudgeSettings({ workspace, judge, reloadServices, loading }: {
       if (document.visibilityState === 'visible') {
         reloadBridge();
         if (autonomousDesktop) {
-          setCatalogOverride(null);
           reloadBrowserCatalog();
         }
       }
     };
     const onPaired = () => { reloadBridge(); };
     const onBrowserChanged = () => {
-      setCatalogOverride(null);
       reloadBrowserCatalog();
     };
     window.addEventListener('focus', refresh);
@@ -84,6 +82,12 @@ export function JudgeSettings({ workspace, judge, reloadServices, loading }: {
       window.removeEventListener('algora:desktop-browser-changed', onBrowserChanged);
     };
   }, [reloadBridge, reloadBrowserCatalog, autonomousDesktop]);
+
+  useEffect(() => {
+    if (browserCatalog.value && !browserCatalog.loading) {
+      setCatalogOverride(null);
+    }
+  }, [browserCatalog.value, browserCatalog.loading]);
 
   useEffect(() => {
     const status = bridge.value;
@@ -323,7 +327,15 @@ export function JudgeSettings({ workspace, judge, reloadServices, loading }: {
 
   function focusPairingForm() {
     pairingInputRef.current?.focus();
-    pairingInputRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    const reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    pairingInputRef.current?.scrollIntoView({ behavior: reduceMotion ? 'auto' : 'smooth', block: 'center' });
+  }
+
+  async function openJudgeSite() {
+    const ok = await openExternalUrl('https://aceptaelreto.com/');
+    if (!ok) {
+      setNotice({ text: 'No se pudo abrir https://aceptaelreto.com/ en el navegador externo.', error: true });
+    }
   }
 
   function testBridgeConnection() {
@@ -454,11 +466,11 @@ export function JudgeSettings({ workspace, judge, reloadServices, loading }: {
               </p>
             )}
             <div className="actions wrap">
-              <button className="button compact" type="button" onClick={() => void openExternalUrl('https://aceptaelreto.com/')}>
+              <button className="button compact" type="button" onClick={() => void openJudgeSite()}>
                 <ExternalLink size={14} aria-hidden="true"/> Abrir navegador
               </button>
               <button className="button compact" type="button" onClick={() => void openExtensionsHelper()}>
-                <Copy size={14} aria-hidden="true"/> Abrir página de extensiones
+                <Copy size={14} aria-hidden="true"/> Copiar página de extensiones
               </button>
               {bridgeEnabled && !bridge.value?.paired && (
                 <button className="button compact" type="button" onClick={focusPairingForm}>

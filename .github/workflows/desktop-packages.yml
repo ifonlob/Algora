@@ -1,0 +1,91 @@
+name: Algora Desktop Packages (manual, sin publicar)
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Versión SemVer del artefacto candidato (ej. 1.2.0-rc.1)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  linux-packages:
+    name: Linux (.deb + AppDir + SBOM)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Instalar dependencias de compilación Tauri 2 y validación
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev \
+            librsvg2-dev pkg-config desktop-file-utils dpkg-dev
+      - name: Compilar algora y algora-bridge-host (release, --locked)
+        run: |
+          cargo build --manifest-path desktop/tauri/Cargo.toml --release --locked --workspace
+      - name: Construir y verificar reproducibilidad byte a byte
+        env:
+          VERSION: ${{ inputs.version }}
+          SOURCE_DATE_EPOCH: '1700000000'
+        run: |
+          python3 desktop/packaging/linux_packages.py \
+            --version "$VERSION" \
+            --algora-bin desktop/tauri/target/release/algora \
+            --bridge-host-bin desktop/tauri/target/release/algora-bridge-host \
+            --out "$RUNNER_TEMP/dist-a"
+          python3 desktop/packaging/linux_packages.py \
+            --version "$VERSION" \
+            --algora-bin desktop/tauri/target/release/algora \
+            --bridge-host-bin desktop/tauri/target/release/algora-bridge-host \
+            --out "$RUNNER_TEMP/dist-b"
+          for f in "$RUNNER_TEMP/dist-a"/*; do
+            cmp "$f" "$RUNNER_TEMP/dist-b/$(basename "$f")"
+          done
+          (cd "$RUNNER_TEMP/dist-a" && sha256sum --strict -c SHA256SUMS)
+          dpkg-deb -I "$RUNNER_TEMP/dist-a"/algora-desktop_*.deb
+          dpkg-deb -c "$RUNNER_TEMP/dist-a"/algora-desktop_*.deb
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: algora-desktop-linux-candidato
+          path: ${{ runner.temp }}/dist-a/
+          if-no-files-found: error
+          retention-days: 7
+
+  windows-unsigned-prep:
+    name: Windows (preparatorio · SIN_CERTIFICAR_EN_SO_REAL · sin firma Authenticode)
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Compilar núcleo Rust (sin empaquetar MSI/NSIS ni firmar)
+        run: |
+          cargo test --manifest-path desktop/tauri/Cargo.toml -p algora-policy -p algora-bridge-host --locked
+          cargo build --manifest-path desktop/tauri/Cargo.toml --release --locked -p algora-policy -p algora-bridge-host
+      - name: Dejar constancia explícita de estado no certificado
+        shell: bash
+        run: |
+          echo "Windows build preparatorio ejecutado sin firma Authenticode ni instalador MSI/NSIS certificado." >> "$GITHUB_STEP_SUMMARY"
+
+  macos-unsigned-prep:
+    name: macOS (preparatorio · SIN_CERTIFICAR_EN_SO_REAL · sin firma ni notarización)
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Compilar núcleo Rust (sin empaquetar .dmg/.app ni notarizar)
+        run: |
+          cargo test --manifest-path desktop/tauri/Cargo.toml -p algora-policy -p algora-bridge-host --locked
+          cargo build --manifest-path desktop/tauri/Cargo.toml --release --locked -p algora-policy -p algora-bridge-host
+      - name: Dejar constancia explícita de estado no certificado
+        run: |
+          echo "macOS build preparatorio ejecutado sin Developer ID, notarización ni instalador .dmg certificado." >> "$GITHUB_STEP_SUMMARY"

@@ -388,6 +388,14 @@ class VerifyMutantsRegistryTest(unittest.TestCase):
             VM.classify_non_maven_result(
                 cargo_cmd,
                 101,
+                "thread 'tests::external_url' panicked at src/lib.rs:312:13:\ndebía rechazar \"http://aceptaelreto.com/\"\ntest result: FAILED. 7 passed; 1 failed",
+            ),
+            "DETECTED",
+        )
+        self.assertEqual(
+            VM.classify_non_maven_result(
+                cargo_cmd,
+                101,
                 "thread 'tests::x' panicked at src/lib.rs:10:5:\ncalled `Option::unwrap()` on a `None` value\ntest result: FAILED. 7 passed; 1 failed",
             ),
             "INFRA_ERROR",

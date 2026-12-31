@@ -1305,8 +1305,15 @@ def classify_non_maven_result(cmd: list[str] | tuple[str, ...], returncode: int,
             return "INFRA_ERROR"
         if returncode != 101:
             return "INFRA_ERROR"
+        non_assertion_panic = re.search(
+            r"called `(?:Option|Result)::unwrap\(\)`|index out of bounds|not yet implemented"
+            r"|attempt to .+ with overflow|attempt to divide by zero|explicit panic",
+            output,
+        )
+        if non_assertion_panic:
+            return "INFRA_ERROR"
         failed_result = re.search(r"^test result: FAILED\.", output, re.MULTILINE)
-        assertion = re.search(r"(?:assertion .*failed|assert_eq|assert_ne)", output)
+        assertion = re.search(r"(?:assertion .*failed|assert_eq|assert_ne|panicked at)", output)
         return "DETECTED" if (failed_result and assertion) else "INFRA_ERROR"
     if returncode != 1:
         return "INFRA_ERROR"

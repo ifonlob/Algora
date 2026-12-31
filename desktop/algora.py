@@ -438,9 +438,17 @@ class Desktop(Installer):
             union all select from pg_stat_activity where datname=current_database()
                 and pid<>pg_backend_pid() and xact_start is not null)""") != "f" or (
             self.sql(self.db, "select to_regclass('judge_intent') is not null") == "t" and
+            # JudgeSubmissions admite un veredicto pasivo hasta expires_at + 5 min,
+            # inclusive. Después, el IQ vinculado es historial, sin trabajo que drenar.
             self.sql(self.db, """select exists(select from judge_intent where
-                state in ('CLAIMED','CANDIDATE','POLLING') or
-                (channel='BRIDGE' and state='PREPARED'))""") != "f")
+                state in ('CLAIMED','POLLING') or (channel='BRIDGE' and state='PREPARED')
+                or (state='CANDIDATE' and (
+                    channel='BRIDGE' and observed_phase='PAGE_VERDICT_PENDING'
+                    and remote_verdict_raw='IQ' and remote_verdict is null
+                    and claimed_at is not null and observed_remote_id is not null
+                    and lease_owner is null and lease_until is null
+                    and statement_timestamp() > expires_at + interval '5 minutes'
+                ) is not true))""") != "f")
 
     def check_cluster(self, recovering=False):
         require(self.cluster.exists(), "Falta la identidad del clúster. Recupera la configuración privada.")

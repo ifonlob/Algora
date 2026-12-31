@@ -102,8 +102,14 @@ class LocalApiFilterTest {
                 .isEqualTo(403);
 
         var custom = new LocalApiFilter(json, 8744, "5174");
-        assertThat(run(custom, "GET", "/api/v1/workspace", 8744, "127.0.0.1:8744", "http://127.0.0.1:5174", "same-origin", null, null).getStatus())
-                .isEqualTo(200);
+        var customRes = run(custom, "GET", "/api/v1/workspace", 8744, "127.0.0.1:8744", "http://127.0.0.1:5174", "same-origin", null, null);
+        assertThat(customRes.getStatus()).isEqualTo(200);
+        assertThat(customRes.getHeader("Content-Security-Policy"))
+                .contains("default-src 'self'")
+                .contains("script-src 'self'")
+                .contains("frame-ancestors 'none'")
+                .contains("object-src 'none'")
+                .doesNotContain("127.0.0.1:*");
         assertThat(run(custom, "GET", "/api/v1/workspace", 8744, "127.0.0.1:8744", "http://127.0.0.1:5173", "same-origin", null, null).getStatus())
                 .isEqualTo(403);
     }

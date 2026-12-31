@@ -1,0 +1,32 @@
+[package]
+name = "algora-desktop-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "algora"
+path = "src/main.rs"
+
+[lib]
+name = "algora_desktop_lib"
+crate-type = ["rlib"]
+
+[features]
+default = []
+e2e-probe = ["dep:libc"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+algora-policy = { path = "../crates/algora-policy" }
+tauri = { version = "2", features = [] }
+tauri-plugin-single-instance = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+url = "2"
+libc = { version = "0.2", optional = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+glib = "0.22"

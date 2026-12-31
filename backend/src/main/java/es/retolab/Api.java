@@ -165,6 +165,10 @@ class LocalApiFilter extends OncePerRequestFilter {
         response.setHeader("X-Frame-Options", "DENY");
         response.setHeader("Referrer-Policy", "no-referrer");
         response.setHeader("Cache-Control", "no-store");
+        response.setHeader("Content-Security-Policy",
+                "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+                        + "font-src 'self' data:; img-src 'self' data: blob:; connect-src 'self'; "
+                        + "base-uri 'self'; form-action 'self'; frame-ancestors 'none'; object-src 'none'");
         int effectiveApiPort = request.getLocalPort() > 0 ? request.getLocalPort()
                 : (configuredApiPort > 0 ? configuredApiPort : request.getServerPort());
         boolean uniqueHeaders = java.util.Collections.list(request.getHeaders("Host")).size() == 1

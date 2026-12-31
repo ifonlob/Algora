@@ -2,6 +2,7 @@ import { AlertCircle, ArrowRight, BookOpen, Check, ChevronLeft, ChevronRight, Ex
 import { useEffect, useId, useRef } from 'react';
 import type { PropsWithChildren, ReactNode } from 'react';
 import { diffLines } from 'diff';
+import { isAutonomousDesktop, openExternalUrl } from './desktopRuntime';
 import type { Origin, Outcome, RunState, Scheme, Work } from './types';
 
 export const levels = ['Sin clasificar', 'Iniciación', 'Básico', 'Intermedio', 'Intermedio alto', 'Avanzado'];
@@ -65,7 +66,13 @@ export function Chip({ children, tone = 'neutral' }: PropsWithChildren<{ tone?: 
 }
 
 export function External({ url, children }: PropsWithChildren<{ url: string }>) {
-  return <a className="inline-link" href={url} target="_blank" rel="noreferrer">{children}<ExternalLink size={14} aria-hidden="true" /></a>;
+  return <a className="inline-link" href={url} target="_blank" rel="noreferrer"
+    onClick={event => {
+      if (isAutonomousDesktop()) {
+        event.preventDefault();
+        void openExternalUrl(url);
+      }
+    }}>{children}<ExternalLink size={14} aria-hidden="true" /></a>;
 }
 
 export function Title({ title, children, action }: PropsWithChildren<{ title: string; action?: ReactNode }>) {

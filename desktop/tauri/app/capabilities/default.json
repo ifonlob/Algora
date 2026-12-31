@@ -1,0 +1,8 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "identifier": "default",
+  "description": "Capacidad estática vacía; la capacidad mínima exacta se registra en tiempo de ejecución para el origen loopback configurado.",
+  "windows": ["main"],
+  "local": false,
+  "permissions": []
+}

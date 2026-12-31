@@ -110,7 +110,6 @@ async function setupMocks(page: Page, opts: MockOptions = {}) {
       });
     }
     if (path === '/sessions/paused') return fulfill([]);
-    if (path === '/sessions/current') return fulfill(null);
     if (path === '/imports/latest') return fulfill(null);
     if (path === '/catalog/coverage') {
       return fulfill({

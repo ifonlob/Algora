@@ -3,7 +3,7 @@
 Esta guía cubre la instalación, verificación de integridad y desinstalación limpia de **Algora Desktop** (shell autónomo Tauri 2 + host Native Messaging `es.algora.judge_bridge`).
 
 > **Estado de certificación por plataforma:**
-> - **Linux x86_64 (Pop!_OS 26.04 COSMIC/Wayland):** **`CERTIFICADO`** (`.deb`, `AppDir` determinista, SBOM CycloneDX 1.5 y `SHA256SUMS`).
+> - **Linux x86_64 (Pop!_OS 26.04 COSMIC/Wayland):** empaquetado determinista **verificado offline** (`.deb`, `AppDir`, SBOM CycloneDX 1.5 y `SHA256SUMS`); instalación global con `sudo dpkg -i` sobre el sistema anfitrión no ejecutada en esta fase.
 > - **Windows 10/11 (WebView2):** **`SIN_CERTIFICAR_EN_SO_REAL`** (workflow preparatorio sin firma Authenticode ni instalador MSI/NSIS certificado).
 > - **macOS 13+ (WKWebView):** **`SIN_CERTIFICAR_EN_SO_REAL`** (workflow preparatorio sin firma Developer ID, sin notarización ni `.dmg` certificado).
 > - **No se publica ninguna release pública** ni se distribuyen binarios en tiendas en esta fase.
@@ -29,17 +29,18 @@ sha256sum --strict -c SHA256SUMS
 El conjunto de artefactos Linux incluye:
 - `algora-desktop_<version>_amd64.deb`: paquete Debian FHS.
 - `algora-desktop-<version>-linux-x86_64.appdir.tar.gz`: árbol `Algora.AppDir` determinista (en entornos con `appimagetool` disponible puede generarse `.AppImage` mediante `--build-appimage`; en el equipo local `appimagetool`/`mksquashfs` no está instalado y el empaquetador falla de forma explícita si se solicita).
-- `algora-desktop-<version>.cdx.json`: SBOM CycloneDX 1.5 JSON (componentes Cargo, npm de producción, Maven runtime y aplicaciones propias, sin rutas locales del anfitrión).
+- `algora-desktop-<version>.cdx.json`: SBOM CycloneDX 1.5 JSON (componentes Cargo y npm de producción con transitivas y hashes, aplicaciones propias, y dependencias **directas** de `backend/pom.xml`; las gestionadas por el BOM de Spring Boot se marcan como `managed-by-spring-boot-bom` sin atribuirles la versión del `<parent>`).
 - `SHA256SUMS`: sumas de verificación reproducibles.
 
 ## 3. Construcción reproducible desde código fuente (Linux)
 
 ```sh
 cargo build --manifest-path desktop/tauri/Cargo.toml --release --locked --workspace
-SOURCE_DATE_EPOCH=1700000000 python3 desktop/packaging/linux_packages.py \
+SOURCE_DATE_EPOCH=1700000000 python3 desktop/dist_pkg/linux_packages.py \
   --version 1.2.0-rc.1 \
   --algora-bin desktop/tauri/target/release/algora \
   --bridge-host-bin desktop/tauri/target/release/algora-bridge-host \
+  --require-desktop-validate \
   --out ./dist-linux
 ```
 

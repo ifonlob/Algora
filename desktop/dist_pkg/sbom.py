@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
 import json
-import os
 from pathlib import Path
 import re
 import tomllib
@@ -15,6 +15,14 @@ import xml.etree.ElementTree as ET
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SPEC_VERSION = "1.5"
 BOM_FORMAT = "CycloneDX"
+VERSION_RE = re.compile(r"^[0-9][0-9A-Za-z.+~-]*$")
+MAVEN_MANAGED_VERSION = "managed-by-spring-boot-bom"
+
+
+def _validate_version(raw: str) -> str:
+    if not VERSION_RE.fullmatch(raw) or len(raw) > 64:
+        raise ValueError(f"Versión inválida: {raw!r}")
+    return raw
 
 
 def _purl_cargo(name: str, version: str) -> str:
@@ -66,14 +74,13 @@ def _parse_npm_lock(path: Path) -> list[dict]:
     for key, info in packages.items():
         if not key or not isinstance(info, dict):
             continue
-        if info.get("dev") is True:
+        if info.get("dev") is True or info.get("devOptional") is True:
             continue
         version = info.get("version")
         if not isinstance(version, str) or not version:
             continue
         name = info.get("name")
         if not isinstance(name, str) or not name:
-            # Extraer nombre después del último node_modules/
             marker = "node_modules/"
             idx = key.rfind(marker)
             name = key[idx + len(marker):] if idx >= 0 else key
@@ -88,6 +95,14 @@ def _parse_npm_lock(path: Path) -> list[dict]:
             "purl": _purl_npm(name, version),
             "scope": "required",
         }
+        integrity = info.get("integrity")
+        if isinstance(integrity, str) and integrity.startswith("sha512-"):
+            try:
+                raw_digest = base64.b64decode(integrity[len("sha512-"):], validate=True)
+                if len(raw_digest) == 64:
+                    comp["hashes"] = [{"alg": "SHA-512", "content": raw_digest.hex()}]
+            except ValueError:
+                pass
         components.append(comp)
     return components
 
@@ -127,19 +142,27 @@ def _parse_maven_pom(path: Path) -> list[dict]:
     if deps is not None:
         for dep in deps.findall(f"{ns}dependency"):
             scope = text_of(dep, "scope") or "compile"
-            if scope == "test":
+            if scope in ("test", "provided"):
                 continue
             group = text_of(dep, "groupId")
             artifact = text_of(dep, "artifactId")
-            version = text_of(dep, "version") or parent_version or "managed"
+            explicit_version = text_of(dep, "version")
             if not group or not artifact:
                 continue
+            # Nunca atribuir la versión del <parent> a dependencias gestionadas por el BOM
+            # (p. ej. Flyway o PostgreSQL JDBC tienen su propia versión distinta a 3.5.16).
+            if explicit_version:
+                version = explicit_version
+                purl = _purl_maven(group, artifact, explicit_version)
+            else:
+                version = MAVEN_MANAGED_VERSION
+                purl = _purl_maven(group, artifact, None)
             components.append({
                 "type": "library",
                 "group": group,
                 "name": artifact,
                 "version": version,
-                "purl": _purl_maven(group, artifact, None if version == "managed" else version),
+                "purl": purl,
                 "scope": "required",
             })
     return components
@@ -175,9 +198,19 @@ def _first_party_components(repo_root: Path, app_version: str) -> list[dict]:
     ]
 
 
+def _deterministic_uuid_v5(seed: bytes) -> str:
+    # RFC 9562 / 4122 UUIDv5 basado en SHA-1 sobre el hash canónico de componentes.
+    digest = bytearray(hashlib.sha1(b"algora-sbom:" + seed).digest()[:16])
+    digest[6] = (digest[6] & 0x0F) | 0x50
+    digest[8] = (digest[8] & 0x3F) | 0x80
+    hx = digest.hex()
+    return f"urn:uuid:{hx[0:8]}-{hx[8:12]}-{hx[12:16]}-{hx[16:20]}-{hx[20:32]}"
+
+
 def build_sbom(version: str, repo_root: Path = REPO_ROOT) -> dict:
+    ver = _validate_version(version)
     components = []
-    components.extend(_first_party_components(repo_root, version))
+    components.extend(_first_party_components(repo_root, ver))
     components.extend(_parse_cargo_lock(repo_root / "desktop/tauri/Cargo.lock"))
     components.extend(_parse_npm_lock(repo_root / "frontend/package-lock.json"))
     components.extend(_parse_maven_pom(repo_root / "backend/pom.xml"))
@@ -192,19 +225,17 @@ def build_sbom(version: str, repo_root: Path = REPO_ROOT) -> dict:
         )
     )
     serial_seed = json.dumps(components, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    digest = hashlib.sha256(serial_seed).hexdigest()
-    urn_uuid = f"urn:uuid:{digest[0:8]}-{digest[8:12]}-5{digest[13:16]}-a{digest[17:20]}-{digest[20:32]}"
     return {
         "bomFormat": BOM_FORMAT,
         "specVersion": SPEC_VERSION,
-        "serialNumber": urn_uuid,
+        "serialNumber": _deterministic_uuid_v5(serial_seed),
         "version": 1,
         "metadata": {
             "component": {
                 "type": "application",
                 "group": "es.algora",
                 "name": "algora-desktop-distribution",
-                "version": version,
+                "version": ver,
                 "licenses": [{"license": {"id": "MIT"}}],
             },
             "tools": [
@@ -233,8 +264,6 @@ def main() -> int:
     parser.add_argument("--out", required=True, type=Path, help="Ruta de salida del JSON CycloneDX")
     parser.add_argument("--repo-root", default=REPO_ROOT, type=Path, help="Raíz del repositorio")
     args = parser.parse_args()
-    if not re.fullmatch(r"[0-9][0-9A-Za-z.+~-]*", args.version):
-        raise SystemExit(f"Versión inválida: {args.version!r}")
     out = write_sbom(args.version, args.out, repo_root=args.repo_root)
     print(hashlib.sha256(out.read_bytes()).hexdigest(), out.name)
     return 0

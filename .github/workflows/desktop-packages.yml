@@ -34,15 +34,17 @@ jobs:
           VERSION: ${{ inputs.version }}
           SOURCE_DATE_EPOCH: '1700000000'
         run: |
-          python3 desktop/packaging/linux_packages.py \
+          python3 desktop/dist_pkg/linux_packages.py \
             --version "$VERSION" \
             --algora-bin desktop/tauri/target/release/algora \
             --bridge-host-bin desktop/tauri/target/release/algora-bridge-host \
+            --require-desktop-validate \
             --out "$RUNNER_TEMP/dist-a"
-          python3 desktop/packaging/linux_packages.py \
+          python3 desktop/dist_pkg/linux_packages.py \
             --version "$VERSION" \
             --algora-bin desktop/tauri/target/release/algora \
             --bridge-host-bin desktop/tauri/target/release/algora-bridge-host \
+            --require-desktop-validate \
             --out "$RUNNER_TEMP/dist-b"
           for f in "$RUNNER_TEMP/dist-a"/*; do
             cmp "$f" "$RUNNER_TEMP/dist-b/$(basename "$f")"

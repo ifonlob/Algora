@@ -23,6 +23,8 @@ import time
 import urllib.request as web
 
 HERE = Path(__file__).resolve().parent
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE / "portable" if (HERE / "portable").exists()
                        else HERE.parent / "scripts/portable"))
 from activate import Installer, require, schema, sync
@@ -1101,6 +1103,21 @@ class Desktop(Installer):
             return [ext]
         return []
 
+    @staticmethod
+    def _owner_ok(candidate, info):
+        if info.st_uid == os.getuid():
+            return True
+        if info.st_uid == 0 and candidate.parent == Path("/usr/lib/algora-desktop"):
+            try:
+                pinfo = candidate.parent.lstat()
+                return (stat.S_ISDIR(pinfo.st_mode)
+                        and not candidate.parent.is_symlink()
+                        and pinfo.st_uid == 0
+                        and not (pinfo.st_mode & 0o022))
+            except OSError:
+                return False
+        return False
+
     def bridge_host_binary(self, *, prefer_source=False):
         """Localiza el binario nativo algora-bridge-host si está instalado o compilado localmente (fail-closed)."""
         installed = self.bin / "algora-bridge-host"
@@ -1115,7 +1132,7 @@ class Desktop(Installer):
             require(stat.S_ISREG(info.st_mode)
                     and not candidate.is_symlink()
                     and (is_dev_build or info.st_nlink == 1)
-                    and info.st_uid == os.getuid()
+                    and self._owner_ok(candidate, info)
                     and not info.st_mode & forbidden_mode
                     and os.access(candidate, os.X_OK),
                     "Binario de host Native Messaging inseguro o manipulado.")
@@ -1136,7 +1153,7 @@ class Desktop(Installer):
             require(stat.S_ISREG(info.st_mode)
                     and not candidate.is_symlink()
                     and (is_dev_build or info.st_nlink == 1)
-                    and info.st_uid == os.getuid()
+                    and self._owner_ok(candidate, info)
                     and not info.st_mode & forbidden_mode
                     and os.access(candidate, os.X_OK),
                     "Binario de escritorio inseguro o manipulado.")

@@ -20,6 +20,7 @@ DESKTOP_DIR = HERE.parent
 REPO_ROOT = DESKTOP_DIR.parent
 ICON_SIZES = (16, 24, 32, 48, 64, 128, 256, 512)
 VERSION_RE = re.compile(r"^[0-9][0-9A-Za-z.+~-]*$")
+EPOCH_RE = re.compile(r"^[0-9]+$", re.ASCII)
 DEFAULT_SOURCE_DATE_EPOCH = 1700000000
 
 KIT_FILES = (
@@ -35,10 +36,13 @@ KIT_FILES = (
 
 
 def _source_date_epoch() -> int:
-    raw = os.environ.get("SOURCE_DATE_EPOCH", "").strip()
-    if raw and raw.isdigit():
-        return int(raw)
-    return DEFAULT_SOURCE_DATE_EPOCH
+    raw = os.environ.get("SOURCE_DATE_EPOCH")
+    if raw is None or raw == "":
+        return DEFAULT_SOURCE_DATE_EPOCH
+    stripped = raw.strip()
+    if not EPOCH_RE.fullmatch(stripped):
+        raise ValueError(f"SOURCE_DATE_EPOCH inválido: {raw!r}")
+    return int(stripped)
 
 
 def _validate_version(raw: str) -> str:
@@ -53,6 +57,12 @@ def _validate_executable(path: Path, label: str) -> Path:
     info = path.lstat()
     if path.is_symlink() or not stat.S_ISREG(info.st_mode):
         raise ValueError(f"El binario {label} debe ser un archivo regular (no symlink): {path}")
+    # Cargo enlaza de forma dura target/release/<bin> con target/release/deps/<bin>-<hash>.
+    is_cargo_release = tuple(path.resolve().parts[-3:-1]) == ("target", "release")
+    if not is_cargo_release and info.st_nlink != 1:
+        raise ValueError(f"El binario {label} no debe tener enlaces duros: {path}")
+    if info.st_mode & 0o002:
+        raise ValueError(f"El binario {label} no debe ser escribible por otros: {path}")
     if info.st_size == 0:
         raise ValueError(f"El binario {label} está vacío: {path}")
     if not os.access(path, os.X_OK):
@@ -134,25 +144,29 @@ def _populate_fhs_payload(prefix_root: Path, algora_bin: Path, bridge_host_bin: 
         )
     _copy_file(
         DESKTOP_DIR / "algora.svg",
-        prefix_root / "usr/share/icons/hicolor/scalable/apps/algora.svg",
+        prefix_root / f"usr/share/icons/hicolor/scalable/apps/algora.svg",
         0o644,
         epoch,
     )
 
 
-def _validate_desktop_file(path: Path) -> None:
+def _validate_desktop_file(path: Path, *, required: bool = False) -> None:
     validator = shutil.which("desktop-file-validate")
     if not validator:
+        if required:
+            raise RuntimeError("desktop-file-validate no está disponible en PATH.")
+        print(f"AVISO: desktop-file-validate ausente; omitida validación de {path.name}", file=sys.stderr)
         return
     subprocess.run([validator, str(path)], check=True)
 
 
-def build_deb(version: str, algora_bin: Path, bridge_host_bin: Path, out_dir: Path, epoch: int) -> Path:
+def build_deb(version: str, algora_bin: Path, bridge_host_bin: Path, out_dir: Path, epoch: int,
+              *, require_desktop_validate: bool = False) -> Path:
     deb_path = out_dir / f"algora-desktop_{version}_amd64.deb"
     with tempfile.TemporaryDirectory(prefix="algora-deb-") as tmp:
         stage = Path(tmp) / "pkg"
         _populate_fhs_payload(stage, algora_bin, bridge_host_bin, epoch, desktop_exec="/usr/bin/algora")
-        _validate_desktop_file(stage / "usr/share/applications/algora.desktop")
+        _validate_desktop_file(stage / "usr/share/applications/algora.desktop", required=require_desktop_validate)
 
         control_text = (
             "Package: algora-desktop\n"
@@ -160,7 +174,7 @@ def build_deb(version: str, algora_bin: Path, bridge_host_bin: Path, out_dir: Pa
             "Section: education\n"
             "Priority: optional\n"
             "Architecture: amd64\n"
-            "Maintainer: Algora Maintainers <noreply@example.invalid>\n"
+            "Maintainer: Algora Project <https://github.com/ifonlob/Algora>\n"
             "Depends: libwebkit2gtk-4.1-0, libgtk-3-0t64 | libgtk-3-0, python3 (>= 3.10)\n"
             "Recommends: bubblewrap, gdb, gcc, g++\n"
             "Description: Algora Desktop autonomous workspace shell\n"
@@ -191,7 +205,16 @@ def build_appdir_bundle(
     epoch: int,
     *,
     build_appimage: bool = False,
+    require_desktop_validate: bool = False,
 ) -> tuple[Path, Path | None]:
+    tool = None
+    if build_appimage:
+        tool = shutil.which("appimagetool")
+        if not tool:
+            raise RuntimeError(
+                "appimagetool no está instalado en este sistema; no se genera un AppImage ficticio."
+            )
+
     appdir_tar = out_dir / f"algora-desktop-{version}-linux-x86_64.appdir.tar.gz"
     appimage_path: Path | None = None
 
@@ -202,12 +225,11 @@ def build_appdir_bundle(
             "#!/bin/sh\n"
             "set -eu\n"
             'APPDIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)\n'
-            'export ALGORA_APPDIR="$APPDIR"\n'
             'exec /usr/bin/python3 -I "$APPDIR/usr/lib/algora-desktop/algora.py" "$@"\n'
         )
         _write_text(appdir / "AppRun", app_run, 0o755, epoch)
         _write_text(appdir / "algora.desktop", _desktop_entry("AppRun"), 0o644, epoch)
-        _validate_desktop_file(appdir / "algora.desktop")
+        _validate_desktop_file(appdir / "algora.desktop", required=require_desktop_validate)
         _copy_file(DESKTOP_DIR / "algora.svg", appdir / "algora.svg", 0o644, epoch)
         # .DirIcon regular (evita symlinks rotos fuera de AppDir).
         _copy_file(DESKTOP_DIR / "256.png", appdir / ".DirIcon", 0o644, epoch)
@@ -239,12 +261,7 @@ def build_appdir_bundle(
         os.chmod(appdir_tar, 0o644)
         os.utime(appdir_tar, (epoch, epoch))
 
-        if build_appimage:
-            tool = shutil.which("appimagetool")
-            if not tool:
-                raise RuntimeError(
-                    "appimagetool no está instalado en este sistema; no se genera un AppImage ficticio."
-                )
+        if build_appimage and tool is not None:
             appimage_path = out_dir / f"Algora-{version}-x86_64.AppImage"
             env = dict(os.environ, ARCH="x86_64", SOURCE_DATE_EPOCH=str(epoch))
             subprocess.run([tool, str(appdir), str(appimage_path)], check=True, env=env)
@@ -263,18 +280,34 @@ def _sha256_file(path: Path) -> str:
 
 
 def build_all(version: str, algora_bin: Path, bridge_host_bin: Path, out_dir: Path,
-              *, build_appimage: bool = False) -> list[Path]:
-    from packaging.sbom import write_sbom
+              *, build_appimage: bool = False, require_desktop_validate: bool = False) -> list[Path]:
+    if str(DESKTOP_DIR) not in sys.path:
+        sys.path.insert(0, str(DESKTOP_DIR))
+    from dist_pkg.sbom import write_sbom
 
     ver = _validate_version(version)
     shell = _validate_executable(algora_bin, "algora")
     host = _validate_executable(bridge_host_bin, "algora-bridge-host")
     epoch = _source_date_epoch()
 
+    # Comprobar dependencias externas ANTES de escribir ningún artefacto (fail-closed / atómico).
+    if build_appimage and not shutil.which("appimagetool"):
+        raise RuntimeError(
+            "appimagetool no está instalado en este sistema; no se genera un AppImage ficticio."
+        )
+    if require_desktop_validate and not shutil.which("desktop-file-validate"):
+        raise RuntimeError("desktop-file-validate no está disponible en PATH.")
+
     out_dir.mkdir(parents=True, exist_ok=True)
     artifacts: list[Path] = []
-    artifacts.append(build_deb(ver, shell, host, out_dir, epoch))
-    appdir_tar, appimage = build_appdir_bundle(ver, shell, host, out_dir, epoch, build_appimage=build_appimage)
+    artifacts.append(
+        build_deb(ver, shell, host, out_dir, epoch, require_desktop_validate=require_desktop_validate)
+    )
+    appdir_tar, appimage = build_appdir_bundle(
+        ver, shell, host, out_dir, epoch,
+        build_appimage=build_appimage,
+        require_desktop_validate=require_desktop_validate,
+    )
     artifacts.append(appdir_tar)
     if appimage is not None:
         artifacts.append(appimage)
@@ -290,7 +323,6 @@ def build_all(version: str, algora_bin: Path, bridge_host_bin: Path, out_dir: Pa
 
 
 def main() -> int:
-    # Garantizar importaciones limpias al invocar como script.
     if str(DESKTOP_DIR) not in sys.path:
         sys.path.insert(0, str(DESKTOP_DIR))
 
@@ -300,6 +332,8 @@ def main() -> int:
     parser.add_argument("--bridge-host-bin", required=True, type=Path, help="Ruta al binario `algora-bridge-host`")
     parser.add_argument("--out", required=True, type=Path, help="Directorio de salida")
     parser.add_argument("--build-appimage", action="store_true", help="Invoca appimagetool si está disponible")
+    parser.add_argument("--require-desktop-validate", action="store_true",
+                        help="Falla si desktop-file-validate no está instalado")
     args = parser.parse_args()
 
     artifacts = build_all(
@@ -308,6 +342,7 @@ def main() -> int:
         args.bridge_host_bin,
         args.out,
         build_appimage=args.build_appimage,
+        require_desktop_validate=args.require_desktop_validate,
     )
     for item in sorted(artifacts, key=lambda x: x.name):
         print(f"{_sha256_file(item)}  {item.name}")

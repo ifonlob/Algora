@@ -43,5 +43,5 @@ Si cualquiera de las comprobaciones falla o se detecta una regresión:
 1. Detener la aplicación y verificar que no quedan procesos activos (`algora`, backend JVM ni `algora-bridge-host`).
 2. Restaurar la referencia anterior en `committed.json` (o reinstalar el `.deb` previo con `sudo dpkg -i algora-desktop_<prev>_amd64.deb`).
 3. Si se ejecutaron migraciones de esquema incompatibles, restaurar la copia cifrada verificada tomada en el paso 1 sobre una base limpia antes de arrancar la versión anterior.
-4. Si se desea revertir también el registro Native Messaging, ejecutar `algora remove-native-messaging` (o eliminar únicamente `es.algora.judge_bridge.json` tras comprobar que contiene `"name": "es.algora.judge_bridge"`).
+4. Si se desea revertir también el registro Native Messaging, ejecutar `algora uninstall` (que elimina de forma verificada únicamente los manifiestos propios) o retirar manualmente `es.algora.judge_bridge.json` tras comprobar que contiene `"name": "es.algora.judge_bridge"`.
 5. Arrancar la versión anterior y confirmar que los datos y servicios están operativos.

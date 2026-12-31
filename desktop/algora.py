@@ -605,7 +605,8 @@ class Desktop(Installer):
             runner_env["RETOLAB_RUNNER_LOG"] = str(self.state / "runner.log")
             runner = start(["python3", "-B", "runner/server.py"], runner_env)
             backend = start(["java", "-jar", "backend/algora.jar",
-                              "--spring.web.resources.static-locations=file:./frontend/", *bridge],
+                              "--spring.web.resources.static-locations=file:./frontend/",
+                              "--retolab.desktop.config-dir=" + str(self.config), *bridge],
                             dict(self.env, LOGGING_FILE_NAME=str(self.state / "backend.log")))
             for _ in range(120):
                 require(runner.poll() is None and backend.poll() is None, "Falló el arranque. Consulta el registro.")
@@ -1081,16 +1082,37 @@ class Desktop(Installer):
             return candidate
         return None
 
+    def _selected_external_browser(self):
+        browser_cfg = self.config / "desktop-browser.json"
+        if browser_cfg.exists():
+            try:
+                data = json.loads(private(browser_cfg).read_text())
+                exe = data.get("executable") if isinstance(data, dict) else None
+                if isinstance(exe, str) and exe.strip():
+                    candidate = Path(exe.strip())
+                    trusted_prefixes = ("/usr/bin", "/usr/local/bin", "/opt", "/snap/bin", "/var/lib/flatpak/exports/bin")
+                    if (candidate.name in self.EXTERNAL_BROWSERS and candidate.is_absolute()
+                            and ".." not in candidate.parts and "." not in candidate.parts
+                            and any(candidate.is_relative_to(Path(p)) for p in trusted_prefixes)):
+                        if candidate.is_file() and os.access(candidate, os.X_OK):
+                            return str(candidate)
+                if isinstance(data, dict) and data.get("browserId"):
+                    # El usuario eligió un navegador concreto; si falta, no sustituir silenciosamente.
+                    return None
+            except (OSError, ValueError, RuntimeError):
+                pass
+        pref = self.options.get("browser")
+        if pref and pref in self.EXTERNAL_BROWSERS:
+            return shutil.which(pref)
+        if not pref:
+            return next((shutil.which(n) for n in self.EXTERNAL_BROWSERS if shutil.which(n)), None)
+        return None
+
     def window_command(self):
         """Devuelve (comando, env_extra) priorizando el shell autónomo sin exigir navegador."""
         shell = self.shell_binary()
         if shell is not None:
-            pref = self.options.get("browser")
-            ext_browser = None
-            if pref and pref in self.EXTERNAL_BROWSERS:
-                ext_browser = shutil.which(pref)
-            elif not pref:
-                ext_browser = next((shutil.which(n) for n in self.EXTERNAL_BROWSERS if shutil.which(n)), None)
+            ext_browser = self._selected_external_browser()
             extra = {"ALGORA_DESKTOP_URL": self.url}
             if ext_browser:
                 extra["ALGORA_EXTERNAL_BROWSER"] = ext_browser

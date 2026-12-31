@@ -151,6 +151,7 @@ export interface JudgeBridgeStatus {
   pendingChallengeId?: string | null;
   enabled: boolean;
   paired: boolean;
+  manuallyRevoked?: boolean;
   verdictObserve?: boolean;
   autoSubmit?: boolean;
   backgroundTab?: boolean;
@@ -159,6 +160,35 @@ export interface JudgeBridgeStatus {
   idleExpiresAt: string | null;
   instanceId: string | null;
   allowedExtensionIds: string[];
+}
+export type DesktopBrowserTier = 'CERTIFIED' | 'COMPATIBLE' | 'EXPERIMENTAL' | 'UNSUPPORTED';
+export type DesktopBrowserFamily = 'CHROMIUM' | 'GECKO';
+export interface DesktopBrowserInfo {
+  id: string;
+  label: string;
+  family: DesktopBrowserFamily;
+  tier: DesktopBrowserTier;
+  available: boolean;
+  executable: string | null;
+  isDefault: boolean;
+  supportsExtension: boolean;
+  extensionsPage: string;
+  storeUrl: string;
+  installNote: string;
+}
+export interface DesktopBrowserCatalog {
+  browsers: DesktopBrowserInfo[];
+  selectedBrowserId: string | null;
+  selectedExecutable: string | null;
+  selectedMissing: boolean;
+  defaultBrowserId: string | null;
+  wizardCompleted: boolean;
+  wizardSkipped: boolean;
+  updatedAt: string | null;
+}
+export interface SelectBrowserResult {
+  catalog: DesktopBrowserCatalog;
+  revokedPreviousSession: boolean;
 }
 export interface JudgePairingIssued {
   challengeId?: string;

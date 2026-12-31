@@ -241,6 +241,11 @@ pub fn validate_browser_executable(raw: &str) -> Result<String, PolicyError> {
 
 /// Para rutas absolutas, verifica en disco que no sea un archivo escribible por terceros ni escape
 /// de los directorios confiables tras resolver enlaces simbólicos.
+#[cfg(target_os = "linux")]
+fn is_valid_snap_wrapper(path: &Path, resolved: &Path) -> bool {
+    path.starts_with(Path::new("/snap/bin")) && resolved == Path::new("/usr/bin/snap")
+}
+
 pub fn verify_browser_path_on_disk(exe: &str) -> Result<PathBuf, PolicyError> {
     let validated = validate_browser_executable(exe)?;
     let path = Path::new(&validated);
@@ -259,6 +264,10 @@ pub fn verify_browser_path_on_disk(exe: &str) -> Result<PathBuf, PolicyError> {
             .map_err(|_| PolicyError::InvalidBrowser("no se pudo inspeccionar el binario del navegador"))?;
         if !meta.is_file() || (meta.permissions().mode() & 0o022 != 0) {
             return Err(PolicyError::InvalidBrowser("permisos inseguros en el binario del navegador"));
+        }
+        #[cfg(target_os = "linux")]
+        if is_valid_snap_wrapper(path, &resolved) {
+            return Ok(path.to_path_buf());
         }
         Ok(resolved)
     }
@@ -471,6 +480,29 @@ mod tests {
                 "debía rechazar navegador {bad_browser:?}"
             );
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn snap_wrapper_preserves_snap_bin_argv0_only_for_usr_bin_snap() {
+        assert!(is_valid_snap_wrapper(
+            Path::new("/snap/bin/chromium"),
+            Path::new("/usr/bin/snap")
+        ));
+        assert!(is_valid_snap_wrapper(
+            Path::new("/snap/bin/firefox"),
+            Path::new("/usr/bin/snap")
+        ));
+        assert!(!is_valid_snap_wrapper(
+            Path::new("/snap/bin/chromium"),
+            Path::new("/tmp/evil-snap")
+        ));
+        assert!(!is_valid_snap_wrapper(
+            Path::new("/usr/bin/chromium"),
+            Path::new("/usr/bin/snap")
+        ));
+        assert!(validate_browser_executable("/snap/bin/chromium").is_ok());
+        assert!(validate_browser_executable("/snap/bin/evil").is_err());
     }
 
     #[test]

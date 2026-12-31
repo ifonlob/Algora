@@ -1,7 +1,18 @@
-import { useEffect, useState } from 'react';
-import { AlertTriangle, Clock, Copy, Link2, ShieldAlert, Trash2, Unlink } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { AlertTriangle, Clock, Copy, ExternalLink, Globe, Link2, RefreshCw, ShieldAlert, Trash2, Unlink, Wand2 } from 'lucide-react';
 import { api, message, useRemote } from './api';
-import type { JudgeBridgeStatus, JudgePairingIssued, JudgeProfile, JudgeStatus, Workspace } from './types';
+import { DesktopSetupWizard } from './DesktopSetupWizard';
+import { isAutonomousDesktop, openExternalUrl } from './desktopRuntime';
+import { deriveJudgeIntegrationStatus, tierLabel } from './judgeStatusModel';
+import type {
+  DesktopBrowserCatalog,
+  JudgeBridgeStatus,
+  JudgePairingIssued,
+  JudgeProfile,
+  JudgeStatus,
+  SelectBrowserResult,
+  Workspace,
+} from './types';
 import { Chip, Notice, timestamp } from './ui';
 
 const ACCOUNT_ID_RE = /^[1-9][0-9]{0,15}$/;
@@ -18,8 +29,10 @@ export function JudgeSettings({ workspace, judge, reloadServices, loading }: {
   reloadServices: () => void;
   loading: boolean;
 }) {
+  const autonomousDesktop = isAutonomousDesktop();
   const profile = useRemote<JudgeProfile>('/judge/profile');
   const bridge = useRemote<JudgeBridgeStatus>('/judge/bridge/pair');
+  const browserCatalog = useRemote<DesktopBrowserCatalog>(autonomousDesktop ? '/desktop/browsers' : null);
 
   const [accountInput, setAccountInput] = useState('');
   const [lookupInput, setLookupInput] = useState(false);
@@ -29,6 +42,11 @@ export function JudgeSettings({ workspace, judge, reloadServices, loading }: {
   const [secondsLeft, setSecondsLeft] = useState(0);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ text: string; error?: boolean } | null>(null);
+  const [wizardOpen, setWizardOpen] = useState(false);
+  const [browserDraft, setBrowserDraft] = useState('');
+  const [catalogOverride, setCatalogOverride] = useState<DesktopBrowserCatalog | null>(null);
+  const pairingInputRef = useRef<HTMLInputElement>(null);
+  const reopenWizardBtnRef = useRef<HTMLButtonElement>(null);
 
   const allowedExtensionIds = bridge.value && !Array.isArray(bridge.value) && Array.isArray(bridge.value.allowedExtensionIds)
     ? bridge.value.allowedExtensionIds
@@ -39,20 +57,33 @@ export function JudgeSettings({ workspace, judge, reloadServices, loading }: {
 
   // El popup o el auto-emparejamiento pueden completar o revocar la sesión sin navegar en Algora.
   const reloadBridge = bridge.reload;
+  const reloadBrowserCatalog = browserCatalog.reload;
   useEffect(() => {
     const refresh = () => {
-      if (document.visibilityState === 'visible') reloadBridge();
+      if (document.visibilityState === 'visible') {
+        reloadBridge();
+        if (autonomousDesktop) {
+          setCatalogOverride(null);
+          reloadBrowserCatalog();
+        }
+      }
     };
     const onPaired = () => { reloadBridge(); };
+    const onBrowserChanged = () => {
+      setCatalogOverride(null);
+      reloadBrowserCatalog();
+    };
     window.addEventListener('focus', refresh);
     document.addEventListener('visibilitychange', refresh);
     document.addEventListener('algora:judge-bridge-paired', onPaired);
+    window.addEventListener('algora:desktop-browser-changed', onBrowserChanged);
     return () => {
       window.removeEventListener('focus', refresh);
       document.removeEventListener('visibilitychange', refresh);
       document.removeEventListener('algora:judge-bridge-paired', onPaired);
+      window.removeEventListener('algora:desktop-browser-changed', onBrowserChanged);
     };
-  }, [reloadBridge]);
+  }, [reloadBridge, reloadBrowserCatalog, autonomousDesktop]);
 
   useEffect(() => {
     const status = bridge.value;
@@ -102,9 +133,31 @@ export function JudgeSettings({ workspace, judge, reloadServices, loading }: {
   const scope = judge?.pollScope ?? null;
   const serverLookupActive = !!judge?.lookup;
   const bridgeEnabled = bridgeValid && !!bridge.value?.enabled;
+  const activeCatalog = catalogOverride ?? (browserCatalog.value && !Array.isArray(browserCatalog.value) ? browserCatalog.value : null);
+  const selectedBrowser = activeCatalog?.browsers.find(b => b.id === activeCatalog.selectedBrowserId) ?? null;
+  const derivedStatus = deriveJudgeIntegrationStatus({
+    serviceError: !!bridge.error,
+    bridgeEnabled,
+    paired: bridgeValid && !!bridge.value?.paired,
+    manuallyRevoked: bridgeValid && !!bridge.value?.manuallyRevoked,
+    pendingPairing: !!pairing,
+    pairingExpired,
+    verdictObserve: bridgeEnabled && !!judge?.verdictObserve && !!bridge.value?.verdictObserve,
+    autoSubmit: bridgeEnabled && !!judge?.autoSubmit && !!bridge.value?.autoSubmit,
+    backgroundTab: bridgeEnabled && !!judge?.backgroundTab && !!bridge.value?.backgroundTab,
+    browsers: autonomousDesktop ? activeCatalog?.browsers : undefined,
+    selectedBrowserId: autonomousDesktop ? activeCatalog?.selectedBrowserId : undefined,
+    selectedMissing: autonomousDesktop ? activeCatalog?.selectedMissing : undefined,
+  });
   const verdictObserveActive = bridgeEnabled && !!judge?.verdictObserve && !!bridge.value?.verdictObserve;
   const autoSubmitActive = verdictObserveActive && !!judge?.autoSubmit && !!judge?.backgroundTab
     && !!bridge.value?.autoSubmit && !!bridge.value?.backgroundTab;
+
+  useEffect(() => {
+    if (activeCatalog) {
+      setBrowserDraft(activeCatalog.selectedBrowserId ?? '');
+    }
+  }, [activeCatalog?.selectedBrowserId]);
   const trimmedExtension = extensionInput.trim();
   const hasExtensionIdMismatch =
     EXTENSION_ID_RE.test(trimmedExtension) &&
@@ -240,6 +293,61 @@ export function JudgeSettings({ workspace, judge, reloadServices, loading }: {
     );
   }
 
+  async function changeSelectedBrowser() {
+    const nextId = browserDraft.trim() || null;
+    if (activeCatalog && nextId === (activeCatalog.selectedBrowserId ?? null)) return;
+    setBusy(true);
+    setNotice(null);
+    try {
+      const result = await api<SelectBrowserResult>('/desktop/browser', {
+        method: 'PUT',
+        generation: workspace.generation,
+        data: { browserId: nextId },
+      });
+      setCatalogOverride(result.catalog);
+      setPairing(null);
+      setPairingExpired(false);
+      bridge.reload();
+      browserCatalog.reload();
+      setNotice({
+        text: result.revokedPreviousSession
+          ? 'Navegador actualizado. La sesión previa del puente se ha revocado por seguridad; vuelve a emparejar cuando quieras.'
+          : 'Preferencia de navegador guardada.',
+      });
+    } catch (issue) {
+      setNotice({ text: message(issue), error: true });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function focusPairingForm() {
+    pairingInputRef.current?.focus();
+    pairingInputRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }
+
+  function testBridgeConnection() {
+    bridge.reload();
+    reloadServices();
+    if (autonomousDesktop) {
+      setCatalogOverride(null);
+      browserCatalog.reload();
+    }
+    setNotice({ text: 'Comprobando el estado local del puente y de los navegadores detectados.' });
+  }
+
+  async function openExtensionsHelper() {
+    if (!selectedBrowser) {
+      setNotice({ text: 'Selecciona primero un navegador instalado para consultar su página de extensiones.', error: true });
+      return;
+    }
+    await copyText(
+      selectedBrowser.extensionsPage,
+      `Copiado ${selectedBrowser.extensionsPage}. Pégalo en la barra de direcciones de ${selectedBrowser.label}.`,
+      `Abre ${selectedBrowser.label} y escribe manualmente ${selectedBrowser.extensionsPage} en la barra de direcciones.`,
+    );
+  }
+
   return <section aria-labelledby="judge-settings-heading">
     <h2 id="judge-settings-heading">Juez oficial (¡Acepta el reto!)</h2>
     <p>
@@ -283,6 +391,97 @@ export function JudgeSettings({ workspace, judge, reloadServices, loading }: {
       El modo manual D+ sigue disponible. Consulta la guía de autorización y operación para el procedimiento de levantamiento autorizado.
     </Notice>}
 
+    {autonomousDesktop && (
+      <div className="browser-settings-card" role="group" aria-labelledby="desktop-browser-heading">
+        <div className="browser-settings-header">
+          <div>
+            <h3 id="desktop-browser-heading"><Globe size={16} aria-hidden="true"/> Navegador personal para ¡Acepta el reto!</h3>
+            <p className="muted">
+              Algora Desktop no sustituye a tu navegador: mantiene tu sesión y tus cookies exclusivamente en el navegador que elijas.
+            </p>
+          </div>
+          <Chip tone={derivedStatus.tone}>{derivedStatus.label}</Chip>
+        </div>
+        <p className="muted">{derivedStatus.summary}</p>
+        <p className="muted"><strong>Estado de sesión en el juez:</strong> {derivedStatus.judgeAuthLabel}.</p>
+
+        {activeCatalog?.selectedMissing && (
+          <div className="notice notice-warn" role="status" aria-live="polite">
+            <AlertTriangle size={16} aria-hidden="true"/>
+            <div>
+              <strong>Navegador seleccionado no disponible.</strong> Algora no ha cambiado automáticamente a otro navegador.
+              Elige uno instalado abajo o continúa usando el flujo manual D+.
+            </div>
+          </div>
+        )}
+
+        {browserCatalog.error && (
+          <Notice error>
+            {browserCatalog.error}{' '}
+            <button className="button compact" type="button" onClick={browserCatalog.reload}>Reintentar</button>
+          </Notice>
+        )}
+
+        {activeCatalog && (
+          <div className="stack">
+            <div className="inline-form">
+              <label>Navegador seleccionado
+                <select
+                  value={browserDraft}
+                  disabled={busy}
+                  onChange={event => setBrowserDraft(event.target.value)}
+                >
+                  <option value="">Ninguno (modo sin conexión / D+)</option>
+                  {activeCatalog.browsers.map(browser => (
+                    <option key={browser.id} value={browser.id} disabled={!browser.available}>
+                      {browser.label} · {tierLabel(browser.tier)}{browser.isDefault ? ' · Predeterminado' : ''}{!browser.available ? ' · No instalado' : ''}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <button
+                className="button"
+                type="button"
+                disabled={busy || browserDraft === (activeCatalog.selectedBrowserId ?? '')}
+                onClick={() => void changeSelectedBrowser()}
+              >
+                Cambiar navegador
+              </button>
+            </div>
+            {(bridge.value?.paired || activeCatalog.selectedBrowserId) && browserDraft !== (activeCatalog.selectedBrowserId ?? '') && (
+              <p className="muted">
+                Cambiar o quitar el navegador revocará la sesión actual del puente por seguridad.
+              </p>
+            )}
+            <div className="actions wrap">
+              <button className="button compact" type="button" onClick={() => void openExternalUrl('https://aceptaelreto.com/')}>
+                <ExternalLink size={14} aria-hidden="true"/> Abrir navegador
+              </button>
+              <button className="button compact" type="button" onClick={() => void openExtensionsHelper()}>
+                <Copy size={14} aria-hidden="true"/> Abrir página de extensiones
+              </button>
+              {bridgeEnabled && !bridge.value?.paired && (
+                <button className="button compact" type="button" onClick={focusPairingForm}>
+                  <Link2 size={14} aria-hidden="true"/> {derivedStatus.state === 'MANUALLY_REVOKED' || derivedStatus.state === 'SESSION_EXPIRED' ? 'Reconectar' : 'Emparejar'}
+                </button>
+              )}
+              {bridgeEnabled && bridge.value?.paired && (
+                <button className="button compact danger" type="button" disabled={busy} onClick={() => void revokePairing()}>
+                  <Unlink size={14} aria-hidden="true"/> Desvincular
+                </button>
+              )}
+              <button className="button compact" type="button" disabled={busy} onClick={testBridgeConnection}>
+                <RefreshCw size={14} aria-hidden="true"/> Probar conexión
+              </button>
+              <button ref={reopenWizardBtnRef} className="button compact" type="button" onClick={() => setWizardOpen(true)}>
+                <Wand2 size={14} aria-hidden="true"/> Volver a abrir asistente
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+    )}
+
     <h3>Extensión Algora Judge Bridge (Chrome, Chromium y Brave)</h3>
     {bridge.error ? <Notice error>{bridge.error} <button className="button compact" type="button" onClick={bridge.reload}>Reintentar</button></Notice>
       : bridgeValid && bridge.value && <>
@@ -290,6 +489,9 @@ export function JudgeSettings({ workspace, judge, reloadServices, loading }: {
           <Chip tone={bridge.value.paired ? 'ok' : 'neutral'}>
             {bridge.value.paired ? `Emparejada (${bridge.value.extensionId?.slice(0, 8)}…)` : 'No emparejada'}
           </Chip>
+          {bridge.value.enabled && !bridge.value.paired && bridge.value.manuallyRevoked && (
+            <Chip tone="warn">Desvinculada manualmente</Chip>
+          )}
           {bridge.value.paired && bridge.value.expiresAt && (
             <span className="muted">Sesión hasta {timestamp(bridge.value.expiresAt)}</span>
           )}
@@ -301,7 +503,7 @@ export function JudgeSettings({ workspace, judge, reloadServices, loading }: {
           </p>
           <form className="stack" onSubmit={event => void startPairing(event)}>
             <label>ID de la extensión instalada (32 letras a–p)
-              <input className="mono" maxLength={32} autoComplete="off" spellCheck={false} translate="no"
+              <input ref={pairingInputRef} className="mono" maxLength={32} autoComplete="off" spellCheck={false} translate="no"
                 placeholder="Pega las 32 letras que aparecen en la tarjeta…"
                 value={extensionInput} onChange={event => setExtensionInput(event.target.value)}/>
             </label>
@@ -420,5 +622,23 @@ export function JudgeSettings({ workspace, judge, reloadServices, loading }: {
     </details>
 
     {notice && <Notice error={notice.error}>{notice.text}</Notice>}
+    {autonomousDesktop && (
+      <DesktopSetupWizard
+        open={wizardOpen}
+        workspace={workspace}
+        catalog={activeCatalog}
+        bridge={bridgeValid ? bridge.value ?? null : null}
+        onCatalogChange={next => {
+          setCatalogOverride(next);
+          browserCatalog.reload();
+        }}
+        onBridgeReload={() => {
+          bridge.reload();
+          reloadServices();
+        }}
+        onClose={() => setWizardOpen(false)}
+        returnFocusRef={reopenWizardBtnRef}
+      />
+    )}
   </section>;
 }

@@ -137,6 +137,34 @@ class AutonomousShellTest(unittest.TestCase):
         )
         self.assertNotEqual(res.returncode, 0)
 
+    def test_selected_external_browser_respects_config_and_fails_closed(self):
+        cfg = self.d.config / "desktop-browser.json"
+        # 1. Ruta confiable válida y archivo 0600 -> se devuelve tal cual.
+        app.write(cfg, json.dumps({"browserId": "brave", "executable": "/usr/bin/brave-browser"}).encode(), 0o600)
+        with patch.object(Path, "is_file", return_value=True), \
+             patch("algora.os.access", return_value=True):
+            self.assertEqual(self.d._selected_external_browser(), "/usr/bin/brave-browser")
+
+        # 2. browserId establecido pero executable ausente -> None (no sustituye silenciosamente).
+        app.write(cfg, json.dumps({"browserId": "firefox", "executable": None}).encode(), 0o600)
+        with patch("algora.shutil.which", return_value="/usr/bin/brave-browser"):
+            self.assertIsNone(self.d._selected_external_browser())
+
+        # 3. Prefijo no confiable o traversal -> no ejecuta ruta insegura y no sustituye si hay browserId.
+        app.write(cfg, json.dumps({"browserId": "brave", "executable": "/tmp/evil/brave-browser"}).encode(), 0o600)
+        with patch.object(Path, "is_file", return_value=True), \
+             patch("algora.os.access", return_value=True), \
+             patch("algora.shutil.which", return_value="/usr/bin/google-chrome"):
+            self.assertIsNone(self.d._selected_external_browser())
+
+        # 4. Symlink -> private() rechaza y cae al comportamiento seguro sin leer el destino.
+        outside = self.home / "outside.json"
+        outside.write_text(json.dumps({"browserId": "brave", "executable": "/usr/bin/brave-browser"}))
+        cfg.unlink()
+        cfg.symlink_to(outside)
+        with patch("algora.shutil.which", return_value=None):
+            self.assertIsNone(self.d._selected_external_browser())
+
     def test_bridge_action_honest_in_autonomous_mode(self):
         fake_shell = self.home / "fake-algora"
         fake_shell.write_text("#!/bin/sh\nexit 0\n")

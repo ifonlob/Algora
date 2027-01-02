@@ -32,6 +32,7 @@ import {
   createProfile,
   exportPublicKey,
   loadProfile,
+  clearPendingProfile,
   rotateProfile,
   setProfileLocked,
   signProfileMessage,
@@ -1164,7 +1165,7 @@ async function handlePair(config, msg) {
     let profileSignature = null;
     try {
       profile = await loadProfile();
-      if (!profile.profileId || profile.pending) {
+      if (!profile.profileId) {
         profile = await createProfile();
       }
       const bridgePort = Number(new URL(config.bridgeOrigin).port);
@@ -1784,6 +1785,7 @@ async function tryAutoPair(config, bridge) {
       if (!profile.locked) {
         try { await setProfileLocked(true); } catch { /* ya hay bloqueo en sesión */ }
       }
+      try { await chrome.storage.session.set({ [MANUAL_UNLINK_KEY]: true }); } catch { /* el bloqueo local manda */ }
       return { ok: false, paired: false, autoPaired: false, error: 'MANUALLY_UNLINKED', pairing: null };
     }
     const existing = await readMatchingPairingUnlocked(config);
@@ -1869,10 +1871,17 @@ async function tryAutoPair(config, bridge) {
     if (!result.ok) {
       if (result.error === 'desvinculada_manualmente') {
         await chrome.storage.session.set({ [MANUAL_UNLINK_KEY]: true });
+        await wipeProfileBinding();
+      } else if (result.status === 401) {
+        // Prueba rechazada: la clave registrada ya no corresponde a esta
+        // instancia. Solo un alta manual puede revincular.
+        await wipeProfileBinding();
+      } else {
+        // 409 (sesión activa), 429 o fallo transitorio: el servidor no rotó
+        // la clave registrada. La vigente nunca se sobrescribió; solo se
+        // descarta la candidata pendiente para poder reintentar.
+        try { await clearPendingProfile(); } catch { /* la vigente sigue intacta */ }
       }
-      // La rotación local ya sustituyó a la clave anterior: sin confirmación
-      // no hay reintento seguro. Exigir un nuevo alta manual.
-      await wipeProfileBinding();
       return { ok: false, paired: false, autoPaired: false, status: result.status, error: result.error, pairing: null };
     }
     if (result.data?.profileBound !== true) {

@@ -78,19 +78,29 @@ function requestResult(request) {
   });
 }
 
-async function readRecord(db) {
+async function readRecords(db) {
   let records;
   await runTransaction(db, 'readonly', (store) => {
     records = store.getAll();
   });
   const list = await requestResult(records);
-  return Array.isArray(list) ? list.find((entry) => entry?.id === RECORD_ID) ?? null : null;
+  return Array.isArray(list) ? list : [];
+}
+
+async function readRecord(db) {
+  const list = await readRecords(db);
+  return list.find((entry) => entry?.id === RECORD_ID) ?? null;
 }
 
 async function writeRecord(db, record) {
   await runTransaction(db, 'readwrite', (store) => {
-    store.clear();
-    store.add(record);
+    store.put(record);
+  });
+}
+
+async function deleteRecord(db, id) {
+  await runTransaction(db, 'readwrite', (store) => {
+    store.delete(id);
   });
 }
 
@@ -134,12 +144,14 @@ export async function loadProfile() {
   locked = lockData?.[PROFILE_LOCKED_KEY] === true;
 
   const db = await openDb();
-  let record = null;
+  let records = [];
   try {
-    record = await readRecord(db);
+    records = await readRecords(db);
   } finally {
     db.close();
   }
+  const record = records.find((entry) => entry?.id === RECORD_ID) ?? null;
+  const pendingRecord = records.find((entry) => entry?.id === 2) ?? null;
   if (!storedIdentity) {
     return { profileId: null, publicKey: null, privateKey: null, pending: false, locked, corrupt: Boolean(record) };
   }
@@ -150,7 +162,7 @@ export async function loadProfile() {
     profileId: storedIdentity,
     publicKey: record.publicKey,
     privateKey: record.privateKey,
-    pending: record.pending === true,
+    pending: Boolean(pendingRecord),
     locked,
     corrupt: false,
   };
@@ -163,6 +175,7 @@ export async function createProfile() {
   const keys = await globalThis.crypto.subtle.generateKey('Ed25519', false, ['sign', 'verify']);
   const db = await openDb();
   try {
+    await clearRecords(db);
     await writeRecord(db, {
       id: RECORD_ID, profileId, pending: false,
       publicKey: keys.publicKey, privateKey: keys.privateKey,
@@ -179,8 +192,10 @@ export async function rotateProfile(current) {
   const keys = await globalThis.crypto.subtle.generateKey('Ed25519', false, ['sign', 'verify']);
   const db = await openDb();
   try {
+    // La clave vigente (id=1) no se toca hasta que el servidor confirme la rotación;
+    // la candidata vive en el registro id=2 y puede descartarse sin perder la anterior.
     await writeRecord(db, {
-      id: RECORD_ID, profileId: current.profileId, pending: true,
+      id: 2, profileId: current.profileId, pending: true,
       publicKey: keys.publicKey, privateKey: keys.privateKey,
     });
   } finally {
@@ -194,15 +209,27 @@ export async function rotateProfile(current) {
   };
 }
 
-export async function confirmProfileRotation(profileId) {
-  const state = await loadProfile();
-  if (!state.profileId || state.profileId !== profileId) throw new Error('PROFILE_UNAVAILABLE');
+export async function clearPendingProfile() {
+  if (!indexedDb()?.open) return;
   const db = await openDb();
   try {
+    await deleteRecord(db, 2);
+  } finally {
+    db.close();
+  }
+}
+
+export async function confirmProfileRotation(profileId) {
+  const db = await openDb();
+  try {
+    const records = await readRecords(db);
+    const pending = records.find((entry) => entry?.id === 2) ?? null;
+    if (!pending || pending.profileId !== profileId) throw new Error('PROFILE_UNAVAILABLE');
     await writeRecord(db, {
       id: RECORD_ID, profileId, pending: false,
-      publicKey: state.publicKey, privateKey: state.privateKey,
+      publicKey: pending.publicKey, privateKey: pending.privateKey,
     });
+    await deleteRecord(db, 2);
   } finally {
     db.close();
   }

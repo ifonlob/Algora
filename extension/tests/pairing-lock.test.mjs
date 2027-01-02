@@ -2982,6 +2982,38 @@ test('profile: un token sin profileBound no se almacena y bloquea la renovación
   assert.equal(profile.local.get('profile:locked:v1'), true, 'la instancia queda bloqueada hasta un alta manual');
 });
 
+test('profile: un 409 de sesión activa no borra la vinculación y la renovación posterior funciona', async () => {
+  const future = new Date(Date.now() + 30 * 60 * 1000).toISOString();
+  let autoAttempts = 0;
+  const { sw, profile } = await loadSw({
+    fetchImpl: async (url) => {
+      if (url.endsWith('/pair/challenge')) return challenge();
+      if (url.endsWith('/pair/auto')) {
+        autoAttempts += 1;
+        if (autoAttempts === 1) {
+          return new Response(JSON.stringify({ code: 'sesion_activa' }), {
+            status: 409, headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return new Response(JSON.stringify({
+          token: 'tok-tras-409', profileBound: true, pairEpoch: 2,
+          expiresAt: future, idleExpiresAt: future,
+          verdictObserve: true, autoSubmit: true, backgroundTab: true,
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      return new Response(null, { status: 500 });
+    },
+  });
+  await seedProfile(profile);
+  const first = await sw.handleAlgoraAutoPair(CONFIG);
+  assert.equal(first.ok, false);
+  assert.equal(profile.local.get('profile:locked:v1'), undefined, 'el 409 no bloquea el perfil');
+  assert.ok(profile.local.has('profile:v1'), 'el 409 no borra la identidad');
+  const second = await sw.handleAlgoraAutoPair(CONFIG);
+  assert.equal(second.ok, true);
+  assert.equal(second.autoPaired, true);
+});
+
 test('profile: la desvinculación persiste tras reiniciar el SW con la sesión vacía', async () => {
   const future = new Date(Date.now() + 30 * 60 * 1000).toISOString();
   const routed = (counter) => async (url) => {

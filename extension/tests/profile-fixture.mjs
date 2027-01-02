@@ -20,6 +20,12 @@ export function profileStorage() {
           getAll: () => ({ result: staged }),
           clear: () => { staged = []; },
           add: (value) => staged.push(structuredClone(value)),
+          put: (value) => {
+            const i = staged.findIndex((entry) => entry.id === value.id);
+            const cloned = structuredClone(value);
+            if (i >= 0) staged[i] = cloned; else staged.push(cloned);
+          },
+          delete: (id) => { staged = staged.filter((entry) => entry.id !== id); },
         }),
       };
       queueMicrotask(() => {

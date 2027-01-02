@@ -635,13 +635,11 @@ BACKEND_MUTANTS = [
     (
         "M130-bridge-profile-binding-mismatch",
         "backend/src/main/java/es/retolab/JudgeBridgeSecurity.java",
-        """            binding = boundProfile;
-            if (binding == null || !binding.profileId().equals(profileId)
-                    || !binding.extensionId().equals(extensionId)) {""",
-        """            binding = boundProfile;
-            if (false && (binding == null || !binding.profileId().equals(profileId)
-                    || !binding.extensionId().equals(extensionId))) {""",
-        "JudgeBridgeSecurityTest#extensionIdAloneCannotEnrollOrRenewEvenWithValidG1",
+        """            if (boundProfile == null || !boundProfile.profileId().equals(profileId)
+                    || !boundProfile.extensionId().equals(extensionId)) {""",
+        """            if (false && (boundProfile == null || !boundProfile.profileId().equals(profileId)
+                    || !boundProfile.extensionId().equals(extensionId))) {""",
+        "JudgeBridgeSecurityTest#profileProofRejectsTamperReplayCloneAndWrongKey",
     ),
     (
         "M131-bridge-profile-enroll-persists",

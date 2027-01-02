@@ -176,7 +176,7 @@ def _validate_desktop_file(path: Path, *, required: bool = False) -> None:
 
 def build_deb(version: str, algora_bin: Path, bridge_host_bin: Path, out_dir: Path, epoch: int,
               *, require_desktop_validate: bool = False) -> Path:
-    deb_path = out_dir / f"algora-desktop_{version}_amd64.deb"
+    deb_path = out_dir / f"algora-desktop_{_debian_version(version)}_amd64.deb"
     with tempfile.TemporaryDirectory(prefix="algora-deb-") as tmp:
         stage = Path(tmp) / "pkg"
         _populate_fhs_payload(stage, algora_bin, bridge_host_bin, epoch, desktop_exec="/usr/bin/algora")

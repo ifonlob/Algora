@@ -158,10 +158,15 @@ export async function loadProfile() {
   if (!validKeyPair(record, storedIdentity)) {
     return { profileId: null, publicKey: null, privateKey: null, pending: false, locked, corrupt: true };
   }
+  // Si quedó una candidata pendiente, el servidor ya la confirmó (confirm() solo
+  // se interrumpe tras recibir el 200): es la clave vigente a efectos de firma.
+  // Sin esa preferencia, un fallo al colapsar los registros firmaría con la clave
+  // vieja y el servidor rechazaría hasta obligar un alta manual.
+  const signer = validKeyPair(pendingRecord, storedIdentity) ? pendingRecord : record;
   return {
     profileId: storedIdentity,
-    publicKey: record.publicKey,
-    privateKey: record.privateKey,
+    publicKey: signer.publicKey,
+    privateKey: signer.privateKey,
     pending: Boolean(pendingRecord),
     locked,
     corrupt: false,

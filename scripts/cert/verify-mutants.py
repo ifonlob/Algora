@@ -644,8 +644,9 @@ BACKEND_MUTANTS = [
     (
         "M131-bridge-profile-enroll-persists",
         "backend/src/main/java/es/retolab/JudgeBridgeSecurity.java",
-        "                persistProfileBinding(newBinding);",
-        "                // M131: persistencia omitida a propósito para la mutación.",
+        """                persistProfileBinding(new ProfileBinding(enrollProfileId, extensionId, enrollPublicKey,
+                        challenge.workspaceGeneration(), challenge.judgeEpoch()));""",
+        """                // M131: persistencia omitida a propósito para la mutación.""",
         "JudgeBridgeSecurityTest#profileBindingPersistsAcrossRestartAndCorruptionFailsClosed",
     ),
     (
@@ -656,6 +657,37 @@ BACKEND_MUTANTS = [
         """        // Sin identidad de perfil verificada no hay renovación: el extensionId no es una credencial.
         return new SessionIssued("mutante", 0, null, null, false, false, false, false);""",
         "JudgeBridgeSecurityTest#extensionIdAloneCannotEnrollOrRenewEvenWithValidG1",
+    ),
+    (
+        "M136-bridge-profile-challenge-flag-gate",
+        "backend/src/main/java/es/retolab/JudgeBridgeSecurity.java",
+        """    ChallengeIssued issueProfileChallenge(String profileIdRaw, String extensionId, int port) {
+        requireEnabled();
+        if (!autoPairFlag) {""",
+        """    ChallengeIssued issueProfileChallenge(String profileIdRaw, String extensionId, int port) {
+        requireEnabled();
+        if (false) {""",
+        "JudgeBridgeSecurityTest#profileChallengeAndRenewGatesFailClosed",
+    ),
+    (
+        "M137-bridge-profile-renew-flag-gate",
+        "backend/src/main/java/es/retolab/JudgeBridgeSecurity.java",
+        """    SessionIssued autoPairWithProof(String extensionId, int port, String profileIdRaw, String challengeRaw,
+                                    String publicKeyRaw, String signatureRaw) {
+        requireEnabled();
+        if (!autoPairFlag) {""",
+        """    SessionIssued autoPairWithProof(String extensionId, int port, String profileIdRaw, String challengeRaw,
+                                    String publicKeyRaw, String signatureRaw) {
+        requireEnabled();
+        if (false) {""",
+        "JudgeBridgeSecurityTest#profileChallengeAndRenewGatesFailClosed",
+    ),
+    (
+        "M138-bridge-ctl-so-peercred-tee",
+        "backend/src/main/java/es/retolab/BridgeControlSocketServer.java",
+        "            if (peer == null || !owner.equals(peer.user())) {",
+        "            if (false) {",
+        "BridgeControlSocketServerTest#refusesForeignOrUnavailablePeerBeforeReadingAuth",
     ),
 ]
 

@@ -701,6 +701,48 @@ class JudgeBridgeSecurityTest {
     }
 
 
+
+    @Test
+    void profileChallengeAndRenewGatesFailClosed() throws Exception {
+        clock = new MutableClock(Instant.parse("2026-12-29T12:00:00Z"), ZoneOffset.UTC);
+        Path authFile = g1FixtureDir.resolve("g1-profile-gates.json");
+        String scopes = "[\"form_autofill\",\"passive_submission_id\",\"local_private_storage\",\"direct_ce_only\"]";
+        Files.writeString(authFile, validG1Json("ACTIVE", false, "2027-03-20", false, scopes));
+        UUID gen = generation();
+        String anyProfile = UUID.randomUUID().toString();
+        String anyPub = "A".repeat(43);
+        String anySig = "A".repeat(86);
+
+        var disabled = new JudgeBridgeSecurity(db, true, Set.of(EXT_A), clock, PORT, authFile,
+                false, false, false, "", false);
+        assertThatThrownBy(() -> disabled.issueProfileChallenge(anyProfile, EXT_A, PORT))
+                .isInstanceOf(Api.class).hasFieldOrPropertyWithValue("status", 403)
+                .hasFieldOrPropertyWithValue("code", "auto_pair_desactivado");
+        assertThatThrownBy(() -> disabled.autoPairWithProof(EXT_A, PORT, anyProfile, "AAAAAAAA", anyPub, anySig))
+                .isInstanceOf(Api.class).hasFieldOrPropertyWithValue("status", 403)
+                .hasFieldOrPropertyWithValue("code", "auto_pair_desactivado");
+
+        var security = new JudgeBridgeSecurity(db, true, Set.of(EXT_A), clock, PORT, authFile,
+                false, false, false, "", true);
+        ProfileProofTestSupport.enroll(security, gen, EXT_A, PORT);
+        var state = ProfileProofTestSupport.stateFor(security);
+        assertThatThrownBy(() -> security.issueProfileChallenge(state.profileId().toString(), EXT_B, PORT))
+                .isInstanceOf(Api.class).hasFieldOrPropertyWithValue("status", 403)
+                .hasFieldOrPropertyWithValue("code", "extension_no_autorizada");
+        assertThatThrownBy(() -> security.issueProfileChallenge(state.profileId().toString(), EXT_A, PORT + 1))
+                .isInstanceOf(Api.class).hasFieldOrPropertyWithValue("status", 403)
+                .hasFieldOrPropertyWithValue("code", "extension_no_autorizada");
+        clock.advance(JudgeBridgeSecurity.SESSION_ABSOLUTE_TTL.plusSeconds(1));
+        assertThatThrownBy(() -> security.autoPairWithProof(EXT_A, PORT + 1, state.profileId().toString(),
+                "AAAAAAAA", anyPub, anySig))
+                .isInstanceOf(Api.class).hasFieldOrPropertyWithValue("status", 403)
+                .hasFieldOrPropertyWithValue("code", "extension_no_autorizada");
+        assertThatThrownBy(() -> security.autoPairWithProof(EXT_B, PORT, state.profileId().toString(),
+                "AAAAAAAA", anyPub, anySig))
+                .isInstanceOf(Api.class).hasFieldOrPropertyWithValue("status", 403)
+                .hasFieldOrPropertyWithValue("code", "extension_no_autorizada");
+    }
+
     @Test
     void profileProofRejectsTamperReplayCloneAndWrongKey() throws Exception {
         clock = new MutableClock(Instant.parse("2026-12-29T12:00:00Z"), ZoneOffset.UTC);

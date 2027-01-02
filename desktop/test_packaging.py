@@ -42,7 +42,7 @@ class DesktopPackagingTest(unittest.TestCase):
         linux_packages.build_all(ver, self.algora_bin, self.host_bin, out_b, require_desktop_validate=True)
 
         expected = [
-            f"algora-desktop_{ver}_amd64.deb",
+            "algora-desktop_1.2.0~test.1_amd64.deb",
             f"algora-desktop-{ver}-linux-x86_64.appdir.tar.gz",
             f"algora-desktop-{ver}.cdx.json",
             "SHA256SUMS",
@@ -61,7 +61,7 @@ class DesktopPackagingTest(unittest.TestCase):
             stdout=subprocess.DEVNULL,
         )
 
-        deb = out_a / f"algora-desktop_{ver}_amd64.deb"
+        deb = out_a / "algora-desktop_1.2.0~test.1_amd64.deb"
         info = subprocess.check_output(["dpkg-deb", "-I", str(deb)], text=True)
         self.assertIn("Package: algora-desktop", info)
         self.assertIn("Version: 1.2.0~test.1", info)
@@ -138,8 +138,8 @@ class DesktopPackagingTest(unittest.TestCase):
         finally:
             os.umask(previous)
 
-        deb_a = out_a / f"algora-desktop_{ver}_amd64.deb"
-        deb_b = out_b / f"algora-desktop_{ver}_amd64.deb"
+        deb_a = out_a / "algora-desktop_1.2.0~autonomous.1_amd64.deb"
+        deb_b = out_b / "algora-desktop_1.2.0~autonomous.1_amd64.deb"
         self.assertEqual(deb_a.read_bytes(), deb_b.read_bytes(), "el .deb no debe depender de la umask")
 
         info = subprocess.check_output(["dpkg-deb", "-I", str(deb_a)], text=True)

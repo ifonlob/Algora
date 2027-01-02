@@ -1852,6 +1852,7 @@ async function tryAutoPair(config, bridge) {
         profile.profileId, challenge, newPublicKey,
       ].join('\n'));
     } catch {
+      try { await clearPendingProfile(); } catch { /* la vigente sigue intacta */ }
       return { ok: false, paired: false, autoPaired: false, error: 'PROFILE_UNAVAILABLE', pairing: null };
     }
     const result = await callBridge({

@@ -37,6 +37,7 @@ import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayDeque;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.Collections;
 import java.util.HashSet;
@@ -883,10 +884,9 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
         BridgeSession created = new BridgeSession(UUID.randomUUID(), tokenHash, instanceId, port,
                 challenge.workspaceGeneration(), challenge.extensionId(), challenge.judgeEpoch(),
                 createdAt, expiresAt, new RateBucket(PAIR_LIMIT_PER_MIN, RATE_WINDOW, clock));
-        ProfileBinding previousBinding;
-        synchronized (stateLock) {
-            previousBinding = boundProfile;
-        }
+        final ProfileBinding[] previousBindingRef = { null };
+        final ProfileBinding[] newBindingRef = { null };
+        final boolean[] prevManualRevokeRef = { false };
 
         db.withExclusiveWorkspace(challenge.workspaceGeneration(), () -> {
             long currentEpoch = currentEpoch();
@@ -913,6 +913,9 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
                     throw new Api(409, "espacio_cambiado",
                             "El espacio de trabajo cambió durante el emparejamiento. Vuelve a emparejar.");
                 }
+                prevManualRevokeRef[0] = autoPairBlockedByManualRevoke;
+                previousBindingRef[0] = boundProfile;
+                newBindingRef[0] = newBinding;
             revokeSessionLocked();
                 autoPairBlockedByManualRevoke = false;
                 if (newBinding != null) {
@@ -928,12 +931,15 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
                 persistProfileBinding(new ProfileBinding(enrollProfileId, extensionId, enrollPublicKey,
                         challenge.workspaceGeneration(), challenge.judgeEpoch()));
             } catch (Api ex) {
-                // Sin persistencia no hay vinculación: revertir memoria y sesión (fail-closed).
+                // Sin persistencia no hay vinculación: revertir memoria y sesión solo si no hubo cambios concurrentes.
                 synchronized (stateLock) {
                     if (activeSession == created) {
                         revokeSessionLocked();
                     }
-                    boundProfile = previousBinding;
+                    if (boundProfile == newBindingRef[0]) {
+                        boundProfile = previousBindingRef[0];
+                        autoPairBlockedByManualRevoke = prevManualRevokeRef[0];
+                    }
                 }
                 throw ex;
             }
@@ -1102,12 +1108,14 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
         try {
             persistProfileBinding(rotatedRef[0]);
         } catch (Api ex) {
-            // Sin persistencia no se emite la sesión y se revierte el binding en memoria.
+            // Sin persistencia no se emite la sesión y se revierte solo si sigue siendo el binding vigente.
             synchronized (stateLock) {
                 if (activeSession == createdRef[0]) {
                     revokeSessionLocked();
                 }
-                boundProfile = binding;
+                if (boundProfile == rotatedRef[0]) {
+                    boundProfile = binding;
+                }
             }
             throw ex;
         }
@@ -1783,6 +1791,15 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
         }
     }
 
+    private static boolean sameProfileBinding(ProfileBinding a, ProfileBinding b) {
+        if (a == null || b == null) return false;
+        return a.profileId().equals(b.profileId())
+                && a.extensionId().equals(b.extensionId())
+                && Arrays.equals(a.publicKey(), b.publicKey())
+                && a.workspaceGeneration().equals(b.workspaceGeneration())
+                && a.judgeEpoch() == b.judgeEpoch();
+    }
+
     private void persistProfileBinding(ProfileBinding binding) {
         if (desktopConfigDir == null) {
             // Sin directorio Desktop (modo puerto de pruebas): la vinculación vive solo en memoria
@@ -1790,6 +1807,12 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
             return;
         }
         synchronized (persistenceLock) {
+            synchronized (stateLock) {
+                if (!sameProfileBinding(boundProfile, binding)) {
+                    throw new Api(409, "espacio_cambiado",
+                            "La vinculación de perfil cambió durante la persistencia.");
+                }
+            }
             Path stateFile = desktopConfigDir.resolve(BRIDGE_PROFILE_FILE_NAME);
             Path tmp = desktopConfigDir.resolve(BRIDGE_PROFILE_FILE_NAME + ".tmp-" + UUID.randomUUID());
             try {
@@ -1858,6 +1881,11 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
         }
         if (desktopConfigDir == null) return;
         synchronized (persistenceLock) {
+            synchronized (stateLock) {
+                if (boundProfile != null) {
+                    return;
+                }
+            }
             Path stateFile = desktopConfigDir.resolve(BRIDGE_PROFILE_FILE_NAME);
             try {
                 if (!Files.isSymbolicLink(stateFile)) {

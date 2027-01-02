@@ -1184,4 +1184,52 @@ class JudgeBridgeSecurityTest {
         assertThat(secLinkDir.status().manuallyRevoked()).isTrue();
         assertThat(events).contains("REVOKED:manual_revoke");
     }
+
+    @Test
+    void completePairingPersistenceFailureRestoresManualRevokeAndSession() throws Exception {
+        clock = new MutableClock(Instant.parse("2026-12-29T12:00:00Z"), ZoneOffset.UTC);
+        Path authFile = g1FixtureDir.resolve("g1-profile-persist-fail.json");
+        Path cfgDir = g1FixtureDir.resolve("desktop-cfg-profile-fail");
+        Files.createDirectories(cfgDir);
+        Files.setPosixFilePermissions(cfgDir,
+                java.nio.file.attribute.PosixFilePermissions.fromString("rwx------"));
+        String defaultScopes = "[\"form_autofill\",\"passive_submission_id\",\"local_private_storage\",\"direct_ce_only\"]";
+        Files.writeString(authFile, validG1Json("ACTIVE", false, "2027-03-20", false, defaultScopes));
+        var sec = new JudgeBridgeSecurity(db, true, Set.of(EXT_A), clock, PORT, authFile,
+                false, false, false, "", true, cfgDir, null);
+        UUID gen = generation();
+
+        // Alta y revocación manual previa: manuallyRevoked = true.
+        ProfileProofTestSupport.enroll(sec, gen, EXT_A, PORT);
+        var state = ProfileProofTestSupport.stateFor(sec);
+        sec.revoke(gen);
+        assertThat(sec.status().manuallyRevoked()).isTrue();
+
+        // Bloquear escritura de bridge-profile.json con un directorio no vacío.
+        Path profileFile = cfgDir.resolve(JudgeBridgeSecurity.BRIDGE_PROFILE_FILE_NAME);
+        Files.createDirectories(profileFile.resolve("blocker"));
+        try {
+            var ch = sec.startPairing(gen, EXT_A);
+            String pub = ProfileProofTestSupport.publicKeyOf(state.keys());
+            String msg = String.join("\n", "algora-profile-v1", "enroll", EXT_A,
+                    String.valueOf(PORT), state.profileId().toString(), ch.code(), pub);
+            String sig = ProfileProofTestSupport.signMessage(state.keys(), msg);
+            assertThatThrownBy(() -> sec.completePairing(
+                    ch.code(), EXT_A, PORT, state.profileId().toString(), pub, sig))
+                    .isInstanceOf(Api.class)
+                    .hasFieldOrPropertyWithValue("status", 500)
+                    .hasFieldOrPropertyWithValue("code", "persistencia_revocacion");
+
+            // La revocación manual y la ausencia de sesión deben conservarse tras fallar la persistencia.
+            assertThat(sec.status().paired()).isFalse();
+            assertThat(sec.status().manuallyRevoked()).isTrue();
+            assertThatThrownBy(() -> sec.issueProfileChallenge(state.profileId().toString(), EXT_A, PORT))
+                    .isInstanceOf(Api.class)
+                    .hasFieldOrPropertyWithValue("status", 403)
+                    .hasFieldOrPropertyWithValue("code", "desvinculada_manualmente");
+        } finally {
+            Files.deleteIfExists(profileFile.resolve("blocker"));
+            Files.deleteIfExists(profileFile);
+        }
+    }
 }

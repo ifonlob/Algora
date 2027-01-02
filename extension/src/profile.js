@@ -158,11 +158,13 @@ export async function loadProfile() {
   if (!validKeyPair(record, storedIdentity)) {
     return { profileId: null, publicKey: null, privateKey: null, pending: false, locked, corrupt: true };
   }
-  // Si quedó una candidata pendiente, el servidor ya la confirmó (confirm() solo
-  // se interrumpe tras recibir el 200): es la clave vigente a efectos de firma.
-  // Sin esa preferencia, un fallo al colapsar los registros firmaría con la clave
-  // vieja y el servidor rechazaría hasta obligar un alta manual.
-  const signer = validKeyPair(pendingRecord, storedIdentity) ? pendingRecord : record;
+  // Solo usa una clave candidata pendiente (id=2) si ya quedó marcada como
+  // confirmed:true tras recibir HTTP 200 del servidor; una clave staged antes
+  // del envío HTTP jamás sustituye a la vigente (id=1).
+  const signer =
+    pendingRecord?.confirmed === true && validKeyPair(pendingRecord, storedIdentity)
+      ? pendingRecord
+      : record;
   return {
     profileId: storedIdentity,
     publicKey: signer.publicKey,
@@ -198,9 +200,9 @@ export async function rotateProfile(current) {
   const db = await openDb();
   try {
     // La clave vigente (id=1) no se toca hasta que el servidor confirme la rotación;
-    // la candidata vive en el registro id=2 y puede descartarse sin perder la anterior.
+    // la candidata vive en el registro id=2 con confirmed:false hasta recibir el 200.
     await writeRecord(db, {
-      id: 2, profileId: current.profileId, pending: true,
+      id: 2, profileId: current.profileId, pending: true, confirmed: false,
       publicKey: keys.publicKey, privateKey: keys.privateKey,
     });
   } finally {
@@ -230,6 +232,11 @@ export async function confirmProfileRotation(profileId) {
     const records = await readRecords(db);
     const pending = records.find((entry) => entry?.id === 2) ?? null;
     if (!pending || pending.profileId !== profileId) throw new Error('PROFILE_UNAVAILABLE');
+    // Marcar confirmed:true antes de colapsar id=1 para tolerar interrupción tras el 200.
+    await writeRecord(db, {
+      id: 2, profileId, pending: true, confirmed: true,
+      publicKey: pending.publicKey, privateKey: pending.privateKey,
+    });
     await writeRecord(db, {
       id: RECORD_ID, profileId, pending: false,
       publicKey: pending.publicKey, privateKey: pending.privateKey,

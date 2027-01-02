@@ -3182,3 +3182,58 @@ test('auto-pair: empareja sin exponer token, respeta UNLINK manual y renueva en 
   assert.equal(deniedCalls, 1);
   assert.equal(deniedCtx.store.get('session:manual_unlink'), true);
 });
+
+test('loadProfile ignora clave pendiente id=2 no confirmada y usa la confirmada; fallo al firmar limpia id=2', async () => {
+  const profileMod = await import(new URL('../src/profile.js', import.meta.url).href);
+  const ctx = await loadSw({ fetchImpl: async () => new Response(null, { status: 500 }) });
+  const initial = await profileMod.createProfile();
+  const initialRaw = await profileMod.exportPublicKey(initial.publicKey);
+
+  // 1. rotateProfile deja id=2 con confirmed:false; loadProfile debe seguir usando id=1.
+  const rotated = await profileMod.rotateProfile(initial);
+  const rotatedRaw = await profileMod.exportPublicKey(rotated.newPublicKey);
+  assert.notEqual(rotatedRaw, initialRaw);
+
+  const afterStaged = await profileMod.loadProfile();
+  assert.equal(await profileMod.exportPublicKey(afterStaged.publicKey), initialRaw,
+    'id=2 sin confirmar no debe sustituir a id=1');
+
+  // 2. Si el registro id=2 queda confirmado (interrupción tras el 200), loadProfile sí lo usa.
+  const existingIdx = ctx.profile.db.records.findIndex((entry) => entry.id === 2);
+  assert.ok(existingIdx >= 0, 'id=2 debe existir tras rotateProfile');
+  ctx.profile.db.records[existingIdx] = {
+    ...ctx.profile.db.records[existingIdx],
+    confirmed: true,
+  };
+  const afterConfirmed = await profileMod.loadProfile();
+  assert.equal(await profileMod.exportPublicKey(afterConfirmed.publicKey), rotatedRaw,
+    'id=2 con confirmed:true sí debe usarse si el colapso se interrumpió tras el 200');
+
+  // 3. Fallo en exportKey/sign durante handleAlgoraAutoPair limpia id=2 y conserva id=1 intacta.
+  const origSign = globalThis.crypto.subtle.sign.bind(globalThis.crypto.subtle);
+  const renewCtx = await loadSw({
+    fetchImpl: async (url) => {
+      if (url.endsWith('/pair/challenge')) {
+        return new Response(
+          JSON.stringify({ challenge: 'B'.repeat(43), expiresAt: new Date(Date.now() + 120000).toISOString() }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response(null, { status: 500 });
+    },
+  });
+  await seedProfile(renewCtx.profile);
+  const seeded = await profileMod.loadProfile();
+  const seededRaw = await profileMod.exportPublicKey(seeded.publicKey);
+  globalThis.crypto.subtle.sign = async () => { throw new Error('SIGN_BOOM'); };
+  try {
+    const res = await renewCtx.sw.handleAlgoraAutoPair(CONFIG);
+    assert.equal(res.ok, false);
+    assert.equal(res.error, 'PROFILE_UNAVAILABLE');
+  } finally {
+    globalThis.crypto.subtle.sign = origSign;
+  }
+  const afterFail = await profileMod.loadProfile();
+  assert.equal(afterFail.pending, false, 'id=2 debe limpiarse si falla exportPublicKey/sign');
+  assert.equal(await profileMod.exportPublicKey(afterFail.publicKey), seededRaw);
+});

@@ -1,9 +1,11 @@
 """Pruebas del instalador Native Messaging (`desktop/native_messaging.py`) y su integración en `algora.py`."""
+import errno
 import hashlib
 import json
 import os
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -402,6 +404,87 @@ class NativeMessagingInstallerTest(unittest.TestCase):
         )
         with tarfile.open(archive_path, "r:gz") as tar:
             self.assertIn("algora-desktop/native_messaging.py", tar.getnames())
+
+    def test_manifest_dir_allows_private_user_group_0775_and_rejects_shared_or_world_writable(self):
+        uid = os.getuid()
+        gid = self.cfg_home.stat().st_gid
+        pw = SimpleNamespace(pw_uid=uid, pw_gid=gid, pw_name="algora_upg")
+        gr = SimpleNamespace(gr_gid=gid, gr_name="algora_upg", gr_mem=[])
+        other_pw = SimpleNamespace(pw_uid=uid + 1, pw_gid=gid, pw_name="other")
+
+        def run_upg_case(
+            *,
+            mode=0o775,
+            pw_rec=pw,
+            gr_rec=gr,
+            gr_error=None,
+            pwall=None,
+            xattrs=(),
+            xattr_error=None,
+        ):
+            self.cfg_home.chmod(mode)
+            getgrgid_kwargs = {"side_effect": gr_error} if gr_error is not None else {"return_value": gr_rec}
+            listxattr_kwargs = (
+                {"side_effect": xattr_error} if xattr_error is not None else {"return_value": list(xattrs)}
+            )
+            with (
+                patch("pwd.getpwuid", return_value=pw_rec),
+                patch("grp.getgrgid", **getgrgid_kwargs),
+                patch("pwd.getpwall", return_value=[pw] if pwall is None else pwall),
+                patch("os.listxattr", **listxattr_kwargs),
+            ):
+                written = nm.install_manifests(self.host_bin, [EXT_A], browsers=["brave"], config_home=self.cfg_home)
+                self.assertEqual(written, [self.brave])
+                self.assertEqual(self.brave.stat().st_mode & 0o777, 0o600)
+                removed = nm.remove_manifests(host_binary=self.host_bin, config_home=self.cfg_home)
+                self.assertEqual(removed, [self.brave])
+                self.assertFalse(self.brave.exists())
+
+        try:
+            # 1. UPG exclusivo con 0775 y sin ACL POSIX -> permitido en install/remove y Desktop.bridge_args()
+            run_upg_case()
+            with (
+                patch("pwd.getpwuid", return_value=pw),
+                patch("grp.getgrgid", return_value=gr),
+                patch("pwd.getpwall", return_value=[pw]),
+                patch("os.listxattr", return_value=[]),
+            ):
+                d = self.desktop()
+                d.root = d.base / ("1" * 64)
+                d.register()
+                self.assertIn("--retolab.judge.bridge-enabled=true", d.bridge_args())
+                self.assertTrue(self.brave.is_file())
+                self.brave.unlink()
+
+            # 2. UPG exclusivo con ENOTSUP en listxattr -> permitido
+            run_upg_case(xattr_error=OSError(errno.ENOTSUP, "not supported"))
+
+            # 3. Grupos compartidos o no-UPG en 0775 -> rechazados
+            shared_cases = [
+                ("group_name_mismatch", dict(gr_rec=SimpleNamespace(gr_gid=gid, gr_name="users", gr_mem=[]))),
+                ("not_primary_group", dict(pw_rec=SimpleNamespace(pw_uid=uid, pw_gid=gid + 1, pw_name="algora_upg"))),
+                ("foreign_gr_mem", dict(gr_rec=SimpleNamespace(gr_gid=gid, gr_name="algora_upg", gr_mem=["other"]))),
+                ("shared_primary_gid", dict(pwall=[pw, other_pw])),
+                ("missing_group", dict(gr_error=KeyError(gid))),
+            ]
+            for label, kwargs in shared_cases:
+                with self.subTest(case=label), self.assertRaisesRegex(ValueError, "Directorio de manifiestos inseguro"):
+                    run_upg_case(**kwargs)
+
+            # 4. ACL POSIX o error inesperado de xattr en 0775 -> rechazados
+            for label, kwargs in (
+                ("posix_acl_present", dict(xattrs=["system.posix_acl_access"])),
+                ("xattr_permission_error", dict(xattr_error=PermissionError("denied"))),
+            ):
+                with self.subTest(case=label), self.assertRaisesRegex(ValueError, "Directorio de manifiestos inseguro"):
+                    run_upg_case(**kwargs)
+
+            # 5. Directorios world-writable -> siempre rechazados incluso con UPG exclusivo
+            for mode in (0o777, 0o702):
+                with self.subTest(mode=oct(mode)), self.assertRaisesRegex(ValueError, "Directorio de manifiestos inseguro"):
+                    run_upg_case(mode=mode)
+        finally:
+            self.cfg_home.chmod(0o700)
 
 
 if __name__ == "__main__":

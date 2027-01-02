@@ -1,8 +1,11 @@
 """Instalador y desinstalador seguro del manifiesto Native Messaging de Algora Judge Bridge."""
 from contextlib import contextmanager
+import errno
+import grp
 import json
 import os
 from pathlib import Path
+import pwd
 import re
 import secrets
 import stat
@@ -62,6 +65,42 @@ def _validate_extension_ids(extension_ids):
     return cleaned
 
 
+def _has_posix_acl(fd: int) -> bool:
+    listxattr = getattr(os, "listxattr", None)
+    if listxattr is None:
+        return True
+    try:
+        return "system.posix_acl_access" in listxattr(fd)
+    except OSError as error:
+        if error.errno in (errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS):
+            return False
+        return True
+
+
+def _is_private_user_group(uid: int, gid: int) -> bool:
+    """Aceptar 0o020 solo si gid es el User Private Group exclusivo del usuario."""
+    try:
+        pw = pwd.getpwuid(uid)
+        gr = grp.getgrgid(gid)
+        if gid != pw.pw_gid or gr.gr_name != pw.pw_name:
+            return False
+        if any(member != pw.pw_name for member in gr.gr_mem):
+            return False
+        if any(entry.pw_uid != uid and entry.pw_gid == gid for entry in pwd.getpwall()):
+            return False
+    except (KeyError, OSError):
+        return False
+    return True
+
+
+def _is_safe_manifest_dir(fd: int, info: os.stat_result) -> bool:
+    if info.st_uid != os.getuid() or info.st_mode & 0o002:
+        return False
+    if info.st_mode & 0o020:
+        return _is_private_user_group(info.st_uid, info.st_gid) and not _has_posix_acl(fd)
+    return True
+
+
 @contextmanager
 def _manifest_dir(root: Path, browser: str, *, create: bool) -> Iterator[int]:
     """Fijar cada directorio desde XDG sin seguir enlaces ni crear perfiles."""
@@ -71,7 +110,7 @@ def _manifest_dir(root: Path, browser: str, *, create: bool) -> Iterator[int]:
     try:
         for part in (*parts, None):
             info = os.fstat(fd)
-            if info.st_uid != os.getuid() or info.st_mode & 0o022:
+            if not _is_safe_manifest_dir(fd, info):
                 raise ValueError("Directorio de manifiestos inseguro.")
             if part is None:
                 break

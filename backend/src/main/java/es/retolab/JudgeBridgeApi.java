@@ -140,7 +140,8 @@ class JudgeBridgeApi {
         }
         int effectiveApiPort = httpRequest.getLocalPort() > 0 ? httpRequest.getLocalPort()
                 : security.instancePort();
-        return security.completePairing(request.code(), matcher.group(1), effectiveApiPort);
+        return security.completePairing(request.code(), matcher.group(1), effectiveApiPort,
+                request.profileId(), request.publicKey(), request.signature());
     }
 
     @PostMapping("/judge-bridge/pair/auto")
@@ -155,7 +156,32 @@ class JudgeBridgeApi {
         }
         int effectiveApiPort = httpRequest.getLocalPort() > 0 ? httpRequest.getLocalPort()
                 : security.instancePort();
-        return security.autoPair(matcher.group(1), effectiveApiPort);
+        return security.autoPairWithProof(matcher.group(1), effectiveApiPort,
+                request.profileId(), request.nonce(), request.publicKey(), request.signature());
+    }
+
+    @PostMapping("/judge-bridge/pair/challenge")
+    JudgeBridgeSecurity.ChallengeIssued profileChallenge(
+            @Valid @RequestBody JudgeBridgeSecurity.ChallengeRequest request,
+            HttpServletRequest httpRequest) {
+        requireVerified(httpRequest);
+        String origin = httpRequest.getHeader("Origin");
+        Matcher matcher = origin == null ? null : EXTENSION_ORIGIN.matcher(origin);
+        if (matcher == null || !matcher.matches()) {
+            throw new Api(403, "origen_invalido", "Origen de extensión no válido.");
+        }
+        int effectiveApiPort = httpRequest.getLocalPort() > 0 ? httpRequest.getLocalPort()
+                : security.instancePort();
+        return security.issueProfileChallenge(request.profileId(), matcher.group(1), effectiveApiPort);
+    }
+
+    @PostMapping("/judge-bridge/session/check")
+    ResponseEntity<Void> sessionCheck(@Valid @RequestBody JudgeBridgeSecurity.SessionCheckRequest request,
+                                      HttpServletRequest httpRequest) {
+        var session = requireSession(httpRequest);
+        security.consumeNonce(session, request.nonce());
+        security.requireMatchingWorkspace(session);
+        return ResponseEntity.noContent().build();
     }
 
     @PostMapping("/judge-bridge/pending")

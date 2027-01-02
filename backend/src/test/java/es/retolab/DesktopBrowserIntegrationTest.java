@@ -241,7 +241,7 @@ class DesktopBrowserIntegrationTest {
             assertThat(security.status().manuallyRevoked()).isFalse();
 
             // 3. Emparejar sesión, crear intento BRIDGE PREPARED y conectar cliente al socket de control
-            security.autoPair(EXT_A, API_PORT);
+            ProfileProofTestSupport.enroll(security, gen, EXT_A, API_PORT);
             var prepared = judge.prepare(116, gen, new JudgeSubmissions.PrepareRequest(
                     UUID.randomUUID(), null, "class Main {}", Language.JAVA, null, "BRIDGE")).intent();
             assertThat(prepared.state()).isEqualTo("PREPARED");

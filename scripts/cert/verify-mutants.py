@@ -494,17 +494,55 @@ BACKEND_MUTANTS = [
     (
         "M107-bridge-auto-pair-flag",
         "backend/src/main/java/es/retolab/JudgeBridgeSecurity.java",
-        """        if (!autoPairFlag) {
-            throw new Api(403, "auto_pair_desactivado",""",
-        """        if (false) {
-            throw new Api(403, "auto_pair_desactivado",""",
+        """    SessionIssued autoPair(String extensionId, int port) {
+        requireEnabled();
+        if (!autoPairFlag) {
+            throw new Api(403, "auto_pair_desactivado",
+                    "El emparejamiento automático está desactivado.");
+        }
+        if (extensionId == null || !EXTENSION_ID_PATTERN.matcher(extensionId).matches()
+                || allowedExtensionIds.size() != 1
+                || !allowedExtensionIds.contains(extensionId)
+                || port != instancePort) {
+            throw new Api(403, "extension_no_autorizada",
+                    "La extensión no está autorizada para emparejamiento automático.");
+        }
+        synchronized (stateLock) {""",
+        """    SessionIssued autoPair(String extensionId, int port) {
+        requireEnabled();
+        if (false) {
+            throw new Api(403, "auto_pair_desactivado",
+                    "El emparejamiento automático está desactivado.");
+        }
+        if (extensionId == null || !EXTENSION_ID_PATTERN.matcher(extensionId).matches()
+                || allowedExtensionIds.size() != 1
+                || !allowedExtensionIds.contains(extensionId)
+                || port != instancePort) {
+            throw new Api(403, "extension_no_autorizada",
+                    "La extensión no está autorizada para emparejamiento automático.");
+        }
+        synchronized (stateLock) {""",
         "JudgeBridgeSecurityTest#autoPairDisabledByDefaultAndFailClosedOnG1AndExtensionRules",
     ),
     (
         "M108-bridge-auto-pair-single-ext",
         "backend/src/main/java/es/retolab/JudgeBridgeSecurity.java",
-        """                || allowedExtensionIds.size() != 1""",
-        """                || allowedExtensionIds.isEmpty()""",
+        """    SessionIssued autoPair(String extensionId, int port) {
+        requireEnabled();
+        if (!autoPairFlag) {
+            throw new Api(403, "auto_pair_desactivado",
+                    "El emparejamiento automático está desactivado.");
+        }
+        if (extensionId == null || !EXTENSION_ID_PATTERN.matcher(extensionId).matches()
+                || allowedExtensionIds.size() != 1""",
+        """    SessionIssued autoPair(String extensionId, int port) {
+        requireEnabled();
+        if (!autoPairFlag) {
+            throw new Api(403, "auto_pair_desactivado",
+                    "El emparejamiento automático está desactivado.");
+        }
+        if (extensionId == null || !EXTENSION_ID_PATTERN.matcher(extensionId).matches()
+                || allowedExtensionIds.isEmpty()""",
         "JudgeBridgeSecurityTest#autoPairDisabledByDefaultAndFailClosedOnG1AndExtensionRules",
     ),
     (
@@ -571,6 +609,55 @@ BACKEND_MUTANTS = [
                 return true;
             }""",
         "JudgeBridgeSecurityTest#manualRevocationPersistsAcrossRestartAndTamperedStateFailsClosed",
+    ),
+    (
+        "M127-bridge-profile-enroll-signature",
+        "backend/src/main/java/es/retolab/JudgeBridgeSecurity.java",
+        "        if (profileSupplied && !verifyProfileSignature(profilePublicKey, profileSignature,",
+        "        if (false && !verifyProfileSignature(profilePublicKey, profileSignature,",
+        "JudgeBridgeSecurityTest#profileProofRejectsTamperReplayCloneAndWrongKey",
+    ),
+    (
+        "M128-bridge-profile-renew-signature",
+        "backend/src/main/java/es/retolab/JudgeBridgeSecurity.java",
+        "        if (!verifyProfileSignature(binding.publicKey(), signature,",
+        "        if (false && !verifyProfileSignature(binding.publicKey(), signature,",
+        "JudgeBridgeSecurityTest#profileProofRejectsTamperReplayCloneAndWrongKey",
+    ),
+    (
+        "M129-bridge-profile-challenge-single-use",
+        "backend/src/main/java/es/retolab/JudgeBridgeSecurity.java",
+        """            pendingProfileChallenge = null;
+            observedRevocation = revocationEpoch;""",
+        """            observedRevocation = revocationEpoch;""",
+        "JudgeBridgeSecurityTest#profileProofRejectsTamperReplayCloneAndWrongKey",
+    ),
+    (
+        "M130-bridge-profile-binding-mismatch",
+        "backend/src/main/java/es/retolab/JudgeBridgeSecurity.java",
+        """            binding = boundProfile;
+            if (binding == null || !binding.profileId().equals(profileId)
+                    || !binding.extensionId().equals(extensionId)) {""",
+        """            binding = boundProfile;
+            if (false && (binding == null || !binding.profileId().equals(profileId)
+                    || !binding.extensionId().equals(extensionId))) {""",
+        "JudgeBridgeSecurityTest#extensionIdAloneCannotEnrollOrRenewEvenWithValidG1",
+    ),
+    (
+        "M131-bridge-profile-enroll-persists",
+        "backend/src/main/java/es/retolab/JudgeBridgeSecurity.java",
+        "                persistProfileBinding(newBinding);",
+        "                // M131: persistencia omitida a propósito para la mutación.",
+        "JudgeBridgeSecurityTest#profileBindingPersistsAcrossRestartAndCorruptionFailsClosed",
+    ),
+    (
+        "M132-bridge-profile-legacy-autopair-rejected",
+        "backend/src/main/java/es/retolab/JudgeBridgeSecurity.java",
+        """        // Sin identidad de perfil verificada no hay renovación: el extensionId no es una credencial.
+        throw unauthorized();""",
+        """        // Sin identidad de perfil verificada no hay renovación: el extensionId no es una credencial.
+        return new SessionIssued("mutante", 0, null, null, false, false, false, false);""",
+        "JudgeBridgeSecurityTest#extensionIdAloneCannotEnrollOrRenewEvenWithValidG1",
     ),
 ]
 

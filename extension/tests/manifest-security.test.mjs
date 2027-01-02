@@ -220,3 +220,22 @@ test('service_worker.js no guarda secretos en chrome.storage.local y aplica TRUS
   assert.match(sw, /PAIR_EPOCH_MISMATCH/);
   assert.match(sw, /RESPONSE_TOO_LARGE/);
 });
+
+test('profile.js usa chrome.storage.local solo con la allowlist de identidad y sin sync', () => {
+  const profilePath = path.join(SRC_DIR, 'profile.js');
+  const profile = fs.readFileSync(profilePath, 'utf8');
+  // Claves permitidas exactas: identidad opaca y bloqueo por desvinculación.
+  assert.match(profile, /PROFILE_IDENTITY_KEY = 'profile:v1'/);
+  assert.match(profile, /PROFILE_LOCKED_KEY = 'profile:locked:v1'/);
+  // Ninguna clave de sesión/token/credencial llega al almacén persistente.
+  assert.doesNotMatch(profile, /bearerToken|session:pairing|accessToken|refreshToken|cookie|password/i);
+  // Sin sincronización entre dispositivos ni fingerprinting.
+  assert.doesNotMatch(profile, /storage\.sync|navigator\.userAgent|hardwareConcurrency|deviceMemory/);
+  // Las claves privadas nunca se exportan: solo generateKey no extractable y sign.
+  assert.match(profile, /generateKey\('Ed25519', false, \['sign', 'verify'\]\)/);
+  assert.doesNotMatch(profile, /exportKey\('raw',\s*(?:state\.)?privateKey\)|exportKey\([^)]*privateKey/);
+  // Toda la extensión respeta la misma prohibición de sync.
+  for (const file of fs.readdirSync(SRC_DIR).filter((f) => f.endsWith('.js'))) {
+    assert.doesNotMatch(fs.readFileSync(path.join(SRC_DIR, file), 'utf8'), /storage\.sync/, `${file} no debe usar storage.sync`);
+  }
+});

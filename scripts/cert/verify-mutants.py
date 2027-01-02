@@ -943,7 +943,7 @@ EXTENSION_MUTANTS = [
     (
         "M110-sw-auto-pair-manual-unlink",
         "extension/src/service_worker.js",
-        "    if (flagData?.[MANUAL_UNLINK_KEY] === true) {",
+        "    if (profile.locked || flagData?.[MANUAL_UNLINK_KEY] === true) {",
         "    if (false) {",
         ["node", "--test", "extension/tests/pairing-lock.test.mjs"],
     ),
@@ -964,6 +964,27 @@ EXTENSION_MUTANTS = [
         "        if (msg.reason === 'manual_revoke' || msg.reason === 'extension_unlink') {",
         "        if (false) {",
         ["node", "--test", "extension/tests/native-messaging-lifecycle.test.mjs"],
+    ),
+    (
+        "M127-profile-bound-required",
+        "extension/src/service_worker.js",
+        "    if (result.data?.profileBound !== true) {",
+        "    if (false) {",
+        ["node", "--test", "extension/tests/pairing-lock.test.mjs"],
+    ),
+    (
+        "M128-profile-unlink-wipe-locks-first",
+        "extension/src/service_worker.js",
+        "  try { await setProfileLocked(true); } catch { /* el bloqueo en sesión también se aplica */ }",
+        "  try { /* M128: sin bloqueo persistente */ } catch { /* el bloqueo en sesión también se aplica */ }",
+        ["node", "--test", "extension/tests/pairing-lock.test.mjs"],
+    ),
+    (
+        "M129-profile-identity-keypair-match",
+        "extension/src/profile.js",
+        "  if (!validKeyPair(record, storedIdentity)) {",
+        "  if (false) {",
+        ["node", "--test", "extension/tests/pairing-lock.test.mjs"],
     ),
 ]
 

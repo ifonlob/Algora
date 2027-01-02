@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { setImmediate as tick } from 'node:timers/promises';
+import { challenge, profileStorage, seedProfile } from './profile-fixture.mjs';
 
 const SW_URL = new URL('../src/service_worker.js', import.meta.url);
 const PROTOCOL_URL = new URL('../src/protocol.js', import.meta.url);
@@ -12,6 +13,7 @@ const LISTENER = { addListener() {} };
 let serial = 0;
 
 async function loadSw({
+  profile = profileStorage(),
   initialSession = null,
   fetchImpl = async () => new Response(null, { status: 204 }),
   sendMessageImpl = async () => ({
@@ -25,7 +27,7 @@ async function loadSw({
   const source = (await readFile(SW_URL, 'utf8')).replace(
     "'./protocol.js'",
     JSON.stringify(PROTOCOL_URL.href),
-  );
+  ).replace("'./profile.js'", JSON.stringify(new URL('../src/profile.js', import.meta.url).href));
   const store = new Map();
   if (initialSession) {
     for (const [key, value] of Object.entries(initialSession)) {
@@ -61,8 +63,24 @@ async function loadSw({
     },
   };
 
+  globalThis.indexedDB = profile.db;
   globalThis.chrome = {
-    storage: { local: area, session: area },
+    storage: {
+      local: {
+        async setAccessLevel() {},
+        async get(key) {
+          return profile.local.has(key) ? { [key]: profile.local.get(key) } : {};
+        },
+        async set(obj) {
+          for (const [k, v] of Object.entries(obj)) profile.local.set(k, v);
+        },
+        async remove(key) {
+          for (const k of Array.isArray(key) ? key : [key]) profile.local.delete(k);
+        },
+        async clear() { profile.local.clear(); },
+      },
+      session: area,
+    },
     tabs: {
       onRemoved: {
         addListener(fn) {
@@ -112,28 +130,29 @@ async function loadSw({
   const body =
     `${source}\nexport { handlePair, handleUnlink, handleFetchPending, handleStatus, handleDeliverIntent, handleSendPageReady, handleSubmissionCandidate, handleSubmissionVerdict, handleVerdictObserveStopped, handleAlgoraWake, handleAlgoraAutoPair, clearSessionState };\n// instance-${serial++}`;
   const sw = await import(`data:text/javascript;base64,${Buffer.from(body).toString('base64')}`);
-  return { sw, store, events };
+  return { sw, store, events, profile };
 }
 
 function makePairing(token = 'tok-prev', pairEpoch = 1, ttlMs = 60_000) {
   return {
     ...CONFIG,
     bearerToken: token,
+    profileBound: false,
     pairEpoch,
     expiresAt: new Date(Date.now() + ttlMs).toISOString(),
   };
 }
 
-async function resolveOrTimeout(promise, ticks = 15) {
-  return Promise.race([
-    promise,
-    (async () => {
-      for (let i = 0; i < ticks; i += 1) {
-        await tick();
-      }
-      return { __timedOut: true };
-    })(),
-  ]);
+async function resolveOrTimeout(promise, timeout = 3000) {
+  // WebCrypto trabaja fuera del event loop; contar ticks no limita el tiempo real.
+  let timer;
+  try {
+    return await Promise.race([promise, new Promise((resolve) => {
+      timer = setTimeout(() => resolve({ __timedOut: true }), timeout);
+    })]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 const CASES = [
@@ -866,7 +885,7 @@ test('A3-01: estrés multi-operación con DELIVER_INTENT, PAIR, UNLINK y FETCH_P
       ),
     );
   }
-  const results = await Promise.all(ops.map((p) => resolveOrTimeout(p, 150)));
+  const results = await Promise.all(ops.map((p) => resolveOrTimeout(p)));
   const timedOut = results.filter((r) => r?.__timedOut).length;
   assert.equal(timedOut, 0, `Deadlock detectado: ${timedOut}/${results.length}`);
 });
@@ -2941,17 +2960,83 @@ test('PR C auditoría: P1 PING_DOCUMENT/grace S8, P2 SUBMISSION_PAGE activa al l
   assert.deepEqual(closedReplay, [], 'P3: replay y epoch obsoleto no deben cerrar pestañas');
 });
 
+test('profile: un token sin profileBound no se almacena y bloquea la renovación', async () => {
+  const future = new Date(Date.now() + 30 * 60 * 1000).toISOString();
+  const { sw, profile, store } = await loadSw({
+    fetchImpl: async (url) => {
+      if (url.endsWith('/pair/challenge')) return challenge();
+      if (url.endsWith('/pair/auto')) {
+        return new Response(JSON.stringify({
+          token: 'tok-sin-vinculo', profileBound: false, pairEpoch: 1,
+          expiresAt: future, idleExpiresAt: future,
+          verdictObserve: true, autoSubmit: true, backgroundTab: true,
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      return new Response(null, { status: 500 });
+    },
+  });
+  await seedProfile(profile);
+  const res = await sw.handleAlgoraAutoPair(CONFIG);
+  assert.equal(res.ok, false);
+  assert.equal(store.has('session:pairing'), false, 'sin vinculación confirmada no se guarda la sesión');
+  assert.equal(profile.local.get('profile:locked:v1'), true, 'la instancia queda bloqueada hasta un alta manual');
+});
+
+test('profile: la desvinculación persiste tras reiniciar el SW con la sesión vacía', async () => {
+  const future = new Date(Date.now() + 30 * 60 * 1000).toISOString();
+  const routed = (counter) => async (url) => {
+    if (url.endsWith('/pair/challenge')) return challenge();
+    if (url.endsWith('/pair/auto')) {
+      counter.auto += 1;
+      return new Response(JSON.stringify({
+        token: 'tok-perfil', profileBound: true, pairEpoch: 1,
+        expiresAt: future, idleExpiresAt: future,
+        verdictObserve: true, autoSubmit: true, backgroundTab: true,
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    if (url.endsWith('/unlink')) return new Response(null, { status: 204 });
+    return new Response(null, { status: 500 });
+  };
+  const counter1 = { auto: 0 };
+  const first = await loadSw({ fetchImpl: routed(counter1) });
+  await seedProfile(first.profile);
+  assert.equal((await first.sw.handleAlgoraAutoPair(CONFIG)).ok, true);
+  assert.equal((await first.sw.handleUnlink(CONFIG)).ok, true);
+
+  const counter2 = { auto: 0 };
+  const second = await loadSw({ profile: first.profile, fetchImpl: routed(counter2) });
+  const res = await second.sw.handleAlgoraAutoPair(CONFIG);
+  assert.equal(res.ok, false);
+  assert.equal(res.error, 'MANUALLY_UNLINKED', 'el bloqueo vive en storage.local, no solo en la sesión');
+  assert.equal(counter2.auto, 0);
+});
+
+test('profile: una identidad local que no coincide con las claves se rechaza sin llamar al servidor', async () => {
+  let calls = 0;
+  const { sw, profile } = await loadSw({
+    fetchImpl: async () => { calls += 1; return new Response(null, { status: 500 }); },
+  });
+  await seedProfile(profile);
+  profile.local.set('profile:v1', { version: 1, profileId: crypto.randomUUID() });
+  const res = await sw.handleAlgoraAutoPair(CONFIG);
+  assert.equal(res.ok, false);
+  assert.equal(res.error, 'PROFILE_REQUIRED');
+  assert.equal(calls, 0);
+});
+
 test('auto-pair: empareja sin exponer token, respeta UNLINK manual y renueva en ALGORA_WAKE tras caducidad', async () => {
   const futureAbs = new Date(Date.now() + 30 * 60 * 1000).toISOString();
   const futureIdle = new Date(Date.now() + 10 * 60 * 1000).toISOString();
   const calls = [];
-  const { sw, events, store } = await loadSw({
+  const { sw, events, store, profile } = await loadSw({
     fetchImpl: async (url) => {
       calls.push(url);
+      if (url.endsWith('/pair/challenge')) return challenge();
       if (url.endsWith('/pair/auto')) {
         return new Response(
           JSON.stringify({
             token: 'secret-auto-token-1',
+            profileBound: true,
             pairEpoch: 3,
             expiresAt: futureAbs,
             idleExpiresAt: futureIdle,
@@ -2973,21 +3058,22 @@ test('auto-pair: empareja sin exponer token, respeta UNLINK manual y renueva en 
   });
 
   // 1. Auto-pair exitoso y sin exponer el bearer token al content script.
+  await seedProfile(profile);
   const first = await sw.handleAlgoraAutoPair(CONFIG);
   assert.equal(first.ok, true);
   assert.equal(first.paired, true);
   assert.equal(first.autoPaired, true);
   assert.equal('token' in first, false);
   assert.equal('bearerToken' in first, false);
-  assert.equal(calls.length, 1);
-  assert.equal(calls[0], 'http://127.0.0.1:8741/api/v1/judge-bridge/pair/auto');
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1], 'http://127.0.0.1:8741/api/v1/judge-bridge/pair/auto');
 
   // 2. Segunda llamada reutiliza la sesión vigente sin peticiones adicionales.
   const second = await sw.handleAlgoraAutoPair(CONFIG);
   assert.equal(second.ok, true);
   assert.equal(second.paired, true);
   assert.equal(second.autoPaired, false);
-  assert.equal(calls.length, 1);
+  assert.equal(calls.length, 2);
 
   // 3. Tras UNLINK manual, session:manual_unlink bloquea auto-pair.
   const unlinkRes = await sw.handleUnlink(CONFIG);
@@ -2995,6 +3081,7 @@ test('auto-pair: empareja sin exponer token, respeta UNLINK manual y renueva en 
   assert.equal(store.get('session:manual_unlink'), true);
   const blocked = await sw.handleAlgoraAutoPair(CONFIG);
   assert.equal(blocked.ok, false);
+  assert.equal(blocked.error, 'MANUALLY_UNLINKED');
   assert.equal(blocked.paired, false);
   assert.equal(blocked.error, 'MANUALLY_UNLINKED');
   assert.equal(calls.filter((u) => u.endsWith('/pair/auto')).length, 1);
@@ -3015,10 +3102,12 @@ test('auto-pair: empareja sin exponer token, respeta UNLINK manual y renueva en 
       },
     },
     fetchImpl: async (url) => {
+      if (url.endsWith('/pair/challenge')) return challenge();
       if (url.endsWith('/pair/auto')) {
         return new Response(
           JSON.stringify({
             token: 'secret-auto-token-2',
+            profileBound: true,
             pairEpoch: 4,
             expiresAt: futureAbs,
             idleExpiresAt: futureIdle,
@@ -3035,6 +3124,7 @@ test('auto-pair: empareja sin exponer token, respeta UNLINK manual y renueva en 
       return new Response(null, { status: 500 });
     },
   });
+  await seedProfile(wakeCtx.profile);
   const wakeRes = await wakeCtx.sw.handleAlgoraWake(CONFIG);
   assert.equal(wakeRes.ok, true);
   assert.equal(wakeRes.autoPaired, true);
@@ -3053,6 +3143,7 @@ test('auto-pair: empareja sin exponer token, respeta UNLINK manual y renueva en 
       });
     },
   });
+  await seedProfile(deniedCtx.profile);
   const deniedRes = await deniedCtx.sw.handleAlgoraAutoPair(CONFIG);
   assert.equal(deniedRes.ok, false);
   assert.equal(deniedRes.status, 403);

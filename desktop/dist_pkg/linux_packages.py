@@ -84,6 +84,20 @@ def _write_text(dst: Path, text: str, mode: int, epoch: int) -> None:
     os.utime(dst, (epoch, epoch))
 
 
+def _debian_version(version: str) -> str:
+    # Un sufijo SemVer tras '-' sería revisión Debian (posterior a la estable);
+    # '~' lo convierte en prepublicación ordenada antes de la versión estable.
+    return version.replace("-", "~")
+
+
+def _normalize_tree_modes(root: Path) -> None:
+    # Los directorios de distribución son siempre 0755, independientemente de la umask.
+    for dirpath, dirnames, _filenames in os.walk(root):
+        os.chmod(dirpath, 0o755)
+        for dn in dirnames:
+            os.chmod(Path(dirpath) / dn, 0o755)
+
+
 def _normalize_tree_mtimes(root: Path, epoch: int) -> None:
     for dirpath, dirnames, filenames in os.walk(root, topdown=False):
         dp = Path(dirpath)
@@ -170,7 +184,7 @@ def build_deb(version: str, algora_bin: Path, bridge_host_bin: Path, out_dir: Pa
 
         control_text = (
             "Package: algora-desktop\n"
-            f"Version: {version}\n"
+            f"Version: {_debian_version(version)}\n"
             "Section: education\n"
             "Priority: optional\n"
             "Architecture: amd64\n"
@@ -183,6 +197,7 @@ def build_deb(version: str, algora_bin: Path, bridge_host_bin: Path, out_dir: Pa
         )
         _write_text(stage / "DEBIAN/control", control_text, 0o644, epoch)
         os.chmod(stage / "DEBIAN", 0o755)
+        _normalize_tree_modes(stage)
         _normalize_tree_mtimes(stage, epoch)
 
         env = dict(os.environ, SOURCE_DATE_EPOCH=str(epoch), TZ="UTC", LC_ALL="C")
@@ -233,6 +248,7 @@ def build_appdir_bundle(
         _copy_file(DESKTOP_DIR / "algora.svg", appdir / "algora.svg", 0o644, epoch)
         # .DirIcon regular (evita symlinks rotos fuera de AppDir).
         _copy_file(DESKTOP_DIR / "256.png", appdir / ".DirIcon", 0o644, epoch)
+        _normalize_tree_modes(appdir)
         _normalize_tree_mtimes(appdir, epoch)
 
         def clean_filter(info: tarfile.TarInfo) -> tarfile.TarInfo:
@@ -241,6 +257,8 @@ def build_appdir_bundle(
             info.uname = ""
             info.gname = ""
             info.mtime = epoch
+            if info.isdir():
+                info.mode = 0o755
             return info
 
         with appdir_tar.open("wb") as raw, gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=0) as gz, \

@@ -1251,6 +1251,20 @@ DESKTOP_MUTANTS = [
         ["python3", "-m", "unittest", "discover", "-s", "desktop", "-p", "test_native_messaging.py"],
     ),
     (
+        "M139-nm-manifest-dir-reject-shared-group-write",
+        "desktop/native_messaging.py",
+        "        return _is_private_user_group(info.st_uid, info.st_gid) and not _has_posix_acl(fd)",
+        "        return True",
+        ["python3", "-m", "unittest", "discover", "-s", "desktop", "-p", "test_native_messaging.py"],
+    ),
+    (
+        "M140-nm-manifest-dir-reject-posix-acl",
+        "desktop/native_messaging.py",
+        '        return "system.posix_acl_access" in listxattr(fd)',
+        "        return False",
+        ["python3", "-m", "unittest", "discover", "-s", "desktop", "-p", "test_native_messaging.py"],
+    ),
+    (
         "M121-tauri-policy-external-https-only",
         "desktop/tauri/crates/algora-policy/src/lib.rs",
         '    if parsed.scheme() != "https" {',

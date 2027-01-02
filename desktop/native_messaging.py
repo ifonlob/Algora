@@ -1,10 +1,12 @@
 """Instalador y desinstalador seguro del manifiesto Native Messaging de Algora Judge Bridge."""
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
 import re
+import secrets
 import stat
-import tempfile
+from typing import Iterator
 
 HOST_NAME = "es.algora.judge_bridge"
 MANIFEST_FILENAME = f"{HOST_NAME}.json"
@@ -60,103 +62,123 @@ def _validate_extension_ids(extension_ids):
     return cleaned
 
 
-def _manifest_targets(browsers=None, config_home=None, *, only_existing_parent=True):
-    root = Path(config_home) if config_home is not None else _default_config_home()
-    selected = list(browsers) if browsers is not None else list(CHROMIUM_MANIFEST_DIRS.keys())
-    targets = []
-    for name in selected:
-        if name not in CHROMIUM_MANIFEST_DIRS:
-            raise ValueError(f"Navegador no admitido para Native Messaging: {name}")
-        rel = CHROMIUM_MANIFEST_DIRS[name]
-        parent_browser_dir = root.joinpath(*rel[:-1])
-        if only_existing_parent and not parent_browser_dir.is_dir():
-            continue
-        targets.append((name, root.joinpath(*rel) / MANIFEST_FILENAME))
-    return targets
-
-
-def _write_private_json(target, payload, *, config_root=None):
-    host_dir = target.parent
-    # Verificar todos los ancestros desde config_root (o el propio directorio) contra enlaces simbólicos.
-    if config_root is not None:
-        cur = Path(config_root)
-        if os.path.lexists(cur) and cur.is_symlink():
-            raise ValueError(f"Directorio raíz de configuración inseguro (symlink): {cur}")
-        try:
-            rel_parts = host_dir.relative_to(cur).parts
-        except ValueError:
-            rel_parts = ()
-        for part in rel_parts:
-            cur = cur / part
-            if os.path.lexists(cur) and cur.is_symlink():
-                raise ValueError(f"Directorio de manifiestos inseguro (symlink): {cur}")
-    elif os.path.lexists(host_dir) and host_dir.is_symlink():
-        raise ValueError(f"Directorio de manifiestos inseguro (symlink): {host_dir}")
-    host_dir.mkdir(parents=True, exist_ok=True)
-    if os.path.lexists(target) and target.is_symlink():
-        raise ValueError(f"Manifiesto destino inseguro (symlink): {target}")
-    data = (json.dumps(payload, indent=2, sort_keys=True) + "\n").encode("utf-8")
-    fd, tmp_name = tempfile.mkstemp(prefix=".algora-nm-", dir=host_dir)
-    tmp_path = Path(tmp_name)
+@contextmanager
+def _manifest_dir(root: Path, browser: str, *, create: bool) -> Iterator[int]:
+    """Fijar cada directorio desde XDG sin seguir enlaces ni crear perfiles."""
+    flags = os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY
+    parts = CHROMIUM_MANIFEST_DIRS[browser]
+    fd = os.open(root, flags)
     try:
-        os.fchmod(fd, 0o600)
-        with os.fdopen(fd, "wb") as stream:
-            fd = -1
-            stream.write(data)
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(tmp_path, target)
-    except Exception:
-        if fd >= 0:
+        for part in (*parts, None):
+            info = os.fstat(fd)
+            if info.st_uid != os.getuid() or info.st_mode & 0o022:
+                raise ValueError("Directorio de manifiestos inseguro.")
+            if part is None:
+                break
+            if create and part == parts[-1]:
+                try:
+                    os.mkdir(part, mode=0o700, dir_fd=fd)
+                except FileExistsError:
+                    pass
+            child = os.open(part, flags, dir_fd=fd)
             os.close(fd)
-        tmp_path.unlink(missing_ok=True)
-        raise
+            fd = child
+        yield fd
+    finally:
+        os.close(fd)
 
 
-def install_manifests(host_binary, extension_ids, *, browsers=None, config_home=None):
-    """Instala `es.algora.judge_bridge.json` (0600) exclusivamente para rutas de usuario."""
-    validated_bin = _validate_host_binary(host_binary)
-    validated_ids = _validate_extension_ids(extension_ids)
+def _manifest(host: str, origins: list[str]) -> bytes:
     payload = {
         "name": HOST_NAME,
         "description": "Host local oficial de Algora Desktop para Algora Judge Bridge.",
-        "path": validated_bin,
+        "path": host,
         "type": "stdio",
-        "allowed_origins": [f"chrome-extension://{ext_id}/" for ext_id in validated_ids],
+        "allowed_origins": origins,
     }
-    root = Path(config_home) if config_home is not None else _default_config_home()
-    only_existing = browsers is None
-    written = []
-    for _name, target in _manifest_targets(browsers=browsers, config_home=root, only_existing_parent=only_existing):
-        _write_private_json(target, payload, config_root=root)
-        written.append(target)
-    return written
+    return (json.dumps(payload, indent=2, sort_keys=True) + "\n").encode("utf-8")
 
 
-def remove_manifests(*, browsers=None, config_home=None):
-    """Elimina únicamente manifiestos propios no simbólicos con name == es.algora.judge_bridge."""
-    removed = []
-    for _name, target in _manifest_targets(browsers=browsers, config_home=config_home, only_existing_parent=False):
-        if not os.path.lexists(target):
-            continue
-        fd = -1
+def _owned_manifest(directory: int, host: str) -> bytes:
+    """Reconocer exactamente el formato emitido, incluso si ya no existe el host."""
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    with os.fdopen(os.open(MANIFEST_FILENAME, flags, dir_fd=directory), "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1
+                or info.st_mode & 0o077 or info.st_size > 8192):
+            raise ValueError("Manifiesto no privado o inseguro.")
+        raw = stream.read(8193)
+        parsed = json.loads(raw.decode("utf-8"))
+        origins = parsed.get("allowed_origins") if isinstance(parsed, dict) else None
+        if (not isinstance(origins, list) or not origins
+                or not all(isinstance(s, str) and re.fullmatch("chrome-extension://[a-p]{32}/", s) for s in origins)
+                or raw != _manifest(host, origins)
+                or not os.path.samestat(info, os.stat(MANIFEST_FILENAME, dir_fd=directory, follow_symlinks=False))):
+            raise ValueError("Manifiesto ajeno o modificado.")
+        return raw
+
+
+def _publish(directory: int, host: str, data: bytes) -> None:
+    tmp = ".algora-nm-" + secrets.token_hex(16)
+    fd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600, dir_fd=directory)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
         try:
-            fd = os.open(target, os.O_RDONLY | os.O_NOFOLLOW)
-            info = os.fstat(fd)
-            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_size > 8192:
-                continue
-            with os.fdopen(fd, "rb") as stream:
-                fd = -1
-                raw = stream.read(8193)
-            if len(raw) > 8192:
-                continue
-            parsed = json.loads(raw.decode("utf-8"))
-            if isinstance(parsed, dict) and parsed.get("name") == HOST_NAME:
-                target.unlink()
-                removed.append(target)
-        except (OSError, ValueError):
+            previous = _owned_manifest(directory, host)
+        except FileNotFoundError:
+            # Publicar sin sobrescribir un destino que aparezca durante la instalación.
+            os.link(tmp, MANIFEST_FILENAME, src_dir_fd=directory, dst_dir_fd=directory)
+        else:
+            if previous != data:
+                os.replace(tmp, MANIFEST_FILENAME, src_dir_fd=directory, dst_dir_fd=directory)
+    finally:
+        try:
+            os.unlink(tmp, dir_fd=directory)
+        except FileNotFoundError:
+            pass
+
+
+def install_manifests(host_binary, extension_ids, *, browsers=None, config_home=None):
+    """Instalar únicamente para un navegador explícito con directorio de usuario existente."""
+    host = _validate_host_binary(host_binary)
+    ids = _validate_extension_ids(extension_ids)
+    if not browsers or len(browsers) != 1 or browsers[0] not in CHROMIUM_MANIFEST_DIRS:
+        raise ValueError("Se requiere un único navegador aprobado.")
+    browser = browsers[0]
+    root = Path(config_home) if config_home is not None else _default_config_home()
+    data = _manifest(host, [f"chrome-extension://{ext_id}/" for ext_id in ids])
+    try:
+        with _manifest_dir(root, browser, create=True) as directory:
+            _publish(directory, host, data)
+    except FileNotFoundError:
+        return []
+    except (NotADirectoryError, RecursionError) as error:
+        raise ValueError("Ruta o manifiesto de Native Messaging inseguro.") from error
+    return [root.joinpath(*CHROMIUM_MANIFEST_DIRS[browser], MANIFEST_FILENAME)]
+
+
+def remove_manifests(*, host_binary, browsers=None, config_home=None):
+    """Retirar solo los manifiestos de esta instalación, sin seguir enlaces."""
+    root = Path(config_home) if config_home is not None else _default_config_home()
+    removed = []
+    failure = None
+    for browser in CHROMIUM_MANIFEST_DIRS if browsers is None else browsers:
+        if browser not in CHROMIUM_MANIFEST_DIRS:
+            raise ValueError("Navegador no admitido para Native Messaging.")
+        try:
+            with _manifest_dir(root, browser, create=False) as directory:
+                _owned_manifest(directory, str(host_binary))
+                try:
+                    os.unlink(MANIFEST_FILENAME, dir_fd=directory)
+                except OSError as error:
+                    failure = error
+                    continue
+                removed.append(root.joinpath(*CHROMIUM_MANIFEST_DIRS[browser], MANIFEST_FILENAME))
+        except (OSError, ValueError, RecursionError):
             continue
-        finally:
-            if fd >= 0:
-                os.close(fd)
+    if failure:
+        raise failure
     return removed

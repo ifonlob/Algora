@@ -23,6 +23,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -176,9 +177,11 @@ class DesktopBrowserIntegrationTest {
     @Test
     void firstSelectionStaleGenerationActiveRevokeAndAdversarialRequestsAgainstRealPg17() throws Exception {
         Path sock = tempDir.resolve("run/bridge.sock");
-        try (BridgeControlSocketServer control = new BridgeControlSocketServer(sock.toString(), API_PORT)) {
+        var bridge = new AtomicReference<JudgeBridgeSecurity>();
+        try (BridgeControlSocketServer control = new BridgeControlSocketServer(sock.toString(), API_PORT, bridge::get)) {
             var security = new JudgeBridgeSecurity(db, true, Set.of(EXT_A), clock, API_PORT, g1FixtureFile,
                     false, false, false, "", true, configDir, control);
+            bridge.set(security);
             var judge = new JudgeSubmissions(db, practice, learning, List.of(security), false, null, security);
             judge.setControlNotifier(control);
             var browserService = new DesktopBrowserService(
@@ -241,7 +244,7 @@ class DesktopBrowserIntegrationTest {
             assertThat(security.status().manuallyRevoked()).isFalse();
 
             // 3. Emparejar sesión, crear intento BRIDGE PREPARED y conectar cliente al socket de control
-            security.autoPair(EXT_A, API_PORT);
+            ProfileProofTestSupport.enroll(security, gen, EXT_A, API_PORT);
             var prepared = judge.prepare(116, gen, new JudgeSubmissions.PrepareRequest(
                     UUID.randomUUID(), null, "class Main {}", Language.JAVA, null, "BRIDGE")).intent();
             assertThat(prepared.state()).isEqualTo("PREPARED");

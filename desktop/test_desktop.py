@@ -1,3 +1,4 @@
+import contextlib
 import hashlib
 import io
 import json
@@ -72,7 +73,19 @@ class Desktop(unittest.TestCase):
         self.assertEqual(d.bridge_args(), [])
         ext = "a" * 32
         d.options["browser"] = "brave-browser"
-        auth = dict(status="ACTIVE", revoked=False, lookupAllowed=False, manualSubmitOnly=True,
+        app.write(d.config/"settings.json", json.dumps(d.options).encode())
+        d.TRUSTED_BROWSER_DIRS = (self.home,)
+        binary = self.home / "brave-browser"
+        app.write(binary, b"fixture", 0o700)
+        app.write(d.config/"desktop-browser.json", json.dumps(dict(browserId="brave", executable=str(binary))).encode())
+        d.config.parent.chmod(0o700)
+        (d.config.parent / "BraveSoftware").mkdir(mode=0o700)
+        (d.config.parent / "BraveSoftware/Brave-Browser").mkdir(mode=0o700)
+        d.bin.mkdir()
+        app.write(d.bin / "algora-bridge-host", b"fixture", 0o700)
+        auth = dict(schemaVersion=1, gate="G1", mode="G2_A_EXPERIMENTAL", operator="aceptaelreto.com",
+                    provenance="https://aceptaelreto.com/doc/contact.php",
+                    status="ACTIVE", revoked=False, lookupAllowed=False, manualSubmitOnly=True,
                     allowedExtensionIds=[ext], browsers=["brave"], languages=["JAVA","C","CPP"],
                     receivedDate="2026-12-28", validUntil="2027-03-27T23:00:00Z",
                     scopes=["form_autofill","passive_submission_id",
@@ -80,11 +93,19 @@ class Desktop(unittest.TestCase):
                     "user_initiated_auto_submit","background_submission_tab"])
         raw = json.dumps(auth).encode()
         d.root = d.base / ("1"*64)
+        d.commit_release(dict(version="1.2.0", digest=d.root.name, db="retolab"))
+
+        @contextlib.contextmanager
+        def rejected(error=RuntimeError):
+            with self.assertRaises(error):
+                yield
+            self.assertEqual(d.bridge_args(), [])
+
         approval = dict(mode="G2-A++", browser="brave-browser", extensionId=ext, coreSha256=d.root.name,
                         g1Sha256=hashlib.sha256(raw).hexdigest())
         app.write(d.config/"bridge.json", json.dumps(approval).encode())
-        with self.assertRaises(FileNotFoundError):
-            d.bridge_args()
+        with rejected(FileNotFoundError):
+            d._bridge_approval()
         app.write(d.config/"g1.json", raw)
         with patch("algora.time.time", return_value=1798675200):
             args = d.bridge_args()
@@ -101,12 +122,12 @@ class Desktop(unittest.TestCase):
             for changes in (dict(extensionId="b"*32), dict(browser="chromium"),
                             dict(mode="G2-B"), dict(lookup=True), dict(coreSha256="2"*64)):
                 app.write(d.config/"bridge.json", json.dumps(dict(approval, **changes)).encode())
-                with self.assertRaises(RuntimeError):
-                    d.bridge_args()
+                with rejected():
+                    d._bridge_approval()
             app.write(d.config/"bridge.json", json.dumps(approval).encode())
             app.write(d.config/"g1.json", raw+b" ")
-            with self.assertRaises(RuntimeError):
-                d.bridge_args()
+            with rejected():
+                d._bridge_approval()
             # Rechazar constantes JSON no estándar (NaN/Infinity) y ventanas > 90 días o receivedDate futuro
             for bad_raw in (
                 raw[:-1] + b', "extra": NaN}',
@@ -117,11 +138,11 @@ class Desktop(unittest.TestCase):
                 app.write(d.config/"g1.json", bad_raw)
                 app.write(d.config/"bridge.json", json.dumps(dict(approval,
                           g1Sha256=hashlib.sha256(bad_raw).hexdigest())).encode())
-                with self.assertRaises(RuntimeError):
-                    d.bridge_args()
+                with rejected():
+                    d._bridge_approval()
             app.write(d.config/"bridge.json", (json.dumps(approval)[:-1] + ', "x": Infinity}').encode())
-            with self.assertRaises(RuntimeError):
-                d.bridge_args()
+            with rejected():
+                d._bridge_approval()
             # Una nueva autorización de 90 días emitida posteriormente también se acepta dentro del techo de 90 días
             fresh = json.dumps(dict(auth, receivedDate="2026-12-30", validUntil="2027-03-30T23:00:00Z")).encode()
             app.write(d.config/"g1.json", fresh)
@@ -132,28 +153,28 @@ class Desktop(unittest.TestCase):
             app.write(d.config/"g1.json", raw)
             # Rechazar permisos inseguros, enlaces simbólicos, enlaces duros, tamaño excedido y claves duplicadas
             os.chmod(d.config/"g1.json", 0o644)
-            with self.assertRaises(RuntimeError):
-                d.bridge_args()
+            with rejected():
+                d._bridge_approval()
             os.chmod(d.config/"g1.json", 0o600)
             dup_link = d.config / "g1-hardlink.json"
             os.link(d.config/"g1.json", dup_link)
             try:
-                with self.assertRaises(RuntimeError):
-                    d.bridge_args()
+                with rejected():
+                    d._bridge_approval()
             finally:
                 dup_link.unlink()
             (d.config/"bridge.json").unlink()
             os.symlink(d.config/"missing.json", d.config/"bridge.json")
-            with self.assertRaises(OSError):
-                d.bridge_args()
+            with rejected(OSError):
+                d._bridge_approval()
             (d.config/"bridge.json").unlink()
             app.write(d.config/"bridge.json", b" " * 4097)
-            with self.assertRaises(RuntimeError):
-                d.bridge_args()
+            with rejected():
+                d._bridge_approval()
             dup_approval = (json.dumps(approval)[:-1] + ', "mode":"G2-A"}').encode()
             app.write(d.config/"bridge.json", dup_approval)
-            with self.assertRaises(RuntimeError):
-                d.bridge_args()
+            with rejected():
+                d._bridge_approval()
             # Rechazar revocación y alcances insuficientes para G2-A+ / G2-A++
             for bad_g1 in (
                 dict(auth, revoked=True),
@@ -164,21 +185,21 @@ class Desktop(unittest.TestCase):
                 app.write(d.config/"g1.json", bad_bytes)
                 app.write(d.config/"bridge.json", json.dumps(dict(approval, mode="G2-A+",
                           g1Sha256=hashlib.sha256(bad_bytes).hexdigest())).encode())
-                with self.assertRaises(RuntimeError):
-                    d.bridge_args()
+                with rejected():
+                    d._bridge_approval()
             app.write(d.config/"bridge.json", json.dumps(approval).encode())
             app.write(d.config/"g1.json", raw)
             # Rechazar runtime ajeno o puerto distinto de 18741
             d.runtime_name = "algora-uat"
-            with self.assertRaises(RuntimeError):
-                d.bridge_args()
+            with rejected():
+                d._bridge_approval()
             d.runtime_name = "algora-desktop"
             d.env["RETOLAB_API_PORT"] = "29641"
-            with self.assertRaises(RuntimeError):
-                d.bridge_args()
+            with rejected():
+                d._bridge_approval()
             d.env["RETOLAB_API_PORT"] = "18741"
-        with patch("algora.time.time", return_value=1810000000), self.assertRaises(RuntimeError):
-            d.bridge_args()
+        with patch("algora.time.time", return_value=1810000000), rejected():
+            d._bridge_approval()
 
     def test_archive(self):
         file = self.home / "a.tar.gz"
@@ -317,8 +338,14 @@ class Desktop(unittest.TestCase):
 
     def test_critical(self):
         self.d.db = "retolab"
-        with patch.object(self.d, "sql", side_effect=["f", "t", "t"]):
+        with patch.object(self.d, "sql", side_effect=["t", "t"]) as sql:
             self.assertTrue(self.d.busy())
+            self.assertIn("from judge_intent", sql.call_args.args[1])
+            self.assertIn("from pg_stat_activity", sql.call_args.args[1])
+        with patch.object(self.d, "sql", side_effect=["f", "f"]) as sql:
+            self.assertFalse(self.d.busy())
+            self.assertNotIn("from judge_intent", sql.call_args.args[1])
+            self.assertIn("from pg_stat_activity", sql.call_args.args[1])
 
     def test_interrupted_check_does_not_launch(self):
         self.d.commit_release(dict(version="1.2.0"))

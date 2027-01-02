@@ -700,6 +700,179 @@ class JudgeBridgeSecurityTest {
         assertThat(enabled.status().paired()).isFalse();
     }
 
+
+
+    @Test
+    void profileChallengeAndRenewGatesFailClosed() throws Exception {
+        clock = new MutableClock(Instant.parse("2026-12-29T12:00:00Z"), ZoneOffset.UTC);
+        Path authFile = g1FixtureDir.resolve("g1-profile-gates.json");
+        String scopes = "[\"form_autofill\",\"passive_submission_id\",\"local_private_storage\",\"direct_ce_only\"]";
+        Files.writeString(authFile, validG1Json("ACTIVE", false, "2027-03-20", false, scopes));
+        UUID gen = generation();
+        String anyProfile = UUID.randomUUID().toString();
+        String anyPub = "A".repeat(43);
+        String anySig = "A".repeat(86);
+
+        var disabled = new JudgeBridgeSecurity(db, true, Set.of(EXT_A), clock, PORT, authFile,
+                false, false, false, "", false);
+        assertThatThrownBy(() -> disabled.issueProfileChallenge(anyProfile, EXT_A, PORT))
+                .isInstanceOf(Api.class).hasFieldOrPropertyWithValue("status", 403)
+                .hasFieldOrPropertyWithValue("code", "auto_pair_desactivado");
+        assertThatThrownBy(() -> disabled.autoPairWithProof(EXT_A, PORT, anyProfile, "AAAAAAAA", anyPub, anySig))
+                .isInstanceOf(Api.class).hasFieldOrPropertyWithValue("status", 403)
+                .hasFieldOrPropertyWithValue("code", "auto_pair_desactivado");
+
+        var security = new JudgeBridgeSecurity(db, true, Set.of(EXT_A), clock, PORT, authFile,
+                false, false, false, "", true);
+        ProfileProofTestSupport.enroll(security, gen, EXT_A, PORT);
+        var state = ProfileProofTestSupport.stateFor(security);
+        assertThatThrownBy(() -> security.issueProfileChallenge(state.profileId().toString(), EXT_B, PORT))
+                .isInstanceOf(Api.class).hasFieldOrPropertyWithValue("status", 403)
+                .hasFieldOrPropertyWithValue("code", "extension_no_autorizada");
+        assertThatThrownBy(() -> security.issueProfileChallenge(state.profileId().toString(), EXT_A, PORT + 1))
+                .isInstanceOf(Api.class).hasFieldOrPropertyWithValue("status", 403)
+                .hasFieldOrPropertyWithValue("code", "extension_no_autorizada");
+        clock.advance(JudgeBridgeSecurity.SESSION_ABSOLUTE_TTL.plusSeconds(1));
+        assertThatThrownBy(() -> security.autoPairWithProof(EXT_A, PORT + 1, state.profileId().toString(),
+                "AAAAAAAA", anyPub, anySig))
+                .isInstanceOf(Api.class).hasFieldOrPropertyWithValue("status", 403)
+                .hasFieldOrPropertyWithValue("code", "extension_no_autorizada");
+        assertThatThrownBy(() -> security.autoPairWithProof(EXT_B, PORT, state.profileId().toString(),
+                "AAAAAAAA", anyPub, anySig))
+                .isInstanceOf(Api.class).hasFieldOrPropertyWithValue("status", 403)
+                .hasFieldOrPropertyWithValue("code", "extension_no_autorizada");
+    }
+
+    @Test
+    void profileProofRejectsTamperReplayCloneAndWrongKey() throws Exception {
+        clock = new MutableClock(Instant.parse("2026-12-29T12:00:00Z"), ZoneOffset.UTC);
+        Path authFile = g1FixtureDir.resolve("g1-profile-proof.json");
+        Files.writeString(authFile, validG1Json("ACTIVE", false, "2027-03-20", false,
+                "[\"form_autofill\",\"passive_submission_id\",\"local_private_storage\",\"direct_ce_only\"]"));
+        var security = new JudgeBridgeSecurity(db, true, Set.of(EXT_A), clock, PORT, authFile,
+                false, false, false, "", true);
+        UUID gen = generation();
+        var state = ProfileProofTestSupport.freshState();
+        String pub = ProfileProofTestSupport.publicKeyOf(state.keys());
+
+        // Firma manipulada en el alta: se rechaza y no nace sesión.
+        var code1 = security.startPairing(gen, EXT_A).code();
+        String badSig = ProfileProofTestSupport.signMessage(state.keys(), "mensaje-distinto");
+        assertThatThrownBy(() -> security.completePairing(code1, EXT_A, PORT,
+                state.profileId().toString(), pub, badSig))
+                .isInstanceOf(Api.class).hasFieldOrPropertyWithValue("status", 401);
+        assertThat(security.status().paired()).isFalse();
+
+        // Alta válida con prueba.
+        var code2 = security.startPairing(gen, EXT_A).code();
+        String enrollMsg = String.join("\n", "algora-profile-v1", "enroll", EXT_A, String.valueOf(PORT),
+                state.profileId().toString(), code2, pub);
+        var enrolled = security.completePairing(code2, EXT_A, PORT, state.profileId().toString(), pub,
+                ProfileProofTestSupport.signMessage(state.keys(), enrollMsg));
+        assertThat(enrolled.profileBound()).isTrue();
+
+        // Reto consumido aunque la firma sea incorrecta: la repetición ya no vale.
+        clock.advance(JudgeBridgeSecurity.SESSION_ABSOLUTE_TTL.plusSeconds(1));
+        var challenge = security.issueProfileChallenge(state.profileId().toString(), EXT_A, PORT);
+        var rotated = ProfileProofTestSupport.freshState();
+        String rotatedPub = ProfileProofTestSupport.publicKeyOf(rotated.keys());
+        String renewMsg = String.join("\n", "algora-profile-v1", "renew", EXT_A, String.valueOf(PORT),
+                state.profileId().toString(), challenge.challenge(), rotatedPub);
+        String badRenewSig = ProfileProofTestSupport.signMessage(state.keys(), "otro-mensaje");
+        assertThatThrownBy(() -> security.autoPairWithProof(EXT_A, PORT, state.profileId().toString(),
+                challenge.challenge(), rotatedPub, badRenewSig))
+                .isInstanceOf(Api.class).hasFieldOrPropertyWithValue("status", 401);
+        String goodSig = ProfileProofTestSupport.signMessage(state.keys(), renewMsg);
+        assertThatThrownBy(() -> security.autoPairWithProof(EXT_A, PORT, state.profileId().toString(),
+                challenge.challenge(), rotatedPub, goodSig))
+                .isInstanceOf(Api.class).hasFieldOrPropertyWithValue("status", 401);
+
+        // Clon: mismo profileId con otro par de claves no supera la verificación.
+        var challenge2 = security.issueProfileChallenge(state.profileId().toString(), EXT_A, PORT);
+        var attacker = ProfileProofTestSupport.freshState();
+        String attackerPub = ProfileProofTestSupport.publicKeyOf(attacker.keys());
+        String attackerMsg = String.join("\n", "algora-profile-v1", "renew", EXT_A, String.valueOf(PORT),
+                state.profileId().toString(), challenge2.challenge(), attackerPub);
+        assertThatThrownBy(() -> security.autoPairWithProof(EXT_A, PORT, state.profileId().toString(),
+                challenge2.challenge(), attackerPub,
+                ProfileProofTestSupport.signMessage(attacker.keys(), attackerMsg)))
+                .isInstanceOf(Api.class).hasFieldOrPropertyWithValue("status", 401);
+
+        // Otro profileId no recibe reto.
+        assertThatThrownBy(() -> security.issueProfileChallenge(UUID.randomUUID().toString(), EXT_A, PORT))
+                .isInstanceOf(Api.class).hasFieldOrPropertyWithValue("status", 401);
+
+        // Renovación legítima sigue funcionando.
+        var renewed = ProfileProofTestSupport.renew(security,
+                new ProfileProofTestSupport.State(state.profileId(), state.keys()), EXT_A, PORT);
+        assertThat(renewed.profileBound()).isTrue();
+        assertThat(renewed.token()).isNotEqualTo(enrolled.token());
+    }
+
+    @Test
+    void profileBindingPersistsAcrossRestartAndCorruptionFailsClosed() throws Exception {
+        clock = new MutableClock(Instant.parse("2026-12-29T12:00:00Z"), ZoneOffset.UTC);
+        Path authFile = g1FixtureDir.resolve("g1-profile-persist.json");
+        Path cfgDir = g1FixtureDir.resolve("profile-cfg");
+        Files.writeString(authFile, validG1Json("ACTIVE", false, "2027-03-20", false,
+                "[\"form_autofill\",\"passive_submission_id\",\"local_private_storage\",\"direct_ce_only\"]"));
+        UUID gen = generation();
+        var s1 = new JudgeBridgeSecurity(db, true, Set.of(EXT_A), clock, PORT, authFile,
+                false, false, false, "", true, cfgDir, null);
+        ProfileProofTestSupport.enroll(s1, gen, EXT_A, PORT);
+        Path profileFile = cfgDir.resolve(JudgeBridgeSecurity.BRIDGE_PROFILE_FILE_NAME);
+        assertThat(profileFile).exists();
+        assertThat(java.nio.file.attribute.PosixFilePermissions.toString(
+                Files.getPosixFilePermissions(profileFile))).isEqualTo("rw-------");
+
+        var s2 = new JudgeBridgeSecurity(db, true, Set.of(EXT_A), clock, PORT, authFile,
+                false, false, false, "", true, cfgDir, null);
+        var renewed = ProfileProofTestSupport.renew(s2, ProfileProofTestSupport.stateFor(s1), EXT_A, PORT);
+        assertThat(renewed.profileBound()).isTrue();
+
+        Files.writeString(profileFile, "{corrupto");
+        Files.setPosixFilePermissions(profileFile,
+                java.nio.file.attribute.PosixFilePermissions.fromString("rw-------"));
+        var s3 = new JudgeBridgeSecurity(db, true, Set.of(EXT_A), clock, PORT, authFile,
+                false, false, false, "", true, cfgDir, null);
+        var state3 = ProfileProofTestSupport.stateFor(s1);
+        assertThatThrownBy(() -> ProfileProofTestSupport.renew(s3, state3, EXT_A, PORT))
+                .isInstanceOf(Api.class).hasFieldOrPropertyWithValue("status", 401);
+
+        // La corrupción no restaura nada sola, pero un alta manual expresa puede revincular.
+        var reenrolled = ProfileProofTestSupport.enroll(s3, gen, EXT_A, PORT);
+        assertThat(reenrolled.profileBound()).isTrue();
+    }
+
+    @Test
+    void legacyManualPairingDoesNotBindProfile() throws Exception {
+        clock = new MutableClock(Instant.parse("2026-12-29T12:00:00Z"), ZoneOffset.UTC);
+        Path authFile = g1FixtureDir.resolve("g1-profile-legacy.json");
+        Files.writeString(authFile, validG1Json("ACTIVE", false, "2027-03-20", false,
+                "[\"form_autofill\",\"passive_submission_id\",\"local_private_storage\",\"direct_ce_only\"]"));
+        var security = new JudgeBridgeSecurity(db, true, Set.of(EXT_A), clock, PORT, authFile,
+                false, false, false, "", true);
+        var manual = security.completePairing(
+                security.startPairing(generation(), EXT_A).code(), EXT_A, PORT);
+        assertThat(manual.profileBound()).isFalse();
+        assertThat(security.status().paired()).isTrue();
+    }
+
+    @Test
+    void extensionIdAloneCannotEnrollOrRenewEvenWithValidG1() throws Exception {
+        clock = new MutableClock(Instant.parse("2026-12-29T12:00:00Z"), ZoneOffset.UTC);
+        Path auth = g1FixtureDir.resolve("profile-g1.json");
+        Files.writeString(auth, validG1Json("ACTIVE", false, "2027-03-20", false,
+                "[\"form_autofill\",\"passive_submission_id\",\"local_private_storage\",\"direct_ce_only\"]"));
+        var cfg = g1FixtureDir.resolve("profile");
+        var security = new JudgeBridgeSecurity(db, true, Set.of(EXT_A), clock, PORT, auth,
+                false, false, false, "", true, cfg, null);
+        assertThat(security.isEnabled()).isTrue();
+        assertThatThrownBy(() -> security.autoPair(EXT_A, PORT))
+                .isInstanceOf(Api.class).hasFieldOrPropertyWithValue("status", 401);
+        assertThat(security.status().paired()).isFalse();
+    }
+
     @Test
     void autoPairLifecycleActiveConflictExpiryAndManualRevokeBlock() throws Exception {
         clock = new MutableClock(Instant.parse("2026-12-29T12:00:00Z"), ZoneOffset.UTC);
@@ -710,7 +883,8 @@ class JudgeBridgeSecurityTest {
                 true, true, true, "", true);
         UUID gen = generation();
 
-        var first = security.autoPair(EXT_A, PORT);
+        var first = ProfileProofTestSupport.enroll(security, gen, EXT_A, PORT);
+        assertThat(first.profileBound()).isTrue();
         assertThat(first.token()).isNotBlank();
         assertThat(security.status().paired()).isTrue();
         assertThat(security.authenticate("Bearer " + first.token(), EXT_A, PORT).extensionId()).isEqualTo(EXT_A);
@@ -723,7 +897,8 @@ class JudgeBridgeSecurityTest {
 
         // Tras caducar la sesión, autoPair renueva limpiamente y revoca el token previo.
         clock.advance(JudgeBridgeSecurity.SESSION_ABSOLUTE_TTL.plusSeconds(1));
-        var renewed = security.autoPair(EXT_A, PORT);
+        var renewed = ProfileProofTestSupport.autoPair(security, gen, EXT_A, PORT);
+        assertThat(renewed.profileBound()).isTrue();
         assertThat(renewed.token()).isNotEqualTo(first.token());
         assertThatThrownBy(() -> security.authenticate("Bearer " + first.token(), EXT_A, PORT))
                 .isInstanceOf(Api.class)
@@ -742,7 +917,7 @@ class JudgeBridgeSecurityTest {
         assertThat(security.status().manuallyRevoked()).isFalse();
         assertThat(manualSession.token()).isNotBlank();
         clock.advance(JudgeBridgeSecurity.SESSION_IDLE_TTL.plusSeconds(1));
-        var afterManualExpiry = security.autoPair(EXT_A, PORT);
+        var afterManualExpiry = ProfileProofTestSupport.enroll(security, gen, EXT_A, PORT);
         assertThat(afterManualExpiry.token()).isNotEqualTo(manualSession.token());
     }
 
@@ -755,7 +930,7 @@ class JudgeBridgeSecurityTest {
         var security = new JudgeBridgeSecurity(db, true, Set.of(EXT_A), clock, PORT, authFile,
                 false, false, false, "", true);
 
-        var session = security.autoPair(EXT_A, PORT);
+        var session = ProfileProofTestSupport.enroll(security, generation(), EXT_A, PORT);
         var view = security.authenticate("Bearer " + session.token(), EXT_A, PORT);
         security.revokeIfCurrentAndIsolate(view.pairId(), view.workspaceGeneration());
         assertThat(security.status().manuallyRevoked()).isTrue();
@@ -783,7 +958,7 @@ class JudgeBridgeSecurityTest {
         var s1 = new JudgeBridgeSecurity(db, true, Set.of(EXT_A), clock, PORT, authFile,
                 false, false, false, "", true, cfgDir, notifier);
         UUID gen = generation();
-        s1.autoPair(EXT_A, PORT);
+        ProfileProofTestSupport.enroll(s1, gen, EXT_A, PORT);
         s1.revoke(gen);
         assertThat(events).contains("REVOKED:manual_revoke");
         Path stateFile = cfgDir.resolve(JudgeBridgeSecurity.BRIDGE_STATE_FILE_NAME);
@@ -821,14 +996,14 @@ class JudgeBridgeSecurityTest {
         assertThat(sCorrupt.status().manuallyRevoked()).isTrue();
 
         // 4. Expiración notifica al plano de control tanto desde status() como desde authenticate().
-        var sess = s3.autoPair(EXT_A, PORT);
+        var sess = ProfileProofTestSupport.enroll(s3, gen, EXT_A, PORT);
         assertThat(sess.token()).isNotBlank();
         clock.advance(JudgeBridgeSecurity.SESSION_ABSOLUTE_TTL.plusSeconds(1));
         assertThat(s3.status().paired()).isFalse();
         assertThat(events).contains("EXPIRED");
 
         events.clear();
-        var sess2 = s3.autoPair(EXT_A, PORT);
+        var sess2 = ProfileProofTestSupport.autoPair(s3, gen, EXT_A, PORT);
         clock.advance(JudgeBridgeSecurity.SESSION_IDLE_TTL.plusSeconds(1));
         assertThatThrownBy(() -> s3.authenticate("Bearer " + sess2.token(), EXT_A, PORT))
                 .isInstanceOf(Api.class)
@@ -896,13 +1071,13 @@ class JudgeBridgeSecurityTest {
                 false, false, false, "", true, null, notifier);
         UUID gen = generation();
 
-        sec.autoPair(EXT_A, PORT);
+        ProfileProofTestSupport.autoPair(sec, gen, EXT_A, PORT);
         clock.advance(JudgeBridgeSecurity.SESSION_IDLE_TTL.plusSeconds(1));
         assertThat(sec.activePairId(gen)).isEmpty();
         assertThat(events).contains("EXPIRED");
 
         events.clear();
-        sec.autoPair(EXT_A, PORT);
+        ProfileProofTestSupport.autoPair(sec, gen, EXT_A, PORT);
         jdbc.update("""
                 INSERT INTO judge_profile(id, judge, account_id, epoch, lookup_enabled, updated_at)
                 VALUES (1, 'ACEPTA_EL_RETO', '4242', 1, false, now())
@@ -938,7 +1113,7 @@ class JudgeBridgeSecurityTest {
         Files.writeString(target, "{\"manuallyRevoked\":false}");
         Files.createSymbolicLink(stateFile, target);
 
-        sec.autoPair(EXT_A, PORT);
+        ProfileProofTestSupport.enroll(sec, gen, EXT_A, PORT);
         assertThatThrownBy(() -> sec.revoke(gen))
                 .isInstanceOf(Api.class)
                 .hasFieldOrPropertyWithValue("status", 500)
@@ -1008,5 +1183,53 @@ class JudgeBridgeSecurityTest {
         assertThat(secLinkDir.status().paired()).isFalse();
         assertThat(secLinkDir.status().manuallyRevoked()).isTrue();
         assertThat(events).contains("REVOKED:manual_revoke");
+    }
+
+    @Test
+    void completePairingPersistenceFailureRestoresManualRevokeAndSession() throws Exception {
+        clock = new MutableClock(Instant.parse("2026-12-29T12:00:00Z"), ZoneOffset.UTC);
+        Path authFile = g1FixtureDir.resolve("g1-profile-persist-fail.json");
+        Path cfgDir = g1FixtureDir.resolve("desktop-cfg-profile-fail");
+        Files.createDirectories(cfgDir);
+        Files.setPosixFilePermissions(cfgDir,
+                java.nio.file.attribute.PosixFilePermissions.fromString("rwx------"));
+        String defaultScopes = "[\"form_autofill\",\"passive_submission_id\",\"local_private_storage\",\"direct_ce_only\"]";
+        Files.writeString(authFile, validG1Json("ACTIVE", false, "2027-03-20", false, defaultScopes));
+        var sec = new JudgeBridgeSecurity(db, true, Set.of(EXT_A), clock, PORT, authFile,
+                false, false, false, "", true, cfgDir, null);
+        UUID gen = generation();
+
+        // Alta y revocación manual previa: manuallyRevoked = true.
+        ProfileProofTestSupport.enroll(sec, gen, EXT_A, PORT);
+        var state = ProfileProofTestSupport.stateFor(sec);
+        sec.revoke(gen);
+        assertThat(sec.status().manuallyRevoked()).isTrue();
+
+        // Bloquear escritura de bridge-profile.json con un directorio no vacío.
+        Path profileFile = cfgDir.resolve(JudgeBridgeSecurity.BRIDGE_PROFILE_FILE_NAME);
+        Files.createDirectories(profileFile.resolve("blocker"));
+        try {
+            var ch = sec.startPairing(gen, EXT_A);
+            String pub = ProfileProofTestSupport.publicKeyOf(state.keys());
+            String msg = String.join("\n", "algora-profile-v1", "enroll", EXT_A,
+                    String.valueOf(PORT), state.profileId().toString(), ch.code(), pub);
+            String sig = ProfileProofTestSupport.signMessage(state.keys(), msg);
+            assertThatThrownBy(() -> sec.completePairing(
+                    ch.code(), EXT_A, PORT, state.profileId().toString(), pub, sig))
+                    .isInstanceOf(Api.class)
+                    .hasFieldOrPropertyWithValue("status", 500)
+                    .hasFieldOrPropertyWithValue("code", "persistencia_revocacion");
+
+            // La revocación manual y la ausencia de sesión deben conservarse tras fallar la persistencia.
+            assertThat(sec.status().paired()).isFalse();
+            assertThat(sec.status().manuallyRevoked()).isTrue();
+            assertThatThrownBy(() -> sec.issueProfileChallenge(state.profileId().toString(), EXT_A, PORT))
+                    .isInstanceOf(Api.class)
+                    .hasFieldOrPropertyWithValue("status", 403)
+                    .hasFieldOrPropertyWithValue("code", "desvinculada_manualmente");
+        } finally {
+            Files.deleteIfExists(profileFile.resolve("blocker"));
+            Files.deleteIfExists(profileFile);
+        }
     }
 }

@@ -22,9 +22,13 @@ import java.nio.file.attribute.PosixFileAttributes;
 import java.nio.file.attribute.PosixFilePermission;
 import java.nio.file.attribute.PosixFilePermissions;
 import com.fasterxml.jackson.core.JsonParser;
+import java.security.KeyFactory;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.security.PublicKey;
 import java.security.SecureRandom;
+import java.security.Signature;
+import java.security.spec.X509EncodedKeySpec;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -33,6 +37,7 @@ import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayDeque;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.Collections;
 import java.util.HashSet;
@@ -110,13 +115,23 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
     record StartPairingRequest(@NotBlank String extensionId) {}
 
     record CompletePairingRequest(
-            @JsonProperty(access = JsonProperty.Access.WRITE_ONLY) @NotBlank String code) {
+            @JsonProperty(access = JsonProperty.Access.WRITE_ONLY) @NotBlank String code,
+            String profileId, String publicKey, String signature) {
+        CompletePairingRequest(String code) { this(code, null, null, null); }
         @Override public String toString() { return "CompletePairingRequest[redacted]"; }
     }
 
-    record AutoPairRequest(@NotBlank @Size(max = 128) String nonce) {
+    record AutoPairRequest(@NotBlank @Size(max = 128) String nonce,
+                           String profileId, String publicKey, String signature) {
+        AutoPairRequest(String nonce) { this(nonce, null, null, null); }
         @Override public String toString() { return "AutoPairRequest[redacted]"; }
     }
+
+    record ChallengeRequest(@NotBlank @Size(max = 64) String profileId) {}
+
+    record ChallengeIssued(String challenge, OffsetDateTime expiresAt) {}
+
+    record SessionCheckRequest(@NotBlank @Size(max = 128) String nonce) {}
 
     record PairingIssued(String code, int port, UUID instanceId, long judgeEpoch, OffsetDateTime expiresAt,
                          UUID challengeId) {
@@ -127,14 +142,14 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
     }
 
     record SessionIssued(String token, long pairEpoch, OffsetDateTime expiresAt, OffsetDateTime idleExpiresAt,
-                         boolean verdictObserve, boolean autoSubmit, boolean backgroundTab) {
+                         boolean verdictObserve, boolean autoSubmit, boolean backgroundTab, boolean profileBound) {
         SessionIssued(String token, long pairEpoch, OffsetDateTime expiresAt, OffsetDateTime idleExpiresAt,
                       boolean verdictObserve) {
-            this(token, pairEpoch, expiresAt, idleExpiresAt, verdictObserve, false, false);
+            this(token, pairEpoch, expiresAt, idleExpiresAt, verdictObserve, false, false, false);
         }
 
         SessionIssued(String token, long pairEpoch, OffsetDateTime expiresAt, OffsetDateTime idleExpiresAt) {
-            this(token, pairEpoch, expiresAt, idleExpiresAt, false, false, false);
+            this(token, pairEpoch, expiresAt, idleExpiresAt, false, false, false, false);
         }
 
         @Override public String toString() {
@@ -273,7 +288,14 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
     private final Clock clock;
     private final int instancePort;
     static final String BRIDGE_STATE_FILE_NAME = "bridge-state.json";
+    static final String BRIDGE_PROFILE_FILE_NAME = "bridge-profile.json";
     private static final int BRIDGE_STATE_MAX_BYTES = 4096;
+    private static final int BRIDGE_PROFILE_MAX_BYTES = 4096;
+    private static final Duration PROFILE_CHALLENGE_TTL = Duration.ofMinutes(2);
+    private static final int PROFILE_KEY_BYTES = 32;
+    private static final int PROFILE_SIGNATURE_BYTES = 64;
+    private static final byte[] ED25519_SPKI_PREFIX = {
+            0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00 };
     private static final Set<PosixFilePermission> BRIDGE_STATE_PERMS = PosixFilePermissions.fromString("rw-------");
     private final Path g1AuthFile;
     private final Path desktopConfigDir;
@@ -291,10 +313,17 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
     private final Object stateLock = new Object();
     private final Object persistenceLock = new Object();
 
+    private record ProfileBinding(UUID profileId, String extensionId, byte[] publicKey,
+                                  UUID workspaceGeneration, long judgeEpoch) {}
+
+    private record ProfileChallenge(byte[] challengeHash, UUID profileId, Instant expiresAt) {}
+
     private PairingChallenge pendingPairing;
     private BridgeSession activeSession;
     private long revocationEpoch;
     private boolean autoPairBlockedByManualRevoke;
+    private volatile ProfileBinding boundProfile;
+    private ProfileChallenge pendingProfileChallenge;
 
     @Autowired
     JudgeBridgeSecurity(Db db,
@@ -382,6 +411,7 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
         this.globalAuthBucket = new RateBucket(GLOBAL_AUTH_LIMIT_PER_MIN, RATE_WINDOW, clock);
         this.optionsBucket = new RateBucket(OPTIONS_LIMIT_PER_MIN, RATE_WINDOW, clock);
         this.autoPairBlockedByManualRevoke = loadPersistentManualRevoke();
+        this.boundProfile = loadProfileBinding();
     }
 
     static Set<String> parseExtensionIds(String raw) {
@@ -788,10 +818,29 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
     }
 
     SessionIssued completePairing(String rawCode, String extensionId, int port) {
+        return completePairing(rawCode, extensionId, port, null, null, null);
+    }
+
+    SessionIssued completePairing(String rawCode, String extensionId, int port,
+                                  String profileIdRaw, String publicKeyRaw, String signatureRaw) {
         requireEnabled();
         Instant bucketSlot = pairingBucket.acquire();
         if (bucketSlot == null) {
             throw new Api(429, "demasiadas_solicitudes", "Demasiados intentos de emparejamiento. Espera un minuto.");
+        }
+        boolean profileSupplied = profileIdRaw != null || publicKeyRaw != null || signatureRaw != null;
+        UUID profileId = null;
+        byte[] profilePublicKey = null;
+        byte[] profileSignature = null;
+        if (profileSupplied) {
+            profileId = parseProfileId(profileIdRaw);
+            profilePublicKey = decodeBase64UrlExact(publicKeyRaw, PROFILE_KEY_BYTES);
+            profileSignature = decodeBase64UrlExact(signatureRaw, PROFILE_SIGNATURE_BYTES);
+            if (profileId == null || profilePublicKey == null || profileSignature == null
+                    || !BASE64URL.encodeToString(profilePublicKey).equals(publicKeyRaw)
+                    || !BASE64URL.encodeToString(profileSignature).equals(signatureRaw)) {
+                throw unauthorized();
+            }
         }
         if (rawCode == null || rawCode.isBlank()) {
             throw unauthorized();
@@ -819,6 +868,14 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
             pendingPairing = null;
             observedRevocation = revocationEpoch;
         }
+        if (profileSupplied && !verifyProfileSignature(profilePublicKey, profileSignature,
+                profileEnrollMessage(extensionId, port, profileId, rawCode, publicKeyRaw))) {
+            throw unauthorized();
+        }
+        final UUID enrollProfileId = profileId;
+        final byte[] enrollPublicKey = profilePublicKey;
+        final boolean enrollProfile = profileSupplied && autoPairFlag;
+        final boolean[] issuedProfileBound = { false };
 
         Instant createdAt = clock.instant();
         Instant expiresAt = createdAt.plus(SESSION_ABSOLUTE_TTL);
@@ -827,6 +884,9 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
         BridgeSession created = new BridgeSession(UUID.randomUUID(), tokenHash, instanceId, port,
                 challenge.workspaceGeneration(), challenge.extensionId(), challenge.judgeEpoch(),
                 createdAt, expiresAt, new RateBucket(PAIR_LIMIT_PER_MIN, RATE_WINDOW, clock));
+        final ProfileBinding[] previousBindingRef = { null };
+        final ProfileBinding[] newBindingRef = { null };
+        final boolean[] prevManualRevokeRef = { false };
 
         db.withExclusiveWorkspace(challenge.workspaceGeneration(), () -> {
             long currentEpoch = currentEpoch();
@@ -843,16 +903,47 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
             }
             // Aislar cualquier intento BRIDGE no terminal de sesiones previas en la misma transacción FOR UPDATE.
             isolateSessionBridgeIntentsInTx(challenge.workspaceGeneration());
+            ProfileBinding newBinding = null;
+            if (enrollProfile) {
+                newBinding = new ProfileBinding(enrollProfileId, extensionId, enrollPublicKey,
+                        challenge.workspaceGeneration(), challenge.judgeEpoch());
+            }
             synchronized (stateLock) {
                 if (revocationEpoch != observedRevocation) {
                     throw new Api(409, "espacio_cambiado",
                             "El espacio de trabajo cambió durante el emparejamiento. Vuelve a emparejar.");
                 }
+                prevManualRevokeRef[0] = autoPairBlockedByManualRevoke;
+                previousBindingRef[0] = boundProfile;
+                newBindingRef[0] = newBinding;
             revokeSessionLocked();
                 autoPairBlockedByManualRevoke = false;
+                if (newBinding != null) {
+                    boundProfile = newBinding;
+                    pendingProfileChallenge = null;
+                    issuedProfileBound[0] = true;
+                }
                 activeSession = created;
             }
         });
+        if (enrollProfile) {
+            try {
+                persistProfileBinding(new ProfileBinding(enrollProfileId, extensionId, enrollPublicKey,
+                        challenge.workspaceGeneration(), challenge.judgeEpoch()));
+            } catch (Api ex) {
+                // Sin persistencia no hay vinculación: revertir memoria y sesión solo si no hubo cambios concurrentes.
+                synchronized (stateLock) {
+                    if (activeSession == created) {
+                        revokeSessionLocked();
+                    }
+                    if (boundProfile == newBindingRef[0]) {
+                        boundProfile = previousBindingRef[0];
+                        autoPairBlockedByManualRevoke = prevManualRevokeRef[0];
+                    }
+                }
+                throw ex;
+            }
+        }
         persistManualRevokeState(challenge.workspaceGeneration(), false);
         pairingBucket.refund(bucketSlot);
 
@@ -861,7 +952,181 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
                 OffsetDateTime.ofInstant(created.idleExpiresAt(), ZoneOffset.UTC),
                 isVerdictObserveEnabled(),
                 isAutoSubmitEnabled(),
-                isBackgroundTabEnabled());
+                isBackgroundTabEnabled(),
+                issuedProfileBound[0]);
+    }
+
+
+    ChallengeIssued issueProfileChallenge(String profileIdRaw, String extensionId, int port) {
+        requireEnabled();
+        if (!autoPairFlag) {
+            throw new Api(403, "auto_pair_desactivado",
+                    "El emparejamiento automático está desactivado.");
+        }
+        if (extensionId == null || !EXTENSION_ID_PATTERN.matcher(extensionId).matches()
+                || allowedExtensionIds.size() != 1
+                || !allowedExtensionIds.contains(extensionId)
+                || port != instancePort) {
+            throw new Api(403, "extension_no_autorizada",
+                    "La extensión no está autorizada para emparejamiento automático.");
+        }
+        UUID profileId = parseProfileId(profileIdRaw);
+        if (profileId == null) {
+            throw unauthorized();
+        }
+        Instant now = clock.instant();
+        synchronized (stateLock) {
+            if (autoPairBlockedByManualRevoke) {
+                throw new Api(403, "desvinculada_manualmente",
+                        "La extensión se desvinculó manualmente en esta sesión. Vuelve a emparejar desde Ajustes.");
+            }
+            if (boundProfile == null || !boundProfile.profileId().equals(profileId)
+                    || !boundProfile.extensionId().equals(extensionId)) {
+                throw unauthorized();
+            }
+        }
+        if (pairingBucket.acquire() == null) {
+            throw new Api(429, "demasiadas_solicitudes", "Demasiados intentos de emparejamiento. Espera un minuto.");
+        }
+        byte[] challengeBytes = new byte[32];
+        RANDOM.nextBytes(challengeBytes);
+        String challenge = BASE64URL.encodeToString(challengeBytes);
+        Instant expiresAt = now.plus(PROFILE_CHALLENGE_TTL);
+        synchronized (stateLock) {
+            pendingProfileChallenge = new ProfileChallenge(sha256(challenge), profileId, expiresAt);
+        }
+        return new ChallengeIssued(challenge, OffsetDateTime.ofInstant(expiresAt, ZoneOffset.UTC));
+    }
+
+    SessionIssued autoPairWithProof(String extensionId, int port, String profileIdRaw, String challengeRaw,
+                                    String publicKeyRaw, String signatureRaw) {
+        requireEnabled();
+        if (!autoPairFlag) {
+            throw new Api(403, "auto_pair_desactivado",
+                    "El emparejamiento automático está desactivado.");
+        }
+        if (extensionId == null || !EXTENSION_ID_PATTERN.matcher(extensionId).matches()
+                || allowedExtensionIds.size() != 1
+                || !allowedExtensionIds.contains(extensionId)
+                || port != instancePort) {
+            throw new Api(403, "extension_no_autorizada",
+                    "La extensión no está autorizada para emparejamiento automático.");
+        }
+        UUID profileId = parseProfileId(profileIdRaw);
+        byte[] newPublicKey = decodeBase64UrlExact(publicKeyRaw, PROFILE_KEY_BYTES);
+        byte[] signature = decodeBase64UrlExact(signatureRaw, PROFILE_SIGNATURE_BYTES);
+        if (profileId == null || newPublicKey == null || signature == null
+                || !BASE64URL.encodeToString(newPublicKey).equals(publicKeyRaw)
+                || !BASE64URL.encodeToString(signature).equals(signatureRaw)
+                || challengeRaw == null || !NONCE_PATTERN.matcher(challengeRaw).matches()) {
+            throw unauthorized();
+        }
+        ProfileBinding binding;
+        long observedRevocation;
+        synchronized (stateLock) {
+            if (autoPairBlockedByManualRevoke) {
+                throw new Api(403, "desvinculada_manualmente",
+                        "La extensión se desvinculó manualmente en esta sesión. Vuelve a emparejar desde Ajustes.");
+            }
+            binding = boundProfile;
+            if (binding == null || !binding.profileId().equals(profileId)
+                    || !binding.extensionId().equals(extensionId)) {
+                throw unauthorized();
+            }
+            if (pendingProfileChallenge == null
+                    || !pendingProfileChallenge.profileId().equals(profileId)
+                    || !clock.instant().isBefore(pendingProfileChallenge.expiresAt())
+                    || !MessageDigest.isEqual(pendingProfileChallenge.challengeHash(), sha256(challengeRaw))) {
+                pendingProfileChallenge = null;
+                throw unauthorized();
+            }
+            // Un solo uso: se consume antes de verificar para impedir reintentos con el mismo reto.
+            pendingProfileChallenge = null;
+            observedRevocation = revocationEpoch;
+        }
+        if (!verifyProfileSignature(binding.publicKey(), signature,
+                profileRenewMessage(extensionId, port, profileId, challengeRaw, publicKeyRaw))) {
+            throw unauthorized();
+        }
+        UUID currentGen = currentGeneration();
+        Instant createdAt = clock.instant();
+        Instant expiresAt = createdAt.plus(SESSION_ABSOLUTE_TTL);
+        String rawToken = generateSecret();
+        byte[] tokenHash = sha256(rawToken);
+        long[] issuedEpoch = new long[1];
+        ProfileBinding[] rotatedRef = new ProfileBinding[1];
+        BridgeSession[] createdRef = new BridgeSession[1];
+
+        db.withExclusiveWorkspace(currentGen, () -> {
+            if (!currentGen.equals(binding.workspaceGeneration())) {
+                throw unauthorized();
+            }
+            long currentEpoch = currentEpoch();
+            if (currentEpoch != binding.judgeEpoch()) {
+                throw new Api(409, "perfil_cambiado",
+                        "El perfil de Acepta el Reto cambió durante la renovación. Vuelve a emparejar.");
+            }
+            requireEnabled();
+            synchronized (stateLock) {
+                if (autoPairBlockedByManualRevoke) {
+                    throw new Api(403, "desvinculada_manualmente",
+                            "La extensión se desvinculó manualmente en esta sesión. Vuelve a emparejar desde Ajustes.");
+                }
+                if (revocationEpoch != observedRevocation) {
+                    throw new Api(409, "espacio_cambiado",
+                            "El espacio de trabajo cambió durante la renovación.");
+                }
+                if (activeSession != null && !activeSession.isExpired(clock.instant())) {
+                    throw new Api(409, "sesion_activa", "Ya existe una sesión activa del puente.");
+                }
+            }
+            isolateSessionBridgeIntentsInTx(currentGen);
+            ProfileBinding rotated = new ProfileBinding(profileId, extensionId, newPublicKey,
+                    currentGen, currentEpoch);
+            rotatedRef[0] = rotated;
+            synchronized (stateLock) {
+                if (autoPairBlockedByManualRevoke) {
+                    throw new Api(403, "desvinculada_manualmente",
+                            "La extensión se desvinculó manualmente en esta sesión. Vuelve a emparejar desde Ajustes.");
+                }
+                if (revocationEpoch != observedRevocation) {
+                    throw new Api(409, "espacio_cambiado",
+                            "El espacio de trabajo cambió durante la renovación.");
+                }
+                if (activeSession != null && !activeSession.isExpired(clock.instant())) {
+                    throw new Api(409, "sesion_activa", "Ya existe una sesión activa del puente.");
+                }
+                revokeSessionLocked();
+                boundProfile = rotated;
+                createdRef[0] = new BridgeSession(UUID.randomUUID(), tokenHash, instanceId, port,
+                        currentGen, extensionId, currentEpoch,
+                        createdAt, expiresAt, new RateBucket(PAIR_LIMIT_PER_MIN, RATE_WINDOW, clock));
+                activeSession = createdRef[0];
+            }
+            issuedEpoch[0] = currentEpoch;
+        });
+        try {
+            persistProfileBinding(rotatedRef[0]);
+        } catch (Api ex) {
+            // Sin persistencia no se emite la sesión y se revierte solo si sigue siendo el binding vigente.
+            synchronized (stateLock) {
+                if (activeSession == createdRef[0]) {
+                    revokeSessionLocked();
+                }
+                if (boundProfile == rotatedRef[0]) {
+                    boundProfile = binding;
+                }
+            }
+            throw ex;
+        }
+
+        return new SessionIssued(rawToken, issuedEpoch[0],
+                OffsetDateTime.ofInstant(expiresAt, ZoneOffset.UTC),
+                OffsetDateTime.ofInstant(createdAt.plus(SESSION_IDLE_TTL), ZoneOffset.UTC),
+                isVerdictObserveEnabled(),
+                isAutoSubmitEnabled(),
+                isBackgroundTabEnabled(),
+                true);
     }
 
     SessionIssued autoPair(String extensionId, int port) {
@@ -877,83 +1142,17 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
             throw new Api(403, "extension_no_autorizada",
                     "La extensión no está autorizada para emparejamiento automático.");
         }
-        Instant bucketSlot = pairingBucket.acquire();
-        if (bucketSlot == null) {
-            throw new Api(429, "demasiadas_solicitudes", "Demasiados intentos de emparejamiento. Espera un minuto.");
-        }
-        Instant now = clock.instant();
-        UUID expiredGeneration = null;
-        long observedRevocation;
         synchronized (stateLock) {
             if (autoPairBlockedByManualRevoke) {
                 throw new Api(403, "desvinculada_manualmente",
                         "La extensión se desvinculó manualmente en esta sesión. Vuelve a emparejar desde Ajustes.");
             }
-            if (activeSession != null) {
-                if (!activeSession.isExpired(now)) {
-                    throw new Api(409, "sesion_activa", "Ya existe una sesión activa del puente.");
-                }
-                expiredGeneration = activeSession.workspaceGeneration;
-                revokeSessionLocked();
+            if (activeSession != null && !activeSession.isExpired(clock.instant())) {
+                throw new Api(409, "sesion_activa", "Ya existe una sesión activa del puente.");
             }
-            observedRevocation = revocationEpoch;
         }
-        if (expiredGeneration != null) {
-            handleSessionExpired(expiredGeneration);
-        }
-
-        UUID currentGen = currentGeneration();
-        Instant createdAt = clock.instant();
-        Instant expiresAt = createdAt.plus(SESSION_ABSOLUTE_TTL);
-        String rawToken = generateSecret();
-        byte[] tokenHash = sha256(rawToken);
-        long[] issuedEpoch = new long[1];
-
-        db.withExclusiveWorkspace(currentGen, () -> {
-            long currentEpoch = currentEpoch();
-            requireEnabled();
-            synchronized (stateLock) {
-                if (autoPairBlockedByManualRevoke) {
-                    throw new Api(403, "desvinculada_manualmente",
-                            "La extensión se desvinculó manualmente en esta sesión. Vuelve a emparejar desde Ajustes.");
-                }
-                if (revocationEpoch != observedRevocation) {
-                    throw new Api(409, "espacio_cambiado",
-                            "El espacio de trabajo cambió durante el emparejamiento automático.");
-                }
-                if (activeSession != null && !activeSession.isExpired(clock.instant())) {
-                    throw new Api(409, "sesion_activa", "Ya existe una sesión activa del puente.");
-                }
-            }
-            isolateSessionBridgeIntentsInTx(currentGen);
-            BridgeSession created = new BridgeSession(UUID.randomUUID(), tokenHash, instanceId, port,
-                    currentGen, extensionId, currentEpoch,
-                    createdAt, expiresAt, new RateBucket(PAIR_LIMIT_PER_MIN, RATE_WINDOW, clock));
-            synchronized (stateLock) {
-                if (autoPairBlockedByManualRevoke) {
-                    throw new Api(403, "desvinculada_manualmente",
-                            "La extensión se desvinculó manualmente en esta sesión. Vuelve a emparejar desde Ajustes.");
-                }
-                if (revocationEpoch != observedRevocation) {
-                    throw new Api(409, "espacio_cambiado",
-                            "El espacio de trabajo cambió durante el emparejamiento automático.");
-                }
-                if (activeSession != null && !activeSession.isExpired(clock.instant())) {
-                    throw new Api(409, "sesion_activa", "Ya existe una sesión activa del puente.");
-                }
-                revokeSessionLocked();
-                activeSession = created;
-            }
-            issuedEpoch[0] = currentEpoch;
-        });
-        pairingBucket.refund(bucketSlot);
-
-        return new SessionIssued(rawToken, issuedEpoch[0],
-                OffsetDateTime.ofInstant(expiresAt, ZoneOffset.UTC),
-                OffsetDateTime.ofInstant(createdAt.plus(SESSION_IDLE_TTL), ZoneOffset.UTC),
-                isVerdictObserveEnabled(),
-                isAutoSubmitEnabled(),
-                isBackgroundTabEnabled());
+        // Sin identidad de perfil verificada no hay renovación: el extensionId no es una credencial.
+        throw unauthorized();
     }
 
     BridgeSessionView authenticate(String authorizationHeader, String originExtensionId, int port) {
@@ -1135,12 +1334,15 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
                     revocationEpoch++;
                     autoPairBlockedByManualRevoke = true;
                     pendingPairing = null;
+                    pendingProfileChallenge = null;
+                    boundProfile = null;
                     revokeSessionLocked();
                 }
                 isolateSessionBridgeIntentsInTx(workspaceGeneration);
                 return null;
             });
             controlNotifier.notifySessionRevoked("manual_revoke");
+            clearProfileBinding();
             persistManualRevokeState(workspaceGeneration, true);
         } catch (RuntimeException ex) {
             if (!(ex instanceof Api)) {
@@ -1148,9 +1350,12 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
                     revocationEpoch++;
                     autoPairBlockedByManualRevoke = true;
                     pendingPairing = null;
+                    pendingProfileChallenge = null;
+                    boundProfile = null;
                     revokeSessionLocked();
                 }
                 controlNotifier.notifySessionRevoked("manual_revoke");
+                clearProfileBinding();
                 persistManualRevokeState(workspaceGeneration, false);
             }
             throw ex;
@@ -1167,6 +1372,8 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
                     if (revoked) {
                         revocationEpoch++;
                         autoPairBlockedByManualRevoke = true;
+                        pendingProfileChallenge = null;
+                        boundProfile = null;
                         revokeSessionLocked();
                     }
                 }
@@ -1178,6 +1385,7 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
             });
             if (revokedRef[0]) {
                 controlNotifier.notifySessionRevoked("extension_unlink");
+                clearProfileBinding();
                 persistManualRevokeState(workspaceGeneration, true);
             }
         } catch (RuntimeException ex) {
@@ -1187,12 +1395,15 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
                     if (activeSession != null && activeSession.pairId.equals(pairId)) {
                         revocationEpoch++;
                         autoPairBlockedByManualRevoke = true;
+                        pendingProfileChallenge = null;
+                        boundProfile = null;
                         revokeSessionLocked();
                         revokedInCatch = true;
                     }
                 }
                 if (revokedInCatch) {
                     controlNotifier.notifySessionRevoked("extension_unlink");
+                    clearProfileBinding();
                     persistManualRevokeState(workspaceGeneration, false);
                 }
             }
@@ -1470,6 +1681,223 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
         }
     }
 
+
+    private static UUID parseProfileId(String raw) {
+        if (raw == null || raw.length() != 36) return null;
+        try {
+            UUID id = UUID.fromString(raw);
+            return id.version() == 4 && id.variant() == 2 && id.toString().equals(raw) ? id : null;
+        } catch (IllegalArgumentException ex) {
+            return null;
+        }
+    }
+
+    private static byte[] decodeBase64UrlExact(String raw, int expectedBytes) {
+        if (raw == null || !raw.matches("[A-Za-z0-9_-]+")) return null;
+        try {
+            byte[] decoded = Base64.getUrlDecoder().decode(raw);
+            return decoded.length == expectedBytes ? decoded : null;
+        } catch (IllegalArgumentException ex) {
+            return null;
+        }
+    }
+
+    private static String profileEnrollMessage(String extensionId, int port, UUID profileId,
+                                               String code, String publicKey) {
+        return String.join("\n", "algora-profile-v1", "enroll", extensionId, String.valueOf(port),
+                profileId.toString(), code, publicKey);
+    }
+
+    private static String profileRenewMessage(String extensionId, int port, UUID profileId,
+                                              String challenge, String publicKey) {
+        return String.join("\n", "algora-profile-v1", "renew", extensionId, String.valueOf(port),
+                profileId.toString(), challenge, publicKey);
+    }
+
+    private static boolean verifyProfileSignature(byte[] rawPublicKey32, byte[] signature64, String message) {
+        try {
+            byte[] spki = new byte[ED25519_SPKI_PREFIX.length + rawPublicKey32.length];
+            System.arraycopy(ED25519_SPKI_PREFIX, 0, spki, 0, ED25519_SPKI_PREFIX.length);
+            System.arraycopy(rawPublicKey32, 0, spki, ED25519_SPKI_PREFIX.length, rawPublicKey32.length);
+            PublicKey key = KeyFactory.getInstance("Ed25519").generatePublic(new X509EncodedKeySpec(spki));
+            Signature verifier = Signature.getInstance("Ed25519");
+            verifier.initVerify(key);
+            verifier.update(message.getBytes(StandardCharsets.UTF_8));
+            return verifier.verify(signature64);
+        } catch (Exception ex) {
+            return false;
+        }
+    }
+
+    private ProfileBinding loadProfileBinding() {
+        if (desktopConfigDir == null) return null;
+        Path stateFile = desktopConfigDir.resolve(BRIDGE_PROFILE_FILE_NAME);
+        try {
+            if (!Files.exists(desktopConfigDir, LinkOption.NOFOLLOW_LINKS)) {
+                return null;
+            }
+            if (Files.isSymbolicLink(desktopConfigDir) || !hasSafeOwnerAndPrivatePerms(desktopConfigDir, true)) {
+                LOG.warn("Directorio de configuración inseguro o symlink; vinculación de perfil no cargada");
+                return null;
+            }
+            if (!Files.exists(stateFile, LinkOption.NOFOLLOW_LINKS)) {
+                return null;
+            }
+            if (Files.isSymbolicLink(stateFile) || !hasSafeOwnerAndPrivatePerms(stateFile, false)) {
+                LOG.warn("{} no es un archivo regular privado seguro; vinculación de perfil ignorada", BRIDGE_PROFILE_FILE_NAME);
+                return null;
+            }
+            byte[] bytes;
+            try (FileChannel ch = FileChannel.open(stateFile, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)) {
+                if (ch.size() <= 0 || ch.size() > BRIDGE_PROFILE_MAX_BYTES) return null;
+                ByteBuffer buf = ByteBuffer.allocate(BRIDGE_PROFILE_MAX_BYTES + 1);
+                while (buf.hasRemaining()) {
+                    int n = ch.read(buf);
+                    if (n < 0) break;
+                }
+                if (buf.position() > BRIDGE_PROFILE_MAX_BYTES) return null;
+                bytes = new byte[buf.position()];
+                buf.flip();
+                buf.get(bytes);
+            }
+            JsonNode node = g1Json.readTree(new String(bytes, StandardCharsets.UTF_8));
+            if (node == null || !node.isObject() || node.size() != 7
+                    || !node.path("version").isInt() || node.path("version").asInt() != 1) {
+                return null;
+            }
+            UUID profileId = parseProfileId(node.path("profileId").asText(null));
+            String extensionId = node.path("extensionId").asText(null);
+            byte[] publicKey = decodeBase64UrlExact(node.path("publicKey").asText(null), PROFILE_KEY_BYTES);
+            UUID generation = null;
+            try {
+                generation = UUID.fromString(node.path("workspaceGeneration").asText(""));
+            } catch (IllegalArgumentException ignored) {
+                return null;
+            }
+            if (profileId == null || extensionId == null
+                    || !EXTENSION_ID_PATTERN.matcher(extensionId).matches()
+                    || publicKey == null
+                    || !BASE64URL.encodeToString(publicKey).equals(node.path("publicKey").asText(null))
+                    || !node.path("judgeEpoch").isIntegralNumber()
+                    || node.path("judgeEpoch").asLong() < 0
+                    || !node.path("updatedAt").isTextual()) {
+                return null;
+            }
+            return new ProfileBinding(profileId, extensionId, publicKey, generation,
+                    node.path("judgeEpoch").asLong());
+        } catch (IOException | RuntimeException ex) {
+            LOG.warn("No se pudo leer {}; vinculación de perfil no cargada", BRIDGE_PROFILE_FILE_NAME);
+            return null;
+        }
+    }
+
+    private static boolean sameProfileBinding(ProfileBinding a, ProfileBinding b) {
+        if (a == null || b == null) return false;
+        return a.profileId().equals(b.profileId())
+                && a.extensionId().equals(b.extensionId())
+                && Arrays.equals(a.publicKey(), b.publicKey())
+                && a.workspaceGeneration().equals(b.workspaceGeneration())
+                && a.judgeEpoch() == b.judgeEpoch();
+    }
+
+    private void persistProfileBinding(ProfileBinding binding) {
+        if (desktopConfigDir == null) {
+            // Sin directorio Desktop (modo puerto de pruebas): la vinculación vive solo en memoria
+            // y se pierde al reiniciar el proceso, lo que exige un nuevo emparejamiento manual.
+            return;
+        }
+        synchronized (persistenceLock) {
+            synchronized (stateLock) {
+                if (!sameProfileBinding(boundProfile, binding)) {
+                    throw new Api(409, "espacio_cambiado",
+                            "La vinculación de perfil cambió durante la persistencia.");
+                }
+            }
+            Path stateFile = desktopConfigDir.resolve(BRIDGE_PROFILE_FILE_NAME);
+            Path tmp = desktopConfigDir.resolve(BRIDGE_PROFILE_FILE_NAME + ".tmp-" + UUID.randomUUID());
+            try {
+                if (Files.isSymbolicLink(desktopConfigDir)) {
+                    throw new IOException("config-dir symlink");
+                }
+                Files.createDirectories(desktopConfigDir);
+                try {
+                    Files.setPosixFilePermissions(desktopConfigDir, java.util.EnumSet.of(
+                            PosixFilePermission.OWNER_READ,
+                            PosixFilePermission.OWNER_WRITE,
+                            PosixFilePermission.OWNER_EXECUTE));
+                } catch (UnsupportedOperationException ignored) {
+                    // Sistemas no POSIX.
+                }
+                if (Files.exists(stateFile, LinkOption.NOFOLLOW_LINKS) && Files.isSymbolicLink(stateFile)) {
+                    throw new IOException("profile file symlink");
+                }
+                var node = g1Json.createObjectNode()
+                        .put("version", 1)
+                        .put("profileId", binding.profileId().toString())
+                        .put("extensionId", binding.extensionId())
+                        .put("publicKey", BASE64URL.encodeToString(binding.publicKey()))
+                        .put("workspaceGeneration", binding.workspaceGeneration().toString())
+                        .put("judgeEpoch", binding.judgeEpoch())
+                        .put("updatedAt", OffsetDateTime.ofInstant(clock.instant(), ZoneOffset.UTC).toString());
+                byte[] encoded = g1Json.writeValueAsBytes(node);
+                try {
+                    Files.createFile(tmp, PosixFilePermissions.asFileAttribute(BRIDGE_STATE_PERMS));
+                } catch (UnsupportedOperationException ex) {
+                    Files.createFile(tmp);
+                }
+                Files.write(tmp, encoded, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING, LinkOption.NOFOLLOW_LINKS);
+                try {
+                    Files.setPosixFilePermissions(tmp, BRIDGE_STATE_PERMS);
+                } catch (UnsupportedOperationException ignored) {
+                    // Sistemas no POSIX.
+                }
+                try {
+                    Files.move(tmp, stateFile, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+                } catch (AtomicMoveNotSupportedException ex) {
+                    Files.move(tmp, stateFile, StandardCopyOption.REPLACE_EXISTING);
+                }
+                try {
+                    Files.setPosixFilePermissions(stateFile, BRIDGE_STATE_PERMS);
+                } catch (IOException | UnsupportedOperationException ignored) {
+                    // El movimiento atómico ya publicó el archivo; el chmod es endurecimiento.
+                }
+            } catch (IOException | RuntimeException ex) {
+                try {
+                    Files.deleteIfExists(tmp);
+                } catch (IOException ignored) {
+                    // Best effort.
+                }
+                LOG.warn("No se pudo persistir {}", BRIDGE_PROFILE_FILE_NAME);
+                throw new Api(500, "persistencia_revocacion",
+                        "No se pudo persistir la vinculación de perfil del puente.");
+            }
+        }
+    }
+
+    private void clearProfileBinding() {
+        synchronized (stateLock) {
+            boundProfile = null;
+            pendingProfileChallenge = null;
+        }
+        if (desktopConfigDir == null) return;
+        synchronized (persistenceLock) {
+            synchronized (stateLock) {
+                if (boundProfile != null) {
+                    return;
+                }
+            }
+            Path stateFile = desktopConfigDir.resolve(BRIDGE_PROFILE_FILE_NAME);
+            try {
+                if (!Files.isSymbolicLink(stateFile)) {
+                    Files.deleteIfExists(stateFile);
+                }
+            } catch (IOException | RuntimeException ex) {
+                // La revocación manual persistida (bridge-state.json) sigue bloqueando la renovación.
+                LOG.warn("No se pudo retirar {}", BRIDGE_PROFILE_FILE_NAME);
+            }
+        }
+    }
+
     private boolean loadPersistentManualRevoke() {
         if (desktopConfigDir == null) return false;
         Path stateFile = desktopConfigDir.resolve(BRIDGE_STATE_FILE_NAME);
@@ -1606,6 +2034,7 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
     @Override
     public void onWorkspaceReplaced(UUID previousGeneration) {
         boolean hadActive;
+        boolean profileCleared = false;
         synchronized (stateLock) {
             revocationEpoch++;
             if (pendingPairing != null
@@ -1614,9 +2043,18 @@ class JudgeBridgeSecurity implements WorkspaceResetHook, JudgeCapabilityContribu
             }
             hadActive = activeSession != null
                     && (previousGeneration == null || previousGeneration.equals(activeSession.workspaceGeneration));
+            if (previousGeneration == null || boundProfile == null
+                    || previousGeneration.equals(boundProfile.workspaceGeneration())) {
+                boundProfile = null;
+                pendingProfileChallenge = null;
+                profileCleared = true;
+            }
             if (hadActive) {
                 revokeSessionLocked();
             }
+        }
+        if (profileCleared) {
+            clearProfileBinding();
         }
         if (hadActive) {
             controlNotifier.notifySessionRevoked("workspace_replaced");

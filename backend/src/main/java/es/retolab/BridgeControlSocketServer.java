@@ -35,8 +35,10 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Pattern;
+import jdk.net.ExtendedSocketOptions;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
@@ -44,7 +46,7 @@ import org.springframework.stereotype.Component;
 /**
  * Servidor de socket de dominio Unix (0600) para el plano de control bidireccional
  * hacia `algora-bridge-host`. No expone puertos TCP adicionales, limita conexiones
- * pre-auth + post-auth, autentica mediante token aleatorio `0600` en tiempo constante
+ * pre-auth + post-auth, comprueba UID, token aleatorio `0600` e identidad autorizada
  * y despacha eventos de forma asíncrona sin bloquear hilos HTTP.
  */
 @Component
@@ -68,6 +70,8 @@ class BridgeControlSocketServer implements BridgeControlNotifier, AutoCloseable 
     private final Path socketPath;
     private final Path tokenPath;
     private final int bridgePort;
+    // Resolución diferida: JudgeBridgeSecurity recibe este servidor como notificador.
+    private final ObjectFactory<JudgeBridgeSecurity> security;
     private final ObjectMapper json = new ObjectMapper()
             .enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
@@ -94,8 +98,10 @@ class BridgeControlSocketServer implements BridgeControlNotifier, AutoCloseable 
     @Autowired
     BridgeControlSocketServer(
             @Value("${retolab.desktop.bridge-socket:}") String rawSocketPath,
-            @Value("${server.port:18741}") int bridgePort) {
+            @Value("${server.port:18741}") int bridgePort,
+            ObjectFactory<JudgeBridgeSecurity> security) {
         this.bridgePort = bridgePort;
+        this.security = security;
         if (rawSocketPath == null || rawSocketPath.isBlank()) {
             this.socketPath = null;
             this.tokenPath = null;
@@ -279,35 +285,56 @@ class BridgeControlSocketServer implements BridgeControlNotifier, AutoCloseable 
     private void handleClient(SocketChannel channel) {
         ClientConnection registered = null;
         try {
+            // El JDK compara los principales Unix por UID. En Linux procfs expone el
+            // propietario del proceso; si falta la credencial o falla la consulta, cerrar.
+            var peer = channel.getOption(ExtendedSocketOptions.SO_PEERCRED);
+            var owner = "Linux".equals(System.getProperty("os.name"))
+                    ? Files.getOwner(Path.of("/proc/self"))
+                    : Files.getOwner(socketPath, LinkOption.NOFOLLOW_LINKS);
+            if (peer == null || !owner.equals(peer.user())) {
+                return;
+            }
             channel.configureBlocking(false);
             String authLine = readBoundedLine(channel, MAX_AUTH_LINE_BYTES, 5_000L);
             if (authLine == null) {
                 return;
             }
             JsonNode auth = json.readTree(authLine);
-            if (auth == null || !auth.isObject()
-                    || !"AUTH".equals(auth.path("type").asText())
+            if (auth == null || !auth.isObject() || auth.size() != 4
+                    || !"AUTH".equals(auth.path("type").textValue())
+                    || !auth.path("token").isTextual()
+                    || !auth.path("extensionId").isTextual()
                     || !hasValidProtocolVersion(auth)) {
                 sendLineNonBlocking(channel, errorLine("invalid_auth", "Autenticación inválida."));
                 return;
             }
-            String token = auth.path("token").asText("");
-            String extId = auth.path("extensionId").asText("");
+            String token = auth.get("token").textValue();
+            String extId = auth.get("extensionId").textValue();
             byte[] provided = token.getBytes(StandardCharsets.US_ASCII);
             if (!EXTENSION_ID_PATTERN.matcher(extId).matches()
                     || controlTokenBytes == null
                     || !MessageDigest.isEqual(provided, controlTokenBytes)) {
-                sendLineNonBlocking(channel, errorLine("unauthorized", "Token de control inválido."));
+                sendLineNonBlocking(channel, errorLine("unauthorized", "Control no autorizado."));
+                return;
+            }
+            // Desktop autoriza una sola extensión; AUTH no crea ni renueva sesiones.
+            JudgeBridgeSecurity bridge = security.getObject();
+            Set<String> allowed = bridge.allowedExtensionIds();
+            if (allowed.size() != 1 || !allowed.contains(extId) || !bridge.isEnabled()) {
+                sendLineNonBlocking(channel, errorLine("unauthorized", "Control no autorizado."));
                 return;
             }
             registered = new ClientConnection(channel, extId);
-            clients.add(registered);
-            if (!sendTo(registered, json.createObjectNode()
-                    .put("type", "BRIDGE_READY")
-                    .put("protocolVersion", PROTOCOL_VERSION)
-                    .put("bridgePort", bridgePort)
-                    .toString())) {
-                return;
+            // El host exige BRIDGE_READY antes de cualquier difusión concurrente.
+            synchronized (registered.writeLock) {
+                clients.add(registered);
+                if (!sendLineNonBlocking(channel, json.createObjectNode()
+                        .put("type", "BRIDGE_READY")
+                        .put("protocolVersion", PROTOCOL_VERSION)
+                        .put("bridgePort", bridgePort)
+                        .toString())) {
+                    return;
+                }
             }
 
             while (!closed.get() && channel.isOpen()) {
@@ -361,7 +388,7 @@ class BridgeControlSocketServer implements BridgeControlNotifier, AutoCloseable 
             one.clear();
             int n = channel.read(one);
             if (n < 0) {
-                return len == 0 ? null : new String(buf, 0, len, StandardCharsets.UTF_8);
+                return null; // Una trama NDJSON sin terminador está incompleta.
             }
             if (n == 0) {
                 if (timeoutMs > 0 && System.nanoTime() >= deadline) {
@@ -378,7 +405,7 @@ class BridgeControlSocketServer implements BridgeControlNotifier, AutoCloseable 
             byte b = one.get(0);
             if (b == '\n') {
                 if (len > 0 && buf[len - 1] == '\r') len--;
-                return new String(buf, 0, len, StandardCharsets.UTF_8);
+                return StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(buf, 0, len)).toString();
             }
             if (len >= maxBytes) {
                 return null;

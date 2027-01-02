@@ -42,7 +42,7 @@ class DesktopPackagingTest(unittest.TestCase):
         linux_packages.build_all(ver, self.algora_bin, self.host_bin, out_b, require_desktop_validate=True)
 
         expected = [
-            f"algora-desktop_{ver}_amd64.deb",
+            "algora-desktop_1.2.0~test.1_amd64.deb",
             f"algora-desktop-{ver}-linux-x86_64.appdir.tar.gz",
             f"algora-desktop-{ver}.cdx.json",
             "SHA256SUMS",
@@ -61,10 +61,10 @@ class DesktopPackagingTest(unittest.TestCase):
             stdout=subprocess.DEVNULL,
         )
 
-        deb = out_a / f"algora-desktop_{ver}_amd64.deb"
+        deb = out_a / "algora-desktop_1.2.0~test.1_amd64.deb"
         info = subprocess.check_output(["dpkg-deb", "-I", str(deb)], text=True)
         self.assertIn("Package: algora-desktop", info)
-        self.assertIn(f"Version: {ver}", info)
+        self.assertIn("Version: 1.2.0~test.1", info)
         self.assertIn("Architecture: amd64", info)
         recommends = subprocess.check_output(["dpkg-deb", "-f", str(deb), "Recommends"], text=True)
         self.assertIn("python3-gi", recommends)
@@ -123,6 +123,46 @@ class DesktopPackagingTest(unittest.TestCase):
         # Las librerías npm de producción conservan hashes SHA-512.
         react_comp = by_name["react"]
         self.assertEqual(react_comp["hashes"][0]["alg"], "SHA-512")
+
+    def test_deb_version_ordering_and_umask_independent_modes(self) -> None:
+        out_a = self.root / "out-umask-a"
+        out_b = self.root / "out-umask-b"
+        ver = "1.2.0-autonomous.1"
+        previous = os.umask(0o002)
+        try:
+            linux_packages.build_all(ver, self.algora_bin, self.host_bin, out_a, require_desktop_validate=True)
+        finally:
+            os.umask(0o077)
+        try:
+            linux_packages.build_all(ver, self.algora_bin, self.host_bin, out_b, require_desktop_validate=True)
+        finally:
+            os.umask(previous)
+
+        deb_a = out_a / "algora-desktop_1.2.0~autonomous.1_amd64.deb"
+        deb_b = out_b / "algora-desktop_1.2.0~autonomous.1_amd64.deb"
+        self.assertEqual(deb_a.read_bytes(), deb_b.read_bytes(), "el .deb no debe depender de la umask")
+
+        info = subprocess.check_output(["dpkg-deb", "-I", str(deb_a)], text=True)
+        self.assertIn("Version: 1.2.0~autonomous.1", info)
+        ordered = subprocess.run(
+            ["dpkg", "--compare-versions", "1.2.0~autonomous.1", "lt", "1.2.0"],
+            check=False,
+        )
+        self.assertEqual(ordered.returncode, 0, "~autonomous debe ordenar antes que la estable")
+
+        contents = subprocess.check_output(["dpkg-deb", "-c", str(deb_a)], text=True)
+        for line in contents.splitlines():
+            mode = line.split(" ", 1)[0]
+            if line.rstrip().endswith("/"):
+                self.assertTrue(mode.startswith("drwxr-xr-x"), f"directorio sin 0755 en .deb: {line}")
+
+        import tarfile
+
+        tar_path = out_a / f"algora-desktop-{ver}-linux-x86_64.appdir.tar.gz"
+        with tarfile.open(tar_path, "r:gz") as archive:
+            for member in archive.getmembers():
+                if member.isdir():
+                    self.assertEqual(member.mode, 0o755, f"directorio sin 0755 en AppDir: {member.name}")
 
     def test_owner_ok_allows_root_only_in_system_lib_dir(self) -> None:
         fake_root_bin = Path("/usr/lib/algora-desktop/algora")

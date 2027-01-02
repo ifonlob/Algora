@@ -867,12 +867,20 @@ async function runSuiteForBrowser({ name, executablePath }) {
       return badge === 'Vinculada';
     }, { label: 'estado vinculada en popup real' });
 
-    // Confirmar que ningún secreto fue a storage.local
-    const localKeys = await serviceWorker.evaluate(async () => {
+    // Confirmar que ningún secreto fue a storage.local (solo se permite profile:v1 con versión e ID opaco)
+    const localState = await serviceWorker.evaluate(async () => {
       const all = await chrome.storage.local.get(null);
-      return Object.keys(all);
+      return all;
     });
-    assert.deepEqual(localKeys, [], 'storage.local debe permanecer completamente vacío');
+    const localKeys = Object.keys(localState);
+    for (const k of localKeys) {
+      assert.equal(k, 'profile:v1', `clave inesperada en storage.local: ${k}`);
+    }
+    if (localState['profile:v1'] !== undefined) {
+      assert.deepEqual(Object.keys(localState['profile:v1']).sort(), ['profileId', 'version']);
+      assert.equal(localState['profile:v1'].version, 1);
+      assert.match(localState['profile:v1'].profileId, /^[0-9a-f-]{36}$/i);
+    }
 
     // H-01: handlePair limpió session:tab:* previos; recargar tab1 para registrar SEND_PAGE_READY en la nueva sesión
     const staleAfterPair = await findTabEntryByProblem(serviceWorker, '116');

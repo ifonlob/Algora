@@ -375,11 +375,8 @@ class Desktop(Installer):
                 write(installed_shell, shell.read_bytes(), 0o700)
             if bridge_host is not None and (not installed_host.exists() or bridge_host.resolve() != installed_host.resolve()):
                 write(installed_host, bridge_host.read_bytes(), 0o700)
-            if installed_host.is_file() and (HERE / "native_messaging.py").is_file():
-                ext_ids = self._configured_bridge_extension_ids()
-                if ext_ids:
-                    import native_messaging
-                    native_messaging.install_manifests(installed_host, ext_ids)
+            if (HERE / "native_messaging.py").is_file():
+                self.bridge_args()  # reconciliar también al reparar o retirar la aprobación
         for old_entry in obsolete_managed:
             old_entry.unlink(missing_ok=True)
         for f, data in files.items():
@@ -391,7 +388,7 @@ class Desktop(Installer):
         if remove:
             if (HERE / "native_messaging.py").is_file():
                 import native_messaging
-                native_messaging.remove_manifests()
+                native_messaging.remove_manifests(host_binary=installed_host, config_home=self.config.parent)
             for name in ("algora.py", "native_messaging.py", "algora.desktop", "algora.svg", "portable/activate.py",
                          "algora", "algora-bridge-host", *(f"{n}.png" for n in SIZES)):
                 (self.bin / name).unlink(missing_ok=True)
@@ -431,16 +428,33 @@ class Desktop(Installer):
         return runner["available"] and set(runner["profiles"]) == {"JAVA", "C", "CPP"}
 
     def busy(self):
-        return self.sql(self.db, """
+        # V19 aún no tiene judge_intent. Comprobar actividad y ventana temporal
+        # en la misma sentencia, incluso al atravesar el límite de observación.
+        has_judge = self.sql(self.db, "select to_regclass('judge_intent') is not null")
+        require(has_judge in ("t", "f"), "No se pudo identificar el esquema del juez.")
+        judge_work = ""
+        if has_judge == "t":
+            # JudgeSubmissions admite un veredicto pasivo hasta expires_at + 5 min,
+            # inclusive. CHANGED puede promover un IQ a OBSERVED antes del veredicto.
+            judge_work = """union all select from judge_intent where
+                state in ('CLAIMED','POLLING') or (channel='BRIDGE' and state='PREPARED')
+                or (state='OBSERVED' and channel='BRIDGE' and remote_verdict is null
+                    and (statement_timestamp() <= expires_at + interval '5 minutes'
+                         or lease_owner is not null or lease_until is not null))
+                or (state='CANDIDATE' and (
+                    channel='BRIDGE' and observed_phase='PAGE_VERDICT_PENDING'
+                    and remote_verdict_raw='IQ' and remote_verdict is null
+                    and claimed_at is not null and observed_remote_id is not null
+                    and lease_owner is null and lease_until is null
+                    and statement_timestamp() > expires_at + interval '5 minutes'
+                ) is not true)"""
+        return self.sql(self.db, f"""
             select exists(select from execution where state in ('QUEUED','COMPILING','RUNNING','CANCELING')
             union all select from import_job where state in ('QUEUED','RUNNING')
             union all select from tutoring where state in ('QUEUED','RUNNING')
             union all select from pg_stat_activity where datname=current_database()
-                and pid<>pg_backend_pid() and xact_start is not null)""") != "f" or (
-            self.sql(self.db, "select to_regclass('judge_intent') is not null") == "t" and
-            self.sql(self.db, """select exists(select from judge_intent where
-                state in ('CLAIMED','CANDIDATE','POLLING') or
-                (channel='BRIDGE' and state='PREPARED'))""") != "f")
+                and pid<>pg_backend_pid() and xact_start is not null
+            {judge_work})""") != "f"
 
     def check_cluster(self, recovering=False):
         require(self.cluster.exists(), "Falta la identidad del clúster. Recupera la configuración privada.")
@@ -979,18 +993,15 @@ class Desktop(Installer):
             if (self.config / "automatic").exists():
                 dialog("Actualización aplazada: " + str(error))
 
-    def bridge_args(self):
-        """Aprobación privada independiente de settings.json y del laboratorio V23.
+    @staticmethod
+    def _bridge_read(path: Path, limit: int) -> bytes:
+        # Descartar FIFO antes de abrir. El lector vuelve a validar el descriptor y los permisos.
+        if not stat.S_ISREG(path.lstat().st_mode):
+            raise OSError("La configuración del puente debe ser un archivo regular.")
+        return read_private_bounded(path, limit)
 
-        Spring valida el manifiesto completo y vuelve a comprobar la revocación.
-        No copiarlo a una instantánea: dejaría de observar su retirada.
-        """
-        approval = self.config / "bridge.json"
-        if not os.path.lexists(approval):
-            return []
-        auth = self.config / "g1.json"
-        approval_raw = read_private_bounded(approval, 4096)
-        raw = read_private_bounded(auth, 16384)
+    @staticmethod
+    def _bridge_json(raw: bytes) -> dict:
         def unique(pairs):
             obj = dict(pairs)
             require(len(obj) == len(pairs), "Clave duplicada en la configuración del puente.")
@@ -999,13 +1010,36 @@ class Desktop(Installer):
         def reject_constant(token):
             raise RuntimeError(f"Constante JSON no estándar en la configuración del puente: {token}")
 
-        opt = json.loads(approval_raw, object_pairs_hook=unique, parse_constant=reject_constant)
-        require(isinstance(opt, dict) and set(opt) == {"mode", "browser", "extensionId", "g1Sha256", "coreSha256"}
-                and opt["coreSha256"] == self.root.name
+        data = json.loads(raw.decode("utf-8"), object_pairs_hook=unique, parse_constant=reject_constant)
+        require(isinstance(data, dict), "Configuración del puente inválida.")
+        return data
+
+    def _bridge_approval(self) -> tuple[str, str, list[str]]:
+        """Validación común de registro y activación. Spring relee G1 en caliente."""
+        auth = self.config / "g1.json"
+        opt = self._bridge_json(self._bridge_read(self.config / "bridge.json", 4096))
+        raw = self._bridge_read(auth, 16384)
+        # La primera instalación confirma el selector antes de cargar self.root.
+        digest = self.selected()["digest"]
+        require(set(opt) == {"mode", "browser", "extensionId", "g1Sha256", "coreSha256"}
+                and isinstance(digest, str) and re.fullmatch("[0-9a-f]{64}", digest)
+                and opt["coreSha256"] == digest
+                and getattr(self, "root", self.base / digest) == self.base / digest
                 and opt["g1Sha256"] == hashlib.sha256(raw).hexdigest(),
                 "Revisa la aprobación específica de Desktop y la huella de G1.")
-        g1 = json.loads(raw, object_pairs_hook=unique, parse_constant=reject_constant)
-        require(isinstance(g1, dict), "Manifiesto G1 inválido.")
+        g1 = self._bridge_json(raw)
+        lookup_keys = {"lookup", "lookupEnabled", "enableLookup"}
+        require(g1.keys() <= {"schemaVersion", "gate", "mode", "operator", "provenance", "status",
+                              "revoked", "revokedAt", "receivedDate", "validUntil", "lookupAllowed",
+                              "manualSubmitOnly", "browsers", "languages", "scopes", "allowedExtensionIds"} | lookup_keys
+                and type(g1.get("schemaVersion")) is int and g1["schemaVersion"] == 1
+                and g1.get("gate") == "G1" and g1.get("mode") == "G2_A_EXPERIMENTAL"
+                and g1.get("operator") == "aceptaelreto.com"
+                and g1.get("provenance") == "https://aceptaelreto.com/doc/contact.php"
+                and all(g1.get(key) is None or g1[key] is False for key in lookup_keys),
+                "Manifiesto G1 inválido.")
+        settings = self._bridge_json(self._bridge_read(self.config / "settings.json", 16384))
+        selected = self._selected_external_browser()
         browsers = {"google-chrome": "chrome", "brave-browser": "brave",
                     "chromium": "chromium", "chromium-browser": "chromium"}
         ext, mode, browser = opt["extensionId"], opt["mode"], opt["browser"]
@@ -1013,9 +1047,12 @@ class Desktop(Installer):
         require(self.env["RETOLAB_API_PORT"] == self.env["RETOLAB_WEB_PORT"] == "18741"
                 and self.runtime_name == "algora-desktop"
                 and mode in ("G2-A", "G2-A+", "G2-A++")
-                and browser == self.options.get("browser") and browser in browsers
+                and isinstance(browser, str) and browser in browsers
+                and selected and Path(selected).name == browser == settings.get("browser") == self.options.get("browser")
                 and isinstance(g1_browsers, list) and browsers[browser] in g1_browsers
-                and isinstance(g1_langs, list) and set(g1_langs) == {"JAVA", "C", "CPP"}
+                and all(b in browsers.values() for b in g1_browsers)
+                and isinstance(g1_langs, list) and all(isinstance(s, str) for s in g1_langs)
+                and set(g1_langs) == {"JAVA", "C", "CPP"}
                 and isinstance(g1_scopes, list) and all(isinstance(s, str) for s in g1_scopes)
                 and isinstance(ext, str) and re.fullmatch("[a-p]{32}", ext)
                 and g1.get("allowedExtensionIds") == [ext],
@@ -1036,28 +1073,53 @@ class Desktop(Installer):
                 and g1.get("status") == "ACTIVE" and g1.get("revoked") is False and g1.get("revokedAt") is None
                 and g1.get("lookupAllowed") is False and g1.get("manualSubmitOnly") is True,
                 "Autorización experimental ausente, revocada o fuera de plazo.")
-        scopes = {"form_autofill", "passive_submission_id", "local_private_storage", "direct_ce_only"}
+        base = {"form_autofill", "passive_submission_id", "local_private_storage", "direct_ce_only"}
+        observe = base | {"passive_submission_verdict"}
+        auto = observe | {"background_submission_tab", "user_initiated_auto_submit"}
+        allowed = {"G2-A": base, "G2-A+": observe, "G2-A++": auto}
+        require(set(g1_scopes) in allowed.values() and allowed[mode] <= set(g1_scopes),
+                "Alcances G1 inválidos o insuficientes para la modalidad solicitada.")
         args = ["--retolab.judge.lookup-enabled=false", "--retolab.judge.receipt.enabled=false",
                 "--retolab.judge.bridge-enabled=true", "--retolab.judge.bridge-extension-ids=" + ext,
                 "--retolab.judge.bridge-g1-sha256=" + opt["g1Sha256"],
                 "--retolab.judge.bridge-g1-auth-file=" + str(auth)]
         if mode != "G2-A":
-            scopes.add("passive_submission_verdict")
             args.append("--retolab.judge.bridge-verdict-observe-enabled=true")
         if mode == "G2-A++":
-            scopes.update(("background_submission_tab", "user_initiated_auto_submit"))
             args.extend(("--retolab.judge.bridge-background-tab-enabled=true",
                          "--retolab.judge.bridge-auto-submit-enabled=true"))
-        require(scopes <= set(g1_scopes), "Faltan alcances G1 para la modalidad solicitada.")
         args.append("--retolab.judge.bridge-auto-pair-enabled=true")
-        return args
+        return browsers[browser], ext, args
 
-    EXTERNAL_BROWSERS = (
-        "brave-browser", "google-chrome", "google-chrome-stable",
-        "chromium", "chromium-browser",
-        "microsoft-edge", "microsoft-edge-stable",
-        "vivaldi", "vivaldi-stable", "opera", "firefox",
-    )
+    def bridge_args(self) -> list[str]:
+        """Reconciliar el registro al instalar y al arrancar; sin aprobación solo queda el modo local."""
+        if self.runtime_name != "algora-desktop":
+            return []
+        import native_messaging
+
+        host = self.bin / "algora-bridge-host"
+        root = self.config.parent
+        try:
+            browser, ext, args = self._bridge_approval()
+            native_messaging.remove_manifests(host_binary=host, config_home=root,
+                                              browsers=[b for b in native_messaging.CHROMIUM_MANIFEST_DIRS
+                                                        if b != browser])
+            written = native_messaging.install_manifests(host, [ext], browsers=[browser], config_home=root)
+            # La selección y G1 pueden cambiar mientras se publica el manifiesto.
+            if written and self._bridge_approval() == (browser, ext, args):
+                return args
+        except (OSError, ValueError, RuntimeError, KeyError, TypeError):
+            pass
+        with contextlib.suppress(OSError):
+            native_messaging.remove_manifests(host_binary=host, config_home=root)
+        return []
+
+    EXTERNAL_BROWSERS = {
+        "brave": ("brave-browser",), "chrome": ("google-chrome", "google-chrome-stable"),
+        "chromium": ("chromium", "chromium-browser"), "edge": ("microsoft-edge", "microsoft-edge-stable"),
+        "vivaldi": ("vivaldi", "vivaldi-stable"), "opera": ("opera",), "firefox": ("firefox",),
+    }
+    TRUSTED_BROWSER_DIRS = ("/usr/bin", "/usr/local/bin", "/opt", "/snap/bin", "/var/lib/flatpak/exports/bin")
 
     def _safe_child_env(self, extra_env=None):
         env = dict(os.environ)
@@ -1077,31 +1139,6 @@ class Desktop(Installer):
         except RuntimeError:
             return False
         return bool(re.fullmatch(r"[1-9][0-9]*", raw)) and (Path("/proc") / raw).exists()
-
-    def _configured_bridge_extension_ids(self):
-        cfg = self.config / "bridge.json"
-        if not os.path.lexists(cfg):
-            return []
-        try:
-            raw = read_private_bounded(cfg, 4096).decode("utf-8")
-
-            def unique(pairs):
-                result = {}
-                for k, v in pairs:
-                    require(k not in result, "Clave duplicada.")
-                    result[k] = v
-                return result
-
-            def reject_constant(token):
-                raise ValueError(f"Constante JSON no válida: {token}")
-
-            opt = json.loads(raw, object_pairs_hook=unique, parse_constant=reject_constant)
-        except (OSError, ValueError, RuntimeError):
-            return []
-        ext = opt.get("extensionId") if isinstance(opt, dict) else None
-        if isinstance(ext, str) and re.fullmatch("[a-p]{32}", ext):
-            return [ext]
-        return []
 
     @staticmethod
     def _owner_ok(candidate, info):
@@ -1160,38 +1197,30 @@ class Desktop(Installer):
             return candidate
         return None
 
-    def _selected_external_browser(self):
-        browser_cfg = self.config / "desktop-browser.json"
-        if os.path.lexists(browser_cfg):
-            try:
-                raw = read_private_bounded(browser_cfg, 8192)
-                data = json.loads(raw.decode("utf-8"))
-                if not isinstance(data, dict):
-                    return None
-                exe = data.get("executable")
-                if isinstance(exe, str) and exe.strip():
-                    candidate = Path(exe.strip())
-                    trusted_prefixes = ("/usr/bin", "/usr/local/bin", "/opt", "/snap/bin", "/var/lib/flatpak/exports/bin")
-                    if (candidate.name in self.EXTERNAL_BROWSERS and candidate.is_absolute()
-                            and ".." not in candidate.parts and "." not in candidate.parts
-                            and any(candidate.is_relative_to(Path(p)) for p in trusted_prefixes)):
-                        resolved = candidate.resolve(strict=True)
-                        if not any(resolved.is_relative_to(Path(p)) for p in trusted_prefixes):
-                            return None
-                        info = resolved.stat()
-                        if stat.S_ISREG(info.st_mode) and not (info.st_mode & 0o022) and os.access(resolved, os.X_OK):
-                            return str(candidate)
-                # Fail-closed: si existe desktop-browser.json (válido sin exe o con browserId),
-                # no sustituir silenciosamente por otro navegador.
+    def _selected_external_browser(self) -> str | None:
+        """Usar solo la elección explícita del asistente, sin buscar sustitutos en PATH."""
+        try:
+            data = self._bridge_json(self._bridge_read(self.config / "desktop-browser.json", 8192))
+            browser, exe = data.get("browserId"), data.get("executable")
+            if (data.keys() - {"browserId", "executable", "wizardCompleted", "wizardSkipped", "updatedAt"}
+                    or not all(isinstance(data.get(key, False), bool) for key in ("wizardCompleted", "wizardSkipped"))
+                    or (data.get("updatedAt") is not None and not isinstance(data["updatedAt"], str))
+                    or not isinstance(browser, str) or not isinstance(exe, str)):
                 return None
-            except (OSError, ValueError, RuntimeError):
-                # Fail-closed ante enlace simbólico, permisos inseguros o JSON corrupto.
+            candidate = Path(exe)
+            if (candidate.name not in self.EXTERNAL_BROWSERS.get(browser, ())
+                    or not candidate.is_absolute() or str(candidate) != exe or ".." in candidate.parts
+                    or not any(candidate.is_relative_to(p) for p in self.TRUSTED_BROWSER_DIRS)):
                 return None
-        pref = self.options.get("browser")
-        if pref and pref in self.EXTERNAL_BROWSERS:
-            return shutil.which(pref)
-        if not pref:
-            return next((shutil.which(n) for n in self.EXTERNAL_BROWSERS if shutil.which(n)), None)
+            resolved = candidate.resolve(strict=True)
+            if (not any(resolved.is_relative_to(p) for p in self.TRUSTED_BROWSER_DIRS)
+                    or any(resolved.name in names for key, names in self.EXTERNAL_BROWSERS.items() if key != browser)):
+                return None
+            info = resolved.stat()
+            if stat.S_ISREG(info.st_mode) and not (info.st_mode & 0o022) and os.access(resolved, os.X_OK):
+                return exe
+        except (OSError, ValueError, RuntimeError):
+            return None
         return None
 
     def window_command(self):

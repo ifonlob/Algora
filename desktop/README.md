@@ -52,6 +52,11 @@ ocupada. El arranque en frío necesita descargar la imagen si falta.
 Si el cierre está esperando trabajo, abre de nuevo para retomar la sesión.
 Tras 60 s de espera se puede aplazar el cierre. Los procesos se conservan:
 consulta **Versión y estado** y vuelve a abrir cuando termine la operación.
+Un candidato del puente vinculado a un envío en cola (`PAGE_VERDICT_PENDING`,
+`IQ`) sin veredicto ni reserva de trabajo deja de bloquear el cierre una vez
+superados los cinco minutos posteriores a su expiración. El historial queda
+disponible para conciliación manual. El cierre no confirma el resultado, no
+consulta al juez y no reintenta el envío.
 Los plazos Docker se suman a esa espera. Si el navegador no responde, cierra
 las ventanas de su perfil y reintenta. No mates procesos por puerto.
 

@@ -98,6 +98,22 @@ Se adopta una **arquitectura híbrida de doble plano**:
 - Se mantienen `lookup=false`, `receipt=false`, `G2-B` desactivada, una única acción humana por envío y cero reintentos automáticos.
 - La instalación y retirada del host Native Messaging se ejecuta únicamente en rutas de usuario y jamás modifica cookies, contraseñas, historial ni otros ajustes del navegador.
 
+### 3.6. Vinculación persistente por perfil con prueba de posesión (2027-01-02)
+
+El `extensionId` solo identifica la instalación de la extensión, no el perfil del navegador: todos los perfiles comparten ID. La autorización persistente se concreta por perfil:
+
+- **Identidad:** UUIDv4 aleatorio por instancia/perfil, guardado en `chrome.storage.local` (`TRUSTED_CONTEXTS`) bajo la única clave `profile:v1`. El bloqueo tras desvinculación manual se guarda bajo `profile:locked:v1`. Ninguna otra clave está permitida en `storage.local`; no se usa `storage.sync`.
+- **Claves:** par Ed25519 no exportable generado con WebCrypto y conservado en IndexedDB de la extensión. Solo sale la clave pública (32 bytes, base64url sin padding). Nunca se almacenan tokens de sesión (solo `chrome.storage.session`), cookies ni credenciales del operador.
+- **Alta:** únicamente con el código manual de emparejamiento. La extensión firma `algora-profile-v1\nenroll\n<extensionId>\n<port>\n<profileId>\n<code>\n<publicKey>` y el backend verifica la firma antes de persistir la vinculación en `bridge-profile.json` (`0600`, generación de workspace y época del juez incluidos). Si el autoemparejamiento está desactivado, la sesión manual nace con `profileBound=false` y no se persiste vinculación.
+- **Renovación:** `POST /pair/challenge` emite un reto aleatorio de un solo uso (2 min); la extensión rota el par, persiste la clave nueva como pendiente y firma `…\nrenew\n…\n<challenge>\n<newPublicKey>` con la clave anterior. El backend verifica, persiste la rotación y solo entonces emite la sesión temporal (`profileBound=true`). Un token sin `profileBound=true` nunca se acepta como renovable.
+- **Vigencia sin rotar:** con canal nativo vivo, `POST /session/check` (con bearer temporal) confirma la sesión vigente tras reiniciar la JVM o el navegador; solo una invalidación clara (401) autoriza renovar.
+- **Revocación:** desvincular (popup o Ajustes) bloquea primero en local (`profile:locked:v1` + retirada de identidad y claves) y después avisa al servidor, que borra su vinculación y persiste el bloqueo manual. Sin servidor también queda bloqueado. Solo un alta manual expresa levanta el bloqueo.
+- **Fallos cerrados:** identidad ausente, corrupta, duplicada/clonada (la firma no verifica con la clave registrada), clave pendiente sin confirmación del servidor, cambio de workspace/época del juez/G1 o cualquier error de persistencia ⇒ sin sesión y sin restauración automática.
+
+**Límite declarado:** quien copie íntegramente el perfil del navegador (identidad, claves IndexedDB y estado local) copia también la capacidad de firmar; el mecanismo prueba posesión de la clave del perfil, no distingue una clonación perfecta del perfil completo. Frente a clonación solo de la identidad, suplantación, repetición y perfiles distintos sí hay rechazo verificado.
+
+**Permisos MV3 sin cambios:** `["storage"]` y, en perfil Desktop, `["storage", "nativeMessaging"]`.
+
 ## 4. Borrador de comunicación previa al operador (§4 de la autorización `2026-12-31`)
 
 > **Estado:** Borrador preparado para revisión y envío por la titular del proyecto. **No enviado.** Debe tramitarse antes de publicar la extensión con el permiso `"nativeMessaging"` en canales públicos.

@@ -26,6 +26,17 @@ import {
   validateSender,
   validateSwToContentMessage,
 } from './protocol.js';
+import {
+  clearProfileKeys,
+  confirmProfileRotation,
+  createProfile,
+  exportPublicKey,
+  loadProfile,
+  clearPendingProfile,
+  rotateProfile,
+  setProfileLocked,
+  signProfileMessage,
+} from './profile.js';
 
 const PAIRING_KEY = 'session:pairing';
 const PENDING_KEY = 'session:pending';
@@ -226,8 +237,7 @@ function ensureTrustedContexts() {
 
 const NATIVE_RECONNECT_BACKOFFS_MS = Object.freeze([1000, 2000, 5000, 15000]);
 const NATIVE_MAX_RECONNECT_ATTEMPTS = 5;
-let nativePort = null;
-let nativeAppOnline = false;
+let nativeConnection = null;
 let nativeReconnectAttempts = 0;
 let nativeReconnectTimer = null;
 
@@ -244,9 +254,22 @@ function isNativeMessagingEnabled() {
 function getNativeHostStatus() {
   return {
     enabled: isNativeMessagingEnabled(),
-    connected: nativePort !== null,
-    appOnline: nativeAppOnline,
+    connected: nativeConnection !== null,
+    appOnline: Boolean(nativeConnection?.ready),
   };
+}
+
+// Bloqueo local fail-closed: primero se impide toda renovación y luego se retiran
+// la identidad y las claves. La sesión temporal sigue solo en chrome.storage.session.
+async function wipeProfileBinding() {
+  try { await setProfileLocked(true); } catch { /* el bloqueo en sesión también se aplica */ }
+  try { await clearProfileKeys(); } catch { /* sin claves utilizables si el almacén falla */ }
+}
+
+// Las acciones de content_algora no dependen de Native Messaging. Las del host
+// solo valen mientras siga vigente la misma confirmación de disponibilidad.
+function staleNativeBridge(bridge) {
+  return bridge !== undefined && nativeConnection?.ready !== bridge;
 }
 
 function scheduleNativeReconnect() {
@@ -262,45 +285,48 @@ function scheduleNativeReconnect() {
   }, delay);
 }
 
-async function handleNativeHostMessage(raw) {
+async function handleNativeHostMessage(connection, raw) {
+  if (nativeConnection !== connection) return;
   const checked = validateNativeHostMessage(raw);
-  if (!checked.ok) return { ok: false, error: checked.reason };
-  const msg = checked.value;
   const config = resolveRuntimeConfig();
-  if (!config.ok) return { ok: false, error: config.reason };
+  if (!checked.ok || !config.ok) {
+    connection.ready = null;
+    if (raw?.type === 'HELLO_ACK') connection.authorized = false;
+    return { ok: false, error: checked.reason ?? config.reason };
+  }
 
+  const msg = checked.value;
   const expectedBridgePort = Number(new URL(config.bridgeOrigin).port);
   switch (msg.type) {
-    case 'HELLO_ACK': {
-      if (msg.appOnline === true && msg.bridgePort !== expectedBridgePort) {
-        return { ok: false, error: 'BRIDGE_PORT_MISMATCH' };
-      }
-      nativeAppOnline = msg.appOnline === true;
-      if (nativeAppOnline && msg.extensionAuthorized === true) {
-        nativeReconnectAttempts = 0;
-        if (await ensureTrustedContexts()) {
-          await tryAutoPair(config);
-        }
-      }
-      return { ok: true, type: 'HELLO_ACK', appOnline: nativeAppOnline };
-    }
+    case 'HELLO_ACK':
     case 'BRIDGE_READY': {
+      // HELLO autoriza este puerto nativo incluso si la aplicación arranca después.
+      const previous = connection.ready;
+      connection.ready = null;
+      if (msg.type === 'HELLO_ACK') {
+        connection.authorized = msg.requestId === connection.requestId && msg.extensionAuthorized
+          && (!msg.appOnline || msg.bridgePort === expectedBridgePort);
+        if (!msg.appOnline) return;
+      }
+      if (!connection.authorized) return;
       if (msg.bridgePort !== expectedBridgePort) {
         return { ok: false, error: 'BRIDGE_PORT_MISMATCH' };
       }
-      nativeAppOnline = true;
+      // Una notificación repetida no invalida el trabajo en curso. Tras perder
+      // disponibilidad, ni siquiera el mismo Port puede reutilizar la generación.
+      const bridge = previous ?? { bridgePort: msg.bridgePort };
+      connection.ready = bridge;
       nativeReconnectAttempts = 0;
-      if (await ensureTrustedContexts()) {
-        await tryAutoPair(config);
+      if (await ensureTrustedContexts() && !staleNativeBridge(bridge)) {
+        await tryAutoPair(config, bridge);
       }
-      return { ok: true, type: 'BRIDGE_READY' };
+      return;
     }
     case 'WAKE_PENDING': {
-      nativeAppOnline = true;
-      if (!(await ensureTrustedContexts())) {
-        return { ok: false, error: 'STORAGE_ACCESS_LEVEL_UNAVAILABLE' };
-      }
-      return handleAlgoraWake(config);
+      const bridge = connection.ready;
+      if (!bridge || bridge.bridgePort !== expectedBridgePort) return;
+      if (!(await ensureTrustedContexts()) || staleNativeBridge(bridge)) return;
+      return handleAlgoraWake(config, bridge);
     }
     case 'SESSION_REVOKED': {
       if (!(await ensureTrustedContexts())) {
@@ -310,6 +336,7 @@ async function handleNativeHostMessage(raw) {
         await clearSessionStateUnlocked({ preserveManualUnlink: true });
         if (msg.reason === 'manual_revoke' || msg.reason === 'extension_unlink') {
           await chrome.storage.session.set({ [MANUAL_UNLINK_KEY]: true });
+          await wipeProfileBinding();
         }
       });
       return { ok: true, type: 'SESSION_REVOKED', reason: msg.reason };
@@ -324,9 +351,8 @@ async function handleNativeHostMessage(raw) {
       return { ok: true, type: 'SESSION_EXPIRED' };
     }
     case 'ERROR': {
-      if (msg.code === 'app_offline') {
-        nativeAppOnline = false;
-      }
+      connection.ready = null;
+      if (msg.code !== 'app_offline') connection.authorized = false;
       return { ok: false, error: msg.code };
     }
     case 'PONG':
@@ -338,48 +364,43 @@ async function handleNativeHostMessage(raw) {
 
 function ensureNativePort() {
   if (!isNativeMessagingEnabled()) return null;
-  if (nativePort !== null) return nativePort;
+  if (nativeConnection) return nativeConnection.port;
   let port;
   try {
     port = chrome.runtime.connectNative(NATIVE_HOST_NAME);
   } catch {
-    nativeAppOnline = false;
     scheduleNativeReconnect();
     return null;
   }
-  nativePort = port;
+  const connection = { port, requestId: null, authorized: false, ready: null };
+  nativeConnection = connection;
   if (port.onMessage?.addListener) {
     port.onMessage.addListener((raw) => {
-      void handleNativeHostMessage(raw);
+      void handleNativeHostMessage(connection, raw);
     });
   }
   if (port.onDisconnect?.addListener) {
     port.onDisconnect.addListener(() => {
-      if (nativePort === port) {
-        nativePort = null;
-        nativeAppOnline = false;
-      }
+      if (nativeConnection !== connection) return;
+      nativeConnection = null;
       scheduleNativeReconnect();
     });
   }
   try {
     const extId = chrome.runtime?.id;
     if (typeof extId === 'string' && /^[a-p]{32}$/.test(extId)) {
-      const requestId = typeof crypto?.randomUUID === 'function'
+      connection.requestId = typeof crypto?.randomUUID === 'function'
         ? crypto.randomUUID()
         : `hello-${Date.now()}`;
       port.postMessage({
         type: 'HELLO',
         protocolVersion: NATIVE_PROTOCOL_VERSION,
-        requestId,
+        requestId: connection.requestId,
         extensionId: extId,
       });
     }
   } catch {
-    if (nativePort === port) {
-      nativePort = null;
-      nativeAppOnline = false;
-    }
+    if (nativeConnection === connection) nativeConnection = null;
     try {
       port.disconnect?.();
     } catch {
@@ -907,7 +928,7 @@ async function callBridge({
         sessionInvalidated: false,
       };
     }
-    if (response.status === 403 && path === '/api/v1/judge-bridge/pair/auto') {
+    if (response.status === 403 && (path === '/api/v1/judge-bridge/pair/auto' || path === '/api/v1/judge-bridge/pair/challenge')) {
       const bounded403 = await readBoundedText(response, maxResponseBytes).catch(
         () => ({ ok: false, error: 'BRIDGE_RESPONSE_LOST' }),
       );
@@ -1135,10 +1156,36 @@ async function handleStatus(config, msg) {
 
 async function handlePair(config, msg) {
   return withKeyLock(PAIRING_KEY, async () => {
+    if (!(await ensureTrustedContexts())) {
+      return { ok: false, error: 'STORAGE_ACCESS_LEVEL_UNAVAILABLE' };
+    }
+    // El alta manual es el único camino que crea identidad: sin código no hay perfil.
+    let profile = null;
+    let profilePublicKey = null;
+    let profileSignature = null;
+    try {
+      profile = await loadProfile();
+      if (!profile.profileId) {
+        profile = await createProfile();
+      }
+      const bridgePort = Number(new URL(config.bridgeOrigin).port);
+      profilePublicKey = await exportPublicKey(profile.publicKey);
+      profileSignature = await signProfileMessage(profile.privateKey, [
+        'algora-profile-v1', 'enroll', chrome.runtime.id, String(bridgePort),
+        profile.profileId, msg.pairingCode, profilePublicKey,
+      ].join('\n'));
+    } catch {
+      return { ok: false, error: 'PROFILE_UNAVAILABLE' };
+    }
     const result = await callBridge({
       bridgeOrigin: config.bridgeOrigin,
       path: '/api/v1/judge-bridge/pair/complete',
-      body: { code: msg.pairingCode },
+      body: {
+        code: msg.pairingCode,
+        profileId: profile.profileId,
+        publicKey: profilePublicKey,
+        signature: profileSignature,
+      },
     });
     if (!result.ok) {
       if (result.sessionInvalidated) {
@@ -1147,7 +1194,7 @@ async function handlePair(config, msg) {
       return { ok: false, status: result.status, error: result.error };
     }
 
-    const { token, pairEpoch, expiresAt, idleExpiresAt, verdictObserve, autoSubmit, backgroundTab } =
+    const { token, pairEpoch, expiresAt, idleExpiresAt, verdictObserve, autoSubmit, backgroundTab, profileBound } =
       result.data || {};
     const absMs = typeof expiresAt === 'string' ? Date.parse(expiresAt) : NaN;
     const hasIdle = idleExpiresAt !== undefined && idleExpiresAt !== null;
@@ -1163,6 +1210,7 @@ async function handlePair(config, msg) {
       await clearSessionStateUnlocked();
       return { ok: false, error: 'INVALID_PAIR_PAYLOAD' };
     }
+    const boundToProfile = profileBound === true;
 
     // Limpiar cualquier correlación previa (session:tab:*, session:pending, session:pairing) antes de guardar.
     await clearSessionStateUnlocked({ preserveManualUnlink: false });
@@ -1177,11 +1225,16 @@ async function handlePair(config, msg) {
       verdictObserve: verdictObserve === true,
       autoSubmit: autoSubmit === true,
       backgroundTab: backgroundTab === true,
+      profileBound: boundToProfile,
       expiresAt,
       ...(normalizedIdle ? { idleExpiresAt: normalizedIdle } : {}),
       pairedAt: new Date().toISOString(),
     };
     await chrome.storage.session.set({ [PAIRING_KEY]: pairing });
+    if (boundToProfile) {
+      // Solo una vinculación confirmada por el servidor levanta el bloqueo local.
+      try { await setProfileLocked(false); } catch { /* la sesión manual sigue siendo válida */ }
+    }
 
     return {
       ok: true,
@@ -1200,6 +1253,9 @@ async function handlePair(config, msg) {
 async function handleUnlink(config) {
   return withKeyLock(PAIRING_KEY, async () => {
     const { pairing } = await readMatchingPairingUnlocked(config);
+    // Primero el bloqueo local persistente y la retirada de claves: aunque el
+    // servidor esté detenido, esta instancia ya no puede renovar nunca.
+    await wipeProfileBinding();
     if (!pairing) {
       await clearSessionStateUnlocked({ preserveManualUnlink: false });
       await chrome.storage.session.set({ [MANUAL_UNLINK_KEY]: true });
@@ -1713,27 +1769,125 @@ function interventionMessageForPageState(reason) {
   }
 }
 
-async function tryAutoPair(config) {
+async function tryAutoPair(config, bridge) {
   return withKeyLock(PAIRING_KEY, async () => {
+    if (!(await ensureTrustedContexts())) {
+      return { ok: false, paired: false, autoPaired: false, error: 'STORAGE_ACCESS_LEVEL_UNAVAILABLE', pairing: null };
+    }
+    let profile = null;
+    try {
+      profile = await loadProfile();
+    } catch {
+      return { ok: false, paired: false, autoPaired: false, error: 'PROFILE_UNAVAILABLE', pairing: null };
+    }
     const flagData = await chrome.storage.session.get(MANUAL_UNLINK_KEY);
-    if (flagData?.[MANUAL_UNLINK_KEY] === true) {
+    if (profile.locked || flagData?.[MANUAL_UNLINK_KEY] === true) {
+      if (!profile.locked) {
+        try { await setProfileLocked(true); } catch { /* ya hay bloqueo en sesión */ }
+      }
+      try { await chrome.storage.session.set({ [MANUAL_UNLINK_KEY]: true }); } catch { /* el bloqueo local manda */ }
       return { ok: false, paired: false, autoPaired: false, error: 'MANUALLY_UNLINKED', pairing: null };
     }
     const existing = await readMatchingPairingUnlocked(config);
     if (existing.ok && existing.pairing) {
-      return { ok: true, paired: true, autoPaired: false, pairing: existing.pairing };
+      if (bridge === undefined) {
+        return { ok: true, paired: true, autoPaired: false, pairing: existing.pairing };
+      }
+      // Canal nativo vivo tras un reinicio: comprobar la sesión antes de rotar
+      // claves. Solo una invalidación clara autoriza la renovación.
+      if (staleNativeBridge(bridge)) return { ok: false, error: 'STALE_NATIVE_CONNECTION' };
+      const check = await callBridge({
+        bridgeOrigin: config.bridgeOrigin,
+        path: '/api/v1/judge-bridge/session/check',
+        body: { nonce: generateNonce() },
+        bearerToken: existing.pairing.bearerToken,
+      });
+      if (staleNativeBridge(bridge)) return { ok: false, error: 'STALE_NATIVE_CONNECTION' };
+      if (check.ok) {
+        return { ok: true, paired: true, autoPaired: false, pairing: existing.pairing };
+      }
+      if (!check.sessionInvalidated) {
+        return { ok: false, paired: false, autoPaired: false, status: check.status, error: check.error, pairing: null };
+      }
+      await clearSessionStateUnlocked({ preserveManualUnlink: false });
     }
 
+    if (!profile.profileId || !profile.privateKey) {
+      return { ok: false, paired: false, autoPaired: false, error: 'PROFILE_REQUIRED', pairing: null };
+    }
+    if (staleNativeBridge(bridge)) return { ok: false, error: 'STALE_NATIVE_CONNECTION' };
+    const bridgePort = Number(new URL(config.bridgeOrigin).port);
+    const challengeResult = await callBridge({
+      bridgeOrigin: config.bridgeOrigin,
+      path: '/api/v1/judge-bridge/pair/challenge',
+      body: { profileId: profile.profileId },
+    });
+    if (staleNativeBridge(bridge)) return { ok: false, error: 'STALE_NATIVE_CONNECTION' };
+    if (!challengeResult.ok) {
+      if (challengeResult.error === 'desvinculada_manualmente') {
+        await chrome.storage.session.set({ [MANUAL_UNLINK_KEY]: true });
+        await wipeProfileBinding();
+      } else if (challengeResult.status === 401) {
+        await wipeProfileBinding();
+      }
+      return { ok: false, paired: false, autoPaired: false, status: challengeResult.status, error: challengeResult.error, pairing: null };
+    }
+    const challenge = challengeResult.data?.challenge;
+    if (typeof challenge !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(challenge)) {
+      return { ok: false, paired: false, autoPaired: false, error: 'INVALID_PROFILE_CHALLENGE', pairing: null };
+    }
+
+    let rotation;
+    try {
+      rotation = await rotateProfile(profile);
+    } catch {
+      return { ok: false, paired: false, autoPaired: false, error: 'PROFILE_UNAVAILABLE', pairing: null };
+    }
+    let newPublicKey;
+    let signature;
+    try {
+      newPublicKey = await exportPublicKey(rotation.newPublicKey);
+      signature = await signProfileMessage(profile.privateKey, [
+        'algora-profile-v1', 'renew', chrome.runtime.id, String(bridgePort),
+        profile.profileId, challenge, newPublicKey,
+      ].join('\n'));
+    } catch {
+      try { await clearPendingProfile(); } catch { /* la vigente sigue intacta */ }
+      return { ok: false, paired: false, autoPaired: false, error: 'PROFILE_UNAVAILABLE', pairing: null };
+    }
     const result = await callBridge({
       bridgeOrigin: config.bridgeOrigin,
       path: '/api/v1/judge-bridge/pair/auto',
-      body: { nonce: generateNonce() },
+      body: {
+        profileId: profile.profileId,
+        nonce: challenge,
+        publicKey: newPublicKey,
+        signature,
+      },
     });
+    if (result.ok && result.data?.profileBound === true) {
+      try { await confirmProfileRotation(profile.profileId); } catch { /* pendiente: aún puede probar */ }
+    }
+    if (staleNativeBridge(bridge)) return { ok: false, error: 'STALE_NATIVE_CONNECTION' };
     if (!result.ok) {
-      if (result.status === 403 && result.error === 'desvinculada_manualmente') {
+      if (result.error === 'desvinculada_manualmente') {
         await chrome.storage.session.set({ [MANUAL_UNLINK_KEY]: true });
+        await wipeProfileBinding();
+      } else if (result.status === 401) {
+        // Prueba rechazada: la clave registrada ya no corresponde a esta
+        // instancia. Solo un alta manual puede revincular.
+        await wipeProfileBinding();
+      } else {
+        // 409 (sesión activa), 429 o fallo transitorio: el servidor no rotó
+        // la clave registrada. La vigente nunca se sobrescribió; solo se
+        // descarta la candidata pendiente para poder reintentar.
+        try { await clearPendingProfile(); } catch { /* la vigente sigue intacta */ }
       }
       return { ok: false, paired: false, autoPaired: false, status: result.status, error: result.error, pairing: null };
+    }
+    if (result.data?.profileBound !== true) {
+      await wipeProfileBinding();
+      return { ok: false, paired: false, autoPaired: false, error: 'PROFILE_NOT_BOUND', pairing: null };
     }
 
     const { token, pairEpoch, expiresAt, idleExpiresAt, verdictObserve, autoSubmit, backgroundTab } =
@@ -1750,10 +1904,12 @@ async function tryAutoPair(config) {
       (hasIdle && (!Number.isFinite(idleMs) || idleMs <= Date.now()))
     ) {
       await clearSessionStateUnlocked();
+      await wipeProfileBinding();
       return { ok: false, paired: false, autoPaired: false, error: 'INVALID_PAIR_PAYLOAD', pairing: null };
     }
 
     await clearSessionStateUnlocked({ preserveManualUnlink: false });
+    if (staleNativeBridge(bridge)) return { ok: false, error: 'STALE_NATIVE_CONNECTION' };
     const normalizedIdle = hasIdle
       ? new Date(Math.min(absMs, idleMs)).toISOString()
       : undefined;
@@ -1764,6 +1920,7 @@ async function tryAutoPair(config) {
       verdictObserve: verdictObserve === true,
       autoSubmit: autoSubmit === true,
       backgroundTab: backgroundTab === true,
+      profileBound: true,
       expiresAt,
       ...(normalizedIdle ? { idleExpiresAt: normalizedIdle } : {}),
       pairedAt: new Date().toISOString(),
@@ -1784,22 +1941,23 @@ async function handleAlgoraAutoPair(config) {
   };
 }
 
-async function handleAlgoraWake(config) {
+async function handleAlgoraWake(config, bridge) {
   let autoPaired = false;
   let pairCheck = await readMatchingPairing(config);
   if (!pairCheck.ok || !pairCheck.pairing) {
-    const autoResult = await tryAutoPair(config);
+    const autoResult = await tryAutoPair(config, bridge);
     if (!autoResult.ok || !autoResult.pairing) {
       return { ok: true, ignored: true, reason: autoResult.error || pairCheck.error || 'NOT_PAIRED' };
     }
     autoPaired = autoResult.autoPaired === true;
     pairCheck = { ok: true, pairing: autoResult.pairing };
   }
-  const outcome = await handleAlgoraWakeWithPairing(config, pairCheck.pairing);
+  if (staleNativeBridge(bridge)) return { ok: false, error: 'STALE_NATIVE_CONNECTION' };
+  const outcome = await handleAlgoraWakeWithPairing(config, pairCheck.pairing, bridge);
   return autoPaired && outcome && typeof outcome === 'object' ? { ...outcome, autoPaired: true } : outcome;
 }
 
-async function handleAlgoraWakeWithPairing(config, pairing) {
+async function handleAlgoraWakeWithPairing(config, pairing, bridge) {
   if (pairing.autoSubmit !== true || pairing.backgroundTab !== true || pairing.verdictObserve !== true) {
     return { ok: true, ignored: true, reason: 'AUTO_SUBMIT_NOT_ENABLED' };
   }
@@ -1814,6 +1972,7 @@ async function handleAlgoraWakeWithPairing(config, pairing) {
     body: { nonce: generateNonce() },
     bearerToken: pairing.bearerToken,
   });
+  if (staleNativeBridge(bridge)) return { ok: false, error: 'STALE_NATIVE_CONNECTION' };
   if (!pendingResult.ok) {
     if (pendingResult.sessionInvalidated) {
       await clearSessionState(pairing.bearerToken);
@@ -1846,6 +2005,7 @@ async function handleAlgoraWakeWithPairing(config, pairing) {
       return { ok: false, error: 'SESSION_CLEARED' };
     }
     const existing = await readAutoJob();
+    if (staleNativeBridge(bridge)) return { ok: false, error: 'STALE_NATIVE_CONNECTION' };
     if (existing && existing.intentId === summary.intentId) {
       return { ok: false, deduplicated: true };
     }
@@ -1948,6 +2108,7 @@ async function handleAlgoraWakeWithPairing(config, pairing) {
   };
 
   // Reclamar el intento una sola vez; el código fuente permanece solo en RAM transitoria.
+  if (staleNativeBridge(bridge)) return abortPreAuth(null, 'STALE_NATIVE_CONNECTION', { report: false });
   const claimResult = await callBridge({
     bridgeOrigin: config.bridgeOrigin,
     path: `/api/v1/judge-bridge/intents/${encodeURIComponent(summary.intentId)}/claim`,
@@ -1955,6 +2116,7 @@ async function handleAlgoraWakeWithPairing(config, pairing) {
     bearerToken: pairing.bearerToken,
     maxResponseBytes: MAX_CLAIM_RESPONSE_BYTES,
   });
+  if (staleNativeBridge(bridge)) return abortPreAuth(null, 'STALE_NATIVE_CONNECTION', { report: false });
   if (!claimResult.ok) {
     await markJobTerminal('CLAIM_FAILED');
     if (claimResult.sessionInvalidated) {
@@ -2016,6 +2178,7 @@ async function handleAlgoraWakeWithPairing(config, pairing) {
 
   let createdTab;
   try {
+    if (staleNativeBridge(bridge)) return abortPreAuth(null, 'STALE_NATIVE_CONNECTION', { report: false });
     createdTab = await chrome.tabs.create({ url: sendUrl, active: false });
   } catch {
     return abortPreAuth(currentVersion, 'BG_TAB_CREATE_FAILED');
